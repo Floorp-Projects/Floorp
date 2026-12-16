@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# No Apple tools or identities. Exercise each mode in its own shell.
+set -euo pipefail
+RUNNER_TEMP="$(mktemp -d)"
+export RUNNER_TEMP
+trap 'rm -rf -- "$RUNNER_TEMP"' EXIT
+mkdir -p "$RUNNER_TEMP/unsigned/Floorp Daylight.app/Contents"
+log="$RUNNER_TEMP/log"
+cat > "$RUNNER_TEMP/rcodesign" <<'EOS'
+#!/usr/bin/env bash
+echo "rcodesign $*" >> "$RUNNER_TEMP/log"
+EOS
+chmod +x "$RUNNER_TEMP/rcodesign"
+record() { echo "$*" >> "$log"; }
+base64() { cat; }
+security() {
+  record security "$@"
+  case "$1" in
+    cms) echo fixture ;;
+    find-identity) printf '  1) %040d "Developer ID Application: Test (DV2U35YBHT)"
+' 1 ;;
+  esac
+}
+python3() { record python3 "$@"; if [[ "$2" == profile ]]; then grep -qx fixture; fi; }
+openssl() { echo fake; }
+codesign() { record codesign "$@"; }
+xcrun() { record xcrun "$@"; }
+spctl() { record spctl "$@"; }
+plutil() { echo "$ID"; }
+hdiutil() {
+  record hdiutil "$@"
+  if [[ "$1" == attach ]]; then mkdir -p "$RUNNER_TEMP/daylight-volume/Floorp Daylight.app/Contents/MacOS"; fi
+}
+mode() ( set -- "$1"; source .github/daylight/mac.sh )
+PROFILE=fixture mode profile
+P12=fixture PASSWORD=test mode sign
+test ! -e "$RUNNER_TEMP/daylight.p12"
+test -s "$RUNNER_TEMP/unsigned/Floorp Daylight.app/Contents/embedded.provisionprofile"
+grep -q '^security delete-keychain ' "$log"
+grep -q '^python3 .github/daylight/mac.py ' "$log"
+grep -qF -- "-srcfolder $RUNNER_TEMP/unsigned " "$log"
+grep -q '^codesign --sign ' "$log"
+ID=app.floorp.FloorpDaylight NOTARY=fixture mode notarize
+test ! -e "$RUNNER_TEMP/daylight-api.json"
+grep -q '^rcodesign notary-submit ' "$log"
+grep -q '^xcrun stapler validate ' "$log"
+grep -q '^spctl --assess --type execute .*Floorp Daylight.app$' "$log"
+grep -q '^hdiutil detach ' "$log"
+mv "$RUNNER_TEMP/daylight-volume" "$RUNNER_TEMP/checked"
+: > "$log"
+set +e
+ID=app.floorp.Floorp NOTARY=fixture mode notarize
+status=$?
+set -e
+test "$status" -ne 0
+test ! -e "$RUNNER_TEMP/daylight-api.json"
+grep -q '^hdiutil detach ' "$log"
+if grep -q '^spctl ' "$log"; then exit 1; fi

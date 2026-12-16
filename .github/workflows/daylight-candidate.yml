@@ -1,0 +1,71 @@
+name: Build Daylight native candidate
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [check, linux, windows]
+        default: check
+        required: true
+        description: Native x86_64 target or input checks only
+      sequence:
+        type: string
+        description: Approved Daylight snapshot sequence
+      retain:
+        type: boolean
+        description: Retain unsigned product as a downloadable Actions artifact
+        default: false
+permissions:
+  contents: read
+jobs:
+  prepare:
+    if: >-
+      github.repository_id == '437505831' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 && github.event.sender.type == 'User' &&
+      (github.actor_id == '73892113' || github.actor_id == '50088655' || github.actor_id == '56744841')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/daylight
+      - if: inputs.target != 'check'
+        env:
+          SEQUENCE: ${{ inputs.sequence }}
+        run: '[[ "$SEQUENCE" =~ ^[1-9][0-9]{0,4}$ ]] && (( SEQUENCE <= 65535 ))'
+  build:
+    needs: prepare
+    if: needs.prepare.result == 'success' && (inputs.target == 'linux' || inputs.target == 'windows')
+    runs-on: ubuntu-24.04
+    concurrency: daylight-native-${{ inputs.target }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: Floorp-Projects/Floorp-Runtime
+          ref: 89636e493a61cfabe77203fbedafba3f2c6c5cb0
+          path: runtime
+          submodules: true
+          persist-credentials: false
+      - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
+        with:
+          deno-version: v2.x
+      - name: Build updated Daylight without credentials
+        env:
+          TARGET: ${{ inputs.target }}
+          SEQUENCE: ${{ inputs.sequence }}
+        run: bash .github/daylight/build.sh
+      - name: Retain approved unsigned output
+        if: inputs.retain
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-${{ inputs.target }}-unsigned
+          path: ${{ inputs.target == 'windows' && format('{0}/product/', runner.temp) || format('{0}/floorp-daylight-linux-x86_64.tar.xz', runner.temp) }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1

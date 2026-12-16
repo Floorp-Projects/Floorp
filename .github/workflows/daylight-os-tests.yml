@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - '.github/daylight/**'
+      - '.github/patches/floorp-runtime/daylight/**'
+      - '.github/workflows/daylight-candidate.yml'
+      - 'tools/experimental-candidate.ts'
       - '.github/workflows/daylight-os-*.yml'
 permissions:
   contents: read
@@ -16,3 +19,5 @@ jobs:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s .github/daylight
       - run: bash -n .github/daylight/mac.sh
+      - run: bash -n .github/daylight/build.sh
+      - run: bash .github/daylight/test_mac.sh

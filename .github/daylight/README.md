@@ -10,7 +10,7 @@ but cannot reserve quota or preempt a request already submitted.
 
 The producer contract is a first-attempt, successful manual run of
 .github/workflows/daylight-candidate.yml at the same Floorp main SHA.
-Until that production builder is available, signing must remain idle.
+The builder currently targets Linux and Windows x86_64. Leave macOS signing idle until the universal producer and its profile are qualified.
 Validation runs, private test packages and the legacy beta release are ineligible.
 The artifact names are daylight-windows-unsigned (setup.exe and core/) and
 daylight-macos-unsigned (Floorp Daylight.app/). Preserve exact casing and files,
