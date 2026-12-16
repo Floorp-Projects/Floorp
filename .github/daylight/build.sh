@@ -57,5 +57,7 @@ if [[ "$TARGET" == windows ]]; then
 else
   test "$("$app/updater" --floorp-snapshot-mar-channel)" = "Floorp snapshot MAR: 'floorp-daylight'"
   grep -Fx 'ACCEPTED_MAR_CHANNEL_IDS=floorp-daylight' "$app/update-settings.ini"
+  mkdir "$RUNNER_TEMP/mar-tools"
+  cp runtime/obj-x86_64-pc-linux-gnu/dist/host/bin/mar runtime/tools/update-packaging/{common,make_full_update}.sh "$RUNNER_TEMP/mar-tools/"
   tar -cJf "$RUNNER_TEMP/floorp-daylight-linux-x86_64.tar.xz" -C "$RUNNER_TEMP/product" floorp
 fi

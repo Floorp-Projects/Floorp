@@ -151,6 +151,12 @@ jobs:
           path: ${{ runner.temp }}/signed/floorp-daylight-macOS-universal.dmg
           if-no-files-found: error
           retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-macos-tree
+          path: ${{ runner.temp }}/daylight-macos-tree.tar
+          if-no-files-found: error
+          retention-days: 1
 
   verify-windows:
     needs: windows

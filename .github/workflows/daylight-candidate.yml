@@ -4,13 +4,22 @@ on:
     inputs:
       target:
         type: choice
-        options: [check, linux, windows, macos]
+        options: [check, linux, windows, macos, mar]
         default: check
         required: true
         description: Target or checks only (macOS requires artifact retention)
       sequence:
         type: string
         description: Approved Daylight snapshot sequence
+      linux:
+        type: string
+        description: For mar only, Linux unsigned artifact ID:SHA256
+      windows:
+        type: string
+        description: For mar only, verified Windows installer artifact ID:SHA256
+      mac:
+        type: string
+        description: For mar only, verified macOS DMG artifact ID:SHA256
       retain:
         type: boolean
         description: Retain unsigned product as a downloadable Actions artifact
@@ -75,6 +84,14 @@ jobs:
           name: daylight-${{ inputs.target }}-unsigned
           path: ${{ inputs.target == 'windows' && format('{0}/product/', runner.temp) || format('{0}/floorp-daylight-linux-x86_64.tar.xz', runner.temp) }}
           include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+      - if: inputs.retain && inputs.target == 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-mar-tools
+          path: ${{ runner.temp }}/mar-tools/
           if-no-files-found: error
           retention-days: 1
 
@@ -149,5 +166,36 @@ jobs:
           name: daylight-macos-unsigned
           path: ${{ runner.temp }}/product/
           include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  full-mar:
+    needs: prepare
+    if: needs.prepare.result == 'success' && inputs.target == 'mar'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Read the exact approved artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINUX: ${{ inputs.linux }}
+          WINDOWS: ${{ inputs.windows }}
+          MAC: ${{ inputs.mac }}
+        run: python3 -B .github/daylight/full_mar.py collect
+      - name: Build full updates from the final product trees
+        env:
+          SEQUENCE: ${{ inputs.sequence }}
+        run: python3 -B .github/daylight/full_mar.py package
+      - if: inputs.retain
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-mar-candidate
+          path: ${{ runner.temp }}/daylight-mar/payload/
           if-no-files-found: error
           retention-days: 1

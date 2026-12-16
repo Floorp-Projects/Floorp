@@ -38,3 +38,22 @@ expire after one day. No release, tag, update feed or MAR signing is performed.
 Before promotion, verify Windows Authenticode and Gatekeeper on native systems,
 create full MARs from the final signed trees and use the private Daylight signer.
 Keep the five Daylight feeds empty until the initial distribution is approved.
+
+## Full update input
+
+Use the same protected Floorp commit and Daylight sequence for all three
+builds. Keep the public artifact hold in mind for every retained build.
+Windows and macOS must finish the separate signing workflow successfully.
+The macOS companion tree is taken from the verified mounted, stapled DMG.
+The Linux build supplies the matching host mar tool and packaging scripts.
+Rebuild precomplete after injecting Floorp so future updates remove old files.
+
+Select the mar target in the candidate workflow. Supply installer artifact ID
+and ZIP SHA-256 as ID:SHA256 for daylight-windows-signed, daylight-macos-signed
+and daylight-linux-unsigned. The companion files must belong to those exact
+runs. API access is confined to collection. The packaging step requires all
+three products to use the same Daylight version. No key is available there.
+The result contains three final installers, three unsigned full MARs and
+candidate-metadata.json. Record its ZIP ID and digest for the private Daylight
+MAR approval. Never serve the unsigned MARs. Verify the signed results with
+the actual updater and reject a foreign update before enabling any offer.

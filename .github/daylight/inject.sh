@@ -9,7 +9,9 @@ buildid2="$(deno run -A tools/scripts/gen-uuid.ts)"
 deno eval '
   import {assembleDaylightProduct} from "./tools/experimental-candidate.ts";
   const [app, build, uuid, sequence, staging] = Deno.args;
-  console.log(await assembleDaylightProduct(app, build, uuid, sequence, staging));
+  const version = await assembleDaylightProduct(app, build, uuid, sequence, staging);
+  await Deno.writeTextFile(app + "/daylight-version.json", JSON.stringify(version), {createNew:true});
+  console.log(version);
 ' "$app" "$MOZ_BUILD_DATE" "$buildid2" "$SEQUENCE" "$RUNNER_TEMP/stage"
 test -s "$app/noraneko-candidate/noraneko.manifest"
 test ! -e "$app/distribution/policies.json"

@@ -43,6 +43,7 @@ grep -qF -- "-srcfolder $RUNNER_TEMP/unsigned " "$log"
 grep -q '^codesign --sign ' "$log"
 ID=app.floorp.FloorpDaylight NOTARY=fixture mode notarize
 test ! -e "$RUNNER_TEMP/daylight-api.json"
+test -s "$RUNNER_TEMP/daylight-macos-tree.tar"
 grep -q '^rcodesign notary-submit ' "$log"
 grep -q '^xcrun stapler validate ' "$log"
 grep -q '^spctl --assess --type execute .*Floorp Daylight.app$' "$log"
