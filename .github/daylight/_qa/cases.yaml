@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MPL-2.0
+area: daylight
+items:
+  - id: update-route
+    spec: .github/patches/floorp-runtime/daylight/daylight-route.patch
+    purpose: Only the installed Daylight product and its native ABI select the Daylight update endpoint.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Use a disposable OS snapshot, isolated home and fresh product profiles. Test both Intel and Apple Silicon for the universal app, and Linux ARM64 when shipping that target.
+      - Record the exact product SHA, BuildID, CPU and updater trust pins. Install a separately verified Stable baseline and the signature-verifying Daylight candidate. Keep all traffic on a recording test network with an empty response.
+      - Start each product and request an update check. Record the original URL before any test responder overrides it. Repeat with the Daylight formatter in a test harness given an unsupported ABI and a non-Daylight channel.
+    expect:
+      criterion: Daylight requests exactly https://updates.floorp.app/browser/daylight/{OS}/{ABI}/update.xml using Linux/x86_64, Linux/aarch64, WINNT/x86_64, Darwin/x86_64 or Darwin/aarch64 as applicable. No fallback request is made for invalid inputs. Empty XML offers nothing. Stable retains its original URL.
+    observation: Attach the per-product network trace, selected ABI, formatter errors, update UI, BuildIDs and before/after profile and settings hashes. Missing platform evidence blocks that target.
+    cleanup: Discard the isolated network and snapshot. Never write to the live feeds.
+  - id: signed-full-update
+    spec: .github/daylight/README.md
+    purpose: Verify acceptance with the real Daylight updater and rejection of foreign, stale and modified packages.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - In a disposable snapshot install signed Daylight N with verified updates enabled and a separate Stable baseline. Use both Intel and Apple Silicon for Mac. Record the install hashes, registrations, product versions and a profile marker for each.
+      - On an isolated responder offer a valid Daylight N+1 full MAR from the final OS-signed bytes using the exact feed metadata. Check, apply and restart once. Compare the new product and the marker with the expected values.
+      - Restore N before each negative case. Offer the same sequence, an older sequence and a mismatched sequence in turn. Check that stale offers are suppressed and mismatched metadata is refused before invoking an updater.
+      - Independently present a foreign Stable MAR, a Starlight MAR and a tampered Daylight MAR to the native Daylight updater on separate restored copies. Capture native status before allowing any restart. Never execute an unverified candidate.
+      - Present the Daylight MAR to the disposable Stable copy, then retry the valid Daylight update on a restored N installation.
+    expect:
+      criterion: Valid N+1 updates exactly once and preserves the profile. Every negative case leaves the original binaries and product registrations intact, with no launch of replacement code. Foreign or modified bytes fail native verification. Stable never accepts Daylight. The final valid retry succeeds.
+    observation: Save artifact IDs and SHA-256, MAR channel, sequence, signing fingerprint, native status, updater log, process events, before/after BuildIDs, profile marker and binary hashes for every case. Missing signed inputs mean blocked.
+    cleanup: Destroy all snapshots and the test responder. No production profile, update metadata or release is changed.
+  - id: elevated-channel
+    spec: .github/patches/floorp-runtime/daylight/snapshot.patch
+    purpose: The Windows updater stops before elevated installation if it cannot read exactly the Daylight channel.
+    modes: [pr]
+    targets: [windows-x64]
+    exclusions:
+      linux-x64: No Windows elevation path.
+      macos-arm64: Uses the Mac helper and embedded channel framework.
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - In a disposable Windows VM install the verified Daylight N package under Program Files. With valid settings confirm a signed N+1 update can complete through the elevation path. Restore the VM.
+      - With the same valid MAR repeat from separate snapshots after removing update-settings.ini, omitting ACCEPTED_MAR_CHANNEL_IDS, setting an empty value, setting floorp and setting floorp-daylight,floorp.
+      - For each run record the status file, child process trace and destination tree hash before and after attempting to apply the update as the standard user.
+    expect:
+      criterion: All five invalid settings cases return UPDATE_SETTINGS_FILE_CHANNEL without delegating an empty channel to an elevated updater. No replacement binary starts, no installation files change and Stable remains untouched. The positive control updates successfully.
+    observation: Attach the exact settings fixture, updater status and log, process trace, original and final hashes and BuildID for each VM.
+    cleanup: Revert the VM and delete test snapshots. Never edit a real installation.
