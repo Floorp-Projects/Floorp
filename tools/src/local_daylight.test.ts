@@ -91,3 +91,81 @@ Deno.test("Daylight keeps the INI version separate from the beta CLI version", (
   assertEquals(result.geckoVersion, "163.0");
   assertEquals(result.displayVersion, "163.0b5");
 });
+
+Deno.test({
+  name:
+    "private Daylight stages the routed archive only after build verification",
+  ignore: Deno.build.os !== "linux",
+  async fn() {
+    if (
+      (await Deno.permissions.query({ name: "run", command: "tar" })).state !==
+        "granted"
+    ) return;
+    const { packageDaylight } = await import("./daylight_package.ts");
+    const { checked, sha256File } = await import("./preview_io.ts");
+    const { assertRejects } = await import("@std/assert");
+    const root = await Deno.makeTempDir();
+    let temp = "";
+    const out = root + "/out";
+    const run = (mode: string) =>
+      packageDaylight(out, verify(), async (workspace, appRoot) => {
+        temp = workspace;
+        await Deno.mkdir(appRoot + "/floorp/modules", { recursive: true });
+        await Deno.writeTextFile(
+          appRoot + "/floorp/modules/UpdateUtils.sys.mjs",
+          'case "NORA_UPDATE_HOST": replacement = `REPLACE_THIS_NORA_UPDATE_HOST_TARGET_PLACEHOLDER`.trim(); break;',
+        );
+      }, async (app) => {
+        await Deno.mkdir(app + "/distribution");
+        await Deno.writeTextFile(
+          app + "/distribution/policies.json",
+          JSON.stringify({
+            policies: { DisableAppUpdate: mode !== "enabled" },
+          }),
+        );
+        if (mode === "changed") {
+          await Deno.writeTextFile(
+            app + "/modules/UpdateUtils.sys.mjs",
+            "unexpected",
+          );
+        }
+      });
+    try {
+      for (const mode of ["changed", "enabled"]) {
+        await assertRejects(
+          () => run(mode),
+          Error,
+          mode === "changed" ? "route changed" : "disabled updates",
+        );
+        for (const file of [out, temp]) {
+          await assertRejects(() => Deno.stat(file), Deno.errors.NotFound);
+        }
+      }
+      await run("ok");
+      await assertRejects(() => Deno.stat(temp), Deno.errors.NotFound);
+      const result = JSON.parse(
+        await Deno.readTextFile(out + "/local-daylight.json"),
+      );
+      assertEquals(result.publicationAuthorized, false);
+      assertEquals(result.updateWriterEligible, false);
+      const filename = "floorp-daylight-linux-x86_64-private.tar.xz";
+      const archive = out + "/" + filename;
+      assertEquals(result.archive, { filename, ...await sha256File(archive) });
+      const read = (file: string) =>
+        checked("tar", ["-xJOf", archive, "floorp/" + file]);
+      assertEquals(
+        (await read("modules/UpdateUtils.sys.mjs")).includes(
+          "updates.floorp.app/browser/daylight/",
+        ),
+        true,
+      );
+      assertEquals(
+        JSON.parse(await read("distribution/policies.json")).policies
+          .DisableAppUpdate,
+        true,
+      );
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});

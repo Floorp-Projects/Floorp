@@ -5,6 +5,9 @@ on:
       - '.github/workflows/daylight-route.yml'
       - 'tools/experimental-candidate.ts'
       - 'tools/src/daylight_route*.ts'
+      - 'tools/src/daylight_package.ts'
+      - 'tools/src/daylight_formatter_check.ts'
+      - 'tools/src/preview_io.ts'
       - 'tools/src/local_daylight*.ts'
   workflow_dispatch:
 
@@ -43,5 +46,6 @@ jobs:
           ' "$fixture/$module"
           node --check "$fixture/$module"
           echo "59d727d0c5a0558bbd882e541ab46b4fcac69fd3d2c5a8752c92d507fac4a891  $fixture/$module" | sha256sum --check
+          deno run --no-config --no-lock --allow-read="$fixture/$module" tools/src/daylight_formatter_check.ts "$fixture/$module"
       - name: Check Daylight candidate identity
-        run: deno test --node-modules-dir=none --frozen tools/src/local_daylight.test.ts
+        run: deno test --allow-read --allow-write --allow-run=tar --node-modules-dir=none --frozen tools/src/local_daylight.test.ts
