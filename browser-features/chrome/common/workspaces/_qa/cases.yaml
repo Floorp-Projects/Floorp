@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 area: workspaces
 items:
+  # workspaces.recent-backup companion browser regressions in the linked spec:
+  # H-27 timeout/retry exact index and history, H-28/29 navigation and Back,
+  # H-30 safety copy, H-31 new tab, H-34/35 identity change (manual/safety),
+  # H-36 window close, H-37 pending tab activation. These require the browser
+  # harness. A successful packaged trial alone does not certify these cases.
   - id: recent-backup
     spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
     purpose: A manual backup taken just after following a link keeps the new page and its Back entry together.

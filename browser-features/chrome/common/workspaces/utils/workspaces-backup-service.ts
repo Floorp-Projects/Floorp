@@ -315,10 +315,15 @@ const flushTabHistories = async (
         originalTabs.every((tab, index) => gBrowser.tabs[index] === tab)
       );
       for (const tab of originalTabs) {
-        if (
-          !(tab as XULElement & { linkedPanel?: string }).linkedPanel ||
-          tab.hasAttribute("pending") || excludeFromBackup(tab, privateId)
-        ) continue;
+        if (excludeFromBackup(tab, privateId)) continue;
+        const live = () =>
+          !!(tab as XULElement & { linkedPanel?: string }).linkedPanel &&
+          !tab.hasAttribute("pending");
+        // A lazy tab may become live while another tab is still flushing.
+        // Never read its newly materialized history without a flush.
+        const wasLive = live();
+        unchanged.push(() => live() === wasLive);
+        if (!wasLive) continue;
         // A fast tab can navigate again while another tab still owes a
         // flush. Do not combine a new live URL with the previous history.
         const browser = gBrowser.getBrowserForTab(tab) as {

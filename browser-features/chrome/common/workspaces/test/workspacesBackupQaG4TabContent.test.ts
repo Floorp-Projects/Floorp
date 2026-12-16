@@ -451,7 +451,7 @@ async function testInterruptedCapture(
   hung: boolean,
   back = false,
   safety = false,
-  openDuringFlush = false,
+  change: "navigate" | "open" | "close" | "activate" | "identity" = "navigate",
 ): Promise<void> {
   await withLocalHistoryPages(async (start, end) => {
     await withCleanup(async (track) => {
@@ -467,11 +467,37 @@ async function testInterruptedCapture(
         tabs.selectedTab = active;
         const fast = tabs.getBrowserForTab(active);
         await waitFor(() => fast.contentTitle === "first", "First loaded");
+        const extraWindow = change === "close" ? await open() : null;
+        const lazy = change === "activate"
+          ? tabs.addTab(end, {
+            triggeringPrincipal,
+            inBackground: true,
+            createLazyBrowser: true,
+          })
+          : null;
+        if (lazy) {
+          assert(lazy.hasAttribute("pending"), "lazy tab before capture");
+        }
         const source = safety ? await backup.backupNow() : null;
         if (source) track(source.fileName);
         const kind = safety ? "pre-restore" : "manual";
         const before = (await backup.listBackups()).filter((b) =>
           b.kind === kind
+        );
+        const { ContextualIdentityService: identities } = ChromeUtils
+          .importESModule(
+            "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
+          ) as {
+            ContextualIdentityService: {
+              getPublicIdentities(): {
+                userContextId: number;
+                floorpPrivateContainer?: boolean;
+              }[];
+            };
+          };
+        const original = Object.getOwnPropertyDescriptor(
+          identities,
+          "getPublicIdentities",
         );
         const flush = TabStateFlusher.flush;
         const first = Promise.withResolvers<void>();
@@ -501,7 +527,38 @@ async function testInterruptedCapture(
               start,
               "First flushed",
             );
-            if (openDuringFlush) {
+            if (change === "identity") {
+              const rows = identities.getPublicIdentities();
+              const old = rows.find((row) => row.floorpPrivateContainer)
+                ?.userContextId;
+              const next = rows.find((row) =>
+                row.userContextId > 0 && row.userContextId !== old
+              );
+              assert(next, "alternate synthetic identity available");
+              Object.defineProperty(identities, "getPublicIdentities", {
+                configurable: true,
+                writable: true,
+                value: () =>
+                  rows.map((row) => ({
+                    ...row,
+                    floorpPrivateContainer: row === next,
+                  })),
+              });
+            } else if (extraWindow) {
+              extraWindow.close();
+              await waitFor(
+                () => extraWindow.closed,
+                "secondary window closed",
+              );
+            } else if (lazy) {
+              tabs.selectedTab = lazy;
+              await waitFor(
+                () =>
+                  !lazy.hasAttribute("pending") &&
+                  tabs.getBrowserForTab(lazy).contentTitle === "last",
+                "materialized pending tab",
+              );
+            } else if (change === "open") {
               tabs.addTab("about:blank", { triggeringPrincipal });
             } else {
               fast.loadURI(Services.io.newURI(end), { triggeringPrincipal });
@@ -527,12 +584,23 @@ async function testInterruptedCapture(
               ? "pre-restore-failed"
               : hung
               ? "tab-history-flush-timeout"
+              : change === "identity"
+              ? "private-container-detection-failed"
               : "tab-navigated-during-flush",
             "capture aborted",
           );
         } finally {
           hold.resolve(true);
           TabStateFlusher.flush = flush;
+          if (change === "identity") {
+            if (original) {
+              Object.defineProperty(
+                identities,
+                "getPublicIdentities",
+                original,
+              );
+            } else Reflect.deleteProperty(identities, "getPublicIdentities");
+          }
         }
         const after = (await backup.listBackups()).filter((b) =>
           b.kind === kind
@@ -553,10 +621,10 @@ async function testInterruptedCapture(
         track(retry.fileName);
         const file = await readBackup(retry.fileName);
         const saved = file.windows.flatMap((w) => w.tabs).find((t) =>
-          t.url === (hung || back || openDuringFlush ? start : end)
+          t.url === (hung || back || change !== "navigate" ? start : end)
         );
         assert(saved, "subsequent backup saved the current tab");
-        if (hung || openDuringFlush) {
+        if (hung || change !== "navigate") {
           const state = saved.state as SessionTabState;
           assertEquals(state.index, 1, "retry first index");
           assertEquals(
@@ -1316,7 +1384,24 @@ export async function runAllTests(): Promise<void> {
     },
     {
       name: "H-31 opening a tab during a flush invalidates the snapshot",
-      fn: () => testInterruptedCapture(false, false, false, true),
+      fn: () => testInterruptedCapture(false, false, false, "open"),
+    },
+    {
+      name: "H-34 private identity change aborts manual capture",
+      fn: () => testInterruptedCapture(false, false, false, "identity"),
+    },
+    {
+      name:
+        "H-35 private identity change aborts a safety copy before replacement",
+      fn: () => testInterruptedCapture(false, false, true, "identity"),
+    },
+    {
+      name: "H-36 window close aborts in-flight capture",
+      fn: () => testInterruptedCapture(false, false, false, "close"),
+    },
+    {
+      name: "H-37 pending tab activation aborts in-flight capture",
+      fn: () => testInterruptedCapture(false, false, false, "activate"),
     },
     {
       name: "H-32 archive history has no placeholder navigation",
