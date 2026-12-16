@@ -34,7 +34,16 @@ def unique(pairs):
     return dict(pairs)
 
 
-def read_json(path: Path, limit=1024 * 1024):
+PLAN_LIMIT = 1024 * 1024
+
+
+def write_plan(path: Path, plan):
+    data = canonical(plan)
+    require(len(data) <= PLAN_LIMIT, "Plan exceeds reader limit")
+    path.write_bytes(data)
+
+
+def read_json(path: Path, limit=PLAN_LIMIT):
     require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= limit,
             "Missing or oversized JSON file")
     return json.loads(path.read_bytes(), object_pairs_hook=unique)
@@ -212,7 +221,7 @@ def check_proof(row, item, root, used, builds, identity):
         require(actual.get("abi") == abi and actual.get("version") == expected["version"]
                 and actual.get("build_id") == actual.get("platform_id") == expected["build_id"]
                 and actual.get("floorp_version") == expected["floorp_version"]
-                and re.fullmatch(r"[0-9a-f-]{36}", actual.get("build_id2", "")) and ("build_id2" not in expected
+                and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", actual.get("build_id2", "")) and ("build_id2" not in expected
                 or expected["build_id2"] == actual["build_id2"]), "Wrong running build")
         # The unsigned package has no release manifest. Its generated BuildID2
         # must still be identical across every launch of the same artifact.
@@ -315,6 +324,10 @@ def history_checkpoints(data):
 # The values are observed before each transition, not reconstructed from
 # the final state. A maintainer still checks the labeled PNG against them.
 CHECKPOINTS = {
+    "workspaces.archive-history": dict(archived=["B"], remaining=[], restored=["B"], tabs=2,
+        selected=1, containers=[1, 1, 1, 2, 2, 2], positions=[2, 1, 2, 2, 1, 2],
+        sequence=["Last", "First", "Last"] * 2, back=[True, False, True] * 2,
+        forward=[False, True, False] * 2, other=["Other"]),
     "workspaces.container-history": dict(containers=[1]*5, selected=[True]*5,
         sequence=["Last", "First", "about:blank", "First", "Last"], added_tabs=1,
         positions=[3, 2, 1, 2, 3], entries=3, initial_forward=False, blank_back=False, final_forward=False),
@@ -340,6 +353,7 @@ CHECKPOINTS = {
 
 # Keep the main build/contact sheet and the named transition images separate.
 CHECKPOINT_VIEWS = {
+    "workspaces.archive-history": "before archived restored back forward activated second_back second_forward removed other",
     "workspaces.container-history": "last back_first blank forward_first forward_last",
     "pwa.confirm-removal": "initial dialog immediate reloaded restarted menu",
     "pwa.reset-deleted-container": "renamed deleted_warning reset restarted",

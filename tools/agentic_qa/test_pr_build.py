@@ -128,6 +128,22 @@ class Candidates(unittest.TestCase):
         with self.assertRaises(ValueError):
             build.resolve(9, 42)
 
+    def test_fork_with_lagging_base_needs_verified_current_merge_and_ancestor(self):
+        self.run["pull_requests"] = []
+        self.run["referenced_workflows"][0]["ref"] = "refs/pull/9/merge"
+        self.pr.update(merge_commit_sha=MERGE)
+        self.pr["base"]["sha"] = "d" * 40
+        self.assertEqual(build.associated_pr(self.run), 9)
+        self.assertEqual(build.resolve(9, 42)["linux-x64"]["head"], HEAD)
+        for obj, key, value in ((self.pr, "merge_commit_sha", HEAD),
+                                (self.comparison, "merge_base_commit", {"sha": HEAD}),
+                                (self.parents[0], "sha", self.pr["base"]["sha"])):
+            with patch.dict(obj, {key: value}):
+                with self.assertRaises(ValueError):
+                    build.associated_pr(self.run)
+                with self.assertRaises(ValueError):
+                    build.resolve(9, 42)
+
     def test_fork_without_links_requires_github_merge_of_current_base_and_head(self):
         self.assertEqual(build.associated_pr(self.run), 9)
         self.pr["base"]["sha"] = self.parents[0]["sha"]

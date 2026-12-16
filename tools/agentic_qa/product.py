@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 import cases
-from contract import aggregate, batch, binding, canonical, check_plan, digest, read_json, record, require
+from contract import aggregate, batch, binding, canonical, check_plan, digest, write_plan, read_json, record, require
 from evidence_summary import write_summary
 import pr_build
 import stable
@@ -50,7 +50,7 @@ def main():
     if command == "trial-plan":
         plan = trial(kind, run, attempt)
         WORK.mkdir(parents=True, exist_ok=True)
-        (WORK / "plan.json").write_bytes(canonical(plan))
+        write_plan(WORK / "plan.json", plan)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             print(f"plan_sha={digest(plan)}", file=out)
         return

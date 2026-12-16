@@ -127,7 +127,7 @@ class SmallComparison(unittest.TestCase):
             git("add", ".")
             git("commit", "-qm", "before")
             base = git("rev-parse", "HEAD")
-            source.write_text("// comment " * 350 + "\nrestoreSelected();\n")
+            source.write_text("// Binary files " * 350 + "\nrestoreSelected();\n")
             git("commit", "-qam", "after")
             head = git("rev-parse", "HEAD")
             source.write_text("uncommitted")

@@ -451,7 +451,8 @@ async function testInterruptedCapture(
   hung: boolean,
   back = false,
   safety = false,
-  change: "navigate" | "open" | "close" | "activate" | "identity" = "navigate",
+  change: "navigate" | "open" | "close" | "activate" | "identity" | "restore" =
+    "navigate",
 ): Promise<void> {
   await withLocalHistoryPages(async (start, end) => {
     await withCleanup(async (track) => {
@@ -467,7 +468,13 @@ async function testInterruptedCapture(
         tabs.selectedTab = active;
         const fast = tabs.getBrowserForTab(active);
         await waitFor(() => fast.contentTitle === "first", "First loaded");
-        const extraWindow = change === "close" ? await open() : null;
+        const extraWindow = change === "close" || change === "restore"
+          ? await open()
+          : null;
+        const otherBackup = (extraWindow as QaWindow | null)
+          ?.workspacesBackupFuncs;
+        const restoreDescriptor = otherBackup &&
+          Object.getOwnPropertyDescriptor(otherBackup, "isRestoreInFlight");
         const lazy = change === "activate"
           ? tabs.addTab(end, {
             triggeringPrincipal,
@@ -544,6 +551,12 @@ async function testInterruptedCapture(
                     floorpPrivateContainer: row === next,
                   })),
               });
+            } else if (change === "restore") {
+              assert(otherBackup, "second window backup controller");
+              Object.defineProperty(otherBackup, "isRestoreInFlight", {
+                configurable: true,
+                value: () => true,
+              });
             } else if (extraWindow) {
               extraWindow.close();
               await waitFor(
@@ -584,6 +597,8 @@ async function testInterruptedCapture(
               ? "pre-restore-failed"
               : hung
               ? "tab-history-flush-timeout"
+              : change === "restore"
+              ? "restore-in-progress"
               : change === "identity"
               ? "private-container-detection-failed"
               : "tab-navigated-during-flush",
@@ -592,6 +607,15 @@ async function testInterruptedCapture(
         } finally {
           hold.resolve(true);
           TabStateFlusher.flush = flush;
+          if (change === "restore" && otherBackup) {
+            if (restoreDescriptor) {
+              Object.defineProperty(
+                otherBackup,
+                "isRestoreInFlight",
+                restoreDescriptor,
+              );
+            } else Reflect.deleteProperty(otherBackup, "isRestoreInFlight");
+          }
           if (change === "identity") {
             if (original) {
               Object.defineProperty(
@@ -1402,6 +1426,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "H-37 pending tab activation aborts in-flight capture",
       fn: () => testInterruptedCapture(false, false, false, "activate"),
+    },
+    {
+      name: "H-38 restore starting in another window blocks publication",
+      fn: () => testInterruptedCapture(false, false, false, "restore"),
     },
     {
       name: "H-32 archive history has no placeholder navigation",

@@ -97,10 +97,9 @@ def _association(run, pr=None):
                        or refs[0][side]["ref"] != pr[side]["ref"] for side in ("head", "base"))):
             raise ValueError("GitHub PR association mismatch")
     else:
-        commit = github_api(f"git/commits/{package['sha']}")
-        if (commit["sha"] != package["sha"] or not re.fullmatch("[a-f0-9]{40}", base["sha"])
-                or [parent["sha"] for parent in commit["parents"]] != [base["sha"], head["sha"]]):
-            raise ValueError("Unverified fork merge parents")
+        # Status publication and package selection must verify the same live
+        # merge even if GitHub reports the merge base on an unlinked fork.
+        _merge_binding(pr, run, current_main(), package)
     return number
 
 
@@ -126,7 +125,9 @@ def _merge_binding(pr, run, main, package):
     # A linked PR and its run can both report the common ancestor as their
     # base even when the package workflow used a new merge against live main.
     head, revision = pr["head"]["sha"], package["sha"]
-    if run["pull_requests"] and revision != head:
+    if not run["pull_requests"] and revision == head:
+        raise ValueError("Missing fork merge")
+    if revision != head:
         commit = github_api(f"git/commits/{revision}")
         if (commit["sha"] != revision or
                 [p["sha"] for p in commit["parents"]] != [main, head]):
@@ -134,7 +135,7 @@ def _merge_binding(pr, run, main, package):
     reported = pr["base"]["sha"]
     if reported == main:
         return ""
-    if (not run["pull_requests"] or pr["base"]["repo"]["id"] != pr["head"]["repo"]["id"]
+    if ((run["pull_requests"] and pr["base"]["repo"]["id"] != pr["head"]["repo"]["id"])
             or package.get("ref") != f"refs/pull/{pr['number']}/merge"
             or revision == head or pr.get("merge_commit_sha") != revision):
         raise ValueError("Missing current PR merge identity")

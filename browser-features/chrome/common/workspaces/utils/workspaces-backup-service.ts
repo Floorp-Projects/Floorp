@@ -1794,6 +1794,11 @@ export class WorkspacesBackupService {
     const sessionStore = await ensureSessionStore();
     const privateContainerUserContextId = captureContainerId();
     await flushTabHistories(windows, privateContainerUserContextId);
+    // The scheduler can overlap the start of a restore in another window.
+    // Its safety copy is part of the restore and must still be allowed.
+    if (kind !== "pre-restore" && this.isRestoreInFlightInAnyWindow()) {
+      throw new Error("restore-in-progress");
+    }
     if (captureContainerId() !== privateContainerUserContextId) {
       throw new Error("private-container-detection-failed");
     }

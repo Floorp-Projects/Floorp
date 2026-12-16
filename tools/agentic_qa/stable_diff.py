@@ -141,7 +141,7 @@ def complete_patches(base, head, rows):
                                 "Unsupported Stable source")
             patch = _git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
                          "--unified=3", base, head, "--", *paths)
-            require(b"\n@@ " in patch and b"Binary files " not in patch, "Missing Stable source patch")
+            require(b"\n@@ " in patch and b"\nBinary files " not in patch, "Missing Stable source patch")
             row.update(patch=patch.decode(), incomplete=False)
         budget -= len(row["patch"].encode())
         require(budget >= 0, "Stable patches exceed review budget")

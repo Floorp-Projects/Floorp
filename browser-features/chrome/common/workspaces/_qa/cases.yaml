@@ -4,7 +4,8 @@ items:
   # workspaces.recent-backup companion browser regressions in the linked spec:
   # H-27 timeout/retry exact index and history, H-28/29 navigation and Back,
   # H-30 safety copy, H-31 new tab, H-34/35 identity change (manual/safety),
-  # H-36 window close, H-37 pending tab activation. These require the browser
+  # H-36 window close, H-37 pending tab activation, H-38 concurrent restore.
+  # These require the browser
   # harness. A successful packaged trial alone does not certify these cases.
   - id: recent-backup
     spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
@@ -114,3 +115,21 @@ items:
       criterion: Exactly one new tab is selected in container 1 showing Last at index 3 with no Forward. Its history is exactly about:blank, First, Last. Back shows First then about:blank with no Back. Forward shows First then Last with no Forward. Selection and container 1 persist throughout.
     observation: Capture the build, record, selected strip, container indicator and history menus at every stop in a labeled PNG. Record file SHA-256 before and at reopen, the five URLs and navigation bounds. Verify no duplicate blank or external page.
     cleanup: Quit, remove only the generated temporary profile and stop the loopback server.
+  - id: archive-history
+    spec: browser-features/chrome/common/workspaces/toolbar/popup-element.tsx
+    purpose: Restore an archived workspace from the toolbar with both selected and background container histories intact.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Start python3 -B tools/agentic_qa/local_pages.py and launch the exact package with an isolated profile. Enable Workspaces and Containers. Keep workspace A with only Other and create B. Block if the two default containers 1 and 2 cannot be identified.
+      - In B open First in container 1 and click Open next page. In a second tab in container 2 do the same. Close any initial empty tab. Select the first tab. Verify exactly First then Last in both histories and wait for SessionStore to persist them before archiving.
+      - Archive B from its workspace context menu. Verify only A with Other remains active and exactly one B appears in the archive list. Use the toolbar workspace popup to restore B once. Before clicking a tab inspect selection, order, container indicators, URL and history.
+      - In the selected tab navigate Back to First and Forward to Last. Activate the second tab, verify Last loads and repeat Back and Forward. Inspect both history boundaries and containers at each step. Reopen the archive list then switch to A.
+    expect:
+      criterion: B returns once with two tabs in order, first selected. Both show Last at index 2 with no Forward, Back reaches First with no Back, and Forward restores Last with no Forward. Containers stay 1 then 2. No blank, duplicate or missing entry appears. B leaves the archive list and A still contains only Other.
+    observation: Record the package and container IDs, selected strip before interaction, archive list before and after, ordered URL sequences and navigation bounds. Capture both container indicators and all navigation transitions as labeled views.
+    cleanup: Quit the packaged browser, stop the loopback server and remove the disposable profile.

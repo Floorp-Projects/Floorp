@@ -132,7 +132,7 @@ def _browser(binary, profile, port, expected, events):
         if (identity["version"] != expected["version"] or identity["abi"] != abi
                 or identity["build_id"] != expected["build_id"] or identity["platform_id"] != expected["build_id"]
                 or identity["floorp_version"] != expected["floorp_version"]
-                or not re.fullmatch(r"[0-9a-f-]{36}", identity["build_id2"])
+                or not re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", identity["build_id2"])
                 or ("build_id2" in expected and identity["build_id2"] != expected["build_id2"])):
             raise ValueError("Unexpected running product")
         events.append({"boot": identity})

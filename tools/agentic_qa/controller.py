@@ -11,7 +11,7 @@ import time
 
 import cases
 from cases import require
-from contract import (RUNNERS, MissingConfirmation, binding, canonical, check_plan, digest,
+from contract import (RUNNERS, MissingConfirmation, binding, canonical, check_plan, digest, write_plan,
                       inspect_results, manual_confirmations, manual_obligation, positive, read_json)
 import devin
 from evidence_summary import write_summary
@@ -407,7 +407,7 @@ def main():
         emit(mode=data["mode"], pr=data["pr"] or "", merge_binding=data.get("merge_binding", ""))
     elif command == "plan":
         plan = instructions(read_json(WORK / "input.json", 2 * 1024**2))
-        (ARTIFACT / "plan.json").write_bytes(canonical(plan))
+        write_plan(ARTIFACT / "plan.json", plan)
         matrix = [{"target": t, "runner": RUNNERS[t]} for t in sorted(plan["candidates"])]
         emit(plan_sha=digest(plan), matrix=canonical(matrix).decode())
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:

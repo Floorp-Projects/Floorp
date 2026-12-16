@@ -415,6 +415,18 @@ class GateTest(unittest.TestCase):
         comment["body"] = comment["body"].replace("\n", "\r\n")
         self.assertEqual(len(aggregate(self.plan, self.roots, [comment], [42])["manual"]), 1)
 
+    def test_plan_limit_is_checked_before_publication(self):
+        from contract import PLAN_LIMIT, write_plan
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "plan.json"
+            plan = {"note": "x" * (PLAN_LIMIT - len(canonical({"note": ""})))}
+            write_plan(path, plan)
+            self.assertEqual(read_json(path), plan)
+            with self.assertRaisesRegex(ValueError, "reader limit"):
+                write_plan(path, {"note": plan["note"] + "x"})
+            self.assertEqual(read_json(path), plan)
+
     def test_intermediate_checkpoints_are_required_and_bound(self):
         self.plan = plan_for("stable")
         for key, expected in CHECKPOINTS.items():
