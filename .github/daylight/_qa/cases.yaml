@@ -107,9 +107,10 @@ items:
     steps:
       - Confirm default check mode skips both signers and retention. In a credential-free harness replay an invalid actor, unprotected ref, rerun, queued Stable release, foreign artifact, wrong ZIP hash and wrong Apple profile. Confirm no signing submission.
       - Inspect the qualified native product for optimization, signature verification, Daylight-only route and two pinned public certificates. Check both universal slices, profile entitlements and helper trust, or the signed Windows installer, updater and executable. Confirm no update-disabling policy.
+      - For Windows compare every input and signed file before repacking. Preserve existing signed binaries byte for byte. In disposable copies remove a nested DLL signature, replace a vendor DLL and add an unexpected file separately. Require rejection before installer signing. Check every installed and extracted EXE and DLL with Authenticode, and compare installed browser and updater hashes to the verified installer.
       - Install Daylight beside Stable in a disposable snapshot. Launch both simultaneously with default profiles, set distinct markers and restart. Record profile and cache roots, OS identity and shortcuts or bundle identifiers, and Linux D-Bus ownership.
       - Uninstall Daylight only. Relaunch Stable and check registrations, settings, original update endpoint and user marker. Restore the snapshot for a reversed install order and repeat.
     expect:
-      criterion: No rejected dispatch submits a signing request. Both products launch independently without shared profile or cache writes. OS registrations remain distinct and removing Daylight does not change Stable or redirect updates.
+      criterion: No rejected dispatch submits a signing request. All three invalid payloads stop before repacking. Every installed Windows binary has a valid signature and both required hashes match. Both products launch independently without shared profile or cache writes. OS registrations remain distinct and removing Daylight does not change Stable or redirect updates.
     observation: Record workflow decisions, certificate hashes, effective configuration, registration and directory comparisons and before/after Stable launch evidence for every platform.
     cleanup: Discard every test account and snapshot. Leave the real Stable installation and feeds alone.
