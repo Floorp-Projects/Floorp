@@ -2,6 +2,8 @@
 
 import * as path from "@std/path";
 import { cp } from "node:fs/promises";
+import { derivePackageVersionMetadata } from "./src/package_version_metadata.ts";
+import { validateBuildId, validateUuidV7 } from "./src/release_provenance.ts";
 import * as Builder from "./src/builder.ts";
 import { PROJECT_ROOT } from "./src/defines.ts";
 import {
@@ -162,7 +164,7 @@ async function unpackApprovedRuntime(
   return { floorp, appRoot, source };
 }
 
-async function applyFloorpProduct(
+async function assembleProductFiles(
   floorp: string,
   pin: ProductPin,
   machineVersion: string,
@@ -239,6 +241,15 @@ async function applyFloorpProduct(
   });
   // override.sh replaces the source with a private mktemp file.
   await Deno.chmod(prefs, 0o644);
+}
+
+async function applyFloorpProduct(
+  floorp: string,
+  pin: ProductPin,
+  machineVersion: string,
+  workspace: string,
+) {
+  await assembleProductFiles(floorp, pin, machineVersion, workspace);
   const distribution = path.join(floorp, "distribution");
   await Deno.mkdir(distribution, { recursive: true });
   await Deno.writeTextFile(
@@ -246,6 +257,37 @@ async function applyFloorpProduct(
     JSON.stringify({ policies: { DisableAppUpdate: true } }),
     { createNew: true },
   );
+}
+
+/** Only for a freshly built, signature-verifying Runtime on the product train. */
+export async function assembleDaylightProduct(
+  floorp: string,
+  buildId: string,
+  buildId2: string,
+  snapshotSequence: string,
+  workspace: string,
+) {
+  const pin = {
+    flavor: "daylight" as const,
+    geckoVersion: "163.0",
+    displayVersion: "163.0b5",
+    buildId: validateBuildId(buildId, "Daylight BuildID"),
+    buildId2: validateUuidV7(buildId2),
+  };
+  const version = derivePackageVersionMetadata(Builder.packageVersion(), {
+    schemaVersion: 1,
+    flavor: pin.flavor,
+    geckoVersion: pin.geckoVersion,
+    buildDate: buildId.slice(0, 4) + "-" + buildId.slice(4, 6) + "-" +
+      buildId.slice(6, 8),
+    snapshotSequence,
+  });
+  requireIniIdentity(
+    await Deno.readTextFile(path.join(floorp, "application.ini")),
+    pin,
+  );
+  await assembleProductFiles(floorp, pin, version.machineVersion, workspace);
+  return version;
 }
 
 async function provePrivateBuild(

@@ -1,0 +1,170 @@
+diff --git a/build/moz.configure/update-programs.configure b/build/moz.configure/update-programs.configure
+index 6351d36cf29..ce9bf1946c2 100644
+--- a/build/moz.configure/update-programs.configure
++++ b/build/moz.configure/update-programs.configure
+@@ -159,6 +159,43 @@ set_config(
+     depends_if("ACCEPTED_MAR_CHANNEL_IDS")(lambda channels: ",".join(channels)),
+ )
+ 
++option(
++    env="FLOORP_RUNTIME_SNAPSHOT_MAR",
++    nargs=1,
++    choices=("floorp-daylight",),
++    help="Require the Floorp snapshot MAR trust policy",
++)
++
++
++@depends(
++    "FLOORP_RUNTIME_SNAPSHOT_MAR",
++    update_channel,
++    "MAR_CHANNEL_ID",
++    "ACCEPTED_MAR_CHANNEL_IDS",
++    "--enable-updater",
++    "--enable-unverified-updates",
++    "--enable-compile-environment",
++    "--enable-artifact-builds",
++)
++def floorp_runtime_snapshot_mar(
++    snapshot, channel, mar_id, accepted_ids, updater, unverified, compile_env, artifact
++):
++    if not snapshot:
++        return None
++    expected = "floorp-" + channel
++    if (
++        tuple(snapshot) != (expected,)
++        or tuple(mar_id) != (expected,)
++        or tuple(accepted_ids) != (expected,)
++    ):
++        die("The Floorp snapshot MAR policy requires the product's exact MAR ID")
++    if not updater or unverified or not compile_env or artifact:
++        die("The Floorp snapshot MAR policy requires a native updater with signature verification")
++    return expected
++
++
++set_config("FLOORP_RUNTIME_SNAPSHOT_MAR", floorp_runtime_snapshot_mar)
++
+ # Use NSS for MAR signatures even on platforms where system libraries are
+ # supported (currently Windows and macOS).
+ # ==============================================================
+diff --git a/toolkit/mozapps/update/updater/launchchild_osx.mm b/toolkit/mozapps/update/updater/launchchild_osx.mm
+index ec750176b0b..4477fa6c94d 100644
+--- a/toolkit/mozapps/update/updater/launchchild_osx.mm
++++ b/toolkit/mozapps/update/updater/launchchild_osx.mm
+@@ -493,7 +493,10 @@
+   @synchronized(gConnectionLock) {
+     channelID = gPendingMARChannelID;
+   }
+-  const char* channelIDStr = channelID ? channelID.UTF8String : "";
++  const char* channelIDStr = channelID.UTF8String;
++  if (!channelIDStr) {
++    channelIDStr = "";
++  }
+   aMARStrings->MARChannelID =
+       std::make_unique<char[]>(strlen(channelIDStr) + 1);
+   strcpy(aMARStrings->MARChannelID.get(), channelIDStr);
+diff --git a/toolkit/mozapps/update/updater/macos-frameworks/UpdateSettingsUtil.mm b/toolkit/mozapps/update/updater/macos-frameworks/UpdateSettingsUtil.mm
+index 6f1b4fb9673..6b4e6012d79 100644
+--- a/toolkit/mozapps/update/updater/macos-frameworks/UpdateSettingsUtil.mm
++++ b/toolkit/mozapps/update/updater/macos-frameworks/UpdateSettingsUtil.mm
+@@ -12,7 +12,9 @@ std::optional<std::string> UpdateSettingsUtil::GetAcceptedMARChannelsValue() {
+   // the UpdateSettings framework to be loaded.
+   if (UpdateSettingsGetAcceptedMARChannels) {
+     NSString* marChannels = UpdateSettingsGetAcceptedMARChannels();
+-    return [marChannels UTF8String];
++    if (const char* value = [marChannels UTF8String]) {
++      return value;
++    }
+   }
+   return {};
+ }
+diff --git a/toolkit/mozapps/update/updater/moz.build b/toolkit/mozapps/update/updater/moz.build
+index ddffad46730..26687fa7403 100644
+--- a/toolkit/mozapps/update/updater/moz.build
++++ b/toolkit/mozapps/update/updater/moz.build
+@@ -107,7 +107,11 @@ xpcshell_cert.script = "gen_cert_header.py:create_header"
+ dep1_cert.script = "gen_cert_header.py:create_header"
+ dep2_cert.script = "gen_cert_header.py:create_header"
+ 
+-if CONFIG["MOZ_UPDATE_CHANNEL"] in ("beta", "release", "esr"):
++if CONFIG["FLOORP_RUNTIME_SNAPSHOT_MAR"]:
++    DEFINES["FLOORP_RUNTIME_SNAPSHOT_MAR"] = '"%s"' % CONFIG["FLOORP_RUNTIME_SNAPSHOT_MAR"]
++    primary_cert.inputs += ["floorp-daylight-primary.der"]
++    secondary_cert.inputs += ["floorp-daylight-secondary.der"]
++elif CONFIG["MOZ_UPDATE_CHANNEL"] in ("beta", "release", "esr"):
+     primary_cert.inputs += ["release_primary.der"]
+     secondary_cert.inputs += ["release_secondary.der"]
+ elif CONFIG["MOZ_UPDATE_CHANNEL"] in (
+diff --git a/toolkit/mozapps/update/updater/updater.cpp b/toolkit/mozapps/update/updater/updater.cpp
+index e8b9052c091..948b12d8e63 100644
+--- a/toolkit/mozapps/update/updater/updater.cpp
++++ b/toolkit/mozapps/update/updater/updater.cpp
+@@ -139,6 +139,10 @@ struct UpdateServerThreadArgs {
+ #  include "prerror.h"
+ #endif
+ 
++#if defined(FLOORP_RUNTIME_SNAPSHOT_MAR) && !defined(MOZ_VERIFY_MAR_SIGNATURE)
++#  error The Floorp snapshot MAR policy requires signature verification
++#endif
++
+ #ifdef XP_WIN
+ #  ifdef MOZ_MAINTENANCE_SERVICE
+ #    include "registrycertificates.h"
+@@ -3376,8 +3380,17 @@ static int ReadMARChannelIDsFromBuffer(char* aChannels,
+  *        `OK` on success, `UPDATE_SETTINGS_FILE_CHANNEL` on failure.
+  */
+ static int PopulategMARStrings() {
+-  if (gMARStrings.MARChannelID && gMARStrings.MARChannelID[0] != '\0') {
++  auto validate = [] {
++#  ifdef FLOORP_RUNTIME_SNAPSHOT_MAR
++    if (!gMARStrings.MARChannelID ||
++        strcmp(gMARStrings.MARChannelID.get(), FLOORP_RUNTIME_SNAPSHOT_MAR) != 0) {
++      return UPDATE_SETTINGS_FILE_CHANNEL;
++    }
++#  endif
+     return OK;
++  };
++  if (gMARStrings.MARChannelID && gMARStrings.MARChannelID[0] != '\0') {
++    return validate();
+   }
+ 
+   int rv = UPDATE_SETTINGS_FILE_CHANNEL;
+@@ -3395,7 +3408,7 @@ static int PopulategMARStrings() {
+                NS_T("%s/update-settings.ini"), gInstallDirPath);
+   rv = ReadMARChannelIDsFromPath(updateSettingsPath, &gMARStrings);
+ #  endif
+-  return rv == OK ? OK : UPDATE_SETTINGS_FILE_CHANNEL;
++  return rv == OK ? validate() : UPDATE_SETTINGS_FILE_CHANNEL;
+ }
+ #endif  // MOZ_VERIFY_MAR_SIGNATURE
+ 
+@@ -3682,6 +3695,14 @@ int NS_main(int argc, NS_tchar** argv) {
+     return 1;
+   }
+ 
++#ifdef FLOORP_RUNTIME_SNAPSHOT_MAR
++  if (argc == 2 &&
++      NS_tstrcmp(argv[1], NS_T("--floorp-snapshot-mar-channel")) == 0) {
++    printf("Floorp snapshot MAR: '%s'\n", FLOORP_RUNTIME_SNAPSHOT_MAR);
++    return 0;
++  }
++#endif
++
+   if (argc == 2 && NS_tstrcmp(argv[1], NS_T("--channels-allowed")) == 0) {
+ #ifdef MOZ_VERIFY_MAR_SIGNATURE
+     int rv = PopulategMARStrings();
+@@ -4087,9 +4108,15 @@ int NS_main(int argc, NS_tchar** argv) {
+       if (PopulategMARStrings() == OK) {
+         threadArgs.marChannelID = gMARStrings.MARChannelID.get();
+       } else {
++#    ifdef FLOORP_RUNTIME_SNAPSHOT_MAR
++        WriteStatusFile(UPDATE_SETTINGS_FILE_CHANNEL);
++        LaunchCallbackAndPostProcessApps(argc, argv, std::move(umaskContext));
++        return 1;
++#    else
+         fprintf(stderr,
+                 "Unable to retrieve MAR channels in unelevated updater; "
+                 "proceeding with elevation using an empty channel ID.\n");
++#    endif
+       }
+ #  endif  // MOZ_VERIFY_MAR_SIGNATURE
+ 
