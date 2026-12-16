@@ -72,14 +72,20 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             ("Passed", {}, CHANGES, "Inconclusive"),
             ("Failed", {}, CHANGES, "Failed"),
         ]:
-            llm.complete_with_tools.return_value = json.dumps(dict(verdict=result, report="Static report"))
+            llm.complete_with_tools.return_value = json.dumps(dict(verdict=result, report="Static report", reviewed=["1.1"]))
             self.assertEqual((await worker.assess(llm, changes, files, BASE, HEAD))[0], expected)
 
     async def test_all_portions_and_summary_include_revision_and_mode_policy(self):
         llm = AsyncMock()
-        llm.complete_with_tools.return_value = json.dumps(dict(verdict="Passed", report="Coverage checked"))
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Passed", report="Coverage checked", reviewed=ids))
+            for ids in (["1.1"], ["2.1", "2.2"], ["1", "2"])]
         files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
-        await worker.assess(llm, CHANGES, files, BASE, HEAD)
+        verdict, _ = await worker.assess(llm, CHANGES, files, BASE, HEAD)
+        self.assertEqual(verdict, "Passed")
+        summary = json.loads(llm.complete_with_tools.call_args.args[0][1]["content"])
+        self.assertEqual([[r["path"] for r in m["assigned"]] for m in summary["manifest"]],
+                         [["a"], ["b", "ui.ts"]])
         self.assertEqual(llm.complete_with_tools.call_count, 3)
         for call in llm.complete_with_tools.call_args_list:
             system, data = call.args[0]
@@ -87,3 +93,15 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             snapshot = json.loads(data["content"])
             self.assertEqual((snapshot["base"], snapshot["head"], snapshot["case_revision"]),
                              (BASE, HEAD, HEAD))
+
+    async def test_missing_duplicate_and_cross_portion_ids_block_success(self):
+        files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+        for index, bad in [(0, []), (1, ["2.1", "2.1"]), (1, ["1.1", "2.2"]), (2, ["1"])]:
+            ids = [["1.1"], ["2.1", "2.2"], ["1", "2"]]
+            ids[index] = bad
+            llm = AsyncMock()
+            llm.complete_with_tools.side_effect = [
+                json.dumps(dict(verdict="Passed", report="Coverage checked", reviewed=v)) for v in ids]
+            verdict, report = await worker.assess(llm, CHANGES, files, BASE, HEAD)
+            self.assertEqual(verdict, "Inconclusive")
+            self.assertIn("inspection IDs", report)

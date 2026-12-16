@@ -174,6 +174,10 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    Keep the Ed25519 key in the Mira service credential qa-signing.pem.
    Pin its public key on protected main. The isolated ACP worker never
    receives signing credentials. Rotate keys and policy together with CI.
+   The worker assigns IDs to patches and specifications in each portion.
+   The final synthesis checks the portion manifest against the reports.
+   Missing, repeated or foreign IDs block a pass. The manifest records input
+   distribution. It cannot establish that the model understood a change.
    The webhook runs the audit separately from ordinary review. Only a
    signed Passed review from Floorp Review for this PR, base, head
    (including the case revision), policy and changed-file inventory
