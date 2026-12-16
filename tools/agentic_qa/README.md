@@ -178,6 +178,11 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    The final synthesis checks the portion manifest against the reports.
    Missing, repeated or foreign IDs block a pass. The manifest records input
    distribution. It cannot establish that the model understood a change.
+   After a reviewed policy update, redeliver the original synchronize
+   event on the trusted host for the current HEAD. The latest valid receipt
+   with this policy, base, HEAD and file inventory suppresses duplicate work,
+   including Failed or Inconclusive outcomes. A stale policy cannot suppress
+   a new audit. Do not replay to obtain a preferred verdict.
    The webhook runs the audit separately from ordinary review. Only a
    signed Passed review from Floorp Review for this PR, base, head
    (including the case revision), policy and changed-file inventory

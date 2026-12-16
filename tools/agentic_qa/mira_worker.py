@@ -191,10 +191,12 @@ async def review(number, head, auth, cfg, key):
         if pr["state"] != "open" or pr["head"]["sha"] != head:
             return
         base = pr["base"]["sha"]
+        latest = None
         for page in range(1, 101):
             rows = await get(f"{path}/reviews?per_page=100&page={page}")
-            if any(audit.dedicated(r, head) and f"Base `{base}`" in r["body"] for r in rows):
-                return
+            for row in rows:
+                if audit.dedicated(row, head) and (latest is None or row["id"] > latest["id"]):
+                    latest = row
             if len(rows) < 100:
                 break
         else:
@@ -211,6 +213,10 @@ async def review(number, head, auth, cfg, key):
                     ) if k in row})
             if len(changes) != count or len({c["filename"] for c in changes}) != count:
                 raise ValueError("Incomplete listing")
+            # An earlier policy on this HEAD must not suppress a new delivery.
+            # Never retry a current signed failure just to obtain a pass.
+            if latest and audit.receipt_verdict(latest, number, base, head, changes):
+                return
             files = await sources(get, head)
             verdict, report = await assess(create_llm(cfg.llm), changes, files, base, head)
         except Exception as exc:

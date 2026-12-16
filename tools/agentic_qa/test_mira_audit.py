@@ -32,6 +32,22 @@ class Receipt(unittest.TestCase):
         self.row = dict(id=42, user=dict(login="floorp-review[bot]", type="Bot", id=369911452),
                         state="COMMENTED", commit_id=HEAD, body=body + audit.MARK + sig.hex() + " -->")
 
+    def test_delivery_deduplication_binds_revision_scope_and_signed_verdict(self):
+        def matched(row):
+            return audit.receipt_verdict(row, 9, BASE, HEAD, CHANGES)
+        self.assertEqual(matched(self.row), "Passed")
+        with patch.object(audit, "POLICY", audit.POLICY + "revision"):
+            self.assertIsNone(matched(self.row))
+        self.assertIsNone(matched(dict(self.row, body=self.row["body"].replace("checked", "altered"))))
+        self.assertIsNone(audit.receipt_verdict(self.row, 9, BASE, HEAD, []))
+        for verdict in ("Failed", "Inconclusive"):
+            row = dict(self.row, body=self.row["body"].replace("Passed", verdict))
+            self.assertIsNone(matched(row))
+            with patch.object(audit, "valid_signature", return_value=True):
+                self.assertEqual(matched(row), verdict)
+                with self.assertRaises(ValueError):
+                    audit.verify(9, BASE, HEAD, CHANGES, lambda _: [row])
+
     def test_paginated_and_bound(self):
         pages = {"pulls/9/reviews?per_page=100&page=1": [dict(self.row, body="Normal")] * 100,
                  "pulls/9/reviews?per_page=100&page=2": [self.row]}

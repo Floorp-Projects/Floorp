@@ -47,6 +47,24 @@ def valid_signature(body, signature):
         ).returncode == 0
 
 
+def receipt_verdict(review, number, base, head, changes):
+    """Match a signed receipt, including negative outcomes for delivery deduplication."""
+    if (not dedicated(review, head) or review["state"] != "COMMENTED"
+            or type(review["id"]) is not int or review["id"] <= 0):
+        return None
+    body, _, suffix = review["body"].replace("\r\n", "\n").rpartition(MARK)
+    if not suffix.endswith(" -->") or len(suffix) != 132:
+        return None
+    for verdict in ("Passed", "Failed", "Inconclusive"):
+        if body.startswith(header(number, base, head, changes, verdict)):
+            try:
+                if valid_signature(body, suffix[:-4]):
+                    return verdict
+            except ValueError:
+                return None
+    return None
+
+
 def verify(number, base, head, changes, api):
     matches = []
     for page in range(1, 101):
@@ -61,10 +79,6 @@ def verify(number, base, head, changes, api):
     if not matches:
         raise ValueError("Missing Mira QA audit")
     review = max(matches, key=lambda row: row["id"])
-    body, _, suffix = review["body"].replace("\r\n", "\n").rpartition(MARK)
-    if (review["state"] != "COMMENTED" or type(review["id"]) is not int or review["id"] <= 0
-            or not body.startswith(header(number, base, head, changes, "Passed"))
-            or not suffix.endswith(" -->") or len(suffix) != 132
-            or not valid_signature(body, suffix[:-4])):
+    if receipt_verdict(review, number, base, head, changes) != "Passed":
         raise ValueError("Unsuccessful, stale or invalid Mira QA audit")
     return review["id"]
