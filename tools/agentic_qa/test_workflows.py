@@ -94,7 +94,8 @@ class Workflows(unittest.TestCase):
 
     def test_controller_receives_credentials_only_in_isolated_turns(self):
         jobs = workflow("agentic_qa")["jobs"]
-        self.assertIn("github.ref_protected", jobs["plan"]["if"])
+        self.assertEqual(jobs["plan"]["if"].split("((")[0].strip(),
+                         "github.repository == 'Floorp-Projects/Floorp' && github.ref == 'refs/heads/main' && github.ref_protected &&")
         self.assertIn("refs/heads/main", jobs["plan"]["if"])
         self.assertEqual(jobs["execute"]["needs"], "plan")
         self.assertNotIn("secrets", jobs["execute"])

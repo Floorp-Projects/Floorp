@@ -251,6 +251,14 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
   cancellation cases blocked. Rerun on a working display to obtain the
   required build, session and file evidence.
 
+Include the exact `target` and a `running` object with observed `version`,
+`floorp_version`, `build_id`, `platform_id`, `build_id2`, `abi` and `sha256`.
+Hash the PR artifact ZIP or the signed Stable installer before installation.
+Use the launched product's app and platform BuildIDs, generated BuildID2 and
+architecture (x86_64 or aarch64). Include a second object `previous_running`
+for a previous-stable fixture. Show the build details in the contact sheet.
+Missing identity or a different package blocks confirmation.
+
 For keys listed in [CHECKPOINTS](contract.py), include a top-level
 `stages` object with each named measurement from the actual run.
 Use a labeled contact sheet for the primary PNG, including intermediate
@@ -272,7 +280,7 @@ and URLs in `observed`. Independent review must verify the images and
 measurements against the selected record.
 
 ```json
-{"binding":"<case binding>","status":"pass","measured":{"ready":true},"observed":"<measured result>","screenshot":"<base64 PNG>"}
+{"target":"linux-x64","running":{"version":"<version>","floorp_version":"<Floorp version>","build_id":"<BuildID>","platform_id":"<platform BuildID>","build_id2":"<BuildID2>","abi":"x86_64","sha256":"<digest>"},"binding":"<case binding>","status":"pass","measured":{"ready":true},"observed":"<measured result>","screenshot":"<base64 PNG>"}
 ```
 
 - The verifier checks all product results before waiting up to ten minutes

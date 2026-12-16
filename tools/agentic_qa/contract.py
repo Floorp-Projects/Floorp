@@ -347,12 +347,37 @@ def check_stages(key, fields):
     return stages
 
 
+def check_running_build(plan, item, proof, data):
+    target = data.get("target")
+    require(isinstance(target, str) and target in plan["candidates"] and target in item["targets"]
+            and digest(binding(plan, target, item)) == proof, "Wrong manual target")
+    build = plan["candidates"][target]
+    identities = {}
+    for field, expected in [("running", build)] + (
+            [("previous_running", build["previous"])] if item["fixture"] == "previous-stable" else []):
+        fields = data.get(field)
+        require(isinstance(fields, tuple), "Missing manual build identity")
+        actual = unique(fields)
+        expected_fields = dict(version=expected["version"], floorp_version=expected["floorp_version"],
+                               build_id=expected["build_id"], platform_id=expected["build_id"],
+                               abi="aarch64" if target.endswith("arm64") else "x86_64",
+                               sha256=expected.get("sha256", expected.get("digest")))
+        require(all(actual.get(k) == v for k, v in expected_fields.items())
+                and isinstance(actual.get("build_id2"), str)
+                and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", actual["build_id2"])
+                and ("build_id2" not in expected or actual["build_id2"] == expected["build_id2"]),
+                "Manual build differs from candidate")
+        identities[field] = actual
+    return dict(target=target, **identities)
+
+
 def manual_confirmations(plan, pending, comments, maintainers):
     """Resolve each pending binding from GitHub metadata, independent of the runner."""
     if not pending:
         return []
     required, matches = set(pending), {}
     require(isinstance(pending, dict), "Missing measured expectations")
+    launches = {}
     for comment in comments:
         user = comment.get("user") or {}
         if (not positive(user.get("id")) or user["id"] not in maintainers or user["type"] != "User"
@@ -386,6 +411,10 @@ def manual_confirmations(plan, pending, comments, maintainers):
         matches[data["binding"]] = {"user": user["id"], "comment": comment["id"], **{
             k: data[k] for k in ("binding", "measured", "observed", "screenshot")
         }}
+        identity = check_running_build(plan, item, data["binding"], data)
+        instance = identity["running"]["build_id2"]
+        require(launches.setdefault(identity["target"], instance) == instance, "Inconsistent manual build")
+        matches[data["binding"]].update(identity)
         if item["key"] in CHECKPOINTS:
             matches[data["binding"]]["stages"] = check_stages(item["key"], data.get("stages"))
         if item["key"] in {"workspaces.reopen-recent-backup", "workspaces.upgrade-workspace-backup"}:

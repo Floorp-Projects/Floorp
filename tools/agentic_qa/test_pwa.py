@@ -2,6 +2,7 @@
 """Synthetic interaction and proof checks. Never install or remove an application."""
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -89,6 +90,36 @@ class WebApps(unittest.TestCase):
         self.assertTrue(buttons[1].endswith('//button[normalize-space(.)="Uninstall App"]'))
         self.assertEqual(buttons[2], '//*[@role="dialog"]//button[normalize-space(.)="Cancel"]')
         client.context.assert_called_with("chrome")
+
+    def test_each_list_observation_requires_two_visible_rows(self):
+        client = Mock()
+        wait = Mock(return_value=True)
+        client.script.return_value = 1280
+        with patch("pwa.controls", return_value=(Mock(return_value=True), wait, Mock(), Mock())):
+            pwa.cancel(client, Mock())
+        listed = [c.args[1] for c in wait.call_args_list if c.args[0] != "wrong-app"]
+        self.assertEqual(len(listed), 3)
+        self.assertEqual(len(set(listed)), 1)
+        js = """
+        const assert = require('node:assert/strict');
+        const location = {hash:'#/features/webapps'}, window = {NRGetInstalledApps(){}};
+        const row = name => ({innerText:name, checkVisibility:()=>true,
+                              getBoundingClientRect:()=>({width:10,height:10})});
+        const blue = row('QA Blue App'), red = row('QA Red App');
+        const rows = [blue, red];
+        const document = {querySelector:()=>null, querySelectorAll:()=>rows};
+        const listed = () => (""" + listed[0] + """);
+        assert.equal(listed(),true);
+        rows.push(red);
+        assert.equal(listed(),false);
+        rows.pop();
+        red.checkVisibility = () => false;
+        assert.equal(listed(),false);
+        red.checkVisibility = () => true;
+        blue.getBoundingClientRect = () => ({width:10, height:0});
+        assert.equal(listed(),false);
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
 
     def test_collapsed_navigation_is_opened_before_the_web_apps_link(self):
         client = Mock()

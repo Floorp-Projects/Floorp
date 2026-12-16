@@ -516,7 +516,15 @@ async function testInterruptedCapture(hung: boolean): Promise<void> {
           t.url === (hung ? start : end)
         );
         assert(saved, "subsequent backup saved the current tab");
-        if (!hung) {
+        if (hung) {
+          const state = saved.state as SessionTabState;
+          assertEquals(state.index, 1, "retry first index");
+          assertEquals(
+            state.entries?.map((e) => e.url).join(","),
+            start,
+            "retry first history",
+          );
+        } else {
           const state = saved.state as SessionTabState;
           assertEquals(state.index, 2, "retry index");
           assertEquals(

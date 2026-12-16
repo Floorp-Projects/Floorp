@@ -18,7 +18,7 @@ import controller as ci
 from contract import batch, binding, check_plan, digest, read_json, record
 from pr_build import ROOT
 from test_cases import COMMON, PATHS, TRACKED, sample
-from test_contract import HEAD, RUN, ATTEMPT, TARGET, screenshot, simulated_case, simulated_outage
+from test_contract import HEAD, RUN, ATTEMPT, TARGET, manual_identity, plan_for, screenshot, simulated_case, simulated_outage
 import test_pr_build
 from test_scope import PROSE
 import test_stable
@@ -386,6 +386,7 @@ class Controller(unittest.TestCase):
         self.evidence(plan, status="blocked")
         item = next(i for i in batch(plan, TARGET) if i["key"] == "common.smoke")
         data = dict(binding=digest(binding(plan, TARGET, item)), measured=item["expect"],
+                    **manual_identity(plan, item),
                     observed="Navigation, tab and window round trips completed on this build",
                     status="pass", screenshot=base64.b64encode(screenshot()).decode())
         comment = dict(id=555, commit_id=HEAD, user={"id": 42, "type": "User"}, created_at="t", updated_at="t",
@@ -422,6 +423,14 @@ class Controller(unittest.TestCase):
         artifacts.pop()
         with self.assertRaises(ValueError):
             ci.recheck_evidence(plan, summary)
+
+    def test_slow_comment_listing_cannot_extend_deadline(self):
+        plan = self.pr_plan()
+        self.evidence(plan, status="blocked")
+        with patch("controller.time.monotonic", side_effect=[0, 1, 601]), self.assertRaisesRegex(
+                ValueError, "retrieval exceeded"):
+            ci.check_results(plan)
+        self.sleep.assert_not_called()
 
     def test_manual_without_confirmation_expires(self):
         plan = self.pr_plan()
@@ -486,17 +495,17 @@ class Controller(unittest.TestCase):
         self.sleep.assert_not_called()
 
     def test_confirmation_pages_cover_the_maximum_matrix(self):
-        plan = {"head": HEAD}
-        bindings = [digest(["manual", i]) for i in range(240)]
+        plan = plan_for()
+        items = [dict(plan["cases"][0], key=f"windows.layout-{i}", expect={"restored": True}) for i in range(240)]
+        bindings = {digest(binding(plan, TARGET, item)): item for item in items}
         for i, proof in enumerate(reversed(bindings), 1):
-            data = dict(binding=proof, measured={"restored": True}, observed="Selected tab returned after restart", status="pass",
+            data = dict(binding=proof, **manual_identity(plan, bindings[proof]), measured={"restored": True}, observed="Selected tab returned after restart", status="pass",
                         screenshot=base64.b64encode(screenshot(i)).decode())
             self.comments.append(dict(id=i, commit_id=HEAD, user={"id": 42, "type": "User"},
                                       created_at="t", updated_at="t", body="floorp-qa-v1\n" + json.dumps(data)))
         self.github.reset_mock()
-        item = dict(key="windows.layout", expect={"restored": True})
-        manual = ci.manual_confirmations(plan, dict.fromkeys(bindings, item), ci.confirmations(plan), {42})
-        self.assertEqual([entry["binding"] for entry in manual], bindings)
+        manual = ci.manual_confirmations(plan, bindings, ci.confirmations(plan), {42})
+        self.assertEqual([entry["binding"] for entry in manual], list(bindings))
         self.assertEqual(self.github.call_count, 3)
 
     def test_pr_through_verdict_rechecks_after_observation(self):

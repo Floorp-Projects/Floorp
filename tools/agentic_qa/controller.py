@@ -274,10 +274,15 @@ def check_results(plan):
     ids = maintainers()
     # Only a pending human observation can wait. Product verification is
     # complete, including later targets and malformed or missing evidence.
+    deadline = time.monotonic() + 600
     for tick in range(21):
         if tick:
-            time.sleep(30)
+            time.sleep(min(30, max(0, deadline - time.monotonic())))
+        if time.monotonic() >= deadline:
+            raise MissingConfirmation("Manual confirmation deadline expired")
         comments = confirmations(plan) if pending and ids else []
+        if time.monotonic() >= deadline:
+            raise MissingConfirmation("Manual confirmation retrieval exceeded deadline")
         try:
             manual = manual_confirmations(plan, pending, comments, ids)
             return dict(receipts=collected, manual=manual, **summary)

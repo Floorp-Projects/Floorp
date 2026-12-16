@@ -44,6 +44,20 @@ def plan_for(mode="pr"):
                 candidates=builds, cases=items, audit=audit, executor="operator")
 
 
+def manual_identity(plan, item, target=TARGET):
+    def running(build):
+        return dict(abi="aarch64" if target.endswith("arm64") else "x86_64",
+                    version=build["version"], floorp_version=build["floorp_version"],
+                    build_id=build["build_id"], platform_id=build["build_id"],
+                    build_id2=build.get("build_id2", "5670e7fe-d9a4-488c-beb6-814ed899e9f0"),
+                    sha256=build.get("sha256", build.get("digest")))
+    candidate = plan["candidates"][target]
+    data = dict(target=target, running=running(candidate))
+    if item["fixture"] == "previous-stable":
+        data["previous_running"] = running(candidate["previous"])
+    return data
+
+
 def screenshot(color=0, pixels=None):
     def chunk(kind, body):
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
@@ -213,7 +227,9 @@ class GateTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.prepare(mode)
                 report = aggregate(self.plan, self.roots)
-                self.assertEqual(len(report["results"]), count * len(self.plan["cases"]))
+                self.assertEqual(len(self.plan["candidates"]), count)
+                self.assertEqual(len(report["results"]), sum(
+                    len(set(i["targets"]) & self.plan["candidates"].keys()) for i in self.plan["cases"]))
                 self.assertFalse(report["manual"] or report["investigate"])
 
     def test_missing_duplicate_unplanned_or_unexecuted(self):
@@ -229,11 +245,15 @@ class GateTest(unittest.TestCase):
 
     def test_optional_uncertainty_is_reported_but_a_regression_still_blocks(self):
         self.prepare(optional=True)
-        row = self.rows[-1]
+        optional = next(i for i in self.plan["cases"] if not i["required"])
+        target = next(t for t in self.roots if t in optional["targets"])
+        self.results = self.roots[target] / "results.json"
+        self.rows = read_json(self.results)
+        row = next(r for r in self.rows if r["key"] == optional["key"])
         row.update(status="blocked", observed={}, reason="environment")
         self.results.write_bytes(canonical(self.rows))
         report = aggregate(self.plan, self.roots)
-        self.assertEqual(report["investigate"], [[TARGET, row["key"], "blocked"]])
+        self.assertEqual(report["investigate"], [[target, row["key"], "blocked"]])
         row.update(status="fail", observed={"ready": False})
         self.reject(self.rows)
 
@@ -263,13 +283,32 @@ class GateTest(unittest.TestCase):
             del rows[0]["evidence"][missing]
             self.reject(rows)
         rows = deepcopy(self.rows)
-        rows[1]["evidence"][image] = rows[0]["evidence"][image]
-        self.reject(rows)
+        other = rows[1]["evidence"]
+        previous = next(n for n in other if n.endswith(".png"))
+        second_log = next(n for n in other if n.endswith(".json"))
+        original = read_json(self.folder / second_log)
+        changed = deepcopy(original)
+        other.pop(previous)
+        other[image] = rows[0]["evidence"][image]
+        changed["screens"] = {image: other[image]}
+        changed["evidence"] = [image, second_log]
+        (self.folder / second_log).write_bytes(canonical(changed))
+        other[second_log] = proof_file(self.folder, second_log)
+        self.results.write_bytes(canonical(rows))
+        with self.assertRaisesRegex(ValueError, "Reused or altered evidence"):
+            aggregate(self.plan, self.roots)
+        (self.folder / second_log).write_bytes(canonical(original))
         (self.folder / image).write_bytes(screenshot(9))
         self.reject(self.rows)
         (self.folder / image).write_bytes(screenshot()[:-1] + b"x")
         self.rows[0]["evidence"][image] = proof_file(self.folder, image)
-        self.reject(self.rows)
+        current = read_json(self.folder / log)
+        current["screens"][image] = self.rows[0]["evidence"][image]
+        (self.folder / log).write_bytes(canonical(current))
+        self.rows[0]["evidence"][log] = proof_file(self.folder, log)
+        self.results.write_bytes(canonical(self.rows))
+        with self.assertRaisesRegex(ValueError, "Invalid screenshot chunk"):
+            aggregate(self.plan, self.roots)
         (self.folder / image).unlink()
         self.reject(self.rows)
 
@@ -344,6 +383,7 @@ class GateTest(unittest.TestCase):
     def confirmation(self, item, target=TARGET, **edits):
         data = dict(binding=digest(binding(self.plan, target, item)), status="pass",
                     measured=item["expect"], observed="The tab strip has no overlap.", screenshot=base64.b64encode(screenshot()).decode())
+        data.update(manual_identity(self.plan, item, target))
         data.update(edits)
         return dict(id=99, user={"id": 42, "type": "User"}, commit_id=HEAD, created_at="t", updated_at="t",
                     body="floorp-qa-v1\n" + json.dumps(data))
@@ -467,6 +507,11 @@ class GateTest(unittest.TestCase):
         self.reject(rows)
         for wrong in ({}, {"ready": True}, {k: 1 for k in item["expect"]}):
             self.reject(rows, [self.confirmation(item, measured=wrong)])
+        running = manual_identity(self.plan, item)["running"]
+        self.reject(rows, [self.confirmation(item, running=None)])
+        for field in running:
+            with self.subTest(field=field):
+                self.reject(rows, [self.confirmation(item, running=dict(running, **{field: "wrong"}))])
         report = aggregate(self.plan, self.roots, [confirmation], [42])
         self.assertEqual(len(report["manual"]), 1)
         for change in ({"status": "fail"}, {"status": "manual-required"}, {"reason": "unknown"},

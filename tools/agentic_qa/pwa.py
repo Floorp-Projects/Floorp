@@ -67,7 +67,10 @@ def cancel(client, on_prompt):
         raise Mismatch("unexpected-launcher-management")
     listed = """location.hash === '#/features/webapps' &&
         typeof window.NRGetInstalledApps === 'function' &&
-        document.body.innerText.includes('QA Blue App') && document.body.innerText.includes('QA Red App') &&
+        ['QA Blue App', 'QA Red App'].every(name =>
+            Array.from(document.querySelectorAll('p')).filter(p => p.innerText.trim() === name &&
+                p.checkVisibility({visibilityProperty:true, opacityProperty:true}) &&
+                p.getBoundingClientRect().width > 0 && p.getBoundingClientRect().height > 0).length === 1) &&
         !document.querySelector('dialog[open], [role=dialog]')"""
     try:
         client.context("content")

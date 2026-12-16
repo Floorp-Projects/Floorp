@@ -68,8 +68,10 @@ class Stable(unittest.TestCase):
     def github(self, endpoint):
         if endpoint.startswith("actions/artifacts/"):
             return self.artifacts[int(endpoint.split("/")[-1])]
-        if endpoint.startswith("releases/"):
+        if endpoint == "releases/latest":
             return self.release
+        if endpoint == "releases/tags/v1.0.0":
+            return dict(self.release, tag_name="v1.0.0")
         self.assertEqual(endpoint, "actions/runs/42")
         return self.source
 
@@ -105,6 +107,12 @@ class Stable(unittest.TestCase):
             self.assertEqual(build["floorp_version"], "1.1.0")
             self.assertEqual(build["previous"]["floorp_version"], "1.0.0")
             self.assertEqual(build["version"], build["previous"]["version"])
+
+    def test_pinned_trial_does_not_follow_latest_release(self):
+        self.release["tag_name"] = "v1.1.0"
+        self.assertEqual(stable.previous("v1.0.0")["linux-x64"]["floorp_version"], "1.0.0")
+        with self.assertRaisesRegex(ValueError, "provenance mismatch"):
+            stable.previous()
 
     def test_reject_stale_attempt_and_changed_github_metadata(self):
         builds = self.resolve()
