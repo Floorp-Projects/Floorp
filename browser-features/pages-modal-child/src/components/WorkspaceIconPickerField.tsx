@@ -12,6 +12,17 @@ import {
   selectWorkspaceIconPickerValue,
 } from "../workspaceIconPickerModel.ts";
 
+const bundledPreviews = import.meta.glob<string>(
+  "../../../chrome/common/workspaces/icons/*.svg",
+  { query: "?url&no-inline", import: "default", eager: true },
+);
+const previewById = new Map(
+  Object.entries(bundledPreviews).map(([path, url]) => [
+    `floorp-icon:v1:${path.slice(path.lastIndexOf("/") + 1, -4)}`,
+    url,
+  ]),
+);
+
 interface WorkspaceIconPickerFieldProps {
   item: TFormItem;
   value: string;
@@ -41,6 +52,8 @@ export function WorkspaceIconPickerField({
   const selectedOption = options.find((option) =>
     option.value === displayValue
   );
+  const selectedPreview = selectedOption &&
+    previewById.get(selectedOption.value);
   const fieldLabel = item.label ?? item.id;
   const commitSelection = (candidate: string) => {
     const nextValue = selectWorkspaceIconPickerValue(
@@ -59,10 +72,10 @@ export function WorkspaceIconPickerField({
         {fieldLabel}
       </legend>
 
-      {selectedOption?.icon && (
+      {selectedOption && selectedPreview && (
         <div className="mb-2 flex items-center gap-2 text-sm text-gray-900 dark:text-white">
           <img
-            src={selectedOption.icon}
+            src={selectedPreview}
             className="h-5 w-5"
             alt=""
           />
@@ -113,7 +126,11 @@ export function WorkspaceIconPickerField({
                   : "border-transparent hover:bg-gray-100 dark:hover:bg-gray-600"
               }`}
             >
-              <img src={option.icon} className="h-5 w-5" alt="" />
+              <img
+                src={previewById.get(option.value)}
+                className="h-5 w-5"
+                alt=""
+              />
             </span>
           </label>
         ))}
