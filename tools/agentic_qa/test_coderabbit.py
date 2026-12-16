@@ -90,6 +90,27 @@ class CodeRabbit(unittest.TestCase):
             for reason in ("unverified-case-digest", "unverified-full-coverage", "unverified-attempt-link"):
                 self.assertIn(reason, reasons)
 
+    def test_observed_trial_identity_never_proves_policy_or_coverage(self):
+        link = self.run["pull_requests"][0]
+        link["head"]["repo"] = dict(url=cr.API)
+        link["base"] = dict(repo=dict(url=cr.API))
+        self.run.update(name=cr.TRIAL_NAME, external_id=cr.TRIAL_EXTERNAL, check_suite=dict(id=134417454732),
+                        output=dict(title=cr.AUDIT, annotations_count=0))
+        for conclusion in ("success", "failure", "action_required", "skipped"):
+            with patch.dict(self.run, conclusion=conclusion):
+                report = self.report()
+                self.assertEqual(report["trial_checks"], [self.run["id"]])
+                self.assertNotIn("missing-dedicated-check", report["reasons"])
+                self.assertIn("unverified-policy-revision", report["reasons"])
+                self.assertIn("unverified-full-coverage", report["reasons"])
+        for change in (dict(name="CodeRabbit"), dict(external_id="other"), dict(output={}),
+                       dict(app=dict(id=1, slug="coderabbitai")), dict(check_suite=None)):
+            with patch.dict(self.run, change):
+                self.assertFalse(self.report()["trial_checks"])
+        for side in ("base", "head"):
+            with patch.dict(link[side], repo=dict(url=cr.API + "-other")):
+                self.assertFalse(self.report()["trial_checks"])
+
     def test_dedicated_retry_after_success_blocks_both_attempts(self):
         self.run["name"] = AUDIT_RUN
         retry = dict(self.run, id=152626555021)

@@ -357,6 +357,12 @@ QA result was observed. The [prior audit](https://github.com/Floorp-Projects/Flo
 also identified lost closed history, workspace and Web Apps coverage gaps.
 The new manual scenarios require separate human observations on each target.
 
+For the PR #3312 trial, [run 153186121828](https://github.com/Floorp-Projects/Floorp/runs/153186121828)
+failed while the [general review](https://github.com/Floorp-Projects/Floorp/runs/153185075588)
+succeeded. The diagnostic lists matching IDs in `trial_checks` using the observed
+configuration identity, title and repository association. The external ID
+does not establish the policy revision or the case digest. Keep the gate off.
+
 ### Manual Web Apps edit fixture
 
 Use an isolated disposable VM for each target with no network, shared
@@ -381,6 +387,21 @@ Red uses a distinct URL to avoid colliding with Blue in container zero.
 Confirm the prefs, menu and Container control before proceeding. Record a
 missing prerequisite as blocked. Once ready, an error dialog, an unclaimed
 rename or a change that vanishes after restart is a failure.
+
+### Confirm removal in a separate disposable VM
+
+Apply the offline isolation rules above to a new VM. Keep the automated
+cancellation profile unchanged. From this directory with Floorp closed:
+
+```sh
+python3 -B -c 'from pathlib import Path; import pwa; pwa.write_edit_fixture(Path("qa-remove"), same_page=True)'
+```
+
+Start the packaged candidate with `--no-remote --profile` and the absolute
+qa-remove path. This enables SSB in the guest and seeds two apps for the
+same URL. Record both IDs and container keys, then follow `pwa.confirm-removal`.
+Keep the screen recording continuous across confirmation. A reload can hide
+a stale row. Inspect the saved store only with Floorp closed. Discard the VM.
 
 ### Candidate only, do not install
 

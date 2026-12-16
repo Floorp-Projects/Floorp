@@ -57,12 +57,25 @@ class Backup(unittest.TestCase):
         self.assertEqual([call.args[0] for call in click.call_args_list], ["follow-local-link"])
         client.context.assert_called_with("chrome")
 
+    def test_packaged_reopen_keeps_both_history_boundaries(self):
+        item = TRACKED["workspaces.reopen-recent-backup"]
+        self.assertTrue(item["required"])
+        self.assertEqual(item["modes"], ["pr"])
+        self.assertEqual(item["automation"], "manual")
+        self.assertEqual(set(item["targets"]), set(CASE["targets"]))
+        self.assertIn("Close the source tab", item["steps"][2])
+        self.assertIn("Reopen tabs on that same manual record", item["steps"][2])
+        for expected in ("Last at index 2", "First with Back disabled", "Forward disabled", "no extra blank"):
+            self.assertIn(expected, item["expect"]["criterion"])
+
     def test_required_workspace_switch_after_restart(self):
         item = TRACKED["workspaces.restored-sidebar-workspaces"]
         self.assertTrue(item["required"])
         self.assertEqual(set(item["targets"]), STABLE)
         self.assertEqual(set(item["modes"]), {"pr", "stable"})
         self.assertIn("Switch to B and back to A", item["steps"][2])
+        self.assertIn("open Bookmarks from the panel rail", item["steps"][2])
+        self.assertIn("without changing the selected URL or tab order", item["expect"]["criterion"])
         self.assertIn("Recently Closed Tabs", item["steps"][3])
 
     def test_separate_fresh_and_upgraded_workspaces_profiles(self):

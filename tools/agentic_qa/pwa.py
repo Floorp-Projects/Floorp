@@ -43,12 +43,12 @@ def edit_preferences():
     }
 
 
-def write_edit_fixture(profile):
+def write_edit_fixture(profile, *, same_page=False):
     """Create only a new disposable profile, never modify an existing profile."""
     profile.mkdir(mode=0o700)
     (profile / "ssb").mkdir()
     with (profile / "ssb" / "ssb.json").open("x", encoding="utf-8") as store:
-        store.write(reset_fixture())
+        store.write(STORE.decode() if same_page else reset_fixture())
     with (profile / "user.js").open("x", encoding="utf-8") as prefs:
         for key, value in edit_preferences().items():
             print(f"user_pref({json.dumps(key)}, {json.dumps(value)});", file=prefs)

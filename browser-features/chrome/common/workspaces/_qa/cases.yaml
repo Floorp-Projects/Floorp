@@ -19,6 +19,24 @@ items:
       current_history: true
     observation: With Workspaces off, open Settings and visit two loopback pages in a second tab. Verify the first stored entry, click the link, confirm the parent still caches only First while Last is visible and use Back up now within five seconds. Match the visible manual record to its file, check both history entries and the selected index, and compare the file digest after shutdown.
     cleanup: Stop the local server and discard the temporary profile and its backup.
+  - id: reopen-recent-backup
+    spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
+    purpose: Reopening a recent manual backup in the PR package restores the selected page and exactly two history entries.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Run python3 -B tools/agentic_qa/local_pages.py on the target. In a disposable packaged PR profile with Workspaces off open Settings > Backup and the printed First URL in separate tabs. Keep the server running.
+      - On First click Open next page. Once Last appears switch to Settings and click Back up now within 5000 ms of following the link. Record the interval and the manual record time. Block if the timing or record identity cannot be established.
+      - Close the source tab. Choose Reopen tabs on that same manual record and confirm Reopen. Inspect the restored page before navigating. Select the restored tab if needed.
+      - Inspect the Back and Forward menus. Click Back once, inspect both navigation controls, then click Forward once and inspect them again.
+    expect:
+      criterion: Exactly one restored content tab shows Last at index 2 with only First behind it and Forward disabled. Back shows First with Back disabled and only Last ahead. Forward returns to Last with Forward disabled. There is no extra blank entry or duplicate tab. Settings remains open.
+    observation: Record the candidate, target, click interval, record time, URLs and control states. Attach a PNG combining the record, tab strip and navigation history at each step. A saved file alone cannot prove restoration.
+    cleanup: Quit, discard the disposable profile and stop the loopback server.
   - id: upgrade-workspace-backup
     spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
     purpose: Reopen a backup made just after navigation in an upgraded two-workspace profile without losing or hiding a page.
@@ -50,9 +68,9 @@ items:
     steps:
       - Enable session restore, Workspaces, vertical tabs and panel sidebar. In workspace A open local pages First, Last and Closed. Close Closed and select Last.
       - In workspace B open Other. Return to A and quit normally. Restart the same build without changing settings.
-      - Before interaction inspect A, vertical tab labels and panel sidebar. Click First, then Last. Switch to B and back to A using visible workspace controls.
+      - Before interaction inspect A, vertical tab labels and panel sidebar. Click First, then Last. Switch to B and back to A using visible workspace controls. In B and again on returning to A, open Bookmarks from the panel rail and close it. Record the selected page before and after each toggle.
       - Open History and Recently Closed Tabs. Restore Closed once. Check its URL and that it leaves the closed list.
     expect:
-      criterion: A initially shows First and Last in order with Last selected. B shows only Other. Returning to A selects Last. Vertical tabs and the panel rail stay visible and clickable. Closed is absent from open tabs until restored exactly once from History.
+      criterion: A initially shows First and Last in order with Last selected. B shows only Other. Returning to A selects Last. Vertical tabs and the panel rail stay visible and clickable. The Bookmarks panel opens and closes in both workspaces without changing the selected URL or tab order. Closed is absent from open tabs until restored exactly once from History.
     observation: Record visible URLs, order, selection and closed list before and after each switch and restore. Attach a screenshot of A showing the restored page and both rails.
     cleanup: Quit and remove the disposable profile and local pages.

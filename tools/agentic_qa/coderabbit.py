@@ -10,7 +10,11 @@ from pr_build import github_api, REPOSITORY
 
 APP = (347564, "coderabbitai")
 BOT = (136622811, "coderabbitai[bot]")
-AUDIT = "Floorp Agentic QA Audit"  # Proposed display title, not a verified Check Run name.
+AUDIT = "Floorp Agentic QA Audit"
+# Observed on PR 3312, run 153186121828. These identify a configuration,
+# not the content evaluated or an independently approved policy.
+TRIAL_NAME = "CodeRabbit / b7dacfbb0421"
+TRIAL_EXTERNAL = "coderabbit-configuration-v1:f86cc60853fb811750c6a9c47c0d5631b44a552770a7a062df102b9b01d2d146"
 API = f"https://api.github.com/repos/{REPOSITORY}"
 
 
@@ -123,6 +127,20 @@ def reported_files(body):
     return int(matches[0]) if len(matches) == 1 else None
 
 
+def trial_check(run, pr, head):
+    """Classify an observed trial only. Never use this as an approval predicate."""
+    if not (pr == 3312 and run["name"] == TRIAL_NAME and run["external_id"] == TRIAL_EXTERNAL
+            and run["output"]["title"] == AUDIT and positive((run["check_suite"] or {}).get("id"))):
+        return False
+    for link in run["pull_requests"]:
+        if (link.get("number") == pr and link.get("url") == f"{API}/pulls/{pr}"
+                and link["head"].get("sha") == head
+                and all((link.get(side, {}).get("repo") or {}).get("url") == API
+                        for side in ("head", "base"))):
+            return True
+    return False
+
+
 def assess(snapshot, pr, head, check_id, review_id, case_digest):
     """Keep check and review IDs separate. A common SHA does not prove a common attempt."""
     require((pr, head) == (snapshot["pr"], snapshot["head"])
@@ -152,8 +170,12 @@ def assess(snapshot, pr, head, check_id, review_id, case_digest):
                     and c["issue_url"] == f"{API}/issues/{pr}" and "<!-- walkthrough_start -->" in c["body"]]
     selected = next((c for c in checks if c["id"] == check_id), None)
     reasons = ["unverified-attempt-link", "unverified-case-digest", "unverified-full-coverage",
-               "unverified-audit-contract", "unverified-policy-revision", "unverified-findings-resolution",
-               "unverified-check-identity", "missing-dedicated-check"]
+               "unverified-audit-contract", "unverified-policy-revision", "unverified-findings-resolution"]
+    dedicated = [c["id"] for c in checks if trial_check(c, pr, head)]
+    if not dedicated:
+        reasons.append("missing-dedicated-check")
+    if check_id not in dedicated:
+        reasons.append("unverified-check-identity")
     # Text can disclose a gap but cannot certify coverage or clean findings.
     files = reported_files((review or {}).get("body") or "")
     counts = [files] + [w["reported_files"] for w in walkthroughs]
@@ -179,7 +201,8 @@ def assess(snapshot, pr, head, check_id, review_id, case_digest):
     binding = digest([APP, pr, head, snapshot["base"], check_id, review_id, case_digest])
     return dict(binding=binding, result="incomplete", reasons=reasons, pr=pr, head=head, base=snapshot["base"],
                 expected_cases=case_digest, reported_files=files, changed_files=snapshot["files"], check_id=check_id,
-                review_id=review_id, checks=checks, statuses=statuses, reviews=[r["id"] for r in reviews],
+                review_id=review_id, checks=checks, trial_checks=dedicated,
+                statuses=statuses, reviews=[r["id"] for r in reviews],
                 inline=findings, walkthroughs=walkthroughs,
                 counts={k: len(v) for k, v in snapshot.items() if isinstance(v, list)})
 

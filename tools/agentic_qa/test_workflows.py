@@ -52,6 +52,11 @@ class Workflows(unittest.TestCase):
         }
         export -f python
         xvfb-run() {
+          if [[ "$display_status" == "masked" ]]; then
+            shift
+            "$@" || true
+            return 1
+          fi
           if [[ "$display_status" != "0" ]]; then return "$display_status"; fi
           shift
           "$@"
@@ -60,6 +65,7 @@ class Workflows(unittest.TestCase):
         for display, product, code, event in [
             (1, 0, 0, "no-display unset unset"), (0, 0, 0, "run :1 1"),
             (0, 1, 70, "run :1 1"), (3, 0, 3, ""),
+            ("masked", 0, 1, "run :1 1"), ("masked", 1, 1, "run :1 1"),
         ]:
             with self.subTest(display=display, product=product):
                 proc = subprocess.run(["bash", "-e", "-c", wrapper + script],

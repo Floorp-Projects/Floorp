@@ -57,6 +57,24 @@ class WebApps(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             pwa.write_edit_fixture(root)
 
+    def test_confirmation_uses_same_page_in_an_isolated_manual_profile(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "qa-remove"
+        pwa.write_edit_fixture(root, same_page=True)
+        self.assertEqual((root / "ssb/ssb.json").read_bytes(), pwa.STORE)
+        self.assertIn('user_pref("floorp.browser.ssb.enabled", true)', (root / "user.js").read_text())
+        self.assertFalse(pwa.PREFS["floorp.browser.ssb.enabled"])
+        with self.assertRaises(FileExistsError):
+            pwa.write_edit_fixture(root, same_page=True)
+        item = TRACKED["pwa.confirm-removal"]
+        self.assertTrue(item["required"])
+        self.assertEqual(item["automation"], "manual")
+        self.assertEqual(set(item["targets"]), STABLE)
+        self.assertEqual(set(item["modes"]), {"pr", "stable"})
+        self.assertIn("Click Uninstall once", item["steps"][2])
+        self.assertIn("restart", item["steps"][3])
+        for expected in ("before navigation", "qa-sample-1", pwa.URL + ":1", "only QA Red App"):
+            self.assertIn(expected, item["expect"]["criterion"])
+
     def test_dialog_can_only_be_cancelled(self):
         client = Mock()
         client.command.return_value = {"value": {"element-6066-11e4-a52e-4f735466cecf": "button"}}

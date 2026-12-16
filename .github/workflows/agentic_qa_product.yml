@@ -84,11 +84,16 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            # Distinguish Xvfb startup failure (1) from an actual product
-            # command failure (70). Never retry a started product command.
+            # xvfb-run can return 1 even after invoking its child.
+            # A started product command must never be retried.
+            marker=$(mktemp -d)
+            trap 'rm -f "$marker/started"; rmdir "$marker"' EXIT
             code=0
-            xvfb-run -a bash -c 'python -B tools/agentic_qa/product.py run || exit 70' || code=$?
-            if [[ "$code" == 1 ]]; then
+            xvfb-run -a bash -c '
+              touch "$1/started" || exit 70
+              python -B tools/agentic_qa/product.py run || exit 70
+            ' bash "$marker" || code=$?
+            if [[ "$code" == 1 && -d "$marker" && ! -e "$marker/started" ]]; then
               unset DISPLAY MOZ_HEADLESS
               python -B tools/agentic_qa/product.py no-display
             else
