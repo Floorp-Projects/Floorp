@@ -163,6 +163,7 @@ def _navigate(client):
                 const tab = gb.selectedTab;
                 return tab?.linkedPanel && !tab.hidden && !tab.hasAttribute("pending") &&
                     gb.selectedBrowser?.browsingContext?.isActive &&
+                    gb.selectedBrowser.browsingContext.currentWindowGlobal?.isCurrentGlobal &&
                     !gb.selectedBrowser.webProgress.isLoadingDocument;
             })()""")
             # Startup can replace the tab Marionette attached to. Bind to the
@@ -174,6 +175,7 @@ def _navigate(client):
                 const tab = gb.selectedTab;
                 if (!tab?.linkedPanel || tab.hidden || tab.hasAttribute("pending") ||
                     !gb.selectedBrowser?.browsingContext?.isActive ||
+                    !gb.selectedBrowser.browsingContext.currentWindowGlobal?.isCurrentGlobal ||
                     gb.selectedBrowser.webProgress.isLoadingDocument) return null;
                 return [gb.selectedTab.linkedPanel, NavigableManager.getIdForBrowser(gb.selectedBrowser)];
             """)
@@ -204,7 +206,15 @@ def _navigate(client):
             stage = "inspect-last-page"
             wait("missing-visible-last-page", """document.visibilityState === 'visible' &&
                 document.readyState === 'complete' && document.title === 'Last'""")
-        except RuntimeError:
+        except RuntimeError as exc:
+            if stage == "inspect-start-page":
+                # Preserve only a fixed WebDriver category. No exception body,
+                # document URL or profile data belongs in a public artifact.
+                for code in ("no such window", "javascript error", "script timeout",
+                             "unexpected alert open", "invalid session id"):
+                    if str(exc).startswith("WebDriver:ExecuteScript: {'error': '" + code + "'"):
+                        stage += "-" + code.replace(" ", "-")
+                        break
             if stage == "navigate-first-page":
                 # Distinguish delivery to the loopback handler without retaining
                 # a URL, a browser-supplied message or a profile path.

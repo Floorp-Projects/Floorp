@@ -237,6 +237,18 @@ class NavigationTest(unittest.TestCase):
         self.client.command.assert_not_called()
         self.client.context.assert_called_with("chrome")
 
+    def test_foreground_document_failure_blocks_before_navigation_and_redacts_details(self):
+        self.client.script.side_effect = [
+            True, self.tab, RuntimeError("WebDriver:ExecuteScript: {'error': 'no such window', 'message': 'private'}")]
+        with self.assertRaisesRegex(browser.ControlUnavailable, "^inspect-start-page-no-such-window$"):
+            browser._navigate(self.client)
+        for call in self.client.script.call_args_list[:2]:
+            self.assertIn("currentWindowGlobal?.isCurrentGlobal", call.args[0])
+        self.client.switch.assert_called_once_with("selected-handle")
+        self.client.navigate.assert_not_called()
+        self.client.command.assert_not_called()
+        self.client.context.assert_called_with("chrome")
+
     def test_stalled_launch_or_missing_selection_never_navigates(self):
         for replies, failure in (([False], "missing-idle-start-tab"), ([True, None], "missing-start-tab"),
                                  ([True, self.tab, False], "missing-visible-start-page")):

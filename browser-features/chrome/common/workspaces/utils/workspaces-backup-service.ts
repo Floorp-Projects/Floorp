@@ -565,6 +565,19 @@ const countFailures = (outcomes: RestoreTabOutcome[]): number =>
 const countSkipped = (outcomes: RestoreTabOutcome[]): number =>
   outcomes.filter((outcome) => outcome.skipped === true).length;
 
+// Console storage can outlive the window that scheduled the capture. Never
+// give it a live exception or its object graph, even when a retry is expected.
+export function scheduledBackupDiagnostic(error: unknown): string {
+  try {
+    if (error instanceof Error) {
+      return error.stack ? `${error}\n${error.stack}` : String(error);
+    }
+    return String(error);
+  } catch {
+    return "Scheduled backup error unavailable";
+  }
+}
+
 /**
  * Periodic workspace backup service.
  *
@@ -1910,7 +1923,7 @@ export class WorkspacesBackupService {
         .catch((error): undefined => {
           console.error(
             "WorkspacesBackupService: scheduled backup failed",
-            error,
+            scheduledBackupDiagnostic(error),
           );
           return undefined;
         })
@@ -1952,7 +1965,7 @@ export class WorkspacesBackupService {
     } catch (error) {
       console.error(
         "WorkspacesBackupService: skipping scheduled backup",
-        error,
+        scheduledBackupDiagnostic(error),
       );
       return backoffMs;
     }

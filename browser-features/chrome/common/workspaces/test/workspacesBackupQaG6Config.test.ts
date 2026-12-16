@@ -15,6 +15,7 @@ import {
   sortBackupsNewestFirst,
 } from "../utils/workspaces-backup-helpers.ts";
 import {
+  scheduledBackupDiagnostic,
   type WorkspacesBackupHost,
   WorkspacesBackupService,
 } from "../utils/workspaces-backup-service.ts";
@@ -436,8 +437,33 @@ function testOrderingIsZoneIndependent(): void {
   );
 }
 
+function testScheduledDiagnostic(): void {
+  const error = Object.assign(new Error("tab-navigated-during-flush"), {
+    owner: globalThis,
+  });
+  const message = scheduledBackupDiagnostic(error);
+  assertEquals(typeof message, "string", "no window-owned console argument");
+  assert(
+    message.includes(error.message),
+    "capture failure is still observable",
+  );
+  assertEquals(
+    scheduledBackupDiagnostic({
+      toString() {
+        throw error;
+      },
+    }),
+    "Scheduled backup error unavailable",
+    "logging cannot prevent rescheduling",
+  );
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("workspacesBackupQaG6Config.test.ts", [
+    {
+      name: "M-06 scheduled diagnostics do not retain a live window error",
+      fn: testScheduledDiagnostic,
+    },
     {
       name: "M-01 config is saved as JSON pref",
       fn: testConfigStoredAsJsonPref,
