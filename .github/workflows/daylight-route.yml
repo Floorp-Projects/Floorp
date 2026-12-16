@@ -44,4 +44,4 @@ jobs:
           node --check "$fixture/$module"
           echo "59d727d0c5a0558bbd882e541ab46b4fcac69fd3d2c5a8752c92d507fac4a891  $fixture/$module" | sha256sum --check
       - name: Check Daylight candidate identity
-        run: deno test --frozen tools/src/local_daylight.test.ts
+        run: deno test --node-modules-dir=none --frozen tools/src/local_daylight.test.ts
