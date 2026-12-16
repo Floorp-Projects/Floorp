@@ -31,11 +31,11 @@ items:
     steps:
       - Run python3 -B tools/agentic_qa/local_pages.py on the target. In a disposable packaged PR profile with Workspaces off open Settings > Backup and the printed First URL in separate tabs. Keep the server running.
       - On First click Open next page. Once Last appears switch to Settings and click Back up now within 5000 ms of following the link. Record the interval and the manual record time. Block if the timing or record identity cannot be established.
-      - Close the source tab. Choose Reopen tabs on that same manual record and confirm Reopen. Inspect the restored page before navigating. Select the restored tab if needed.
+      - Record the SHA-256 of the saved backup. Close the source tab. Choose Reopen tabs on that same manual record, verify the record and file hash again and confirm Reopen. Inspect the restored page before navigating. Select the restored tab if needed.
       - Inspect the Back and Forward menus. Click Back once, inspect both navigation controls, then click Forward once and inspect them again.
     expect:
       criterion: Exactly one restored content tab shows Last at index 2 with only First behind it and Forward disabled. Back shows First with Back disabled and only Last ahead. Forward returns to Last with Forward disabled. There is no extra blank entry or duplicate tab. Settings remains open.
-    observation: Record the candidate, target, click interval, record time, URLs and control states. Attach a PNG combining the record, tab strip and navigation history at each step. A saved file alone cannot prove restoration.
+    observation: Record the candidate, target, click interval, record time, both SHA-256 values, URLs and control states per tools/agentic_qa/README.md. Capture distinct PNGs for restored Last, Back to First and Forward to Last showing the tab strip and history at each step. A saved file alone cannot prove restoration.
     cleanup: Quit, discard the disposable profile and stop the loopback server.
   - id: upgrade-workspace-backup
     spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts

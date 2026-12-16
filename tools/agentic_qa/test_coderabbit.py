@@ -94,7 +94,8 @@ class CodeRabbit(unittest.TestCase):
         link = self.run["pull_requests"][0]
         link["head"]["repo"] = dict(url=cr.API)
         link["base"] = dict(repo=dict(url=cr.API))
-        self.run.update(name=cr.TRIAL_NAME, external_id=cr.TRIAL_EXTERNAL, check_suite=dict(id=134417454732),
+        self.run.update(name=cr.TRIAL_NAME, external_id="coderabbit-configuration-v1:" + "a" * 64,
+                        check_suite=dict(id=134417454732),
                         output=dict(title=cr.AUDIT, annotations_count=0))
         for conclusion in ("success", "failure", "action_required", "skipped"):
             with patch.dict(self.run, conclusion=conclusion):
@@ -104,12 +105,27 @@ class CodeRabbit(unittest.TestCase):
                 self.assertIn("unverified-policy-revision", report["reasons"])
                 self.assertIn("unverified-full-coverage", report["reasons"])
         for change in (dict(name="CodeRabbit"), dict(external_id="other"), dict(output={}),
+                       dict(external_id=None), dict(external_id="coderabbit-configuration-v1:" + "a" * 63),
                        dict(app=dict(id=1, slug="coderabbitai")), dict(check_suite=None)):
             with patch.dict(self.run, change):
                 self.assertFalse(self.report()["trial_checks"])
         for side in ("base", "head"):
             with patch.dict(link[side], repo=dict(url=cr.API + "-other")):
                 self.assertFalse(self.report()["trial_checks"])
+
+    def test_external_id_changes_on_new_head_without_proving_case_revision(self):
+        link = self.run["pull_requests"][0]
+        repo = dict(url=cr.API)
+        link["base"] = dict(repo=repo)
+        self.run.update(name=cr.TRIAL_NAME, output=dict(title=cr.AUDIT), check_suite=dict(id=134437348961))
+        for head, suffix in (("a" * 40, "1" * 64), ("b" * 40, "2" * 64)):
+            link["head"] = dict(sha=head, repo=repo)
+            self.run.update(head_sha=head, external_id="coderabbit-configuration-v1:" + suffix)
+            self.data["head"] = head
+            report = self.report(head=head)
+            self.assertEqual(report["trial_checks"], [self.run["id"]])
+            self.assertEqual(report["checks"][0]["external_id"], self.run["external_id"])
+            self.assertIn("unverified-case-digest", report["reasons"])
 
     def test_dedicated_retry_after_success_blocks_both_attempts(self):
         self.run["name"] = AUDIT_RUN

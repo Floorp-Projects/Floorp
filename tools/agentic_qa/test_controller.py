@@ -494,7 +494,8 @@ class Controller(unittest.TestCase):
             self.comments.append(dict(id=i, commit_id=HEAD, user={"id": 42, "type": "User"},
                                       created_at="t", updated_at="t", body="floorp-qa-v1\n" + json.dumps(data)))
         self.github.reset_mock()
-        manual = ci.manual_confirmations(plan, dict.fromkeys(bindings, {"restored": True}), ci.confirmations(plan), {42})
+        item = dict(key="windows.layout", expect={"restored": True})
+        manual = ci.manual_confirmations(plan, dict.fromkeys(bindings, item), ci.confirmations(plan), {42})
         self.assertEqual([entry["binding"] for entry in manual], bindings)
         self.assertEqual(self.github.call_count, 3)
 

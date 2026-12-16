@@ -126,7 +126,7 @@ using the synthetic bridge.
 | Stage | Evidence and decision |
 | --- | --- |
 | PR build | [PR QA candidate](../../.github/workflows/pr_qa_candidate.yml) reuses unsigned packaging on the exact head and checks locked public Runtime bytes. The existing Firefox cohort builds a different revision and remains independent. |
-| PR audit | The independent [Custom Reviewer](../../.agents/skills/floorp-qa-audit/SKILL.md) checks the latest PR and its matrices. Require the newest dedicated status from the configured integration on the same PR and SHA. No generic review fallback. |
+| PR audit | Use the protected [audit Skill](../../.agents/skills/floorp-qa-audit/SKILL.md) and require the latest dedicated result for this PR and SHA. The CodeRabbit trial cannot authorize approval. No generic review fallback. |
 | PR intake | [Protected workflow](../../.github/workflows/agentic_qa_pr.yml) checks GitHub association, workflow revision, run, attempt, head, current base and installer metadata. Merge revisions require the current base and head as the two parents in order. For a missing fork association, also require GitHub's PR merge ref and live fork identity. Check main directly at intake and every evidence recheck. If the PR and run both report the common ancestor, require a linked same-repository run, the exact current PR merge ref and SHA, a verified GitHub comparison and the current parents. Bind all three revisions through the final status. Preserve an outdated run and build a fresh candidate against current main. |
 | Stable | Revalidate the production v2 bundle after all five native verifications. Match original installer IDs, bytes and identities. Compare with the previous published Stable. Separate Devin sessions add differential cases and audit the complete set. Alpha and validation-only runs are excluded. |
 | Execution | The [Ubuntu controller](../../.github/workflows/agentic_qa.yml) fixes all applicable cases, including the common minimum. ACP orders the batch and may add one exploratory sequence of up to four operations from affected automated cases on that target. Each [product runner](../../.github/workflows/agentic_qa_product.yml) checks plan and ZIP digests before launch. The [execution Skill](../../.agents/skills/floorp-qa-run/SKILL.md) cannot change expectations or issue arbitrary operations. |
@@ -247,6 +247,19 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
   inspect the screenshot and narrative. Matching keys cannot establish the
   truth of a visual claim.
   Never substitute a manual result for a failure or partial observation.
+  Linux display failures leave automated restore, backup and Web Apps
+  cancellation cases blocked. Rerun on a working display to obtain the
+  required build, session and file evidence.
+
+For `workspaces.reopen-recent-backup`, the primary screenshot must show
+the restored Last page and history. Also include a top-level `history`
+object in the same comment. Use an integer `click_ms` from 1 to 5000,
+`saved_sha256` and `reopened_sha256` for the backup file immediately
+after saving and again when selecting the record, and `back` and `forward`
+for distinct base64 PNGs of First and Last with the navigation controls.
+The two lowercase hex digests must match. Record the visible record time
+and URLs in `observed`. Independent review must verify the images and
+measurements against the selected record.
 
 ```json
 {"binding":"<case binding>","status":"pass","measured":{"ready":true},"observed":"<measured result>","screenshot":"<base64 PNG>"}
@@ -403,26 +416,15 @@ same URL. Record both IDs and container keys, then follow `pwa.confirm-removal`.
 Keep the screen recording continuous across confirmation. A reload can hide
 a stale row. Inspect the saved store only with Floorp closed. Discard the VM.
 
-### Candidate only, do not install
+### Directory check trial on PR 3312
 
-[Directory checks](https://docs.coderabbit.ai/pr-reviews/custom-checks)
-support the following proposal for
-`.coderabbit/pre-merge-checks/floorp-agentic-qa-audit.md` on GitHub Cloud.
-
-```markdown
----
-id: floorp-agentic-qa-audit
-name: Floorp Agentic QA Audit
-mode: error
-report: platform
----
-
-Audit the entire current PR against the protected Floorp QA audit Skill.
-Reject incomplete scope, unobservable outcomes, missing combinations,
-unresolved findings and weakened deterministic coverage. Include both
-sides of renames, closed history, workspace switching and the 1,000 ms
-limit for 500 tabs. Report the reviewed head, case digest, scope and gaps.
-```
+Keep the [trial policy](../../.coderabbit/pre-merge-checks/floorp-agentic-qa-audit.md)
+on the trial branch only. Remove it before merging or rolling out wider
+changes. The [second run](https://github.com/Floorp-Projects/Floorp/runs/153210594110)
+identified the added removal case and still failed on missing evidence and
+important findings. Both runs used the same policy blob and check name,
+but their external IDs differed. Treat each ID as opaque. The provider
+could not confirm disposition of the earlier findings on the second run.
 
 Confirm [OSS eligibility](https://docs.coderabbit.ai/management/plans)
 for this installation and any extra-check costs first. Missing Checks write

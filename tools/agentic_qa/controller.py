@@ -12,7 +12,7 @@ import time
 import cases
 from cases import require
 from contract import (RUNNERS, MissingConfirmation, binding, canonical, check_plan, digest,
-                      inspect_results, manual_confirmations, positive, read_json)
+                      inspect_results, manual_confirmations, manual_obligation, positive, read_json)
 import devin
 from evidence_summary import write_summary
 import pr_build
@@ -291,7 +291,7 @@ def recheck_evidence(plan, summary):
     # Require the original immutable archives and the same live confirmations.
     require(receipts(result_artifacts(plan)) == summary["receipts"], "Evidence artifacts changed")
     items = {item["key"]: item for item in plan["cases"] if item["required"]}
-    missing = {digest(binding(plan, row["target"], items[row["key"]])): items[row["key"]]["expect"]
+    missing = {digest(binding(plan, row["target"], items[row["key"]])): manual_obligation(items[row["key"]])
                for row in summary["results"] if row["key"] in items and row["status"] != "pass"}
     comments = confirmations(plan) if missing else []
     current = manual_confirmations(plan, missing, comments, maintainers())

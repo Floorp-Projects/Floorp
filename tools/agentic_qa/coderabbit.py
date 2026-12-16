@@ -11,10 +11,10 @@ from pr_build import github_api, REPOSITORY
 APP = (347564, "coderabbitai")
 BOT = (136622811, "coderabbitai[bot]")
 AUDIT = "Floorp Agentic QA Audit"
-# Observed on PR 3312, run 153186121828. These identify a configuration,
-# not the content evaluated or an independently approved policy.
+# Runs 153186121828 and 153210594110 had the same name and policy blob,
+# but different external IDs. Keep each opaque ID in its own receipt.
 TRIAL_NAME = "CodeRabbit / b7dacfbb0421"
-TRIAL_EXTERNAL = "coderabbit-configuration-v1:f86cc60853fb811750c6a9c47c0d5631b44a552770a7a062df102b9b01d2d146"
+TRIAL_EXTERNAL = re.compile(r"coderabbit-configuration-v1:[0-9a-f]{64}")
 API = f"https://api.github.com/repos/{REPOSITORY}"
 
 
@@ -129,8 +129,9 @@ def reported_files(body):
 
 def trial_check(run, pr, head):
     """Classify an observed trial only. Never use this as an approval predicate."""
-    if not (pr == 3312 and run["name"] == TRIAL_NAME and run["external_id"] == TRIAL_EXTERNAL
-            and run["output"]["title"] == AUDIT and positive((run["check_suite"] or {}).get("id"))):
+    if not (pr == 3312 and run["name"] == TRIAL_NAME and run["output"]["title"] == AUDIT
+            and isinstance(run["external_id"], str) and TRIAL_EXTERNAL.fullmatch(run["external_id"])
+            and isinstance(run["check_suite"], dict) and positive(run["check_suite"].get("id"))):
         return False
     for link in run["pull_requests"]:
         if (link.get("number") == pr and link.get("url") == f"{API}/pulls/{pr}"

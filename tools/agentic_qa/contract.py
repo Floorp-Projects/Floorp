@@ -283,6 +283,35 @@ class MissingConfirmation(ValueError):
     """A maintainer has not yet submitted a result for this binding."""
 
 
+def manual_obligation(item):
+    # A screenshot cannot replace proof of which build consumed a saved
+    # session or the byte-level checks performed after a clean shutdown.
+    if item["automation"] == "auto":
+        require(not {"restore", "recent-backup", "pwa-cancel"}.intersection(item["steps"]),
+                "This case requires automated evidence on a working display")
+    return item
+
+
+def history_checkpoints(data):
+    """Require a bound record and three screenshots for a manual reopen."""
+    fields = data.get("history")
+    require(isinstance(fields, tuple), "Missing reopen checkpoints")
+    result = unique(fields)
+    require(set(result) == {"click_ms", "saved_sha256", "reopened_sha256", "back", "forward"}
+            and positive(result["click_ms"]) and result["click_ms"] <= CLICK_WINDOW_MS
+            and isinstance(result["saved_sha256"], str)
+            and re.fullmatch("[0-9a-f]{64}", result["saved_sha256"])
+            and result["saved_sha256"] == result["reopened_sha256"],
+            "Invalid backup interval or record identity")
+    screens = [data["screenshot"], result["back"], result["forward"]]
+    require(all(isinstance(value, str) for value in screens), "Missing history screenshots")
+    images = [base64.b64decode(value, validate=True) for value in screens]
+    require(len(set(images)) == 3, "Repeated history screenshot")
+    for image in images[1:]:
+        png(image)
+    return result
+
+
 def manual_confirmations(plan, pending, comments, maintainers):
     """Resolve each pending binding from GitHub metadata, independent of the runner."""
     if not pending:
@@ -312,15 +341,18 @@ def manual_confirmations(plan, pending, comments, maintainers):
                 and data["status"] == "pass"
                 and isinstance(data["observed"], str) and 12 <= len(data["observed"].strip()) <= 2048,
                 "Invalid manual observation")
+        item = pending[data["binding"]]
         measured = data.get("measured")
         require(isinstance(measured, tuple) and
-                canonical(unique(measured)) == canonical(pending[data["binding"]]),
+                canonical(unique(measured)) == canonical(item["expect"]),
                 "Manual measurements differ from the audited expectation")
         data["measured"] = dict(measured)
         png(base64.b64decode(data["screenshot"], validate=True))
         matches[data["binding"]] = {"user": user["id"], "comment": comment["id"], **{
             k: data[k] for k in ("binding", "measured", "observed", "screenshot")
         }}
+        if item["key"] == "workspaces.reopen-recent-backup":
+            matches[data["binding"]]["history"] = history_checkpoints(data)
     if matches.keys() != required:
         raise MissingConfirmation("Missing maintainer confirmation")
     return [matches[proof] for proof in pending]
@@ -354,7 +386,7 @@ def inspect_results(plan, roots):
                 check_unstarted(row, item, root, used, identity)
                 proof = digest(identity)
                 require(proof not in pending, "Duplicate manual obligation")
-                pending[proof] = item["expect"]
+                pending[proof] = manual_obligation(item)
             else:
                 summary["investigate"].append([target, item["key"], status])
             summary["results"].append({

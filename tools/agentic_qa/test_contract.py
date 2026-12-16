@@ -12,7 +12,8 @@ import zlib
 
 from cases import OPERATIONS, PR, STABLE, discover
 from contract import aggregate, binding, canonical, check_plan, digest, png, proof_file, read_json, record
-from test_cases import FILES, PATHS
+from contract import manual_confirmations, manual_obligation
+from test_cases import FILES, PATHS, TRACKED
 
 
 TARGET = "linux-x64"
@@ -373,6 +374,35 @@ class GateTest(unittest.TestCase):
         comment = self.confirmation(self.plan["cases"][-1])
         comment["body"] = comment["body"].replace("\n", "\r\n")
         self.assertEqual(len(aggregate(self.plan, self.roots, [comment], [42])["manual"]), 1)
+
+    def test_manual_reopen_needs_timing_record_and_three_distinct_views(self):
+        self.plan = plan_for()
+        item = TRACKED["workspaces.reopen-recent-backup"]
+        pending = {digest(binding(self.plan, TARGET, item)): manual_obligation(item)}
+        history = dict(click_ms=5000, saved_sha256=HEAD[:1] * 64, reopened_sha256=HEAD[:1] * 64,
+                       back=base64.b64encode(screenshot(1)).decode(),
+                       forward=base64.b64encode(screenshot(2)).decode())
+
+        def verify(**fields):
+            comment = self.confirmation(item, **fields)
+            return manual_confirmations(self.plan, pending, [comment], {42})
+
+        self.assertEqual(verify(history=history)[0]["history"], history)
+        with self.assertRaises(ValueError):
+            verify()
+        for key in history:
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                verify(history={k: v for k, v in history.items() if k != key})
+        for edit in (dict(click_ms=0), dict(click_ms=True), dict(click_ms=5001),
+                     dict(reopened_sha256="b" * 64), dict(back=history["forward"]),
+                     dict(forward=base64.b64encode(screenshot()).decode()), dict(back="AAAA")):
+            with self.subTest(change=edit), self.assertRaises(ValueError):
+                verify(history=history | edit)
+
+    def test_outage_cannot_replace_automated_persistence_proof(self):
+        for key in ("common.session", "common.upgrade", "pwa.cancel-removal", "workspaces.recent-backup"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "automated evidence"):
+                manual_obligation(TRACKED[key])
 
     def test_an_old_duplicate_field_does_not_poison_new_evidence_on_the_same_commit(self):
         self.prepare(manual=True)
