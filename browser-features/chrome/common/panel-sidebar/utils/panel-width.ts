@@ -3,7 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-export const DEFAULT_PANEL_WIDTH = 450;
+export const DEFAULT_PANEL_WIDTH = 460;
 
 /**
  * Convert the value returned by the add-panel form into a stored width.
