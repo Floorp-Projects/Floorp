@@ -91,6 +91,21 @@ class Backup(unittest.TestCase):
         self.assertEqual([call.args[0] for call in click.call_args_list], ["follow-local-link", "backup-now"])
         client.context.assert_called_with("chrome")
 
+    def test_late_backup_is_blocked_before_waiting_for_a_record(self):
+        client, click, capture = Mock(), Mock(), Mock()
+        pages = local_pages.Pages(FIRST, LAST, "other", [FIRST, LAST])
+        client.command.side_effect = [{"value": "hub"}, {"handle": "tab"}, {}, {"value": True},
+                                      {"value": LAST}, {}]
+        client.script.side_effect = [1280, True, True, "backup-desc-123"]
+        with patch("backup.controls", return_value=(Mock(return_value=True), Mock(), click, Mock(return_value=900))), \
+                patch("backup.time.monotonic", side_effect=[1, 6.001]):
+            with self.assertRaisesRegex(backup.ControlUnavailable, "backup-click-window-exceeded"):
+                backup.save(client, pages, capture)
+        self.assertEqual(client.script.call_count, 3)
+        capture.assert_called_once_with(900, 1280)
+        self.assertEqual([call.args[0] for call in click.call_args_list], ["follow-local-link", "backup-now"])
+        client.context.assert_called_with("chrome")
+
     def test_packaged_reopen_keeps_both_history_boundaries(self):
         item = TRACKED["workspaces.reopen-recent-backup"]
         self.assertTrue(item["required"])

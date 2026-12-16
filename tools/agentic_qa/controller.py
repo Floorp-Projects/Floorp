@@ -140,6 +140,8 @@ def prepare(run, attempt, sha, source_run, bundle):
             # GitHub paginates commits, not files. Replace the capped page
             # with a complete comparison of the two trusted release trees.
             context.update(stable_diff.complete(base, head, changes))
+        elif any(row["incomplete"] for row in context["diff"]):
+            stable_diff.complete_patches(base, head, context["diff"])
         # Read only tracked files of the trusted release revision.
         specs = {item["spec"] for item in items}
         context["specs"] = {path: Path(path).read_text(encoding="utf-8")[:6000] for path in specs}
@@ -166,6 +168,9 @@ def instructions(plan):
     if plan["mode"] == "stable":
         if len(context["diff"]) >= stable_diff.API_LIMIT or "comparison" in context:
             stable_diff.validate(context, plan["base"], plan["head"])
+        else:
+            require(all(row["patch"] and not row["incomplete"] for row in context["diff"]),
+                    "Incomplete Stable patch")
         author, proposal = role("create", cases.GENERATION_RULES +
             ' Return {"impact":"analysis", "additions":[...]}. Include migration risks.', context)
         require(isinstance(proposal["impact"], str) and 0 < len(proposal["impact"]) <= 4000,
@@ -287,10 +292,33 @@ def check_results(plan):
             manual = manual_confirmations(plan, pending, comments, ids)
             if time.monotonic() >= deadline:
                 raise MissingConfirmation("Manual validation exceeded deadline")
+            approval = independent_stable_review(plan, manual, comments, ids)
+            if approval:
+                summary["image_review"] = approval
             return dict(receipts=collected, manual=manual, **summary)
         except MissingConfirmation:
             if not ids or tick == 20 or time.monotonic() >= deadline:
                 raise
+
+
+def independent_stable_review(plan, manual, comments, ids):
+    if plan["mode"] != "stable" or not manual:
+        return None
+    fingerprint = digest({"plan": digest(plan), "manual": manual})
+    participants = {entry["user"] for entry in manual}
+    approvals = []
+    for comment in comments:
+        user = comment.get("user") or {}
+        if (comment.get("body") == "floorp-qa-reviewed-v1 " + fingerprint
+                and comment.get("commit_id") == plan["head"] and user.get("type") == "User"
+                and positive(user.get("id")) and user["id"] in ids - participants
+                and positive(comment.get("id")) and comment["created_at"] == comment["updated_at"]):
+            approvals.append(dict(user=user["id"], comment=comment["id"], fingerprint=fingerprint))
+    if not approvals:
+        print("Awaiting independent Stable manual image review", fingerprint, flush=True)
+        raise MissingConfirmation("Independent Stable image review missing")
+    require(len(approvals) == 1, "Ambiguous Stable image review")
+    return approvals[0]
 
 
 def recheck_evidence(plan, summary):
@@ -303,6 +331,8 @@ def recheck_evidence(plan, summary):
     comments = confirmations(plan) if missing else []
     current = manual_confirmations(plan, missing, comments, maintainers())
     require(current == summary["manual"], "Manual evidence changed")
+    require(independent_stable_review(plan, current, comments, maintainers()) == summary.get("image_review"),
+            "Stable image review changed")
     recheck(plan)
 
 

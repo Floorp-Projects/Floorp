@@ -126,6 +126,15 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(self.launch.call_count, 1)
         self.host.close.assert_called_once()
 
+    def test_capture_outage_cannot_erase_observed_failure(self):
+        self.client.command.side_effect = [
+            {"value": {"ready": True}}, {"value": {"tab_roundtrip": False}}, RuntimeError("private")
+        ]
+        row = self.run_case()
+        self.assertEqual(row["status"], "fail")
+        self.assertIs(row["observed"]["tab_roundtrip"], False)
+        self.assertNotIn("private", (self.root / "0.json").read_text())
+
     def test_transport_error_is_redacted(self):
         self.client.command.side_effect = RuntimeError("untrusted response")
         self.assertEqual(self.run_case()["status"], "blocked")

@@ -111,3 +111,30 @@ class StableComparison(unittest.TestCase):
             change(altered)
             with self.assertRaisesRegex(ValueError, "changed Stable"):
                 stable_diff.validate(altered, self.base, self.head)
+
+
+class SmallComparison(unittest.TestCase):
+    def test_recover_unabridged_source_and_reject_missing_paths(self):
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-c", "user.email=tests@example.invalid", "-c", "user.name=QA", *args],
+                    env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1"}).strip().decode()
+
+            git("init", "-q")
+            source = Path("tabs.ts")
+            source.write_text("old")
+            git("add", ".")
+            git("commit", "-qm", "before")
+            base = git("rev-parse", "HEAD")
+            source.write_text("// comment " * 350 + "\nrestoreSelected();\n")
+            git("commit", "-qam", "after")
+            head = git("rev-parse", "HEAD")
+            source.write_text("uncommitted")
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                stable_diff.complete_patches(base, head, [])
+            row = dict(path="tabs.ts", patch="...", incomplete=True)
+            stable_diff.complete_patches(base, head, [row])
+            self.assertFalse(row["incomplete"])
+            self.assertIn("+restoreSelected();", row["patch"])
+            self.assertNotIn("uncommitted", row["patch"])

@@ -64,7 +64,7 @@ items:
   - id: two-window-restart
     spec: tools/workspace-restart-development/README.md
     purpose: A clean restart preserves two separate normal windows and their individual selections.
-    modes: [stable]
+    modes: [pr, stable]
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true

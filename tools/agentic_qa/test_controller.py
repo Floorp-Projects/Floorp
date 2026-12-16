@@ -231,6 +231,32 @@ class Controller(unittest.TestCase):
                     native["build_id2"] = f"5670e7fe-d9a4-488c-beb6-814ed899e9f{index}"
         return ci.prepare(42, ATTEMPT, HEAD, 0, self.release.bundle)
 
+    def test_incomplete_stable_patch_must_be_recovered_before_authoring(self):
+        self.changes[0]["patch"] = "a"*3100
+        with patch("stable_diff.complete_patches") as fill:
+            data = self.stable_input()
+            fill.assert_called_once()
+            with self.assertRaisesRegex(ValueError, "Incomplete Stable patch"):
+                ci.instructions(data)
+            self.ask.assert_not_called()
+
+    def test_stable_images_need_another_maintainer_on_the_frozen_proof(self):
+        plan = plan_for("stable")
+        manual = [dict(user=42, comment=123, screenshot="image")]
+        fingerprint = digest({"plan": digest(plan), "manual": manual})
+        comment = dict(id=999, body="floorp-qa-reviewed-v1 " + fingerprint,
+                       commit_id=HEAD, user=dict(id=45, type="User"), created_at="t", updated_at="t")
+        def verify(comments):
+            return ci.independent_stable_review(plan, manual, comments, {42, 45})
+        self.assertEqual(verify([comment])["user"], 45)
+        for rows in ([], [dict(comment, user=dict(id=42, type="User"))], [dict(comment, updated_at="u")],
+                     [dict(comment, commit_id=MAIN)], [comment, comment]):
+            with self.assertRaises(ValueError):
+                verify(rows)
+        manual[0]["screenshot"] = "replacement"
+        with self.assertRaises(ValueError):
+            verify([comment])
+
     def test_stable_additions_are_reviewed_and_rechecked(self):
         data = self.stable_input()
         context = data["context"]

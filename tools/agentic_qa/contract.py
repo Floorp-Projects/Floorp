@@ -338,6 +338,36 @@ CHECKPOINTS = {
 }
 
 
+# Keep the main build/contact sheet and the named transition images separate.
+CHECKPOINT_VIEWS = {
+    "workspaces.container-history": "last back_first blank forward_first forward_last",
+    "pwa.confirm-removal": "initial dialog immediate reloaded restarted menu",
+    "pwa.reset-deleted-container": "renamed deleted_warning reset restarted",
+    "workspaces.restored-sidebar-workspaces": "initial first last other returned",
+    "workspaces.upgrade-workspace-backup": "initial reset reopened",
+    "workspaces.reopen-layout": "initial cleared collapsed expanded",
+    "common.two-window-restart": "before after",
+}
+
+
+def check_views(key, data):
+    fields = data.get("views")
+    require(isinstance(fields, tuple), "Missing checkpoint images")
+    views = unique(fields)
+    require(set(views) == set(CHECKPOINT_VIEWS[key].split()), "Incorrect checkpoint images")
+    history = dict(data["history"]) if key == "workspaces.upgrade-workspace-backup" else {}
+    seen = {base64.b64decode(data["screenshot"], validate=True)}
+    if history:
+        seen.update(base64.b64decode(history[k], validate=True) for k in ("back", "forward"))
+    for value in views.values():
+        require(isinstance(value, str), "Missing checkpoint image")
+        image = base64.b64decode(value, validate=True)
+        require(image not in seen, "Repeated checkpoint image")
+        png(image)
+        seen.add(image)
+    return views
+
+
 def check_stages(key, fields):
     require(isinstance(fields, tuple), "Missing manual checkpoints")
     stages = unique(fields)
@@ -426,6 +456,8 @@ def manual_confirmations(plan, pending, comments, maintainers):
             matches[data["binding"]]["stages"] = check_stages(item["key"], data.get("stages"))
         if item["key"] in {"workspaces.reopen-recent-backup", "workspaces.upgrade-workspace-backup"}:
             matches[data["binding"]]["history"] = history_checkpoints(data)
+        if item["key"] in CHECKPOINTS:
+            matches[data["binding"]]["views"] = check_views(item["key"], data)
     if matches.keys() != required:
         raise MissingConfirmation("Missing maintainer confirmation")
     return [matches[proof] for proof in pending]

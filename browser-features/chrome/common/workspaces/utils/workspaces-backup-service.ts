@@ -308,8 +308,13 @@ const flushTabHistories = async (
       detach.push(() => {
         if (!win.closed) gBrowser.removeTabsProgressListener(listener);
       });
-      unchanged.push(() => !win.closed && win.gBrowser === gBrowser);
-      for (const tab of gBrowser.tabs) {
+      const originalTabs = Array.from(gBrowser.tabs);
+      unchanged.push(() =>
+        !win.closed && win.gBrowser === gBrowser &&
+        gBrowser.tabs.length === originalTabs.length &&
+        originalTabs.every((tab, index) => gBrowser.tabs[index] === tab)
+      );
+      for (const tab of originalTabs) {
         if (
           !(tab as XULElement & { linkedPanel?: string }).linkedPanel ||
           tab.hasAttribute("pending") || excludeFromBackup(tab, privateId)

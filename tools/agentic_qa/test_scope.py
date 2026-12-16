@@ -31,6 +31,8 @@ class ScopeTest(unittest.TestCase):
     def test_new_features_need_new_local_coverage(self):
         change = {"filename": ROOT + "index.ts", "status": "added"}
         self.assertTrue(assess([change], [CASE], [])[0])
+        with self.assertRaisesRegex(ValueError, "entrypoint"):
+            assess([dict(change, status="renamed", previous_filename="helper.ts")], [], [])
         for items, old in (([], []), ([CASE], [CASE]), ([dict(CASE, required=False)], []),
                            ([dict(CASE, source="other/_qa/cases.yaml")], []),
                            ([dict(CASE, modes=["stable"])], [])):

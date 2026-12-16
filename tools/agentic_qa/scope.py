@@ -68,7 +68,9 @@ def assess(changes: list[dict], items: list[dict], old: list[dict]) -> tuple[boo
     }
     for change in changes:
         name = change.get("filename")
-        if (change.get("status") in ("added", "copied") and isinstance(name, str)
+        if ((change.get("status") in ("added", "copied") or (
+                change.get("status") == "renamed" and not ENTRY.fullmatch(change.get("previous_filename", ""))))
+                and isinstance(name, str)
                 and ENTRY.fullmatch(name)):
             require(PurePosixPath(name).parent in additions,
                     "A new feature entrypoint needs a new mandatory local PR and Stable case")

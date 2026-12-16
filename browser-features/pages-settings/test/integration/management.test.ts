@@ -325,6 +325,47 @@ export async function runManagementTests() {
   const dialogClosed = () => !document.querySelector("[role=dialog]");
   for (const edit of ["rename", "container"]) {
     tests.push({
+      name: `Unconfirmed PWA ${edit} leaves the original app and allows retry`,
+      fn: async () => {
+        const method = edit === "rename" ? "NRRenameSsb" : "NRSetSsbContainer";
+        const original =
+          Object.getOwnPropertyDescriptor(globalThis, method)!.value;
+        const previous = management.apps;
+        management.apps = { [app.id]: { ...app } };
+        try {
+          expose(method, () => Promise.resolve(undefined));
+          await route("features/webapps", "#enable-pwa");
+          await until(() => listed(app.name), "PWA missing");
+          if (edit === "rename") {
+            await button("Rename App");
+            await input("[role=dialog] input", "Updated app");
+            await button("Rename");
+          } else {
+            await button("Container");
+            await input("[role=dialog] select", "1");
+            await button("Save");
+          }
+          await until(
+            () =>
+              document.querySelector("[role=dialog] [role=alert]") ||
+              dialogClosed(),
+            "Edit response missing",
+          );
+          assert(!dialogClosed(), "Missing confirmation treated as success");
+          await button("Cancel");
+          await until(dialogClosed, "Edit not cancelled");
+          assert(listed(app.name), "Unconfirmed edit hid original app");
+          assert(
+            !listed(edit === "rename" ? "Updated app" : "Test container"),
+            "Unconfirmed edit appeared",
+          );
+        } finally {
+          expose(method, original);
+          management.apps = previous;
+        }
+      },
+    });
+    tests.push({
       name: `Confirmed PWA ${edit} appears when the dialog closes`,
       fn: async () => {
         const previous = management.apps;

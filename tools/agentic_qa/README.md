@@ -261,8 +261,12 @@ Missing identity or a different package blocks confirmation.
 
 For keys listed in [CHECKPOINTS](contract.py), include a top-level
 `stages` object with each named measurement from the actual run.
-Use a labeled contact sheet for the primary PNG, including intermediate
-states. For the reset case include integer `created_container` and
+Include a top-level `views` object using the exact space-separated names
+in `CHECKPOINT_VIEWS` as individual keys. Each value is a distinct base64
+PNG crop from that transition. Label each crop with its step, including
+revisits to the same screen. Keep the primary build contact sheet and
+any history Back and Forward images separate. For the reset case include
+integer `created_container` and
 `saved_container` values. For two windows each array contains both ordered
 page names followed by the selected page. For the upgrade, `after_reset`
 lists remaining fixture pages. For uninstall the store arrays contain the
@@ -466,3 +470,17 @@ Before any integration, verify the dedicated issuer, exact PR and attempt,
 trusted instruction revision, case digest, complete coverage, unresolved
 findings and terminal result with both failing and corrected heads. Recheck
 after superseding runs. Do not infer any of those fields from an AI summary.
+
+### Independent Stable image review
+
+For a Stable plan with manual evidence, a second maintainer must review the
+actual images, each intermediate state, version, package digest, timing and
+history. Reject evidence that omits a required step or obscures its outcome.
+The verifier prints a SHA-256 of the plan digest and ordered confirmations.
+Recompute it from the retained plan and comments. After matching the
+fingerprint, post an unedited commit comment on that revision containing
+`floorp-qa-reviewed-v1 <fingerprint>`. No manual tester can approve this
+set. CI checks the reviewer and comment again before emitting a pass.
+This does not replace release approval. For small Stable comparisons, any
+missing or shortened patches must be recovered from both pinned trees within
+the source budget before case authoring. A missing or oversized input blocks.

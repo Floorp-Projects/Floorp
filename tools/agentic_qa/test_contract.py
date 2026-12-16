@@ -12,7 +12,7 @@ import zlib
 
 from cases import OPERATIONS, PR, STABLE, discover
 from contract import aggregate, binding, canonical, check_plan, digest, png, proof_file, read_json, record
-from contract import CHECKPOINTS, manual_confirmations, manual_obligation
+from contract import CHECKPOINTS, CHECKPOINT_VIEWS, manual_confirmations, manual_obligation
 from test_cases import FILES, PATHS, TRACKED
 
 
@@ -425,7 +425,9 @@ class GateTest(unittest.TestCase):
                 stages.update(saved_sha256="d"*64, reopened_sha256="d"*64)
             if key == "pwa.reset-deleted-container":
                 stages.update(created_container=8, saved_container=8)
-            proof = {"stages": stages}
+            views = {name: base64.b64encode(screenshot(i)).decode()
+                     for i, name in enumerate(CHECKPOINT_VIEWS[key].split(), 3)}
+            proof = {"stages": stages, "views": views}
             if key == "workspaces.upgrade-workspace-backup":
                 proof["history"] = dict(click_ms=5000, saved_sha256="a"*64, reopened_sha256="a"*64,
                                         back=base64.b64encode(screenshot(1)).decode(),
@@ -435,6 +437,11 @@ class GateTest(unittest.TestCase):
                 return manual_confirmations(self.plan, pending, [self.confirmation(item, **data)], {42})
 
             self.assertEqual(verify(proof)[0]["stages"], stages)
+            first, second = list(views)[:2]
+            for invalid in ({}, {**views, first: views[second]}, {**views, first: "AA=="},
+                            {**views, first: base64.b64encode(screenshot()).decode()}):
+                with self.assertRaises(ValueError):
+                    verify(dict(proof, views=invalid))
             for field in stages:
                 with self.subTest(case=key, field=field), self.assertRaises(ValueError):
                     verify(dict(proof, stages=dict(stages, **{field: None})))

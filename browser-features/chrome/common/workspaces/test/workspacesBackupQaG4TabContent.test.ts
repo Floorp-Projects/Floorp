@@ -13,6 +13,10 @@ import {
   withWindows,
 } from "./workspace-last-tab-test-utils.ts";
 import { WORKSPACE_TAB_ATTRIBUTION_ID } from "../utils/workspaces-static-names.ts";
+import {
+  restoreTabsIntoWindow,
+  type RestoreTargetBrowser,
+} from "../utils/workspace-snapshot.ts";
 import { formatBackupFileName } from "../utils/workspaces-backup-helpers.ts";
 import type { WorkspacesBackupFuncs } from "../utils/workspaces-backup-controller.ts";
 import type { RestoreBackupResult } from "../utils/workspaces-backup-service.ts";
@@ -447,6 +451,7 @@ async function testInterruptedCapture(
   hung: boolean,
   back = false,
   safety = false,
+  openDuringFlush = false,
 ): Promise<void> {
   await withLocalHistoryPages(async (start, end) => {
     await withCleanup(async (track) => {
@@ -496,19 +501,23 @@ async function testInterruptedCapture(
               start,
               "First flushed",
             );
-            fast.loadURI(Services.io.newURI(end), { triggeringPrincipal });
-            await waitFor(
-              () => fast.contentTitle === "last",
-              "Last loaded during capture",
-            );
-            if (back) {
-              fast.webNavigation.goBack();
+            if (openDuringFlush) {
+              tabs.addTab("about:blank", { triggeringPrincipal });
+            } else {
+              fast.loadURI(Services.io.newURI(end), { triggeringPrincipal });
               await waitFor(
-                () =>
-                  fast.currentURI.spec === start &&
-                  fast.webNavigation.canGoForward,
-                "First has Forward",
+                () => fast.contentTitle === "last",
+                "Last loaded during capture",
               );
+              if (back) {
+                fast.webNavigation.goBack();
+                await waitFor(
+                  () =>
+                    fast.currentURI.spec === start &&
+                    fast.webNavigation.canGoForward,
+                  "First has Forward",
+                );
+              }
             }
             hold.resolve(true);
           }
@@ -544,10 +553,10 @@ async function testInterruptedCapture(
         track(retry.fileName);
         const file = await readBackup(retry.fileName);
         const saved = file.windows.flatMap((w) => w.tabs).find((t) =>
-          t.url === (hung || back ? start : end)
+          t.url === (hung || back || openDuringFlush ? start : end)
         );
         assert(saved, "subsequent backup saved the current tab");
-        if (hung) {
+        if (hung || openDuringFlush) {
           const state = saved.state as SessionTabState;
           assertEquals(state.index, 1, "retry first index");
           assertEquals(
@@ -602,6 +611,100 @@ async function testContainers(): Promise<void> {
 
 // H-26: an eager container tab must not start a second, default navigation
 // when SessionStore owns the history. An intentional blank entry must stay.
+// The archive caller passes trustedSource, bypassing backup state reconstruction.
+async function testArchiveHistory(): Promise<void> {
+  await withLocalHistoryPages(async (start, end) => {
+    await withWindows(false, false, async (open) => {
+      const win = (await open()) as QaWindow;
+      const tabs = gb(win);
+      const urls = [start, end];
+      const entries = urls.map((url) => ({
+        url,
+        triggeringPrincipal_base64: E10SUtils.serializePrincipal(
+          Services.scriptSecurityManager.createContentPrincipal(
+            Services.io.newURI(url),
+            {},
+          ),
+        ),
+      }));
+      const before = tabs.tabs.length;
+      const [result] = await restoreTabsIntoWindow(
+        [tab(end, { isSelected: true, state: { entries, index: 2 } })],
+        {
+          gBrowser: tabs as unknown as RestoreTargetBrowser,
+          trustedSource: true,
+          resolveWorkspaceId: () => null,
+        },
+      );
+      assert(result.ok && result.tab, "archive restore completed");
+      assertEquals(tabs.tabs.length, before + 1, "one archive tab");
+      assertEquals(tabs.selectedTab, result.tab, "archive selection");
+      const browser = tabs.getBrowserForTab(result.tab);
+      await waitFor(
+        () =>
+          browser.contentTitle === "last" && browser.webNavigation.canGoBack,
+        "archive current page",
+      );
+      assert(
+        (await TabStateFlusher.flush(browser)) !== false,
+        "archive history flushed",
+      );
+      const state = tabState(result.tab);
+      assertStringArrayEqual(
+        (state.entries ?? []).map((e) => e.url ?? ""),
+        urls,
+        "archive exact history",
+      );
+      assertEquals(state.index, 2, "archive index");
+      assert(!browser.webNavigation.canGoForward, "no archive placeholder");
+      browser.webNavigation.goBack();
+      await waitFor(
+        () =>
+          browser.contentTitle === "first" &&
+          browser.webNavigation.canGoForward,
+        "archive Back",
+      );
+    }, false);
+  });
+}
+
+async function testRuntimeTabSchema(): Promise<void> {
+  const { JsonSchema } = ChromeUtils.importESModule(
+    "resource://gre/modules/JsonSchema.sys.mjs",
+  ) as {
+    JsonSchema: {
+      validate(data: unknown, schema: unknown): { valid: boolean };
+    };
+  };
+  const schema: unknown = await (await fetch(
+    "moz-src:///browser/components/sessionstore/session.schema.json",
+  )).json();
+  assert(
+    schema && typeof schema === "object" && "$schema" in schema &&
+      "definitions" in schema,
+    "Runtime schema definitions",
+  );
+  // Keep all definitions so nested references resolve exactly as in SessionStore.
+  const tabSchema = {
+    $schema: schema.$schema,
+    definitions: schema.definitions,
+    $ref: "#/definitions/tab",
+  };
+  for (
+    const [disallow, valid] of [["Images,Subframes", true], ["", true], [
+      "UnknownCapability",
+      false,
+    ], [1, false]] as const
+  ) {
+    const state = { entries: [], disallow };
+    assertEquals(
+      JsonSchema.validate(state, tabSchema).valid,
+      valid,
+      "Runtime tab capabilities: " + disallow,
+    );
+  }
+}
+
 async function testContainerHistoryPlaceholder(): Promise<void> {
   await withLocalHistoryPages(async (start, end) => {
     const urls = ["about:blank", start, end];
@@ -1210,6 +1313,18 @@ export async function runAllTests(): Promise<void> {
     {
       name: "H-30 Back during the safety copy prevents replacement",
       fn: () => testInterruptedCapture(false, true, true),
+    },
+    {
+      name: "H-31 opening a tab during a flush invalidates the snapshot",
+      fn: () => testInterruptedCapture(false, false, false, true),
+    },
+    {
+      name: "H-32 archive history has no placeholder navigation",
+      fn: testArchiveHistory,
+    },
+    {
+      name: "H-33 packaged Runtime tab schema validates disabled capabilities",
+      fn: testRuntimeTabSchema,
     },
   ]);
 }

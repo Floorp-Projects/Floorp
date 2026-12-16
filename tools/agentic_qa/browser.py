@@ -358,6 +358,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         row.update(version=identity["version"], build_id=identity["build_id"])
                     ready = _act(client, "startup", marker)
                     if not ready.get("ready"):
+                        row["status"] = "fail"
                         raise Regression("startup")
                     while offset < len(steps):
                         step = steps[offset]
@@ -382,6 +383,10 @@ def _case(index, case, candidate, binary, previous, output, proof):
                                           current_history=history == backup.EXPECTED_HISTORY)
                         else:
                             values = _act(client, step, marker)
+                        # Persist the verdict before capture and process shutdown.
+                        # Neither can downgrade a product failure to an outage.
+                        if not all(values.values()):
+                            row["status"] = "fail"
                         observed.update(values)
                         events[-1]["observed"] = values
                         offset += 1

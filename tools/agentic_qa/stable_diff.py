@@ -117,3 +117,31 @@ def validate(context, base, head):
             and info.get("excerpts") == sum("patch" in row for row in rows)
             and info.get("digest") == comparison_digest(base, head, rows),
             "Incomplete or changed Stable comparison")
+
+
+def complete_patches(base, head, rows):
+    """Replace missing or shortened small-comparison inputs using both pinned trees."""
+    require(all(re.fullmatch("[a-f0-9]{40}", rev) for rev in (base, head))
+            and base != head and _git("rev-parse", "HEAD").strip() == head.encode(),
+            "Unexpected Stable revision")
+    _git("merge-base", "--is-ancestor", base, head)
+    old, new = _tree(base), _tree(head)
+    changed = {path for path in old.keys() | new.keys() if old.get(path) != new.get(path)}
+    names = {r[k] for r in rows for k in ("path", "previous_filename") if k in r}
+    require(names == changed, "Incomplete Stable path inventory")
+    budget = 80000
+    for row in rows:
+        paths = [row[k] for k in ("previous_filename", "path") if k in row]
+        if row["incomplete"]:
+            for path in paths:
+                for tree in (old, new):
+                    if path in tree:
+                        mode, kind, _, size = tree[path]
+                        require(mode in ("100644", "100755") and kind == "blob" and size <= 256 * 1024,
+                                "Unsupported Stable source")
+            patch = _git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+                         "--unified=3", base, head, "--", *paths)
+            require(b"\n@@ " in patch and b"Binary files " not in patch, "Missing Stable source patch")
+            row.update(patch=patch.decode(), incomplete=False)
+        budget -= len(row["patch"].encode())
+        require(budget >= 0, "Stable patches exceed review budget")

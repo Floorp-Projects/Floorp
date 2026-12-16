@@ -77,6 +77,8 @@ def save(client, pages, capture):
         client.command("WebDriver:SwitchToWindow", {"handle": hub, "focus": True})
         click("backup-now", '//button[normalize-space(.)="Back up now"]')
         elapsed = max(1, round((time.monotonic() - started) * 1000))
+        if elapsed > CLICK_WINDOW_MS:
+            raise ControlUnavailable("backup-click-window-exceeded")
         wait("missing-manual-backup", f"{MANUAL}.length === 1")
         row = client.script(f"""
             const row = {MANUAL}[0];
