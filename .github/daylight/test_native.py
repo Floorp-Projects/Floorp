@@ -109,3 +109,15 @@ ac_add_options --enable-unverified-updates
             self.assertNotIn(option, script)
         self.assertIn("-verify_arch x86_64 arm64", script)
         self.assertIn('product "$RUNNER_TEMP/product" macos', script)
+
+    def test_cleanup_order(self):
+        script = Path(__file__).with_name("build.sh").read_text()
+        self.assertLess(script.index("inject.sh"), script.index("createprecomplete.py"))
+        self.assertLess(script.index("createprecomplete.py"), script.index("check.py"))
+        for filename in [
+            "browser/buildid2",
+            "noraneko-candidate/noraneko.manifest",
+            "channel-prefs.js",
+            "update-settings.ini",
+        ]:
+            self.assertIn(filename, script)

@@ -44,6 +44,14 @@ export MOZ_BUILD_DATE="$(date -u +%Y%m%d%H%M%S)"
 app="$RUNNER_TEMP/product/core"
 if [[ "$TARGET" == linux ]]; then app="$RUNNER_TEMP/product/floorp"; fi
 bash "$support/inject.sh" "$app"
+# Regenerate only after adding Floorp. Never remove channel settings on update.
+(cd "$app" && python3 "$floorp/runtime/config/createprecomplete.py")
+grep -Fx 'remove "noraneko-candidate/noraneko.manifest"' "$app/precomplete"
+grep -Fx 'remove "browser/buildid2"' "$app/precomplete"
+if grep -E '(^|[/"])(channel-prefs.js|update-settings.ini)"$' "$app/precomplete"; then
+  echo "Unexpected update settings in precomplete" >&2
+  exit 1
+fi
 if [[ "$TARGET" == windows ]]; then
   python3 "$support/check.py" product "$RUNNER_TEMP/product" windows
 else
