@@ -12,46 +12,6 @@ from unittest.mock import patch
 import devin
 
 
-class ReviewTest(unittest.TestCase):
-    head = "a" * 40
-
-    def setUp(self):
-        self.good = {
-            "id": 100, "context": devin.CONTEXT, "state": "success",
-            "creator": {"id": 123, "login": "devin-ai-integration[bot]"},
-            "url": f"https://api.github.com/repos/Floorp-Projects/Floorp/statuses/{self.head}",
-            "target_url": "https://app.devin.ai/review/floorp-projects/floorp/pull/78",
-        }
-        self.enterContext(patch.dict(os.environ, AGENTIC_QA_REVIEWER_ID="123"))
-        self.get = self.enterContext(patch("devin.github_api"))
-
-    def test_latest_same_head_review(self):
-        self.get.return_value = [self.good, dict(self.good, id=99, state="pending")]
-        self.assertEqual(devin.verify_review(78, self.head), 100)
-        self.get.assert_called_once_with(f"commits/{self.head}/statuses?per_page=100")
-
-    def test_reject_newer_unverified_or_failed_status(self):
-        for change in [
-            {"state": "pending"}, {"state": "failure"}, {"state": "error"}, {"id": True},
-            {"context": devin.CONTEXT.lower()}, {"url": self.good["url"][:-1] + "b"},
-            {"target_url": self.good["target_url"] + "0"}, {"creator": None},
-            {"creator": dict(self.good["creator"], id=111)},
-            {"creator": dict(self.good["creator"], login="other[bot]")},
-        ]:
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                self.get.return_value = [dict(self.good, **change), self.good]
-                devin.verify_review(78, self.head)
-
-    def test_reject_missing_contract_or_generic_review(self):
-        self.get.return_value = [dict(self.good, context="Devin Review")]
-        with self.assertRaises(ValueError):
-            devin.verify_review(78, self.head)
-        del os.environ["AGENTIC_QA_REVIEWER_ID"]
-        self.get.return_value = [self.good]
-        with self.assertRaises(ValueError):
-            devin.verify_review(78, self.head)
-
-
 # A real child process exchanges ACP messages, with synthetic model output.
 FAKE = r'''
 import json, os, sys, time

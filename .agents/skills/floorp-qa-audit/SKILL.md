@@ -1,6 +1,6 @@
 ---
 name: floorp-qa-audit
-description: Independently review Floorp QA coverage and observability for the Devin Review QA check or a Stable audit.
+description: Independently review Floorp QA coverage and observability for the Mira QA audit or a Stable audit.
 ---
 
 <!-- SPDX-License-Identifier: MPL-2.0 -->
@@ -43,6 +43,6 @@ and both sides of renames. Patches are excerpts. Reject any material gap in
 the source, specification or test context. When approving, bind the decision
 to the supplied comparison digest.
 
-For PRs use the dedicated Custom Reviewer and re-audit on every new head. For
+For PRs use the dedicated Mira QA review and re-audit on every new head. For
 Stable use a separate session. Approve only the specific reviewed set after
 all blockers are resolved. Any change to that set requires a new audit.

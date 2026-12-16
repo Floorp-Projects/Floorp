@@ -41,18 +41,14 @@ class Controller(unittest.TestCase):
         self.enterContext(patch.object(ci, "WORK", self.work))
         self.enterContext(patch.object(ci, "ARTIFACT", self.work / "report"))
         ci.ARTIFACT.mkdir()
-        self.enterContext(patch.dict(os.environ, AGENTIC_QA_REVIEWER_ID="123", AGENTIC_QA_PR_AUDITOR="devin",
-                                     QA_MAINTAINERS="42", GITHUB_OUTPUT=str(self.work / "outputs")))
+        self.enterContext(patch.dict(os.environ, QA_MAINTAINERS="42", GITHUB_OUTPUT=str(self.work / "outputs")))
         self.ask = self.enterContext(patch("devin.ask"))
         self.sleep = self.enterContext(patch("controller.time.sleep"))
         self.github = self.enterContext(patch("controller.github_api", side_effect=self.get))
-        self.review = self.enterContext(patch("devin.github_api", side_effect=self.get))
+        self.review = self.enterContext(patch("mira_audit.verify", side_effect=self.verify))
         self.changes = [dict(PROSE, filename="browser-features/chrome/common/panel-sidebar/index.ts")]
         self.comments = []
-        self.status = dict(id=111, context="Devin Review / QA", state="success",
-                           creator={"id": 123, "login": "devin-ai-integration[bot]"},
-                           url=f"https://api.github.com/repos/Floorp-Projects/Floorp/statuses/{HEAD}",
-                           target_url="https://app.devin.ai/review/floorp-projects/floorp/pull/9")
+        self.status = dict(id=111, state="Passed")
 
         # Reuse the GitHub responses of the respective provenance tests. Keep
         # the fake production Deno command isolated from real local git reads.
@@ -66,6 +62,12 @@ class Controller(unittest.TestCase):
         self.addCleanup(self.release.doCleanups)
         self.release.setUp()
 
+    def verify(self, number, base, head, changes, api):
+        self.assertEqual((number, head, changes), (9, HEAD, self.changes))
+        if not self.status or self.status["state"] != "Passed":
+            raise ValueError("Missing dedicated Mira audit")
+        return self.status["id"]
+
     def get(self, endpoint):
         if endpoint == f"git/trees/{HEAD}?recursive=1":
             nodes = [dict(path=p, mode="100644", type="blob") for p in PATHS]
@@ -78,8 +80,6 @@ class Controller(unittest.TestCase):
             return {"sha": sha, "content": base64.b64encode(raw).decode()}
         if endpoint == "pulls/9/files?per_page=100&page=1":
             return self.changes
-        if endpoint == f"commits/{HEAD}/statuses?per_page=100":
-            return [self.status] if self.status else []
         if endpoint.startswith(f"commits/{HEAD}/comments?per_page=100&page="):
             page = int(endpoint.split("=")[-1])
             return self.comments[(page - 1) * 100:page * 100]
@@ -125,20 +125,9 @@ class Controller(unittest.TestCase):
         change["previous_filename"] = "old.js"
         self.assertEqual(ci.brief([change], [])["diff"][0]["previous_filename"], "old.js")
 
-    def test_paused_provider_never_falls_back_to_legacy_success(self):
-        plan = self.pr_plan()
-        self.review.reset_mock()
-        self.ask.reset_mock()
-        del os.environ["AGENTIC_QA_PR_AUDITOR"]
-        for action in (self.pr_input, lambda: ci.recheck(plan)):
-            with self.assertRaisesRegex(ValueError, "Incomplete CodeRabbit"):
-                action()
-        self.review.assert_not_called()
-        self.ask.assert_not_called()
-
     def test_no_execution_without_dedicated_audit(self):
-        for edit in (dict(context="Devin Review"), dict(state="pending"), dict(state="failure")):
-            with self.subTest(edit=edit), patch.dict(self.status, edit), self.assertRaises(ValueError):
+        for state in ("pending", "Failed", "Inconclusive"):
+            with self.subTest(state=state), patch.dict(self.status, state=state), self.assertRaises(ValueError):
                 self.pr_input()
         self.status = None
         with self.assertRaises(ValueError):

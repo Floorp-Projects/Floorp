@@ -1,10 +1,3 @@
----
-id: floorp-agentic-qa-audit
-name: Floorp Agentic QA Audit
-mode: error
-report: platform
----
-
 Audit QA case design independently for each Floorp-Projects/Floorp pull
 request. Review the full current diff on every new HEAD. Never carry a
 verdict across revisions. Do not run code, author cases, change the PR or

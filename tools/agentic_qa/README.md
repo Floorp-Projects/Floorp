@@ -126,7 +126,7 @@ using the synthetic bridge.
 | Stage | Evidence and decision |
 | --- | --- |
 | PR build | [PR QA candidate](../../.github/workflows/pr_qa_candidate.yml) reuses unsigned packaging on the exact head and checks locked public Runtime bytes. The existing Firefox cohort builds a different revision and remains independent. |
-| PR audit | Use the protected [audit Skill](../../.agents/skills/floorp-qa-audit/SKILL.md) and require the latest dedicated result for this PR and SHA. The CodeRabbit trial cannot authorize approval. No generic review fallback. |
+| PR audit | Use the protected [audit Skill](../../.agents/skills/floorp-qa-audit/SKILL.md) and require the latest dedicated result for this PR and SHA. Require a signed Mira QA audit. No generic review fallback. |
 | PR intake | [Protected workflow](../../.github/workflows/agentic_qa_pr.yml) checks GitHub association, workflow revision, run, attempt, head, current base and installer metadata. Merge revisions require the current base and head as the two parents in order. For a missing fork association, also require GitHub's PR merge ref and live fork identity. Check main directly at intake and every evidence recheck. If the PR and run both report the common ancestor, require a linked same-repository run, the exact current PR merge ref and SHA, a verified GitHub comparison and the current parents. Bind all three revisions through the final status. Preserve an outdated run and build a fresh candidate against current main. |
 | Stable | Revalidate the production v2 bundle after all five native verifications. Match original installer IDs, bytes and identities. Compare with the previous published Stable. Separate Devin sessions add differential cases and audit the complete set. Alpha and validation-only runs are excluded. |
 | Execution | The [Ubuntu controller](../../.github/workflows/agentic_qa.yml) fixes all applicable cases, including the common minimum. ACP orders the batch and may add one exploratory sequence of up to four operations from affected automated cases on that target. Each [product runner](../../.github/workflows/agentic_qa_product.yml) checks plan and ZIP digests before launch. The [execution Skill](../../.agents/skills/floorp-qa-run/SKILL.md) cannot change expectations or issue arbitrary operations. |
@@ -169,19 +169,17 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    To rotate, provision a replacement, update the environment secret,
    verify a new shadow session, then revoke the previous key. On suspected
    exposure revoke immediately, stop shadow runs and inspect access history.
-3. **Historical setup only. Devin Review is paused.** The PR controller now blocks
-   before ACP by default. Only legacy tests opt into the GitHub status reader
-   via `AGENTIC_QA_PR_AUDITOR=devin`. Do not set it in CI. The old procedure was
-   to configure [Devin Review](https://docs.devin.ai/work-with-devin/devin-review#custom-reviewers)
-   to sync the audit Skill from main. Enable account Post CI check and a
-   Custom Reviewer named QA on every push to main-bound PRs. Choose Separate
-   check and **There are no open findings**. Prove that an omitted new case,
-   insufficient interaction coverage and an unobservable expectation each
-   block. Correct the cases and require a new review on the new head.
-   Inspect the actual commit statuses, provider ID, integration login, PR
-   URL and reopening behavior. Set repository variable
-   `AGENTIC_QA_REVIEWER_ID` only after confirming this contract. A checks-only
-   provider or different contract needs an adapter and tests before use.
+3. Deploy the [static QA policy](mira_policy.md), mira_worker.py and
+   mira_audit.py together from a reviewed revision on the trusted Mira host.
+   Keep the Ed25519 key in the Mira service credential qa-signing.pem.
+   Pin its public key on protected main. The isolated ACP worker never
+   receives signing credentials. Rotate keys and policy together with CI.
+   The webhook runs the audit separately from ordinary review. Only a
+   signed Passed review from Floorp Review for this PR, base, head
+   (including the case revision), policy and changed-file inventory
+   qualifies. Linux controllers need OpenSSL 3. Re-run the PR build if
+   the audit arrived late. Update the branch for a stale base or head.
+   A static audit does not approve execution evidence or a release.
 4. Set `AGENTIC_QA_MAINTAINERS` to comma-separated numeric GitHub user IDs.
    Set repository variables `AGENTIC_QA_PR` and `AGENTIC_QA_STABLE`
    independently to `shadow` when ready. Leave unset or `off` to disable.
@@ -207,7 +205,7 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
 6. Only after a permissions review and positive and negative live runs on
    all targets, obtain maintainer approval for `enforce`. For PRs verify the
    enforcing status on an actual head before adding `Floorp / Agentic QA`
-   and the dedicated `Devin Review / QA` status to Rulesets with the correct
+   to Rulesets with the correct
    providers and scope. Exemptions must never require a missing reviewer
    status. Keep existing required checks. For Stable, `enforce` additionally
    requires an explicit pass for the exact assembled bundle before the
@@ -335,78 +333,6 @@ measurements against the selected record.
   release approvals and deterministic checks intact. Removing a gate does
   not convert a previous failure to a pass.
 
-## Read-only CodeRabbit audit diagnostics
-
-Devin Review is paused. Keep the PR gate off. PR intake and final revalidation
-both stop on an unverified CodeRabbit contract, even if an older provider
-reported success. The diagnostic runs separately from the controller.
-No workflow permission changes, review requests or ACP calls are needed.
-
-From a trusted checkout with PyYAML and GitHub CLI read access to the PR,
-contents, statuses and checks, supply the PR, current head, check run ID and
-review ID. Omit both IDs to list runs without selecting an attempt, or
-omit the last argument if there is no corresponding review. Never
-substitute a review from a previous head. Examples from two historical heads:
-
-```sh
-python3 -B tools/agentic_qa/coderabbit.py 3312 6cb7bd6db3e22e83edaad550f864da44ede84e22 152626555020 6353821786
-python3 -B tools/agentic_qa/coderabbit.py 3312 22d1a472692ff12fad60d019c97c807f8c7ecfe9 152785116954
-```
-
-Exit 2 with an incomplete report is expected. A read error or stale target
-also blocks. Preserve the JSON alongside the attempt. The local binding
-includes the PR, base, head, expected PR matrix digest and both record IDs.
-It cannot prove that the provider ran the same attempt or saw that matrix.
-The check app (347564, coderabbitai) differs from the bot account
-(136622811, coderabbitai[bot]). Mutable walkthroughs and inline counts
-are diagnostic only. Neither zero findings nor matching text grants approval.
-
-Keep receipts private. They include untrusted output and annotations. The
-collector removes URL queries for display, reads all check attempts with
-`filter=all`, rejects inconsistent counts and duplicates, and rereads the
-publisher's checks after computing the matrix. A changed listing invalidates
-the snapshot. List order is only a hint. Reruns may update the same ID.
-Preserve separate snapshots before and after each attempt.
-
-### What independent approval would require
-
-1. Before requesting a review, confirm the repository's effective entitlement,
-   remaining included reviews, check count and absence of extra charges.
-   Keep the existing path instructions. A directory check on a trusted PR
-   under [Auto](https://docs.coderabbit.ai/configuration/branch) can be
-   author-controlled. Use an independently protected configuration revision
-   for enforcement. Never accept the proposed PR's own policy as authority.
-2. A protected job can calculate and retain a manifest with repository ID,
-   PR, base and head, all changed paths including both sides of renames,
-   policy and case digests, targets, build identities and attempt. Verify
-   GitHub App ID and slug, PR association, exact check name, suite, run,
-   final conclusion and open review threads. The [platform check
-   name](https://docs.coderabbit.ai/pr-reviews/pre-merge-checks) uses an
-   identity suffix. A display title, prefix or walkthrough cannot identify it.
-3. Require an authenticated provider record linking the latest attempt to
-   that manifest, the effective instructions, cases actually inspected,
-   complete scope and disposition of serious findings. [Custom checks](https://docs.coderabbit.ai/pr-reviews/custom-checks)
-   cannot inspect build artifacts or execute the suite. Validate execution
-   evidence separately. Absent a provider binding, keep automation incomplete
-   and obtain a separate independent review against the immutable manifest.
-4. Demonstrate a concrete missing expectation on an isolated case and a
-   corrected case on a new head. Remove fixtures and repeat on the final
-   head. Revalidate the entire binding immediately before aggregation.
-   Invalidate approval on changes, ambiguous retries or incomplete retrieval.
-
-[Check 152626555020](https://github.com/Floorp-Projects/Floorp/runs/152626555020)
-succeeded while [review 6353821786](https://github.com/Floorp-Projects/Floorp/pull/3312#pullrequestreview-6353821786)
-reported 41 of 71 files selected and had 15 inline findings. No dedicated
-QA result was observed. The [prior audit](https://github.com/Floorp-Projects/Floorp/pull/3312#pullrequestreview-6344448860)
-also identified lost closed history, workspace and Web Apps coverage gaps.
-The new manual scenarios require separate human observations on each target.
-
-For the PR #3312 trial, [run 153186121828](https://github.com/Floorp-Projects/Floorp/runs/153186121828)
-failed while the [general review](https://github.com/Floorp-Projects/Floorp/runs/153185075588)
-succeeded. The diagnostic lists matching IDs in `trial_checks` using the observed
-configuration identity, title and repository association. The external ID
-does not establish the policy revision or the case digest. Keep the gate off.
-
 ### Manual Web Apps edit fixture
 
 Use an isolated disposable VM for each target with no network, shared
@@ -446,30 +372,6 @@ qa-remove path. This enables SSB in the guest and seeds two apps for the
 same URL. Record both IDs and container keys, then follow `pwa.confirm-removal`.
 Keep the screen recording continuous across confirmation. A reload can hide
 a stale row. Inspect the saved store only with Floorp closed. Discard the VM.
-
-### Advisory coverage check for Floorp pull requests
-
-The [coverage policy](../../.coderabbit/pre-merge-checks/floorp-agentic-qa-audit.md)
-applies to Floorp PRs that load this configuration. It reviews the case
-design before execution. A failure identifies a coverage defect. Investigate
-an inconclusive result and request independent review. No result overrides
-the downstream requirements for measured execution, identity, approval and
-release evidence. The check is advisory and is not a required branch check.
-Revert the directory policy change to restore the previous scope.
-
-Earlier trials on #3312 combined execution and coverage. The [second run](https://github.com/Floorp-Projects/Floorp/runs/153210594110)
-identified the added removal case and still failed on missing evidence and
-important findings. Both runs used the same policy blob and check name,
-but their external IDs differed. Treat each ID as opaque. The provider
-could not confirm disposition of the earlier findings on the second run.
-
-Confirm [OSS eligibility](https://docs.coderabbit.ai/management/plans)
-for this installation and any extra-check costs first. Missing Checks write
-permission can send the result to the Walkthrough. Do not accept this fallback.
-Before any integration, verify the dedicated issuer, exact PR and attempt,
-trusted instruction revision, case digest, complete coverage, unresolved
-findings and terminal result with both failing and corrected heads. Recheck
-after superseding runs. Do not infer any of those fields from an AI summary.
 
 ### Independent Stable image review
 

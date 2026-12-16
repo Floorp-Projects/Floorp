@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: MPL-2.0
+import hmac
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import mira_audit as audit
+import mira_worker as worker
+
+HEAD = "a" * 40
+BASE = "b" * 40
+CHANGE = dict(filename="ui.ts", status="modified", additions=1, deletions=1,
+              patch="@@ -1 +1 @@\n-old\n+new")
+CHANGES = [CHANGE]
+
+
+class Receipt(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def run(*args):
+            return subprocess.check_output(["openssl", *args], cwd=root)
+
+        run("genpkey", "-algorithm", "ED25519", "-out", "private")
+        self.enterContext(patch.object(audit, "PUBLIC", run("pkey", "-in", "private", "-pubout").decode()))
+        body = audit.header(9, BASE, HEAD, CHANGES, "Passed") + "<pre>Coverage checked</pre>"
+        (root / "message").write_bytes(body.encode())
+        sig = run("pkeyutl", "-sign", "-inkey", "private", "-rawin", "-in", "message")
+        self.row = dict(id=42, user=dict(login="floorp-review[bot]", type="Bot", id=369911452),
+                        state="COMMENTED", commit_id=HEAD, body=body + audit.MARK + sig.hex() + " -->")
+
+    def test_paginated_and_bound(self):
+        pages = {"pulls/9/reviews?per_page=100&page=1": [dict(self.row, body="Normal")] * 100,
+                 "pulls/9/reviews?per_page=100&page=2": [self.row]}
+        self.assertEqual(audit.verify(9, BASE, HEAD, CHANGES, pages.__getitem__), 42)
+        for inputs in [(10, BASE, HEAD, CHANGES), (9, HEAD, HEAD, CHANGES),
+                       (9, BASE, BASE, CHANGES), (9, BASE, HEAD, [])]:
+            with self.assertRaises(ValueError):
+                audit.verify(*inputs, lambda _: [self.row])
+
+    def test_invalid_or_missing(self):
+        for edit in [dict(user=dict(self.row["user"], id=1)), dict(body="Regular review"),
+                     dict(state="DISMISSED"), dict(body=self.row["body"].replace("checked", "changed"))]:
+            with self.assertRaises(ValueError):
+                audit.verify(9, BASE, HEAD, CHANGES, lambda _: [dict(self.row, **edit)])
+        for verdict in ("Failed", "Inconclusive", "Pending"):
+            newer = dict(self.row, id=43, body=audit.TITLE + "\n" + verdict)
+            with self.assertRaises(ValueError):
+                audit.verify(9, BASE, HEAD, CHANGES, lambda _: [newer, self.row])
+
+
+class StaticQA(unittest.IsolatedAsyncioTestCase):
+    def test_webhook(self):
+        data = dict(action="synchronize", number=9, installation=dict(id=worker.INSTALLATION),
+                    repository=dict(id=437505831, full_name=audit.REPO, private=False),
+                    pull_request=dict(head=dict(sha=HEAD), user=dict(type="Bot")))
+        raw = json.dumps(data).encode()
+        headers = {b"x-github-event": b"pull_request",
+                   b"x-hub-signature-256": b"sha256=" + hmac.digest(b"test", raw, "sha256").hex().encode()}
+        self.assertEqual(worker.event(headers, raw, b"test"), (9, HEAD))
+        self.assertIsNone(worker.event(headers, raw + b" ", b"test"))
+
+    async def test_missing_inputs_and_gaps(self):
+        llm = AsyncMock()
+        matrix = {"_qa/cases.yaml": "example"}
+        for result, files, changes, expected in [
+            ("Passed", matrix, CHANGES, "Passed"),
+            ("Passed", matrix, [dict(CHANGE, additions=2)], "Inconclusive"),
+            ("Passed", {}, CHANGES, "Inconclusive"),
+            ("Failed", {}, CHANGES, "Failed"),
+        ]:
+            llm.complete_with_tools.return_value = json.dumps(dict(verdict=result, report="Static report"))
+            self.assertEqual((await worker.assess(llm, changes, files))[0], expected)

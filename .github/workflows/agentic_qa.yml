@@ -61,7 +61,6 @@ jobs:
           SOURCE_RUN: ${{ inputs.source_run }}
           BUNDLE: ${{ inputs.bundle }}
           GH_TOKEN: ${{ github.token }}
-          AGENTIC_QA_REVIEWER_ID: ${{ vars.AGENTIC_QA_REVIEWER_ID }}
         run: python3 -B tools/agentic_qa/controller.py prepare
       - if: steps.intake.outputs.mode != 'exempt'
         run: python3 -B tools/agentic_qa/devin.py install
@@ -128,7 +127,6 @@ jobs:
       - id: final
         env:
           GH_TOKEN: ${{ github.token }}
-          AGENTIC_QA_REVIEWER_ID: ${{ vars.AGENTIC_QA_REVIEWER_ID }}
           QA_MAINTAINERS: ${{ vars.AGENTIC_QA_MAINTAINERS }}
         run: python3 -B tools/agentic_qa/controller.py final
       - if: always()

@@ -14,8 +14,6 @@ import tarfile
 import tempfile
 import urllib.request
 
-from pr_build import github_api
-
 
 # Linux x86_64 bundle from https://static.devin.ai/cli/current/manifest.json.
 # Review both pins when upgrading. No auto-updates inside a credentialed job.
@@ -24,7 +22,6 @@ BUNDLE = f"https://static.devin.ai/cli/{VERSION}/devin-{VERSION}-x86_64-unknown-
 ARCHIVE_SHA256 = "5cba0c2d804949ef864fc6933efd61fddfd0b413fbc4d66e8c9a966895f6b9f1"
 BINARY_SHA256 = "2882fbaedbfe743629d2d2ac1fe5cfd259bf01a3121a5c3edf06c24f122347bd"
 MODEL = "swe-2-flash-medium"
-CONTEXT = "Devin Review / QA"
 TURN_SECONDS = 135
 
 
@@ -184,46 +181,6 @@ def ask(instructions: str, data: object) -> tuple[str, dict]:
     except (OSError, LookupError, ValueError, TypeError, AttributeError, RecursionError):
         # Protocol errors can contain credentials, PR text, or model output.
         raise ValueError("Devin ACP blocked. Check authentication, model, timeout and response format.") from None
-
-
-def verify_review(pr: int, head: str) -> int:
-    """Require the dedicated status again before aggregation, comparing both IDs.
-
-    Only configure the protected reviewer ID after testing the separate check's
-    'There are no open findings' condition. A generic Review success is insufficient.
-    """
-    identity = os.environ.get("AGENTIC_QA_REVIEWER_ID", "")
-    if not re.fullmatch(r"[1-9][0-9]{0,18}", identity):
-        raise ValueError("Unverified Devin Review provider or check contract")
-    if type(pr) is not int or pr < 1 or not re.fullmatch(r"[0-9a-f]{40}", head):
-        raise ValueError("Invalid review target")
-
-    # GitHub returns newest first. Never search past a newer pending, failed,
-    # or mismatched review. Missing from the first bounded page also blocks.
-    statuses = github_api(f"commits/{head}/statuses?per_page=100")
-    if not isinstance(statuses, list):
-        raise ValueError("Malformed GitHub status list")
-    for status in statuses:
-        if not isinstance(status, dict) or not isinstance(status.get("context"), str):
-            raise ValueError("Malformed GitHub status")
-        if status["context"].casefold() != CONTEXT.casefold():
-            continue
-        creator = status.get("creator")
-        if (
-            status["context"] != CONTEXT
-            or status.get("state") != "success"
-            or status.get("url") != f"https://api.github.com/repos/Floorp-Projects/Floorp/statuses/{head}"
-            or status.get("target_url") != f"https://app.devin.ai/review/floorp-projects/floorp/pull/{pr}"
-            or not isinstance(creator, dict)
-            or type(creator.get("id")) is not int
-            or creator["id"] != int(identity)
-            or creator.get("login") != "devin-ai-integration[bot]"
-            or type(status.get("id")) is not int
-            or status["id"] <= 0
-        ):
-            raise ValueError("Latest dedicated Devin QA review is unverified or unsuccessful")
-        return status["id"]
-    raise ValueError("Missing dedicated Devin QA review for the current head")
 
 
 if __name__ == "__main__":

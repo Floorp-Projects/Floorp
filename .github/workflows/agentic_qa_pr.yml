@@ -22,7 +22,6 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
-      statuses: read
     uses: ./.github/workflows/agentic_qa.yml
     with:
       source_run: ${{ format('{0}', github.event.workflow_run.id) }}
@@ -37,7 +36,6 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
-      statuses: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -54,7 +52,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           QA_PLAN_SHA: ${{ needs.qa.outputs.plan_sha }}
           QA_FINGERPRINT: ${{ needs.qa.outputs.fingerprint }}
-          AGENTIC_QA_REVIEWER_ID: ${{ vars.AGENTIC_QA_REVIEWER_ID }}
           QA_MAINTAINERS: ${{ vars.AGENTIC_QA_MAINTAINERS }}
         run: python3 -B tools/agentic_qa/controller.py confirm
 

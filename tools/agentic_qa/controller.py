@@ -14,6 +14,7 @@ from cases import require
 from contract import (RUNNERS, MissingConfirmation, binding, canonical, check_plan, digest, write_plan,
                       inspect_results, manual_confirmations, manual_obligation, positive, read_json)
 import devin
+import mira_audit
 from evidence_summary import write_summary
 import pr_build
 from pr_build import github_api
@@ -93,16 +94,6 @@ def require_current_main(expected):
             "Cannot confirm the current main branch for this PR candidate")
 
 
-def verify_pr_audit(pr, head):
-    # The legacy status reader only reads GitHub. Never infer a provider
-    # from available checks or fall back from a missing CodeRabbit audit.
-    provider = os.environ.get("AGENTIC_QA_PR_AUDITOR", "coderabbit")
-    if provider == "coderabbit":
-        raise ValueError("Incomplete CodeRabbit QA audit: no verified dedicated result contract")
-    require(provider == "devin", "Unknown PR auditor")
-    return devin.verify_review(pr, head)
-
-
 def prepare(run, attempt, sha, source_run, bundle):
     require(bool(source_run) != bool(bundle), "Select exactly one source")
     merge = ""
@@ -123,7 +114,7 @@ def prepare(run, attempt, sha, source_run, bundle):
         require_current_main(sha)
         if not needed:
             return dict(mode="exempt", reason=reason, head=head, pr=number, base=sha, merge_binding=merge)
-        review = verify_pr_audit(number, head)
+        review = mira_audit.verify(number, sha, head, changes, github_api)
         base, mode = sha, "pr"
     else:
         candidates = stable.resolve(bundle, sha, run, attempt)
@@ -242,7 +233,8 @@ def recheck(plan):
     if plan["mode"] == "pr":
         current, pr, merge = pr_build.resolve_for_base(plan["pr"], plan["source_run"], plan["base"])
         require(current == plan["candidates"] and
-                verify_pr_audit(plan["pr"], plan["head"]) == plan["audit"]["review_id"],
+                mira_audit.verify(plan["pr"], plan["base"], plan["head"],
+                                  pr_changes(plan["pr"], pr), github_api) == plan["audit"]["review_id"],
                 "The PR candidate or review changed")
         require(pr["state"] == "open" and pr["head"]["sha"] == plan["head"]
                 and pr["user"]["id"] == plan["pr_author"]
