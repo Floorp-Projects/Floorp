@@ -16,6 +16,7 @@ import {
   stagePreviewOutput,
   verifyPrivateRuntime,
 } from "./src/experimental_candidate.ts";
+import { bindDaylightRoute } from "./src/daylight_route.ts";
 import { validateLocalDaylight } from "./src/local_daylight.ts";
 import * as Injector from "./src/injector.ts";
 import {
@@ -371,6 +372,9 @@ async function localDaylight(input: string, output: string, checkout: string) {
       await Deno.readTextFile(path.join(app, "application.ini")),
       product,
     );
+    const updateUtils = path.join(app, "modules/UpdateUtils.sys.mjs");
+    const routed = bindDaylightRoute(await Deno.readTextFile(updateUtils));
+    await Deno.writeTextFile(updateUtils, routed);
     await applyFloorpProduct(
       app,
       product,
@@ -383,6 +387,9 @@ async function localDaylight(input: string, output: string, checkout: string) {
       receipt.version.machineVersion,
       workspace,
     );
+    if (await Deno.readTextFile(updateUtils) !== routed) {
+      throw new Error("Daylight route changed during packaging");
+    }
     const filename = "floorp-daylight-linux-x86_64-private.tar.xz";
     const packaged = path.join(workspace, filename);
     await checked("tar", ["-cJf", packaged, "-C", appRoot, "floorp"]);
