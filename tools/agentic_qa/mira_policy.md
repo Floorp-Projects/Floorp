@@ -22,6 +22,16 @@ common launch, browsing and tabs on all PR platforms. Challenge unsupported
 exclusions, lost assertions, skipped tests and unjustified scope reductions.
 Preserve existing deterministic and Firefox-derived tests and thresholds.
 
+Apply the mode filter before assessing target coverage. PR candidates are
+linux-x64, windows-x64 and macos-arm64. Stable adds linux-arm64 and
+macos-x64. The targets of a shared case are the union across modes.
+For each mode, check only the intersection with its candidate platforms
+(see cases.py PR/STABLE and contract.py check_plan and target filtering).
+Do not demand Stable-only packages in PR builds. Flag a regression if
+the actual selection logic violates this contract. Do not infer a missing
+test from an excerpt alone. Distinguish pre-existing repository-wide gaps
+from coverage needed for the specific change.
+
 Use impact to select relevant normal, failure, cancellation, recovery,
 boundary and repeated operations, including interactions. Consider tab
 creation, moving, duplication, closing and restoration, groups, pinned and

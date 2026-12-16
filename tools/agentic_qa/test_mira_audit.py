@@ -73,4 +73,17 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             ("Failed", {}, CHANGES, "Failed"),
         ]:
             llm.complete_with_tools.return_value = json.dumps(dict(verdict=result, report="Static report"))
-            self.assertEqual((await worker.assess(llm, changes, files))[0], expected)
+            self.assertEqual((await worker.assess(llm, changes, files, BASE, HEAD))[0], expected)
+
+    async def test_all_portions_and_summary_include_revision_and_mode_policy(self):
+        llm = AsyncMock()
+        llm.complete_with_tools.return_value = json.dumps(dict(verdict="Passed", report="Coverage checked"))
+        files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+        await worker.assess(llm, CHANGES, files, BASE, HEAD)
+        self.assertEqual(llm.complete_with_tools.call_count, 3)
+        for call in llm.complete_with_tools.call_args_list:
+            system, data = call.args[0]
+            self.assertIn("Do not demand Stable-only packages", system["content"])
+            snapshot = json.loads(data["content"])
+            self.assertEqual((snapshot["base"], snapshot["head"], snapshot["case_revision"]),
+                             (BASE, HEAD, HEAD))

@@ -80,19 +80,22 @@ def complete(change):
             (change["status"] != "renamed" or bool(change.get("previous_filename"))))
 
 
-async def assess(llm, changes, files):
+async def assess(llm, changes, files, base, head):
     matrix = {p: v for p, v in files.items() if "_qa" in p.split("/")}
     paths = [[c["status"], c.get("previous_filename"), c["filename"]] for c in changes]
-    context = {"paths": paths, "matrix": matrix}
+    context = {"base": base, "head": head, "case_revision": head,
+               "paths": paths, "matrix": matrix}
     chunks = [[]]
     budget = 160000 - len(json.dumps(context))
     used = 0
     for item in ([{"file": p, "source": v} for p, v in files.items() if p not in matrix]
                  + changes):
         cost = len(json.dumps(item))
-        if cost > budget or len(chunks) > 8:
+        if cost > budget:
             raise ValueError("Scope exceeds static audit budget")
         if cost + used > budget:
+            if len(chunks) >= 8:
+                raise ValueError("Too many portions")
             chunks.append([])
             used = 0
         chunks[-1].append(item)
@@ -172,7 +175,7 @@ async def review(number, head, auth, cfg, key):
             if len(changes) != count or len({c["filename"] for c in changes}) != count:
                 raise ValueError("Incomplete listing")
             files = await sources(get, head)
-            verdict, report = await assess(create_llm(cfg.llm), changes, files)
+            verdict, report = await assess(create_llm(cfg.llm), changes, files, base, head)
         except Exception as exc:
             LOG.warning("QA #%d incomplete (%s)", number, type(exc).__name__)
             verdict, report = "Inconclusive", "Could not inspect the complete diff, matrix or model output."
