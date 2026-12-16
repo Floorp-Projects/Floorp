@@ -43,6 +43,19 @@ ac_add_options --enable-unverified-updates
             "MOZ_OPTIMIZE": "1",
         }
         native.effective(config, "windows")
+        intel = dict(config, OS_TARGET="Darwin")
+        arm = dict(intel, TARGET_CPU="aarch64")
+        native.effective(intel, "mac", "x86_64")
+        native.effective(arm, "mac", "aarch64")
+        self.assertRaises(ValueError, native.effective, intel, "mac", "aarch64")
+        self.assertRaises(ValueError, native.effective, arm, "mac", "x86_64")
+        self.assertRaises(
+            ValueError,
+            native.effective,
+            dict(arm, MOZ_OPTIMIZE=False),
+            "mac",
+            "aarch64",
+        )
         for key in config:
             self.assertRaises(
                 ValueError, native.effective, dict(config, **{key: None}), "windows"
@@ -73,3 +86,26 @@ ac_add_options --enable-unverified-updates
             self.assertNotIn(forbidden, text)
         self.assertIn("if: inputs.retain", text)
         self.assertIn("default: false", text)
+
+    def test_mac_pair(self):
+        folder = Path(__file__).resolve().parent
+        script = (folder / "universal.sh").read_text()
+        workflow = (folder.parent / "workflows/daylight-candidate.yml").read_text()
+        for arch in ("x86_64", "aarch64"):
+            self.assertIn("name: daylight-slice-" + arch, workflow)
+        self.assertIn(
+            "needs.mac-build.result == 'success' && github.run_attempt == 1 && inputs.target == 'macos' && inputs.retain",
+            workflow,
+        )
+        self.assertEqual(
+            workflow.count("MOZ_BUILD_DATE: ${{ needs.prepare.outputs.build_id }}"), 2
+        )
+        for option in (
+            "--disable-optimize",
+            "STAGING_MAR_CERT",
+            "test-floorp",
+            "--disable-updater",
+        ):
+            self.assertNotIn(option, script)
+        self.assertIn("-verify_arch x86_64 arm64", script)
+        self.assertIn('product "$RUNNER_TEMP/product" macos', script)

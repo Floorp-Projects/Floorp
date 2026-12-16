@@ -104,7 +104,10 @@ def prepare():
     config.write_bytes(updated.encode())
 
 
-def effective(config, platform):
+def effective(config, platform, arch="x86_64"):
+    require(
+        arch == "x86_64" or (arch == "aarch64" and platform == "mac"), "Unexpected CPU"
+    )
     expected = {
         "MOZ_UPDATE_CHANNEL": "daylight",
         "ACCEPTED_MAR_CHANNEL_IDS": "floorp-daylight",
@@ -113,8 +116,8 @@ def effective(config, platform):
         "MOZ_APP_PROFILE": "Floorp-Daylight",
         "MOZ_APP_REMOTINGNAME": "floorp-daylight",
         "MOZ_APP_VERSION_DISPLAY": "163.0b5",
-        "TARGET_CPU": "x86_64",
-        "OS_TARGET": {"windows": "WINNT", "linux": "Linux"}[platform],
+        "TARGET_CPU": arch,
+        "OS_TARGET": {"windows": "WINNT", "linux": "Linux", "mac": "Darwin"}[platform],
     }
     for key, value in expected.items():
         require(config.get(key) == value, "Unexpected " + key)
@@ -130,6 +133,6 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["prepare"]:
         prepare()
     elif sys.argv[1] == "effective":
-        effective(json.loads(Path(sys.argv[2]).read_bytes())["substs"], sys.argv[3])
+        effective(json.loads(Path(sys.argv[2]).read_bytes())["substs"], *sys.argv[3:])
     else:
         raise SystemExit("Expected prepare or effective")

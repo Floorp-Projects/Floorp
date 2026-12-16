@@ -10,7 +10,13 @@ but cannot reserve quota or preempt a request already submitted.
 
 The producer contract is a first-attempt, successful manual run of
 .github/workflows/daylight-candidate.yml at the same Floorp main SHA.
-The builder currently targets Linux and Windows x86_64. Leave macOS signing idle until the universal producer and its profile are qualified.
+Linux and Windows target x86_64. The macOS job requires retain=true because it
+transfers both DMGs using same-run artifacts. Do not start it before artifact
+exposure is approved. Only a first-attempt pair with matching BuildIDs may
+enter universal assembly. Both architectures use production optimization,
+the Daylight MAR pair and Xcode 27.2 (27B52). The native setup adaptation
+comes from Floorp-Signing-Validation 0138f41874be82cced0b0e8932dd5849b2f57c99.
+Leave signing idle until the universal product and its profile are qualified.
 Validation runs, private test packages and the legacy beta release are ineligible.
 The artifact names are daylight-windows-unsigned (setup.exe and core/) and
 daylight-macos-unsigned (Floorp Daylight.app/). Preserve exact casing and files,

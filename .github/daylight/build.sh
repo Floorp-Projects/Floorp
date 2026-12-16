@@ -43,17 +43,7 @@ export MOZ_BUILD_DATE="$(date -u +%Y%m%d%H%M%S)"
 )
 app="$RUNNER_TEMP/product/core"
 if [[ "$TARGET" == linux ]]; then app="$RUNNER_TEMP/product/floorp"; fi
-test -s "$app/modules/UpdateUtils.sys.mjs"
-test ! -e "$app/omni.ja"
-deno install --frozen --allow-scripts
-buildid2="$(deno run -A tools/scripts/gen-uuid.ts)"
-deno eval '
-  import {assembleDaylightProduct} from "./tools/experimental-candidate.ts";
-  const [app, build, uuid, sequence, staging] = Deno.args;
-  console.log(await assembleDaylightProduct(app, build, uuid, sequence, staging));
-' "$app" "$MOZ_BUILD_DATE" "$buildid2" "$SEQUENCE" "$RUNNER_TEMP/stage"
-test -s "$app/noraneko-candidate/noraneko.manifest"
-test ! -e "$app/distribution/policies.json"
+bash "$support/inject.sh" "$app"
 if [[ "$TARGET" == windows ]]; then
   python3 "$support/check.py" product "$RUNNER_TEMP/product" windows
 else

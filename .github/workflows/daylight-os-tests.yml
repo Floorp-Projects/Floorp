@@ -21,3 +21,5 @@ jobs:
       - run: bash -n .github/daylight/mac.sh
       - run: bash -n .github/daylight/build.sh
       - run: bash .github/daylight/test_mac.sh
+      - run: bash -n .github/daylight/universal.sh
+      - run: bash -n .github/daylight/inject.sh

@@ -180,3 +180,49 @@ class Admission(unittest.TestCase):
         check.validate_anchors(b"".join(certs))
         for cert in certs:
             self.assertRaises(ValueError, check.validate_anchors, cert)
+
+    def test_universal_updaters(self):
+        contents = self.root / "Floorp Daylight.app/Contents"
+        app = contents / "Resources"
+        (app / "modules").mkdir(parents=True)
+        bundle = "app.floorp.FloorpDaylight"
+        info = {
+            "CFBundleIdentifier": bundle,
+            "SMPrivilegedExecutables": {
+                bundle + ".updater": "",
+                bundle + ".dmgInstallHelper": "",
+            },
+        }
+        plist = contents / "Info.plist"
+        plist.write_bytes(plistlib.dumps(info))
+        (app / "application.ini").write_text(
+            "[App]\nProfile=Floorp-Daylight\nRemotingName=floorp-daylight\n"
+            "[AppUpdate]\nURL=https://%NORA_UPDATE_HOST%update.xml\n"
+        )
+        (app / "modules/UpdateUtils.sys.mjs").write_bytes(b"test route")
+        pair = b"".join(
+            (native.PATCHES / ("floorp-daylight-" + role + ".der")).read_bytes()
+            for role in ("primary", "secondary")
+        )
+        binaries = {}
+        for arch in ("x86_64", "arm64"):
+            binaries[(bundle + ".updater", arch)] = pair
+            binaries[("UpdateSettings", arch)] = b"\0floorp-daylight\0"
+        with (
+            patch.object(
+                check,
+                "slice_bytes",
+                side_effect=lambda path, arch: binaries[(path.name, arch)],
+            ),
+            patch.object(check, "ROUTE", hashlib.sha256(b"test route").hexdigest()),
+        ):
+            check.validate_product(self.root, "macos")
+            for key, value in binaries.items():
+                binaries[key] = b"\0floorp\0"
+                self.assertRaises(
+                    ValueError, check.validate_product, self.root, "macos"
+                )
+                binaries[key] = value
+            info["CFBundleIdentifier"] = "app.floorp.Floorp"
+            plist.write_bytes(plistlib.dumps(info))
+            self.assertRaises(ValueError, check.validate_product, self.root, "macos")
