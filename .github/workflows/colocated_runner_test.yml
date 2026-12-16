@@ -23,7 +23,7 @@ on:
         default: false
   pull_request:
   push:
-    branches: [main, future]
+    branches: [main, starlight]
 
 permissions:
   contents: read

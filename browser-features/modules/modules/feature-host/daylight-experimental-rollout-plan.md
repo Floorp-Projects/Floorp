@@ -1,10 +1,13 @@
 # FeatureHost Daylight experimental rollout plan
 
 Status: proposal only. This document does not implement Daylight support, change
-release behavior, merge `main` into `future`, or change any publishing workflow
+release behavior, merge `main` into `starlight`, or change any publishing workflow
 or repository publishing setting.
 
 Jira: KAN-151
+
+The integration branch was renamed from `future` to `starlight`. Historical
+observations below retain the branch name used at the time.
 
 ## Purpose
 
@@ -313,7 +316,7 @@ Daylight build:
 These items are prerequisites even though the earlier PRs correctly left the
 larger production versions out of scope:
 
-1. **Branch/provenance prerequisite.** Bring `future` up to date with `main` and
+1. **Branch/provenance prerequisite.** Bring `starlight` up to date with `main` and
    use a protected integration/release branch or an explicitly reviewed
    equivalent control for public Daylight builds. The current 110-commit gap is
    large enough to invalidate packaging and behavioral assumptions.
@@ -482,7 +485,7 @@ Public Daylight needs all of the following:
 
 ## Milestones
 
-Each Floorp implementation milestone is one PR targeting `future`, except D5b,
+Each Floorp implementation milestone is one PR targeting `starlight`, except D5b,
 which is explicitly a separate Floorp-Updates PR. None of these PRs should be
 opened until this plan is approved; D5b additionally requires its own approval
 before a Floorp-Updates PR is opened. Workflow and repository-setting changes
@@ -493,7 +496,7 @@ described here are proposals only until explicitly approved.
 **Depends on:** approval of this plan.
 
 **Scope:** one integration PR that merges or rebases current `main` into the
-FeatureHost base for `future`, resolving conflicts without changing FeatureHost
+FeatureHost base for `starlight`, resolving conflicts without changing FeatureHost
 semantics. Separately, before public artifacts, protect the branch or establish
 the approved equivalent release control. This milestone does not publish or
 merge into `main`.
@@ -812,7 +815,7 @@ install testing is D6.
 
 **Depends on:** approval of the D5a browser-update metadata contract and
 separate explicit approval to open a Floorp-Updates PR. It is not part of the
-`future` PR series.
+`starlight` PR series.
 
 **Repository and approval boundary:** this milestone belongs to
 `Floorp-Projects/Floorp-Updates`. Do not open that PR until the user approves
@@ -972,7 +975,7 @@ become blocking again for each newly migrated feature.
 ## Approval gates before implementation
 
 1. Approve or amend this rollout boundary and milestone order.
-2. Approve the `future`/`main` catch-up and the required branch-control model.
+2. Approve the `starlight`/`main` catch-up and the required branch-control model.
 3. Approve Daylight key custody and the acceptance of browser-update-based key
    removal as the initial revocation floor.
 4. Approve the fixed distribution endpoint model and separate

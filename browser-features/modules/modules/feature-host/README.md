@@ -372,7 +372,7 @@ assert synchronous cancellation and state reset across policy changes, and
 retain private-window, user-off, and opt-out controls. The wheel events are synthetic.
 
 The Linux browser job in `colocated_runner_test.yml` runs the dev and production
-checks on pull requests and pushes to `future` and `main`. Its production phase
+checks on pull requests and pushes to `starlight` and `main`. Its production phase
 rebuilds only the modules and restores development assets on exit. The dev and
 production text logs are uploaded as CI evidence. Profiles, keys, and
 certificates stay local to the runner.
