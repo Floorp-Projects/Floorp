@@ -4,10 +4,14 @@ import unittest
 from unittest.mock import patch
 
 import coderabbit as cr
+import controller
 
 HEAD = "a" * 40
 PULL = cr.API + "/pulls/3312"
+AUDIT_RUN = "CodeRabbit / synthetic-check-identity"
 BOT = dict(id=136622811, type="Bot", login="coderabbitai[bot]")
+PR = dict(number=3312, state="open", head=dict(sha=HEAD), changed_files=71,
+          base=dict(sha="b" * 40, repo=dict(full_name=cr.REPOSITORY)))
 
 
 class CodeRabbit(unittest.TestCase):
@@ -38,11 +42,17 @@ class CodeRabbit(unittest.TestCase):
         self.assertEqual(report["walkthroughs"][0]["id"], 1)
         self.run["name"] = cr.AUDIT
         self.assertIn("unverified-case-digest", self.report()["reasons"])
+        self.assertIn("missing-dedicated-check", self.report()["reasons"])
         self.run["conclusion"] = "skipped"
         self.assertIn("check-incomplete-or-unsuccessful", self.report()["reasons"])
 
     def test_wrong_issuer_head_association_or_review(self):
+        self.run["name"] = cr.AUDIT
+        link = self.run["pull_requests"][0]
         for edit in (dict(app=dict(id=1, slug="coderabbitai")), dict(head_sha="f" * 40),
+                     dict(pull_requests=[dict(link, number=3313)]),
+                     dict(pull_requests=[dict(link, url=PULL.replace("Floorp-Projects", "other"))]),
+                     dict(pull_requests=[dict(link, head=dict(sha="f" * 40))]),
                      dict(app=dict(id=347564, slug="other")), dict(pull_requests=[])):
             with patch.dict(self.run, edit):
                 self.assertFalse(self.report()["checks"])
@@ -68,12 +78,77 @@ class CodeRabbit(unittest.TestCase):
         for edit in (dict(review_id=77), dict(check_id=88), dict(case_digest="e" * 64)):
             self.assertNotEqual(result["binding"], self.report(**edit)["binding"])
 
+    def test_success_with_self_reported_scope_and_case_revision_is_not_proof(self):
+        self.run["name"] = AUDIT_RUN
+        self.review["body"] = "Files selected for processing: 71</summary> All clear " + "c" * 64
+        self.data["checks"].insert(0, dict(self.run, id=152626555021, name="CodeRabbit"))
+        for revision in ("c" * 64, "d" * 64):
+            reasons = self.report(case_digest=revision)["reasons"]
+            self.assertIn("unverified-check-identity", reasons)
+            self.assertNotIn("different-latest-check", reasons)
+            self.assertNotIn("multiple-check-attempts", reasons)
+            for reason in ("unverified-case-digest", "unverified-full-coverage", "unverified-attempt-link"):
+                self.assertIn(reason, reasons)
+
+    def test_dedicated_retry_after_success_blocks_both_attempts(self):
+        self.run["name"] = AUDIT_RUN
+        retry = dict(self.run, id=152626555021)
+        self.data["checks"].insert(0, retry)
+        for conclusion in (None, "failure", "neutral", "action_required", "cancelled", "timed_out", "skipped"):
+            with self.subTest(conclusion=conclusion):
+                retry.update(status="in_progress" if conclusion is None else "completed", conclusion=conclusion)
+                self.assertIn("different-latest-check", self.report()["reasons"])
+                reasons = self.report(check_id=retry["id"])["reasons"]
+                self.assertIn("multiple-check-attempts", reasons)
+                self.assertIn("check-incomplete-or-unsuccessful", reasons)
+        self.data["checks"].reverse()
+        self.assertIn("multiple-check-attempts", self.report()["reasons"])
+
+    def test_walkthrough_only_and_changes_requested(self):
+        self.data["checks"] = []
+        self.data["comments"] = [dict(id=1, user=BOT, issue_url=cr.API + "/issues/3312",
+                                      updated_at="t", body="<!-- walkthrough_start --> " + cr.AUDIT + " Passed")]
+        self.review["state"] = "CHANGES_REQUESTED"
+        report = self.report()
+        self.assertEqual(report["walkthroughs"][0]["id"], 1)
+        self.assertIn("missing-dedicated-check", report["reasons"])
+        self.assertIn("findings-present", report["reasons"])
+
+    def test_listing_without_attempt_does_not_select_a_success(self):
+        for checks in ([], [self.run]):
+            self.data["checks"] = checks
+            report = self.report(check_id=None, review_id=None)
+            self.assertIsNone(report["check_id"])
+            self.assertIn("check-incomplete-or-unsuccessful", report["reasons"])
+        with self.assertRaises(ValueError):
+            self.report(check_id=None)
+
+    def test_walkthrough_selection_cannot_replace_a_missing_review(self):
+        self.data["reviews"] = []
+        body = f"<!-- walkthrough_start --> Last reviewed commit: {HEAD}\nFiles selected for processing: 4</summary>"
+        self.data["comments"] = [dict(id=1, user=BOT, issue_url=cr.API + "/issues/3312", updated_at="t", body=body)]
+        report = self.report(review_id=None)
+        self.assertEqual(report["walkthroughs"][0]["reported_files"], 4)
+        self.assertIsNone(report["reported_files"])
+        self.assertIn("partial-review", report["reasons"])
+        self.assertIn("missing-current-review", report["reasons"])
+        self.data["comments"][0]["body"] = body.replace(HEAD, "f" * 40)
+        stale = self.report(review_id=None)
+        self.assertIsNone(stale["walkthroughs"][0]["reported_files"])
+        self.assertNotIn("partial-review", stale["reasons"])
+
+    @patch.object(controller.os, "environ", {"AGENTIC_QA_PR_AUDITOR": "coderabbit"})
+    @patch("controller.devin.verify_review")
+    def test_controller_refuses_unverified_contract_without_fallback(self, legacy):
+        with self.assertRaisesRegex(ValueError, "Incomplete CodeRabbit"):
+            controller.verify_pr_audit(3312, HEAD)
+        legacy.assert_not_called()
+
     @patch("coderabbit.github_api")
     def test_every_feed_paginates(self, get):
         def page(path):
             if path == "pulls/3312":
-                return dict(number=3312, state="open", head=dict(sha=HEAD), changed_files=71,
-                            base=dict(sha="b" * 40, repo=dict(full_name=cr.REPOSITORY)))
+                return PR
             rows = [dict(id=i) for i in range(1, 101)] if path.endswith("&page=1") else [dict(id=101)]
             if "check-runs" in path:
                 self.assertIn("filter=all", path)
@@ -90,6 +165,55 @@ class CodeRabbit(unittest.TestCase):
             cr.collect(3312, HEAD)
 
     @patch("coderabbit.github_api")
+    def test_collect_dedicated_attempt_and_recheck(self, get):
+        self.run.update(name=AUDIT_RUN, check_suite=dict(id=888), external_id="attempt-one",
+                        details_url="https://example.org/details?view=one",
+                        html_url="https://github.com/Floorp-Projects/Floorp/runs/152626555020",
+                        started_at="2026-12-15T00:00:00Z", completed_at="2026-12-15T00:01:00Z",
+                        output=dict(title="Floorp Agentic QA Audit", summary="Summary",
+                                    text="[Notes](https://example.org/details?view=one)",
+                                    annotations_count=101))
+        annotations = [dict(path="_qa/cases.yaml", start_line=i, end_line=i,
+                            annotation_level="notice", message=f"Observation {i}") for i in range(1, 102)]
+        endpoint = "check-runs/152626555020/annotations?per_page=100&page="
+        listing = f"commits/{HEAD}/check-runs?filter=all&per_page=100&page=1"
+        responses = {
+            "pulls/3312": PR,
+            listing: dict(total_count=1, check_runs=[self.run]),
+            "pulls/3312/reviews?per_page=100&page=1": [self.review],
+            endpoint + "1": annotations[:100],
+            endpoint + "2": annotations[100:],
+        }
+        get.side_effect = lambda path: responses.get(path, [])
+        self.data = cr.collect(3312, HEAD)
+        report = self.report()
+        self.assertIn("findings-present", report["reasons"])
+        run, = report["checks"]
+        for key in ("name", "id", "app", "head_sha", "pull_requests", "check_suite", "status", "conclusion",
+                    "external_id", "started_at", "completed_at", "html_url"):
+            self.assertEqual(run[key], self.run[key])
+        for key in ("title", "summary", "annotations_count"):
+            self.assertEqual(run["output"][key], self.run["output"][key])
+        self.assertEqual(run["output"]["text"], "[Notes](https://example.org/details)")
+        self.assertEqual(run["details_url"], "https://example.org/details")
+        self.assertEqual(run["annotations"], annotations)
+        cr.recheck(self.data)
+        responses[listing] = dict(total_count=2, check_runs=[dict(self.run, id=152626555021), self.run])
+        with self.assertRaises(ValueError):
+            cr.recheck(self.data)
+
+    @patch("coderabbit.github_api")
+    def test_annotation_count_and_shape_are_required(self, get):
+        get.side_effect = [PR, dict(total_count=1, check_runs=[self.run]), [], [], [], [], PR]
+        with self.assertRaisesRegex(ValueError, "Missing annotation count"):
+            cr.collect(3312, HEAD)
+        get.side_effect = None
+        for batch in ([], [None], [dict(path="_qa/cases.yaml")]):
+            with self.subTest(batch=batch), self.assertRaises(ValueError):
+                get.return_value = batch
+                cr.pages("check-runs/123/annotations", annotations=1)
+
+    @patch("coderabbit.github_api")
     def test_truncated_and_repeated_pages_block(self, get):
         for count in (1, 1000):
             get.return_value = dict(total_count=count, check_runs=[])
@@ -98,3 +222,7 @@ class CodeRabbit(unittest.TestCase):
         get.return_value = [dict(id=i) for i in range(1, 101)]
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             cr.pages("reviews")
+        get.side_effect = [dict(total_count=101, check_runs=[dict(id=i) for i in range(1, 101)]),
+                           dict(total_count=100, check_runs=[])]
+        with self.assertRaises(ValueError):
+            cr.pages("checks", True)

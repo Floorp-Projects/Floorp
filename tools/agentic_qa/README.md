@@ -300,10 +300,13 @@ No workflow permission changes, review requests or ACP calls are needed.
 
 From a trusted checkout with PyYAML and GitHub CLI read access to the PR,
 contents, statuses and checks, supply the PR, current head, check run ID and
-review ID. For example, while this revision was current:
+review ID. Omit both IDs to list runs without selecting an attempt, or
+omit the last argument if there is no corresponding review. Never
+substitute a review from a previous head. Examples from two historical heads:
 
 ```sh
 python3 -B tools/agentic_qa/coderabbit.py 3312 6cb7bd6db3e22e83edaad550f864da44ede84e22 152626555020 6353821786
+python3 -B tools/agentic_qa/coderabbit.py 3312 22d1a472692ff12fad60d019c97c807f8c7ecfe9 152785116954
 ```
 
 Exit 2 with an incomplete report is expected. A read error or stale target
@@ -313,6 +316,39 @@ It cannot prove that the provider ran the same attempt or saw that matrix.
 The check app (347564, coderabbitai) differs from the bot account
 (136622811, coderabbitai[bot]). Mutable walkthroughs and inline counts
 are diagnostic only. Neither zero findings nor matching text grants approval.
+
+Keep receipts private. They include untrusted output and annotations. The
+collector removes URL queries for display, reads all check attempts with
+`filter=all`, rejects inconsistent counts and duplicates, and rereads the
+publisher's checks after computing the matrix. A changed listing invalidates
+the snapshot. List order is only a hint. Reruns may update the same ID.
+Preserve separate snapshots before and after each attempt.
+
+### What independent approval would require
+
+1. Before requesting a review, confirm the repository's effective entitlement,
+   remaining included reviews, check count and absence of extra charges.
+   Keep the existing path instructions. A directory check on a trusted PR
+   under [Auto](https://docs.coderabbit.ai/configuration/branch) can be
+   author-controlled. Use an independently protected configuration revision
+   for enforcement. Never accept the proposed PR's own policy as authority.
+2. A protected job can calculate and retain a manifest with repository ID,
+   PR, base and head, all changed paths including both sides of renames,
+   policy and case digests, targets, build identities and attempt. Verify
+   GitHub App ID and slug, PR association, exact check name, suite, run,
+   final conclusion and open review threads. The [platform check
+   name](https://docs.coderabbit.ai/pr-reviews/pre-merge-checks) uses an
+   identity suffix. A display title, prefix or walkthrough cannot identify it.
+3. Require an authenticated provider record linking the latest attempt to
+   that manifest, the effective instructions, cases actually inspected,
+   complete scope and disposition of serious findings. [Custom checks](https://docs.coderabbit.ai/pr-reviews/custom-checks)
+   cannot inspect build artifacts or execute the suite. Validate execution
+   evidence separately. Absent a provider binding, keep automation incomplete
+   and obtain a separate independent review against the immutable manifest.
+4. Demonstrate a concrete missing expectation on an isolated case and a
+   corrected case on a new head. Remove fixtures and repeat on the final
+   head. Revalidate the entire binding immediately before aggregation.
+   Invalidate approval on changes, ambiguous retries or incomplete retrieval.
 
 [Check 152626555020](https://github.com/Floorp-Projects/Floorp/runs/152626555020)
 succeeded while [review 6353821786](https://github.com/Floorp-Projects/Floorp/pull/3312#pullrequestreview-6353821786)

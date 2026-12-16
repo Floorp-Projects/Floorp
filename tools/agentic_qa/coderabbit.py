@@ -10,28 +10,45 @@ from pr_build import github_api, REPOSITORY
 
 APP = (347564, "coderabbitai")
 BOT = (136622811, "coderabbitai[bot]")
-AUDIT = "Floorp Agentic QA Audit"
+AUDIT = "Floorp Agentic QA Audit"  # Proposed display title, not a verified Check Run name.
 API = f"https://api.github.com/repos/{REPOSITORY}"
 
 
-def pages(endpoint, checks=False):
+def pages(endpoint, checks=False, *, annotations=None):
     """Read every page or reject the entire snapshot, including GitHub's checks cap."""
-    rows, seen, total = [], set(), None
+    rows, seen, total = [], set(), annotations
+    if annotations is not None:
+        require(type(annotations) is int and 0 <= annotations < 10000, "Invalid annotation count")
+        if not annotations:
+            return []
     for page in range(1, 101):
         query = "filter=all&" if checks else ""
         batch = github_api(f"{endpoint}?{query}per_page=100&page={page}")
         if checks:
-            count = batch["total_count"]
+            require(isinstance(batch, dict), "Malformed check page")
+            count = batch.get("total_count")
             require(type(count) is int and 0 <= count < 1000 and total in (None, count),
                     "Changed or capped check listing")
-            total, batch = count, batch["check_runs"]
+            total, batch = count, batch.get("check_runs")
         require(isinstance(batch, list) and len(batch) <= 100, "Malformed review page")
         for row in batch:
-            require(positive(row["id"]) and row["id"] not in seen, "Duplicate or invalid review record")
-            seen.add(row["id"])
+            require(isinstance(row, dict), "Malformed review record")
+            if annotations is None:
+                key = row.get("id")
+                require(positive(key), "Invalid review record")
+            else:
+                # Annotations have no ID. Repeated content could be a replayed page.
+                require(positive(row.get("start_line")) and positive(row.get("end_line"))
+                        and row["start_line"] <= row["end_line"]
+                        and row.get("annotation_level") in ("notice", "warning", "failure")
+                        and all(isinstance(row.get(k), str) and row[k] for k in ("path", "message")),
+                        "Malformed annotation")
+                key = digest(row)
+            require(key not in seen, "Duplicate review record")
+            seen.add(key)
             rows.append(row)
         if len(batch) < 100:
-            require(total in (None, len(rows)), "Incomplete check listing")
+            require(total in (None, len(rows)), "Incomplete check or annotation listing")
             return rows
     raise ValueError("Incomplete review listing")
 
@@ -39,6 +56,30 @@ def pages(endpoint, checks=False):
 def bot(actor):
     return (isinstance(actor, dict) and actor.get("type") == "Bot"
             and (actor.get("id"), actor.get("login")) == BOT)
+
+
+def publisher(run):
+    app = run.get("app") or {}
+    return (app.get("id"), app.get("slug")) == APP
+
+
+def without_query(value):
+    # Review links can carry a scope parameter, including inside Markdown.
+    if isinstance(value, str):
+        return re.sub(r"(https?://[^\s?#)]+)[?#][^\s)]*", r"\1", value, flags=re.I)
+    return value
+
+
+def describe(run, annotations):
+    fields = ("id", "name", "status", "conclusion", "head_sha", "external_id",
+              "html_url", "details_url", "started_at", "completed_at")
+    record = {k: without_query(run.get(k)) for k in fields}
+    output = run.get("output") or {}
+    return dict(record, app={k: run["app"][k] for k in ("id", "slug")},
+                check_suite=run.get("check_suite"), pull_requests=run["pull_requests"],
+                output={k: without_query(output.get(k)) for k in
+                        ("title", "summary", "text", "annotations_count")},
+                annotations=[{k: without_query(v) for k, v in a.items()} for a in annotations])
 
 
 def current(pr, head):
@@ -58,23 +99,43 @@ def collect(pr, head):
         inline=pages(f"pulls/{pr}/comments"),
         comments=pages(f"issues/{pr}/comments"),
     )
+    annotations = {}
+    for run in snapshot["checks"]:
+        if publisher(run):
+            count = (run.get("output") or {}).get("annotations_count")
+            require(count is not None, "Missing annotation count")
+            annotations[run["id"]] = pages(f"check-runs/{run['id']}/annotations", annotations=count)
     require(current(pr, head) == before, "PR changed during collection")
-    return dict(snapshot, pr=pr, head=head, files=before[0], base=before[1])
+    return dict(snapshot, pr=pr, head=head, files=before[0], base=before[1], annotations=annotations)
+
+
+def recheck(snapshot):
+    """Detect changed attempts during inventory. This is not an atomic provider snapshot."""
+    pr, head = snapshot["pr"], snapshot["head"]
+    latest = pages(f"commits/{head}/check-runs", checks=True)
+    require([r for r in latest if publisher(r)] == [r for r in snapshot["checks"] if publisher(r)],
+            "CodeRabbit checks changed during collection")
+    require(current(pr, head) == (snapshot["files"], snapshot["base"]), "Stale inventory")
+
+
+def reported_files(body):
+    matches = re.findall(r"Files selected for processing: ([0-9]{1,6})(?:</strong>)?</summary>", body)
+    return int(matches[0]) if len(matches) == 1 else None
 
 
 def assess(snapshot, pr, head, check_id, review_id, case_digest):
     """Keep check and review IDs separate. A common SHA does not prove a common attempt."""
-    require((pr, head) == (snapshot["pr"], snapshot["head"]) and positive(check_id)
-            and positive(review_id) and re.fullmatch("[0-9a-f]{64}", case_digest),
+    require((pr, head) == (snapshot["pr"], snapshot["head"])
+            and (positive(check_id) or (check_id is None and review_id is None))
+            and (review_id is None or positive(review_id)) and re.fullmatch("[0-9a-f]{64}", case_digest),
             "Invalid requested audit binding")
     pull = f"{API}/pulls/{pr}"
     checks = []
     for run in snapshot["checks"]:
-        app = run.get("app") or {}
-        if ((app.get("id"), app.get("slug")) == APP and run["head_sha"] == head
+        if (publisher(run) and run["head_sha"] == head
                 and any(p["number"] == pr and p["url"] == pull and p["head"]["sha"] == head
                         for p in run["pull_requests"])):
-            checks.append({k: run[k] for k in ("id", "name", "status", "conclusion")})
+            checks.append(describe(run, snapshot.get("annotations", {}).get(run["id"], [])))
     statuses = [s["id"] for s in snapshot["statuses"] if bot(s.get("creator"))
                 and s["url"] == f"{API}/statuses/{head}"]
     reviews = [r for r in snapshot["reviews"] if bot(r.get("user")) and r["commit_id"] == head
@@ -84,29 +145,34 @@ def assess(snapshot, pr, head, check_id, review_id, case_digest):
                 and c["pull_request_review_id"] == review_id and c["pull_request_url"] == pull
                 and c["original_commit_id"] == head and not c.get("in_reply_to_id")]
     # Issue comments are mutable and lack a trusted commit/attempt association.
-    walkthroughs = [dict(id=c["id"], updated_at=c["updated_at"], digest=digest(c["body"]))
+    walkthroughs = [dict(id=c["id"], updated_at=c["updated_at"], digest=digest(c["body"]),
+                         reported_files=reported_files(c["body"]) if f"Last reviewed commit: {head}" in c["body"]
+                         else None)
                     for c in snapshot["comments"] if bot(c.get("user"))
                     and c["issue_url"] == f"{API}/issues/{pr}" and "<!-- walkthrough_start -->" in c["body"]]
     selected = next((c for c in checks if c["id"] == check_id), None)
     reasons = ["unverified-attempt-link", "unverified-case-digest", "unverified-full-coverage",
-               "unverified-audit-contract"]
+               "unverified-audit-contract", "unverified-policy-revision", "unverified-findings-resolution",
+               "unverified-check-identity", "missing-dedicated-check"]
     # Text can disclose a gap but cannot certify coverage or clean findings.
-    coverage = re.findall(r"Files selected for processing: ([0-9]{1,6})</summary>",
-                          (review or {}).get("body") or "")
-    files = int(coverage[0]) if len(coverage) == 1 else None
-    if files is not None and files < snapshot["files"]:
+    files = reported_files((review or {}).get("body") or "")
+    counts = [files] + [w["reported_files"] for w in walkthroughs]
+    if any(n is not None and n < snapshot["files"] for n in counts):
         reasons.append("partial-review")
-    if checks and checks[0]["id"] != check_id:
+    # Listing order is a diagnostic hint only. A generic run must not supersede
+    # a separate check, and a matching display title cannot establish identity.
+    attempts = [c for c in checks if selected and c["name"] == selected["name"]]
+    if len(attempts) > 1:
+        reasons.append("multiple-check-attempts")
+    if attempts and attempts[0]["id"] != check_id:
         reasons.append("different-latest-check")
     if reviews and reviews[-1]["id"] != review_id:
         reasons.append("different-latest-review")
-    if not selected or selected["name"] != AUDIT:
-        reasons.append("missing-dedicated-check")
     if not selected or (selected["status"], selected["conclusion"]) != ("completed", "success"):
         reasons.append("check-incomplete-or-unsuccessful")
     if not review:
         reasons.append("missing-current-review")
-    if findings or (review and review["state"] == "CHANGES_REQUESTED"):
+    if findings or (review and review["state"] == "CHANGES_REQUESTED") or (selected and selected["annotations"]):
         reasons.append("findings-present")
     # A digest of the requested binding is only a local receipt. No signed
     # provider field attests to it, even if a comment repeats the value.
@@ -124,11 +190,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pr", type=int)
     parser.add_argument("head")
-    parser.add_argument("check", type=int)
-    parser.add_argument("review", type=int)
+    parser.add_argument("check", type=int, nargs="?", help="Omit for a listing with no selected attempt")
+    parser.add_argument("review", type=int, nargs="?", help="Omit if no corresponding review exists")
     args = parser.parse_args()
     data = collect(args.pr, args.head)
     items = [i for i in inventory(args.head) if "pr" in i["modes"]]
-    require(current(args.pr, args.head) == (data["files"], data["base"]), "Stale inventory")
+    recheck(data)
     print(json.dumps(assess(data, args.pr, args.head, args.check, args.review, digest(items)), indent=2))
     raise SystemExit(2)
