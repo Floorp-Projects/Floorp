@@ -56,3 +56,60 @@ items:
       criterion: All five invalid settings cases return UPDATE_SETTINGS_FILE_CHANNEL without delegating an empty channel to an elevated updater. No replacement binary starts, no installation files change and Stable remains untouched. The positive control updates successfully.
     observation: Attach the exact settings fixture, updater status and log, process trace, original and final hashes and BuildID for each VM.
     cleanup: Revert the VM and delete test snapshots. Never edit a real installation.
+  - id: full-mar-package
+    spec: .github/daylight/full_mar.py
+    purpose: Build unsigned private signer inputs only from matching final products and stop before distribution.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Use an isolated qualification run without publishing credentials. Record one protected commit, sequence, the Linux build, the verified Windows installer and the notarized universal DMG. Require successful first attempts. Check the Windows signer fingerprint and timestamp, and Gatekeeper, team and stapling on both Mac CPUs.
+      - For an approved artifact retention window run daylight-candidate.yml target mar with the three exact installer IDs and SHA-256 digests. Independently compare companion archive origins to the Linux and Mac runs and compare the extracted app to the mounted DMG.
+      - Inventory the output ZIP. Hash each installer and compare to its input. Inspect all three full MAR product blocks and indexes with the pinned mar tool. Extract and compare update files to Linux, Windows core and the signed app including the injected Floorp files and cleanup list.
+      - Compare candidate-metadata.json to the three source runs, actual BuildIDs, Floorp SHA, channel, identical machineVersion and requested sequence. Before private signing check that no update URL, release asset or feed offers any unsigned MAR and that the native updater refuses it.
+      - Replay collection and packaging on disposable copies with a wrong digest, different commit, mismatched companion run, missing platform, changed sequence, mixed machineVersion and foreign MAR header separately. Check that no candidate is handed off.
+    expect:
+      criterion: Exactly three matching installers, three unsigned MAR1 files with zero signatures, one floorp-daylight product block each and version 163.0, and one matching metadata file. All seven negative runs stop before handoff. No unsigned update is accepted or served. A missing approval for retention blocks this test.
+    observation: Attach per-file hashes, archive inventory, product blocks, source run and artifact IDs, extracted file comparisons, metadata, signing and verification logs, negative results, release and feed snapshots. Verify the private signer input before requesting any signature.
+    cleanup: Destroy disposable trees, keep evidence privately and allow temporary artifacts to expire. Never publish test assets or update XML.
+  - id: macos-channel
+    spec: .github/patches/floorp-runtime/daylight/snapshot.patch
+    purpose: Reject absent or foreign embedded Mac channel data on both native architectures without relying on Windows settings.
+    modes: [pr]
+    targets: [macos-arm64]
+    exclusions:
+      windows-x64: Uses update-settings.ini and the Windows elevation case.
+      linux-x64: Does not use UpdateSettings.framework or the Mac pending-channel path.
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Use disposable Apple Silicon and Intel machines. Verify the universal product signatures, helper identifiers and both updater trust anchors. Record the channel from each UpdateSettings.framework slice and the updater diagnostic on the unmodified app.
+      - Run the matching compiled validation harness for each CPU with controlled framework return values and pending-channel inputs at the launchchild boundary. Exercise absent framework data, nil, null UTF-8, empty string, floorp, floorp-starlight and a multiple-ID list separately. Do not patch an installed signed bundle.
+      - Exercise each input with a valid Daylight full MAR and record the native PopulategMARStrings result, process events and destination hashes. Repeat with exactly floorp-daylight as the positive control for both framework and pending-channel paths.
+      - On the real signed product verify that the correct update completes on both CPUs. A loader or signature rejection alone cannot establish channel rejection.
+    expect:
+      criterion: Each invalid channel fails closed with UPDATE_SETTINGS_FILE_CHANNEL at the updater validation boundary or an explicitly observed earlier channel rejection. No crash, fallback to Stable, replacement or launch occurs. Only floorp-daylight succeeds on both CPUs.
+    observation: Attach per-CPU framework diagnostic, harness revision, pending and effective channel, status and process trace, app hashes and before/after BuildIDs. Record blocked when a harness or either CPU is missing.
+    cleanup: Remove the disposable copies and harness. Retain no modified product, production credentials or test feed.
+  - id: product-isolation
+    spec: .github/daylight/README.md
+    purpose: Prove the manual routing and final installs preserve Stable before any Daylight publication.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Confirm default check mode skips both signers and retention. In a credential-free harness replay an invalid actor, unprotected ref, rerun, queued Stable release, foreign artifact, wrong ZIP hash and wrong Apple profile. Confirm no signing submission.
+      - Inspect the qualified native product for optimization, signature verification, Daylight-only route and two pinned public certificates. Check both universal slices, profile entitlements and helper trust, or the signed Windows installer, updater and executable. Confirm no update-disabling policy.
+      - Install Daylight beside Stable in a disposable snapshot. Launch both simultaneously with default profiles, set distinct markers and restart. Record profile and cache roots, OS identity and shortcuts or bundle identifiers, and Linux D-Bus ownership.
+      - Uninstall Daylight only. Relaunch Stable and check registrations, settings, original update endpoint and user marker. Restore the snapshot for a reversed install order and repeat.
+    expect:
+      criterion: No rejected dispatch submits a signing request. Both products launch independently without shared profile or cache writes. OS registrations remain distinct and removing Daylight does not change Stable or redirect updates.
+    observation: Record workflow decisions, certificate hashes, effective configuration, registration and directory comparisons and before/after Stable launch evidence for every platform.
+    cleanup: Discard every test account and snapshot. Leave the real Stable installation and feeds alone.
