@@ -342,6 +342,14 @@ async def assess(llm, changes, files, base, head, current=None):
                            "reviewed": {"type": "array", "items": {"type": "string"}}},
             "if": {"properties": {"verdict": {"const": "Passed"}}},
             "then": {"properties": {"reviewed": coverage}},
+            # ACP appends the schema after the entire untrusted inventory.
+            "description": (
+                "Return exactly three top-level fields for every verdict, including incomplete "
+                "audits. verdict is a string. report is one plain-text evidence string, aim for "
+                "1800 characters, maximum 5000. reviewed is an array of strings containing only "
+                "IDs actually inspected, even if empty. Never omit a field or nest the response. "
+                "Keep all findings. Do not pass incomplete coverage. " + instructions
+            ),
         }
         payload = json.dumps(data, ensure_ascii=False)
         if len(payload.encode("utf8")) > 160000:

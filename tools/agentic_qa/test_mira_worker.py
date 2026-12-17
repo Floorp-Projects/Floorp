@@ -79,6 +79,10 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Aim for 1800 characters total", messages[0]["content"])
             schema = tools[0]["function"]["parameters"]
             self.assertEqual(schema["properties"]["report"]["maxLength"], 5000)
+            self.assertEqual(schema["required"], ["verdict", "report", "reviewed"])
+            for field in schema["required"]:
+                self.assertIn(field + " is ", schema["description"])
+            self.assertIn("Do not pass incomplete coverage", schema["description"])
 
     async def test_assignment_and_synthesis_namespaces_are_explicit_and_disjoint(self):
         files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
