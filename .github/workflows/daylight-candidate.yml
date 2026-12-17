@@ -42,3 +42,15 @@ jobs:
           MOZ_BUILD_DATE: '20261217020814'
           SEQUENCE: '1'
         run: bash .github/daylight/universal.sh assemble
+      - name: Inspect Daylight entitlements on an ephemeral ad hoc signature
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/product/Floorp Daylight.app"
+          codesign --force --sign - --options runtime --entitlements .github/daylight/firefox.browser.xml "$app"
+          python3 .github/daylight/check.py signed-mac "$app"
+          echo "Both Daylight slices have the initial seven entitlements"
+          cp .github/daylight/firefox.browser.xml "$RUNNER_TEMP/bad.plist"
+          /usr/libexec/PlistBuddy -c 'Add :com.apple.security.get-task-allow bool true' "$RUNNER_TEMP/bad.plist"
+          codesign --force --sign - --options runtime --entitlements "$RUNNER_TEMP/bad.plist" "$app"
+          if python3 .github/daylight/check.py signed-mac "$app" 2>"$RUNNER_TEMP/rejection"; then exit 1; fi
+          grep -F 'Unexpected arm64 browser entitlements' "$RUNNER_TEMP/rejection"
