@@ -15,7 +15,9 @@ import {
   withWindows,
 } from "./workspace-last-tab-test-utils.ts";
 import {
+  WORKSPACE_BACKUP_LAST_RUN_PREF_NAME,
   WORKSPACE_DATA_PREF_NAME,
+  WORKSPACE_ENABLED_PREF_NAME,
   WORKSPACE_TAB_ATTRIBUTION_ID,
 } from "../utils/workspaces-static-names.ts";
 import type { WorkspacesBackupFuncs } from "../utils/workspaces-backup-controller.ts";
@@ -690,9 +692,15 @@ async function testDanglingAttribution(): Promise<void> {
   });
 }
 
-// A-32
-async function testWorkspaceStateUnavailable(): Promise<void> {
-  await withBackupCleanup(async () => {
+// A stopped service must never publish or advance the automatic backup
+// schedule. In workspace mode a missing store retains its A-32 diagnosis.
+async function testDisposedCapture(workspaces: boolean): Promise<void> {
+  await withWorkspaceWindow(async () => {
+    assertEquals(
+      Services.prefs.getBoolPref(WORKSPACE_ENABLED_PREF_NAME),
+      workspaces,
+      "disposed capture uses the requested mode",
+    );
     const directory = PathUtils.join(
       PathUtils.profileDir,
       "workspaces",
@@ -716,16 +724,32 @@ async function testWorkspaceStateUnavailable(): Promise<void> {
       assert(service, "service constructed");
       const active = service as WorkspacesBackupService;
       active.dispose();
+      const lastRun = () =>
+        Services.prefs.getStringPref(WORKSPACE_BACKUP_LAST_RUN_PREF_NAME, "");
+      const priorRun = lastRun();
       let message = "";
       try {
         await active.backupNow("manual");
       } catch (error) {
         message = error instanceof Error ? error.message : String(error);
       }
+      if (workspaces) {
+        assertEquals(
+          message,
+          "workspace-state-unavailable",
+          "A-32 capture fails closed",
+        );
+      } else {
+        assertEquals(
+          message,
+          "tab-history-flush-interrupted",
+          "disposed tabs-mode service cannot start a new flush",
+        );
+      }
       assertEquals(
-        message,
-        "workspace-state-unavailable",
-        "A-32 capture fails closed",
+        lastRun(),
+        priorRun,
+        "disposed capture leaves lastRun intact",
       );
       const after = await IOUtils.getChildren(directory).catch(() => []);
       assertEquals(
@@ -736,7 +760,7 @@ async function testWorkspaceStateUnavailable(): Promise<void> {
     } finally {
       dispose();
     }
-  });
+  }, workspaces);
 }
 
 export async function runAllTests(): Promise<void> {
@@ -757,7 +781,11 @@ export async function runAllTests(): Promise<void> {
     { name: "A-31 dangling attribution", fn: testDanglingAttribution },
     {
       name: "A-32 workspace state unavailable",
-      fn: testWorkspaceStateUnavailable,
+      fn: () => testDisposedCapture(true),
+    },
+    {
+      name: "disposed tabs-mode capture rejects before publication",
+      fn: () => testDisposedCapture(false),
     },
   ]);
 }

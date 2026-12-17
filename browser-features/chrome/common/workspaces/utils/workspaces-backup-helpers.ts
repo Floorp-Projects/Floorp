@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { validLayout } from "./backup-layout.ts";
 import type { TWorkspaceID } from "./type.ts";
 import {
   DEFAULT_WORKSPACE_BACKUP_CONFIG,
@@ -458,7 +459,8 @@ export const isWorkspaceBackupWindow = (
   if (value.tabs.length > WORKSPACE_BACKUP_LIMITS.maxTabsPerWindow) {
     return false;
   }
-  return value.tabs.every(isWorkspaceBackupTab);
+  return value.tabs.every(isWorkspaceBackupTab) &&
+    (value.layout === undefined || validLayout(value.layout, value.tabs));
 };
 
 export const isWorkspaceBackupWorkspace = (
