@@ -241,14 +241,28 @@ function testOrderSplitGroupTabsForRestore(): void {
     ["d", 3],
   ]);
 
-  const withPaneIndex = orderSplitGroupTabsForRestore(group, strip, (tab) =>
-    idx.get(tab),
+  const withPaneIndex = orderSplitGroupTabsForRestore(
+    group,
+    strip,
+    (tab) => idx.get(tab),
   );
   assertDeepEquals(
     withPaneIndex,
     ["a", "b", "c", "d"],
     "pane index should dominate restore ordering",
   );
+
+  const saved = new Map<string, number>([
+    ["d", 0],
+    ["c", 1],
+    ["a", 1],
+  ]);
+  assertDeepEquals(
+    orderSplitGroupTabsForRestore(group, strip, (tab) => saved.get(tab)),
+    ["d", "a", "c", "b"],
+    "saved order overrides the strip, ties use the strip and missing panes come last",
+  );
+  assertDeepEquals(group, ["c", "a", "d", "b"], "preserve the source order");
 
   const stripFallback = orderSplitGroupTabsForRestore(
     ["b", "a", "z"],
