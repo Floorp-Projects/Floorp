@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$GITHUB_REPOSITORY" == Floorp-Projects/Floorp ]]
-[[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+[[ "$GITHUB_REF" == refs/heads/codex/daylight-universal-rehearsal && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]
 [[ "$MOZ_BUILD_DATE" =~ ^[0-9]{14}$ ]]
 export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
@@ -19,6 +19,7 @@ test "$(git rev-parse HEAD)" = "$rev"
 test "$(git rev-parse 'HEAD^{tree}')" = 10f49f5a1182f24827c30f49a8aecf304f9bf543
 test -z "$(git status --porcelain)"
 export MOZBUILD_STATE_PATH="$RUNNER_TEMP/mozbuild"
+[[ "$1" == assemble ]]
 case "$1" in
   build)
     [[ "$ARCH" == aarch64 || "$ARCH" == x86_64 ]]
