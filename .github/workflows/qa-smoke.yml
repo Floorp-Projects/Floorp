@@ -1,0 +1,67 @@
+name: Floorp 12.21.6 smoke
+on:
+  push:
+    branches: [qa/12.21.6-1240-smoke]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15, macos-15-intel, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Get and verify release candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          case "$RUNNER_OS" in
+            Windows) id=894201596; file=setup.exe; sha=e66d3235ddca40e553886a1ed520d2bc90c8bdf2f157cdce181ff8c9e58cb792 ;;
+            macOS) id=894201595; file=app.dmg; sha=d6af3595f501371c2f4512abe0f985bc85b067ae8d8ec796da9f62be7e52501d ;;
+            Linux) id=894201601; file=app.tar.xz; sha=cbf5642d0b21877b29fb87833da2cf87e60d11e0a992bf925ba91674256a2aef ;;
+          esac
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$file"
+          python -c 'import hashlib,sys; h=hashlib.file_digest(open(sys.argv[1],"rb"),"sha256").hexdigest();print(h);assert h==sys.argv[2]' "$file" "$sha"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if ((Get-AuthenticodeSignature .\setup.exe).Status -ne 'Valid') { throw 'Installer signature' }
+          $root = "$env:RUNNER_TEMP\FloorpQA"
+          $ini = "$env:RUNNER_TEMP\qa.ini"
+          @('[Install]',"InstallDirectoryPath=$root",'DesktopShortcut=false','StartMenuShortcuts=false','MaintenanceService=false') | Set-Content $ini -Encoding unicode
+          $inst = Start-Process .\setup.exe -ArgumentList "/INI=`"$ini`"" -Wait -PassThru
+          if ($inst.ExitCode -ne 0) { throw 'Install failed' }
+          $files = @(Get-ChildItem $root -File -Recurse -Force | Where-Object Extension -in '.exe','.dll')
+          Write-Host "Checking $($files.Count) signatures"
+          foreach ($file in $files) {
+            if ((Get-AuthenticodeSignature $file.FullName).Status -ne 'Valid') { throw $file.Name }
+          }
+          "QA_BINARY=$root\floorp.exe" >> $env:GITHUB_ENV
+      - if: runner.os == 'macOS'
+        run: |
+          m="$RUNNER_TEMP/dmg"
+          hdiutil attach app.dmg -readonly -nobrowse -mountpoint "$m"
+          app="$RUNNER_TEMP/Floorp.app"
+          ditto "$m"/*.app "$app"
+          hdiutil detach "$m"
+          codesign --verify --deep --strict "$app"
+          bin=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          echo "QA_BINARY=$app/Contents/MacOS/$bin" >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        run: |
+          tar xf app.tar.xz
+          echo "QA_BINARY=$PWD/floorp/floorp" >> "$GITHUB_ENV"
+      - run: python -m pip install -q marionette_driver==3.8.0
+      - run: python -u qa-smoke/smoke.py
