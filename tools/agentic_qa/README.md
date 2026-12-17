@@ -461,6 +461,19 @@ Compare the binding with the job summary. Perform the case and fill the nulls
 in `form.json` from actual measurements. Save redacted PNGs beside it using
 the listed filenames. Only enter `pass` after checking every criterion.
 Keep a failure or blocker for investigation. Never upload the directory.
+Before preparing the draft, run the second command with `--budget` in place
+of `--prepare` after filling the observations. This reports the safe equal
+share in **bytes per PNG** and the shared base64 allowance for this specific
+form. Include every named view, the contact sheet and any history images.
+The 65,535-character limit includes the prefix, LF and canonical ASCII JSON
+with all observations. Each PNG costs four characters per started three
+bytes. Unused space can go to another image. On overflow, the helper prints
+each file's actual bytes and maximum bytes with all other files unchanged.
+The maxima cannot be used simultaneously. Keep the original observations
+and all distinct, readable, redacted views. The helper never edits PNGs.
+If the required evidence cannot fit intact, keep the case blocked. Never
+split it into multiple comments or omit a view.
+
 The second command validates local fields and encodes images in a new
 `draft.txt`. Inspect the text and every image for accuracy and privacy.
 Only Ryosuke-Asano may post the two lines once on the exact commit.

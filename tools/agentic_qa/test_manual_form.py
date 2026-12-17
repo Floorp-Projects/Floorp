@@ -1,13 +1,35 @@
 # SPDX-License-Identifier: MPL-2.0
 """Synthetic worksheets only. No product execution or GitHub calls."""
+import base64
+import json
 from pathlib import Path
+import random
+import struct
 import tempfile
 import unittest
+import zlib
 
 import contract as qa
-from manual_form import prepare, worksheet
+from manual_form import image_budget, prepare, worksheet
 from test_cases import TRACKED
 from test_contract import TARGET, manual_identity, plan_for, screenshot
+
+
+def crop(seed, size):
+    """Synthetic 320x96 RGB crop. Pad to exact boundaries with a PNG text chunk."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">2I5B", 320, 96, 8, 2, 0, 0, 0)
+    rng = random.Random(seed)
+    pixels = b"".join(b"\0" + (rng.randbytes(960) if y < (size - 600) // 960
+                               else bytes([seed, 100, y // 24]) * 320) for y in range(96))
+    body = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels))
+    end = chunk(b"IEND", b"")
+    label = b"Description\0"
+    padding = size - len(body) - len(end) - 12 - len(label)
+    assert 0 <= padding < 1800
+    return body + chunk(b"tEXt", label + b"x" * padding) + end
 
 
 class ManualFormTest(unittest.TestCase):
@@ -27,6 +49,20 @@ class ManualFormTest(unittest.TestCase):
             self.assertGreaterEqual(count, total)
             with self.assertRaises(ValueError):
                 worksheet(plan, TARGET, TRACKED["common.smoke"])
+
+    def test_history_stages_and_image_slots_do_not_overlap(self):
+        key = "workspaces.reopen-recent-backup"
+        self.assertNotIn(key, qa.CHECKPOINTS)
+        item = TRACKED[key]
+        form = worksheet(plan_for(), TARGET, item)
+        self.assertEqual(form["stages"], dict.fromkeys(qa.REOPEN_STAGES))
+        self.assertEqual([form["screenshot"], form["history"]["back"], form["history"]["forward"]],
+                         ["contact.png", "back.png", "forward.png"])
+        key = "workspaces.upgrade-workspace-backup"
+        form = worksheet(plan_for("stable"), TARGET, TRACKED[key])
+        self.assertEqual(form["stages"], dict.fromkeys(qa.CHECKPOINTS[key]))
+        self.assertEqual(set(form["views"]), set(qa.CHECKPOINT_VIEWS[key].split()))
+        self.assertIn("history", form)
 
     def test_reopen_layout_rejects_lost_membership_even_with_all_urls(self):
         item = TRACKED["workspaces.reopen-layout"]
@@ -72,6 +108,40 @@ class ManualFormTest(unittest.TestCase):
                                dict(restored_urls=["One", "One", "Left", "Right"])):
                     with self.subTest(mode=mode, change=change), self.assertRaises(ValueError):
                         draft(**change)
+                # Independently calculate a seven-PNG draft exactly at GitHub's
+                # limit, including the prefix, escaped Unicode and every field.
+                form["observed"] = 'Synthetic "チェック" 🧪\nAll tabs visible'
+                empty = dict(form, stages=stages, screenshot="", views=dict.fromkeys(form["views"], ""))
+                room = 65535 - len(b"floorp-qa-v1\n") - len(qa.canonical(empty))
+                form["observed"] += "." * (room % 4)
+                names = [form["screenshot"], *form["views"].values()]
+                images, blocks = image_budget(worksheet(plan, TARGET, item), dict(form, stages=stages))
+                self.assertEqual(set(images), set(names))
+                self.assertEqual(blocks, room // 4)
+                # Different sizes exercise lending and per-file base64 rounding.
+                lengths = [6001, 6002, 6003, 6100, 6200, 6300]
+                lengths.append(3 * (blocks - sum((n + 2) // 3 for n in lengths)))
+                originals = [crop(i, n) for i, n in enumerate(lengths)]
+                for name, png in zip(names, originals, strict=True):
+                    (path.parent / name).write_bytes(png)
+                comment["body"] = draft()
+                self.assertEqual(len(comment["body"].encode("ascii")), 65535)
+                raw = json.loads(comment["body"].split("\n")[1])
+                screens = [raw["screenshot"], *(raw["views"][name] for name in form["views"])]
+                self.assertEqual([base64.b64decode(v, validate=True) for v in screens], originals)
+                result = qa.manual_confirmations(plan, {form["binding"]: item}, [comment], {2})
+                self.assertEqual(result[0]["observed"], form["observed"])
+                self.assertEqual(result[0]["stages"], stages)
+                form["observed"] += "!"
+                with self.assertRaisesRegex(ValueError, "PNG budget exceeded by 4"):
+                    draft()
+                form["observed"] = form["observed"][:-1]
+                (path.parent / names[-1]).write_bytes(crop(6, lengths[-1] + 1))
+                with self.assertRaisesRegex(ValueError, f"view-panes.png={lengths[-1]+1}/{lengths[-1]}"):
+                    draft()
+                (path.parent / names[-1]).write_bytes(crop(6, 49152))
+                with self.assertRaisesRegex(ValueError, "PNG budget exceeded"):
+                    draft()
                 (path.parent / form["views"]["panes"]).unlink()
                 with self.assertRaises(ValueError):
                     draft()
