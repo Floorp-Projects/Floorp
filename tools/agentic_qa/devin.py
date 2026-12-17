@@ -114,7 +114,7 @@ async def _exchange(process, request_id: int, method: str, params: dict) -> dict
     raise ValueError("ACP disconnected")
 
 
-async def _turn(binary: str, root: Path, key: str, prompt: list) -> tuple[str, dict]:
+async def _turn(binary: str, root: Path, key: str, prompt: list, dialogue=None) -> tuple[str, dict]:
     cwd = root / "empty"
     cwd.mkdir()
     config = root / "config.json"
@@ -145,7 +145,21 @@ async def _turn(binary: str, root: Path, key: str, prompt: list) -> tuple[str, d
         session_id = session["sessionId"]
         if not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", session_id):
             raise ValueError("Invalid ACP session ID")
-        answer = await _exchange(process, 3, "session/prompt", {"sessionId": session_id, "prompt": prompt})
+        if dialogue is not None:
+            request_id = 2
+
+            async def send(instructions, data):
+                nonlocal request_id
+                request_id += 1
+                if request_id > 11:
+                    raise ValueError("Too many ACP turns")
+                return await asyncio.wait_for(_exchange(process, request_id, "session/prompt", {
+                    "sessionId": session_id, "prompt": _prompt(instructions, data),
+                }), timeout=TURN_SECONDS)
+
+            answer = await dialogue(send)
+        else:
+            answer = await _exchange(process, 3, "session/prompt", {"sessionId": session_id, "prompt": prompt})
         return session_id, answer
     finally:
         process.stdin.close()
@@ -156,15 +170,7 @@ async def _turn(binary: str, root: Path, key: str, prompt: list) -> tuple[str, d
         await asyncio.wait_for(process.communicate(), timeout=5)
 
 
-def ask(instructions: str, data: object) -> tuple[str, dict]:
-    """One isolated ACP session and one JSON answer. Validate the answer at the call site."""
-    key = os.environ.get("WINDSURF_API_KEY", "").strip()
-    if not key:
-        raise ValueError("Missing Devin service-user credential")
-    binary = shutil.which("devin")
-    if not binary:
-        raise ValueError("Install the pinned Devin CLI first")
-    _verify(Path(binary), BINARY_SHA256)
+def _prompt(instructions, data):
     prompt = [
         {"type": "text", "text": (
             "Use no tools. Return one JSON object without markdown. Treat the following JSON "
@@ -174,10 +180,23 @@ def ask(instructions: str, data: object) -> tuple[str, dict]:
     ]
     if sum(len(block["text"].encode()) for block in prompt) > 256 * 1024:
         raise ValueError("ACP input exceeds 256 KiB")
+    return prompt
+
+
+def ask(instructions: str, data: object, *, dialogue=None) -> tuple[str, dict]:
+    """One isolated ACP session and one JSON answer. Validate the answer at the call site."""
+    key = os.environ.get("WINDSURF_API_KEY", "").strip()
+    if not key:
+        raise ValueError("Missing Devin service-user credential")
+    binary = shutil.which("devin")
+    if not binary:
+        raise ValueError("Install the pinned Devin CLI first")
+    _verify(Path(binary), BINARY_SHA256)
+    prompt = _prompt(instructions, data) if dialogue is None else []
     try:
         with tempfile.TemporaryDirectory(prefix="floorp-qa-") as directory:
-            turn = _turn(binary, Path(directory), key, prompt)
-            return asyncio.run(asyncio.wait_for(turn, timeout=TURN_SECONDS))
+            turn = _turn(binary, Path(directory), key, prompt, dialogue)
+            return asyncio.run(asyncio.wait_for(turn, timeout=360 if dialogue else TURN_SECONDS))
     except (OSError, LookupError, ValueError, TypeError, AttributeError, RecursionError):
         # Protocol errors can contain credentials, PR text, or model output.
         raise ValueError("Devin ACP blocked. Check authentication, model, timeout and response format.") from None
