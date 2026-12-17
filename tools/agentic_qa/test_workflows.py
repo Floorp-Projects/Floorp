@@ -175,26 +175,29 @@ class Workflows(unittest.TestCase):
         script = "async function report(context, github, core, process) {\n" + step["with"]["script"] + "}"
         subprocess.run(["node", "-e", script + harness], check=True, timeout=15)
 
-    @patch.dict(os.environ, QA_MAINTAINERS="42,567,10,56")
+    @patch.dict(os.environ, QA_MAINTAINERS="73892113,42,567,10,56")
     @patch("controller.recheck_evidence")
-    def test_enforcement_requires_an_independent_exact_evidence_review(self, recheck):
+    def test_enforcement_requires_exact_personal_review_even_for_owner_authored_pr(self, recheck):
         plan = plan_for()
-        verdict = dict(plan=controller.digest(plan), verdict="pass", manual=[{"user": 56}])
+        plan["pr_author"] = 73892113
+        verdict = dict(plan=controller.digest(plan), verdict="pass", manual=[{"user": 73892113}])
         fingerprint = controller.digest(verdict)
-        approval = dict(state="approved", user=dict(id=42, type="User"), comment=fingerprint,
+        approval = dict(state="approved", user=dict(id=73892113, type="User"), comment=fingerprint,
                         environments=[dict(name="agentic-qa-pr-evidence")])
         for entries in ([], [approval, approval], [dict(approval, state="rejected")],
                         [dict(approval, user=dict(id=1, type="User"))],
                         [dict(approval, user=dict(id=567, type="User"))],
                         [dict(approval, user=dict(id=10, type="User"))],
                         [dict(approval, user=dict(id=56, type="User"))],
-                        [dict(approval, user=dict(id=42, type="Bot"))],
+                        [dict(approval, user=dict(id=73892113, type="Bot"))],
                         [dict(approval, comment="b" * 64)], [dict(approval, environments=[])]):
             with self.assertRaises(ValueError):
                 controller.confirm_pr(plan, verdict, fingerprint, entries, 10)
         for change in ({"plan": "0" * 64}, {"manual": []}, {"verdict": "fail"}):
             with self.assertRaises(ValueError):
                 controller.confirm_pr(plan, dict(verdict, **change), fingerprint, [approval], 10)
+        with patch.dict(os.environ, QA_MAINTAINERS="42"), self.assertRaises(ValueError):
+            controller.confirm_pr(plan, verdict, fingerprint, [approval], 73892113)
         recheck.assert_not_called()
-        controller.confirm_pr(plan, verdict, fingerprint, [approval], 10)
+        controller.confirm_pr(plan, verdict, fingerprint, [approval], 73892113)
         recheck.assert_called_once_with(plan, verdict)
