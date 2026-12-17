@@ -10,12 +10,12 @@ import {
   updateHandles,
 } from "./components/split-view-splitters.js";
 import {
-  initLayoutPicker,
   destroyLayoutPicker,
+  initLayoutPicker,
 } from "./components/split-view-layout-picker.js";
 import {
-  initToolbarButtonEnhancement,
   destroyToolbarButtonEnhancement,
+  initToolbarButtonEnhancement,
 } from "./components/split-view-toolbar-button.js";
 import splitViewStyles from "./styles/split-view.css?inline";
 import { createPatchState } from "./patches/patch-state.js";
@@ -26,16 +26,17 @@ import { initSplitViewEvents } from "./patches/event-listeners.js";
 import { initActivePaneTracker } from "./patches/active-pane-tracker.js";
 import { initSessionRestore } from "./patches/session-restore.js";
 import { initOpenTabsPickerEscape } from "./patches/opentabs-picker-escape.js";
+import { initOpenTabsWidthOverride } from "./patches/opentabs-width.js";
 import {
   destroyPaneDrag,
   initPaneDrag,
   updatePaneDragGrips,
 } from "./components/split-view-pane-drag.js";
-import { initTabDrop, destroyTabDrop } from "./components/split-view-tab-drop.js";
 import {
-  applyLayout,
-  applyLayoutAttribute,
-} from "./layout.js";
+  destroyTabDrop,
+  initTabDrop,
+} from "./components/split-view-tab-drop.js";
+import { applyLayout, applyLayoutAttribute } from "./layout.js";
 import type { SplitViewLayout } from "./data/types.js";
 
 /**
@@ -77,6 +78,7 @@ export class SplitViewManager {
     initActivePaneTracker(this.logger);
     initSessionRestore(this.logger);
     initOpenTabsPickerEscape(this.logger);
+    initOpenTabsWidthOverride(this.logger);
     initPaneDrag(this.logger);
     initTabDrop(this.logger);
 
