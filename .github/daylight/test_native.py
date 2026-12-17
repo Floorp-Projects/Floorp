@@ -107,7 +107,9 @@ ac_add_options --enable-unverified-updates
             "--disable-updater",
         ):
             self.assertNotIn(option, script)
-        self.assertIn("-verify_arch x86_64 arm64", script)
+        self.assertIn(
+            '"$LIPO" "$app/Contents/MacOS/floorp" -verify_arch x86_64 arm64', script
+        )
         self.assertIn('product "$RUNNER_TEMP/product" macos', script)
 
     def test_cleanup_order(self):
