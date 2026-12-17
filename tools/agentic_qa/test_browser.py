@@ -45,6 +45,10 @@ class BrowserTest(unittest.TestCase):
     def run_case(self):
         return browser._case(0, CASE, PACKAGE, self.root / "floorp", None, self.root, "a" * 64)
 
+    def test_product_does_not_inject_a_startup_url(self):
+        self.assertEqual(self.run_case()["status"], "pass")
+        self.assertIs(self.launch.call_args.kwargs["open_blank"], False)
+
     def test_windows_release_delay_retries_only_cleanup(self):
         locked = PermissionError()
         locked.winerror = 32
@@ -169,6 +173,17 @@ class BrowserTest(unittest.TestCase):
         client.buffer = b"4:true2:[]"
         self.assertIs(client.receive(), True)
         self.assertEqual(client.receive(), [])
+
+
+class LaunchTest(unittest.TestCase):
+    @patch("subprocess.Popen")
+    def test_default_and_product_arguments(self, spawn):
+        for bidi in (False, True):
+            for options, urls in (({}, ["about:blank"]), ({"open_blank": False}, [])):
+                browser.native.HostProcess("floorp", "floorp", "profile", ".", None, bidi=bidi, **options)
+                self.assertEqual(spawn.call_args.args[0], [
+                    "floorp", "--no-remote", "--profile", "profile", "--marionette",
+                    "--remote-allow-system-access", *(["--remote-debugging-port", "0"] if bidi else []), *urls])
 
 
 class NavigationTest(unittest.TestCase):

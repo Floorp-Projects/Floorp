@@ -107,7 +107,9 @@ def _install(package, root, expected):
 @contextmanager
 def _browser(binary, profile, port, expected, events):
     with open(os.devnull, "wb") as log:
-        host = native.HostProcess(binary, binary, profile, profile.parent, log, env=_env())
+        # Let the product choose the startup document and restore the selection.
+        # A command-line URL requests a competing navigation on every launch.
+        host = native.HostProcess(binary, binary, profile, profile.parent, log, env=_env(), open_blank=False)
     client = None
     try:
         def connect():

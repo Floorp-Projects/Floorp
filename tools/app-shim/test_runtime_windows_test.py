@@ -9,7 +9,7 @@ any OS.
 """
 
 import importlib.util
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import signal
 import subprocess
 import unittest
@@ -30,8 +30,8 @@ class WindowsHostProcessTests(unittest.TestCase):
         windows = patch.object(runtime, "IS_WINDOWS", True)
         windows.start()
         self.addCleanup(windows.stop)
-        self.profile = Path("C:/Temp/private unique/profile")
-        self.binary = Path("C:/Floorp QA/floorp.exe")
+        self.profile = PureWindowsPath("C:/Temp/private unique/profile")
+        self.binary = PureWindowsPath("C:/Floorp QA/floorp.exe")
         with patch.object(runtime.subprocess, "Popen") as launch:
             launch.return_value = Mock(pid=LAUNCHER_PID)
             self.host = runtime.HostProcess(self.binary, self.binary, self.profile,

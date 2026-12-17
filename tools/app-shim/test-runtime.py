@@ -100,12 +100,14 @@ class Marionette:
 class HostProcess:
     """Keep a LaunchServices helper distinct from the exact test browser it owns."""
 
-    def __init__(self, browser, binary, profile, output, log, launch_services=False, *, bidi=False, env=None):
+    def __init__(self, browser, binary, profile, output, log, launch_services=False, *, bidi=False, env=None, open_blank=True):
         self.profile = profile
         self.command = [str(binary), "--no-remote", "--profile", str(profile),
-                        "--marionette", "--remote-allow-system-access", "about:blank"]
+                        "--marionette", "--remote-allow-system-access"]
         if bidi:
-            self.command[-1:-1] = ["--remote-debugging-port", "0"]
+            self.command.extend(["--remote-debugging-port", "0"])
+        if open_blank:
+            self.command.append("about:blank")
         self.launch_services = launch_services
         self.pid = None
         self.identity = None
