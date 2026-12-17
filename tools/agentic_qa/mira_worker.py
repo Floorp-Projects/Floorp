@@ -350,6 +350,11 @@ async def assess(llm, changes, files, base, head, current=None):
             {"role": "system", "content": audit.POLICY + "\n" + task +
              " The worker supplies all inventory totals. Do not estimate or restate counts."
              " Use exactly three fields: verdict, report (12-5000 characters), reviewed."
+             " Aim for 1800 characters total in report, never more than 5000 including spaces."
+             " Summarize related evidence together. Do not repeat the manifest, reviewed list,"
+             " hashes or full patches in report. Keep all material failures and dependencies."
+             " If evidence cannot fit, use Failed for a demonstrated defect or Inconclusive"
+             " for uncertainty. Never omit findings to obtain Passed."
              " " + instructions + " Required IDs for complete coverage: " + json.dumps(required) +
              ". Report only IDs actually inspected, each once. If incomplete, do not pass."
              " Write a concise plain-text report in English with"
@@ -371,7 +376,8 @@ async def assess(llm, changes, files, base, head, current=None):
                 raise AuditError(stage, "invalid-json") from None
             if (not isinstance(answer, dict) or set(answer) != {"verdict", "report", "reviewed"}
                     or answer.get("verdict") not in ("Passed", "Failed", "Inconclusive")
-                    or not isinstance(answer.get("report"), str) or not 12 <= len(answer["report"].strip()) <= 5000):
+                    or not isinstance(answer.get("report"), str) or len(answer["report"].strip()) < 12
+                    or len(answer["report"]) > 5000):
                 raise AuditError(stage, "schema-mismatch")
             return answer
 

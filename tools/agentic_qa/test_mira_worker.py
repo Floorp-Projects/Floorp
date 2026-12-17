@@ -62,6 +62,24 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((snapshot["base"], snapshot["head"], snapshot["case_revision"]),
                              (BASE, HEAD, HEAD))
 
+    async def test_report_budget_and_rejection_include_whitespace(self):
+        for extra in ("", " ", "x"):
+            llm = AsyncMock()
+            report = "ui.ts: ".ljust(4999, "a") + "b" + extra
+            llm.complete_with_tools.return_value = json.dumps(
+                dict(verdict="Passed", report=report, reviewed=["1.1"]))
+            if extra:
+                with self.assertRaisesRegex(worker.AuditError, "schema-mismatch"):
+                    await worker.assess(llm, CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+            else:
+                verdict, _ = await worker.assess(llm, CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+                self.assertEqual(verdict, "Passed")
+            llm.complete_with_tools.assert_awaited_once()
+            messages, tools = llm.complete_with_tools.call_args.args
+            self.assertIn("Aim for 1800 characters total", messages[0]["content"])
+            schema = tools[0]["function"]["parameters"]
+            self.assertEqual(schema["properties"]["report"]["maxLength"], 5000)
+
     async def test_assignment_and_synthesis_namespaces_are_explicit_and_disjoint(self):
         files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
         ids = [["1.1"], ["2.1"], ["1", "2"]]
