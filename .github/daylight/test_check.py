@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -32,18 +31,24 @@ class Routing(unittest.TestCase):
         for target in ("stable", "macos", "starlight"):
             self.assertRaises(ValueError, check.validate_source, run, artifact, target, digest)
 
-    def test_profile(self):
+    def test_initial_mac_entitlements(self):
         ent = plistlib.loads(Path(__file__).with_name("firefox.browser.xml").read_bytes())
-        p = dict(Entitlements=ent, TeamIdentifier=["DV2U35YBHT"], ExpirationDate=datetime.datetime(2044, 1, 1))
-        check.validate_profile(p)
-        for change in (dict(TeamIdentifier=["OTHER"]), dict(ExpirationDate=datetime.datetime(2020, 1, 1)),
-                       dict(ProvisionedDevices=["test"])):
-            self.assertRaises(ValueError, check.validate_profile, {**p, **change})
-        for key, value in [("com.apple.application-identifier", "DV2U35YBHT.app.floorp.Floorp"),
-                           ("com.apple.application-identifier", "DV2U35YBHT.*"),
-                           ("com.apple.developer.web-browser.public-key-credential", False),
-                           ("com.apple.security.get-task-allow", True)]:
-            self.assertRaises(ValueError, check.validate_profile, dict(p, Entitlements={**ent, key: value}))
+        for key in ("com.apple.developer.web-browser.public-key-credential",
+                    "com.apple.application-identifier", "com.apple.security.get-task-allow"):
+            self.assertNotIn(key, ent)
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            with patch("subprocess.check_output", return_value=plistlib.dumps(ent)) as display:
+                check.verify_mac_entitlements(app)
+                self.assertEqual([c.args[0][3] for c in display.call_args_list], ["arm64", "x86_64"])
+            for key in ("com.apple.developer.web-browser.public-key-credential",
+                        "com.apple.application-identifier", "com.apple.security.get-task-allow"):
+                bad = plistlib.dumps({**ent, key: True})
+                for pair in ([bad, plistlib.dumps(ent)], [plistlib.dumps(ent), bad]):
+                    with patch("subprocess.check_output", side_effect=pair):
+                        self.assertRaises(ValueError, check.verify_mac_entitlements, app)
+            (app / "embedded.provisionprofile").touch()
+            self.assertRaises(ValueError, check.mac_policy, app)
 
     def test_windows(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -91,7 +96,7 @@ class Routing(unittest.TestCase):
         file = Path(__file__).resolve().parents[1] / "workflows/daylight-os-signing.yml"
         workflow = file.read_text()
         for text in ("contents: write", "secrets: inherit", "secrets.PAT", "MAR_PRIMARY",
-                     "secrets.APPLE_PROVISIONING_PROFILE_BASE64", "publish_release", "package.yml"):
+                     "PROVISIONING_PROFILE", "publish_release", "package.yml"):
             self.assertNotIn(text, workflow)
         self.assertNotIn("secrets.", workflow.split("  windows:\n")[0])
         submissions = workflow.split("uses: signpath/github-action-submit-signing-request@")[1:]

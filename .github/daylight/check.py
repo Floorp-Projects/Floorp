@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Read-only checks for the Daylight OS signing path."""
 import configparser
-import datetime
 import hashlib
 import json
 import os
@@ -29,17 +28,25 @@ def require(value, message):
         raise ValueError(message)
 
 
-def validate_profile(profile):
-    ent = profile["Entitlements"]
-    require(profile["TeamIdentifier"] == [TEAM], "Wrong Apple team")
-    require(ent.get("com.apple.application-identifier") == TEAM + "." + BUNDLE,
-            "Expected an explicit Daylight profile")
-    require(ent.get("com.apple.developer.web-browser.public-key-credential") is True,
-            "Missing browser passkey entitlement")
-    require(not ent.get("com.apple.security.get-task-allow") and not profile.get("ProvisionedDevices"),
-            "Development profiles are not allowed")
-    require(profile["ExpirationDate"].replace(tzinfo=datetime.timezone.utc) >
-            datetime.datetime.now(datetime.timezone.utc), "Expired profile")
+def mac_policy(app):
+    require(not any(app.rglob("*.provisionprofile")), "Unexpected provisioning profile")
+    policy = plistlib.loads(Path(__file__).with_name("firefox.browser.xml").read_bytes())
+    allowed = {"com.apple.security." + name for name in (
+        "cs.disable-library-validation", "cs.allow-jit", "device.audio-input",
+        "device.camera", "device.usb", "personal-information.location", "smartcard",
+    )}
+    require(set(policy) == allowed and all(v is True for v in policy.values()),
+            "Unexpected Daylight browser entitlements")
+    return policy
+
+
+def verify_mac_entitlements(app):
+    expected = mac_policy(app)
+    for arch in ("arm64", "x86_64"):
+        raw = subprocess.check_output([
+            "/usr/bin/codesign", "--display", "--arch", arch, "--entitlements", "-", app,
+        ])
+        require(plistlib.loads(raw) == expected, f"Unexpected {arch} browser entitlements")
 
 
 def validate_source(run, artifact, platform, digest):
@@ -76,6 +83,7 @@ def validate_product(root, platform):
         require({p.name for p in root.iterdir()} == {"Floorp Daylight.app"}, "Unexpected Mac files")
         contents = root / "Floorp Daylight.app/Contents"
         app = contents / "Resources"
+        mac_policy(contents)
         info = plistlib.loads((contents / "Info.plist").read_bytes())
         require(info["CFBundleIdentifier"] == BUNDLE, "Wrong Mac product")
         require(set(info["SMPrivilegedExecutables"]) == {BUNDLE + ".updater", BUNDLE + ".dmgInstallHelper"},
@@ -177,8 +185,8 @@ def fetch(platform, artifact_id, digest):
 if __name__ == "__main__":
     if sys.argv[1] == "source":
         fetch(*sys.argv[2:])
-    elif sys.argv[1] == "profile":
-        validate_profile(plistlib.loads(sys.stdin.buffer.read()))
+    elif sys.argv[1] == "signed-mac":
+        verify_mac_entitlements(Path(sys.argv[2]))
     elif sys.argv[1] == "unpack":
         unpack(*sys.argv[2:])
     elif sys.argv[1] == "product":

@@ -134,10 +134,6 @@ jobs:
           echo 'd1a532150adaf90048260d76359261aa716abafc45c53c5dc18845029184334a  rc.tar.gz' | shasum -a 256 -c -
           tar xzf rc.tar.gz "$file/rcodesign"
           install -m 755 "$file/rcodesign" rcodesign
-      - name: Verify Daylight passkey provisioning
-        env:
-          PROFILE: ${{ secrets.DAYLIGHT_APPLE_PROVISIONING_PROFILE_BASE64 }}
-        run: bash .github/daylight/mac.sh profile
       - name: Sign with the shared Developer ID
         env:
           P12: ${{ secrets.APPLE_DEVELOPER_P12_BASE64 }}

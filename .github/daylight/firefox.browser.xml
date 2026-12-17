@@ -27,11 +27,6 @@
     <!-- For SmartCardServices(7) -->
     <key>com.apple.security.smartcard</key><true/>
 
-    <!-- Required for com.apple.developer.web-browser.public-key-credential -->
-    <key>com.apple.application-identifier</key>
-    <string>DV2U35YBHT.app.floorp.FloorpDaylight</string>
-
-    <!-- For platform passkey (webauthn) support -->
-    <key>com.apple.developer.web-browser.public-key-credential</key><true/>
+    <!-- Initial Daylight release uses Gecko WebAuthn without Apple platform passkeys. -->
   </dict>
 </plist>

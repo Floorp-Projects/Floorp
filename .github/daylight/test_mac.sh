@@ -17,12 +17,11 @@ base64() { cat; }
 security() {
   record security "$@"
   case "$1" in
-    cms) echo fixture ;;
     find-identity) printf '  1) %040d "Developer ID Application: Test (DV2U35YBHT)"
 ' 1 ;;
   esac
 }
-python3() { record python3 "$@"; if [[ "$2" == profile ]]; then grep -qx fixture; fi; }
+python3() { record python3 "$@"; }
 openssl() { echo fake; }
 codesign() { record codesign "$@"; }
 xcrun() { record xcrun "$@"; }
@@ -33,10 +32,10 @@ hdiutil() {
   if [[ "$1" == attach ]]; then mkdir -p "$RUNNER_TEMP/daylight-volume/Floorp Daylight.app/Contents/MacOS"; fi
 }
 mode() ( set -- "$1"; source .github/daylight/mac.sh )
-PROFILE=fixture mode profile
 P12=fixture PASSWORD=test mode sign
 test ! -e "$RUNNER_TEMP/daylight.p12"
-test -s "$RUNNER_TEMP/unsigned/Floorp Daylight.app/Contents/embedded.provisionprofile"
+test ! -e "$RUNNER_TEMP/unsigned/Floorp Daylight.app/Contents/embedded.provisionprofile"
+grep -q '^python3 .github/daylight/check.py signed-mac .*unsigned/Floorp Daylight.app$' "$log"
 grep -q '^security delete-keychain ' "$log"
 grep -q '^python3 .github/daylight/mac.py ' "$log"
 grep -qF -- "-srcfolder $RUNNER_TEMP/unsigned " "$log"
@@ -47,6 +46,7 @@ test -s "$RUNNER_TEMP/daylight-macos-tree.tar"
 grep -q '^rcodesign notary-submit ' "$log"
 grep -q '^xcrun stapler validate ' "$log"
 grep -q '^spctl --assess --type execute .*Floorp Daylight.app$' "$log"
+grep -q '^python3 .github/daylight/check.py signed-mac .*daylight-volume/Floorp Daylight.app$' "$log"
 grep -q '^hdiutil detach ' "$log"
 mv "$RUNNER_TEMP/daylight-volume" "$RUNNER_TEMP/checked"
 : > "$log"
