@@ -1341,6 +1341,31 @@ async function testSsbWindow(): Promise<void> {
   });
 }
 
+type LayoutTab = XULElement & {
+  group?: { tabs: XULElement[]; label: string; collapsed: boolean };
+  splitview?: { tabs: XULElement[] };
+};
+
+function assertLayout(tabs: LayoutTab[], stage: string): void {
+  const [one, two, left, right] = tabs;
+  const group = one.group;
+  const split = left.splitview;
+  assert(group && group === two.group, stage + " H-23 same tab group");
+  assertEquals(group.label, "QA g4", stage + " H-23 original label");
+  assert(
+    group.tabs.length === 2 && group.tabs[0] === one && group.tabs[1] === two,
+    stage + " H-23 exact ordered members",
+  );
+  assert(!left.group && !right.group, stage + " H-23 split outside group");
+  assert(split && split === right.splitview, stage + " H-22 same split");
+  assert(
+    split.tabs.length === 2 && split.tabs[0] === left &&
+      split.tabs[1] === right,
+    stage + " H-22 exact left and right panes",
+  );
+  assert(!one.splitview && !two.splitview, stage + " H-22 group outside split");
+}
+
 // H-22 / H-23: split view and tab groups survive a round trip.
 async function testSplitViewAndGroups(): Promise<void> {
   const urls = [0, 1, 2, 3].map((i) => `${PREFIX}/grp-${i}`);
@@ -1366,6 +1391,7 @@ async function testSplitViewAndGroups(): Promise<void> {
         split = true;
       }
       await settle();
+      assertLayout(created, "source");
       const sourceInSplit = created.filter((t) =>
         !!(t as unknown as { splitview?: unknown }).splitview
       ).length;
@@ -1397,6 +1423,22 @@ async function testSplitViewAndGroups(): Promise<void> {
           !!(t as unknown as { splitview?: unknown }).splitview
         ).length,
       });
+      const restored = urls.map((url) => {
+        const matches = added.filter((t) => tabUrls(win, t).includes(url));
+        assertEquals(matches.length, 1, `H-22/H-23 one copy of ${url}`);
+        return matches[0] as LayoutTab;
+      });
+      assertEquals(new Set(restored).size, 4, "H-22/H-23 four distinct tabs");
+      assertLayout(restored, "restored");
+      const group = restored[0].group;
+      assert(group, "H-23 restored group");
+      g.selectedTab = restored[2];
+      group.collapsed = true;
+      await waitFor(() => group.collapsed, "H-23 group collapses");
+      assertLayout(restored, "collapsed");
+      group.collapsed = false;
+      await waitFor(() => !group.collapsed, "H-23 group expands");
+      assertLayout(restored, "expanded");
     }, false);
   });
 }
