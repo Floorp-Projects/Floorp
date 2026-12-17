@@ -176,8 +176,12 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    receives signing credentials. Rotate keys and policy together with CI.
    The worker assigns IDs to patches and specifications in each portion.
    The final synthesis checks the portion manifest against the reports.
-   Missing, repeated or foreign IDs block a pass. The manifest records input
-   distribution. It cannot establish that the model understood a change.
+   Each portion reports dotted assignment IDs such as `"1.1"`. Synthesis
+   reports string portion numbers such as `"1"` and `"2"`, never dotted IDs.
+   The ACP schema constrains passes and the worker independently checks
+   exact membership. Missing, repeated or foreign IDs block a pass.
+   The manifest records input distribution. It cannot establish that
+   the model understood a change.
    After a reviewed policy update, redeliver the original synchronize
    event on the trusted host for the current HEAD. The latest valid receipt
    with this policy, base, HEAD and file inventory suppresses duplicate work,
@@ -203,9 +207,9 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    the Mira journal against the LF Git blobs. Use a single process per
    persistent queue. Inspect stage, head, portion, size, duration and
    verdict without recording raw model output or authorization data.
-   Transient reads get up to three attempts and malformed or transient
-   model exchanges get two. Completed verdicts are never retried for
-   quality. An ambiguous POST requires a new receipt lookup before
+   Transient reads get up to three attempts and model transport failures
+   get up to two. Never retry malformed answers or completed verdicts.
+   An ambiguous POST requires a new receipt lookup before
    delivery. After three queue failures the job moves to a .held file.
    Resolve the logged cause and check the latest receipt before replay.
    The webhook runs the audit separately from ordinary review. Only a
