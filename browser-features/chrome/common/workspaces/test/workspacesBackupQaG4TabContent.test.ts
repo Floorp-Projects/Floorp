@@ -461,8 +461,8 @@ async function testCancelledHistoryFlush(): Promise<void> {
 
 // A closed owner can no longer run its timeout or promise continuations.
 // The surviving window must release its listener before the flush resolves.
-async function testFlushOwnerClosed(): Promise<void> {
-  await withCleanup(async () => {
+async function testFlushOwnerClosed(start: string): Promise<void> {
+  await withCleanup(async (track) => {
     await withWindows(false, false, async (open) => {
       const survivor = (await open()) as QaWindow;
       const owner = (await open()) as QaWindow;
@@ -472,7 +472,31 @@ async function testFlushOwnerClosed(): Promise<void> {
         addTabsProgressListener(listener: unknown): void;
         removeTabsProgressListener(listener: unknown): void;
       };
-      const held = tabs.getBrowserForTab(tabs.selectedTab);
+      const survivingBackup = survivor.workspacesBackupFuncs;
+      assert(survivingBackup, "survivor exposes the backup API");
+      const active = tabs.addTab(start, {
+        triggeringPrincipal: Services.scriptSecurityManager
+          .getSystemPrincipal(),
+      });
+      tabs.selectedTab = active;
+      const held = tabs.getBrowserForTab(active);
+      await waitFor(
+        () => held.contentTitle === "first",
+        "survivor page loaded",
+      );
+      const manualFiles = async () =>
+        (await survivingBackup.listBackups())
+          .filter((entry) => entry.kind === "manual")
+          .map((entry) => entry.fileName)
+          .sort();
+      const before = await manualFiles();
+      // listBackups skips invalid records. Check disk too, so a truncated
+      // result or abandoned temporary file cannot masquerade as no output.
+      const files = async () =>
+        (await IOUtils.exists(backupDir()))
+          ? (await IOUtils.getChildren(backupDir())).sort()
+          : [];
+      const priorFiles = await files();
       const hold = Promise.withResolvers<boolean>();
       const flush = TabStateFlusher.flush;
       const add = tabs.addTabsProgressListener;
@@ -493,6 +517,7 @@ async function testFlushOwnerClosed(): Promise<void> {
         observed = registration;
         return hold.promise;
       };
+      let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         const capture = backup.backupNow().then(
           () => "published",
@@ -508,21 +533,68 @@ async function testFlushOwnerClosed(): Promise<void> {
         );
         const outcome = await Promise.race([
           capture,
-          new Promise<string>((resolve) =>
-            setTimeout(() => resolve("pending"), 5000)
-          ),
+          new Promise<string>((resolve) => {
+            timeout = setTimeout(() => resolve("pending"), 5000);
+          }),
         ]);
         assertEquals(
           outcome,
           "tab-history-flush-interrupted",
           "capture aborted while still held",
         );
+        assertStringArrayEqual(
+          await manualFiles(),
+          before,
+          "no aborted backup published",
+        );
       } finally {
+        clearTimeout(timeout);
         hold.resolve(true);
         TabStateFlusher.flush = flush;
         tabs.addTabsProgressListener = add;
         tabs.removeTabsProgressListener = remove;
       }
+      await settle();
+      assertStringArrayEqual(
+        await files(),
+        priorFiles,
+        "no file left after releasing the flush",
+      );
+      assertEquals(tabs.selectedTab, active, "survivor selection unchanged");
+      assertEquals(held.currentURI.spec, start, "survivor page unchanged");
+
+      const retry = await survivingBackup.backupNow();
+      track(retry.fileName);
+      assert(!before.includes(retry.fileName), "retry uses a new file");
+      assertStringArrayEqual(
+        await manualFiles(),
+        [...before, retry.fileName].sort(),
+        "only the successful retry publishes a backup",
+      );
+      assertStringArrayEqual(
+        await files(),
+        [...priorFiles, PathUtils.join(backupDir(), retry.fileName)].sort(),
+        "retry leaves exactly one new file and no delayed aborted output",
+      );
+      const saved = await readBackup(retry.fileName);
+      assertEquals(saved.kind, "manual", "retry writes a manual record");
+      assertEquals(saved.mode, "tabs", "retry remains in tabs mode");
+      const copies = saved.windows.flatMap((w) => w.tabs).filter((t) =>
+        t.url === start
+      );
+      assertEquals(
+        copies.length,
+        1,
+        "retry captures the surviving page exactly once",
+      );
+      assert(copies[0].isSelected, "retry preserves the selected page");
+      const state = copies[0].state as SessionTabState;
+      assertEquals(state.index, 1, "retry preserves the history index");
+      assertEquals(
+        state.entries?.map((entry) => entry.url).join(","),
+        start,
+        "retry preserves the exact history",
+      );
     }, false);
   });
 }
@@ -1589,7 +1661,7 @@ export async function runAllTests(): Promise<void> {
     },
     {
       name: "closing the flush owner releases other windows",
-      fn: testFlushOwnerClosed,
+      fn: () => withLocalHistoryPages(testFlushOwnerClosed),
     },
     {
       name: "H-27 hung flush aborts and releases the next backup",
