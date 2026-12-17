@@ -16,7 +16,8 @@ jobs:
       - name: Check codesign entitlement format
         run: |
           set -euo pipefail
-          xcrun clang -arch x86_64 -arch arm64 -x c - -o "$RUNNER_TEMP/sample" <<< 'int main(void){return 0;}'
+          echo "int main(void){return 0;}" > "$RUNNER_TEMP/sample.c"
+          xcrun clang -arch x86_64 -arch arm64 "$RUNNER_TEMP/sample.c" -o "$RUNNER_TEMP/sample"
           codesign --force --sign - --options runtime --entitlements .github/daylight/firefox.browser.xml "$RUNNER_TEMP/sample"
           for flags in "--entitlements -" "--entitlements - --xml" "--entitlements :-"; do
             echo "$flags"
