@@ -40,6 +40,9 @@ export const zPanelSidebarConfig = t.intersection([
   t.partial({
     overlay: t.boolean,
     openOnHover: t.boolean,
+    showAddonsManagerShortcut: t.boolean,
+    showPasswordsShortcut: t.boolean,
+    showFirefoxSettingsShortcut: t.boolean,
     floatingWidth: t.number,
     floatingHeight: t.number,
     floatingPositionLeft: t.number,

@@ -60,6 +60,9 @@ export async function getPanelSidebarSettings(): Promise<
     globalWidth: config.globalWidth,
     displayed: config.displayed ?? false,
     webExtensionRunningEnabled: config.webExtensionRunningEnabled ?? false,
+    showAddonsManagerShortcut: config.showAddonsManagerShortcut ?? true,
+    showPasswordsShortcut: config.showPasswordsShortcut ?? true,
+    showFirefoxSettingsShortcut: config.showFirefoxSettingsShortcut ?? true,
   };
 }
 
