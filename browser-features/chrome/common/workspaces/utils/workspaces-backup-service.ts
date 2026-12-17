@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { captureLayout, restoreLayout } from "./backup-layout.ts";
 import { onCleanup } from "solid-js";
 import { selectedWorkspaceID, workspacesDataStore } from "../data/data.ts";
 import {
@@ -1086,6 +1087,11 @@ export class WorkspacesBackupService {
         gBrowser: currentBrowser,
         resolveWorkspaceId: () => options.assignWorkspaceId,
       });
+      let offset = 0;
+      for (const captured of windows) {
+        restoreLayout(currentBrowser, captured.layout, flatOutcomes, offset);
+        offset += captured.tabs.length;
+      }
       return {
         outcomes: flatOutcomes,
         windowFailures: 0,
@@ -1115,12 +1121,12 @@ export class WorkspacesBackupService {
       flatIndex += captured.tabs.length;
 
       if (position === 0) {
-        outcomes.push(
-          ...await restoreTabsIntoWindow(captured.tabs, {
-            gBrowser: currentBrowser,
-            resolveWorkspaceId: () => options.assignWorkspaceId,
-          }),
-        );
+        const result = await restoreTabsIntoWindow(captured.tabs, {
+          gBrowser: currentBrowser,
+          resolveWorkspaceId: () => options.assignWorkspaceId,
+        });
+        restoreLayout(currentBrowser, captured.layout, result);
+        outcomes.push(...result);
         continue;
       }
 
@@ -1155,6 +1161,7 @@ export class WorkspacesBackupService {
         gBrowser: newBrowser,
         resolveWorkspaceId: () => options.assignWorkspaceId,
       });
+      restoreLayout(newBrowser, captured.layout, result);
       outcomes.push(...result);
 
       // Only discard the placeholder tabs once no tab in this window failed and
@@ -1850,7 +1857,11 @@ export class WorkspacesBackupService {
       for (const entry of kept) {
         capturedTabs.add(entry.tab);
       }
+      const layout = mode === "tabs"
+        ? captureLayout(kept.map(({ tab }) => tab))
+        : [];
       capturedWindows.push({
+        ...(layout.length ? { layout } : {}),
         isFocused: window === focusedWindow,
         tabs: kept.map((entry) => entry.backupTab),
       });
