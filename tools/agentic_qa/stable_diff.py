@@ -143,5 +143,6 @@ def complete_patches(base, head, rows):
                          "--unified=3", base, head, "--", *paths)
             require(b"\n@@ " in patch and b"\nBinary files " not in patch, "Missing Stable source patch")
             row.update(patch=patch.decode(), incomplete=False)
+        require(isinstance(row.get("patch"), str) and row["patch"].strip(), "Missing Stable patch text")
         budget -= len(row["patch"].encode())
         require(budget >= 0, "Stable patches exceed review budget")

@@ -138,3 +138,9 @@ class SmallComparison(unittest.TestCase):
             self.assertFalse(row["incomplete"])
             self.assertIn("+restoreSelected();", row["patch"])
             self.assertNotIn("uncommitted", row["patch"])
+            for missing in ({}, {"patch": None}, {"patch": " "}):
+                with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "patch text"):
+                    stable_diff.complete_patches(base, head, [dict(path="tabs.ts", incomplete=False, **missing)])
+            missing = dict(path="tabs.ts", incomplete=True)
+            stable_diff.complete_patches(base, head, [missing])
+            self.assertEqual(missing, row)
