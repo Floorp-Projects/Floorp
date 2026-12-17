@@ -55,6 +55,7 @@ case "$1" in
     test "$(plutil -extract CFBundleIdentifier raw "$installed/Contents/Info.plist")" = app.floorp.FloorpDaylight
     codesign --verify --deep --strict --all-architectures "$installed"
     spctl --assess --type execute "$installed"
+    COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/daylight-macos-tree.tar" -C "$mount" 'Floorp Daylight.app'
     ;;
   *) exit 2 ;;
 esac

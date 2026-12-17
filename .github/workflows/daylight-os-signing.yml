@@ -62,6 +62,7 @@ jobs:
         with:
           name: daylight-windows-core
           path: ${{ runner.temp }}/unsigned/
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
       - name: Sign Daylight binaries
@@ -79,6 +80,7 @@ jobs:
       - name: Assemble Daylight installer
         run: |
           set -euo pipefail
+          python3 .github/daylight/windows_tree.py "$RUNNER_TEMP/unsigned" daylight-core
           python3 .github/daylight/check.py product daylight-core windows
           (cd daylight-core && 7z a -t7z "$RUNNER_TEMP/app.7z" . -mx=9)
           cat .github/workflows/assets/windows/7zSD.sfx .github/daylight/app.tag "$RUNNER_TEMP/app.7z" > floorp-daylight-windows-x86_64.installer.exe
@@ -151,6 +153,12 @@ jobs:
           path: ${{ runner.temp }}/signed/floorp-daylight-macOS-universal.dmg
           if-no-files-found: error
           retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-macos-tree
+          path: ${{ runner.temp }}/daylight-macos-tree.tar
+          if-no-files-found: error
+          retention-days: 1
 
   verify-windows:
     needs: windows
@@ -162,7 +170,7 @@ jobs:
         with:
           name: daylight-windows-signed
           path: signed
-      - name: Verify the installer and embedded Daylight executables without launching them
+      - name: Verify the signed tree and install on a disposable Windows runner
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -183,3 +191,40 @@ jobs:
           foreach ($name in 'setup.exe','core/floorp-daylight.exe','core/updater.exe') {
             Assert-DaylightSignature (Join-Path 'extracted' $name)
           }
+          function Assert-SignedTree([string] $Root) {
+            $files = @(Get-ChildItem -LiteralPath $Root -Recurse -Force -File |
+              Where-Object { $_.Extension -in '.exe', '.dll' })
+            if (!$files.Count) { throw "Empty installation at $Root" }
+            foreach ($file in $files) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+              if ($sig.Status -ne 'Valid') { throw "Invalid signature on $($file.FullName)" }
+            }
+            Write-Host "Verified $($files.Count) executables and DLLs under $Root"
+          }
+          Assert-SignedTree 'extracted'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          $root = Join-Path $env:RUNNER_TEMP 'daylight-verify'
+          if (Test-Path -LiteralPath $root) { throw 'Expected fresh install path' }
+          $ini = Join-Path $env:RUNNER_TEMP 'daylight-install.ini'
+          @('[Install]',"InstallDirectoryPath=$root",'DesktopShortcut=false',
+            'StartMenuShortcuts=false','MaintenanceService=false') |
+            Set-Content -LiteralPath $ini -Encoding unicode
+          $process = Start-Process -FilePath (Resolve-Path $installer).Path -WindowStyle Hidden -ArgumentList ('/INI="' + $ini + '"') -PassThru
+          try {
+            if (!$process.WaitForExit(300000)) {
+              $process.Kill($true)
+              throw 'Daylight install timed out'
+            }
+            if ($process.ExitCode -ne 0) { throw 'Daylight install failed' }
+          } finally {
+            $process.Dispose()
+          }
+          if (Test-Path -LiteralPath (Join-Path $root 'floorp.exe')) { throw 'Mixed installation' }
+          foreach ($name in 'floorp-daylight.exe','updater.exe') {
+            $file = Join-Path $root $name
+            Assert-DaylightSignature $file
+            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath (Join-Path 'extracted/core' $name)).Hash) {
+              throw "Installed $name differs from package"
+            }
+          }
+          Assert-SignedTree $root

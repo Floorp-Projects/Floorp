@@ -1,0 +1,201 @@
+name: Build Daylight native candidate
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [check, linux, windows, macos, mar]
+        default: check
+        required: true
+        description: Target or checks only (macOS requires artifact retention)
+      sequence:
+        type: string
+        description: Approved Daylight snapshot sequence
+      linux:
+        type: string
+        description: For mar only, Linux unsigned artifact ID:SHA256
+      windows:
+        type: string
+        description: For mar only, verified Windows installer artifact ID:SHA256
+      mac:
+        type: string
+        description: For mar only, verified macOS DMG artifact ID:SHA256
+      retain:
+        type: boolean
+        description: Retain unsigned product as a downloadable Actions artifact
+        default: false
+permissions:
+  contents: read
+jobs:
+  prepare:
+    if: >-
+      github.repository_id == '437505831' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 && github.event.sender.type == 'User' &&
+      (github.actor_id == '73892113' || github.actor_id == '50088655' || github.actor_id == '56744841')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      build_id: ${{ steps.clock.outputs.build_id }}
+    steps:
+      - id: clock
+        run: echo "build_id=$(date -u +%Y%m%d%H%M%S)" >> "$GITHUB_OUTPUT"
+      - if: inputs.target == 'macos' && !inputs.retain
+        run: |
+          echo '::error::Universal assembly requires both intermediate DMGs. Keep on hold until artifact exposure is approved.'
+          exit 1
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/daylight
+      - if: inputs.target != 'check'
+        env:
+          SEQUENCE: ${{ inputs.sequence }}
+        run: '[[ "$SEQUENCE" =~ ^[1-9][0-9]{0,4}$ ]] && (( SEQUENCE <= 65535 ))'
+  build:
+    needs: prepare
+    if: needs.prepare.result == 'success' && (inputs.target == 'linux' || inputs.target == 'windows')
+    runs-on: ubuntu-24.04
+    concurrency: daylight-native-${{ inputs.target }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: Floorp-Projects/Floorp-Runtime
+          ref: 89636e493a61cfabe77203fbedafba3f2c6c5cb0
+          path: runtime
+          submodules: true
+          persist-credentials: false
+      - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
+        with:
+          deno-version: v2.x
+      - name: Build updated Daylight without credentials
+        env:
+          TARGET: ${{ inputs.target }}
+          SEQUENCE: ${{ inputs.sequence }}
+        run: bash .github/daylight/build.sh
+      - name: Retain approved unsigned output
+        if: inputs.retain
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-${{ inputs.target }}-unsigned
+          path: ${{ inputs.target == 'windows' && format('{0}/product/', runner.temp) || format('{0}/floorp-daylight-linux-x86_64.tar.xz', runner.temp) }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+      - if: inputs.retain && inputs.target == 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-mar-tools
+          path: ${{ runner.temp }}/mar-tools/
+          if-no-files-found: error
+          retention-days: 1
+
+  mac-build:
+    needs: prepare
+    if: needs.prepare.result == 'success' && inputs.target == 'macos' && inputs.retain
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    concurrency: daylight-mac-build-${{ matrix.arch }}
+    runs-on: xcode-27
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: Floorp-Projects/Floorp-Runtime
+          ref: 89636e493a61cfabe77203fbedafba3f2c6c5cb0
+          path: runtime
+          submodules: true
+          persist-credentials: false
+      - name: Compile optimized Daylight
+        env:
+          ARCH: ${{ matrix.arch }}
+          MOZ_BUILD_DATE: ${{ needs.prepare.outputs.build_id }}
+        run: bash .github/daylight/universal.sh build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-slice-${{ matrix.arch }}
+          path: ${{ runner.temp }}/daylight-${{ matrix.arch }}.dmg
+          retention-days: 1
+          if-no-files-found: error
+
+  universal:
+    needs: [prepare, mac-build]
+    if: needs.mac-build.result == 'success' && github.run_attempt == 1 && inputs.target == 'macos' && inputs.retain
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: Floorp-Projects/Floorp-Runtime
+          ref: 89636e493a61cfabe77203fbedafba3f2c6c5cb0
+          path: runtime
+          submodules: true
+          persist-credentials: false
+      - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
+        with:
+          deno-version: v2.x
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: daylight-slice-x86_64
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: daylight-slice-aarch64
+          path: ${{ runner.temp }}
+      - name: Unify, inject Floorp and validate both updaters
+        env:
+          MOZ_BUILD_DATE: ${{ needs.prepare.outputs.build_id }}
+          SEQUENCE: ${{ inputs.sequence }}
+        run: bash .github/daylight/universal.sh assemble
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-macos-unsigned
+          path: ${{ runner.temp }}/product/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  full-mar:
+    needs: prepare
+    if: needs.prepare.result == 'success' && inputs.target == 'mar'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Read the exact approved artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINUX: ${{ inputs.linux }}
+          WINDOWS: ${{ inputs.windows }}
+          MAC: ${{ inputs.mac }}
+        run: python3 -B .github/daylight/full_mar.py collect
+      - name: Build full updates from the final product trees
+        env:
+          SEQUENCE: ${{ inputs.sequence }}
+        run: python3 -B .github/daylight/full_mar.py package
+      - if: inputs.retain
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-mar-candidate
+          path: ${{ runner.temp }}/daylight-mar/payload/
+          if-no-files-found: error
+          retention-days: 1
