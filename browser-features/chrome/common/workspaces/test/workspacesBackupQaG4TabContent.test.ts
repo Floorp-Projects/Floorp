@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 // QA group g4 (H-*): contents of tabs after an additive restore.
+//
+// workspaces.reopen-layout exercises whole, contiguous, unpinned groups and
+// two-pane splits in tabs mode. Retain only eligible tabs after filtering.
+// If a member is filtered out, do not serialize a partial group or its label.
+// Noncontiguous, pinned, mixed, nested or invalidly labelled containers have
+// no layout record. Eligible tabs still reopen individually. Legacy backups
+// without layout metadata have the same behavior. Neither counts as a
+// failed layout operation. Workspace mode does not capture layout metadata.
+//
+// A recorded container that cannot be rebuilt must instead produce
+// restore-partial-failure with layoutFailures, without losing the count of
+// live tabs. Reject malformed records before starting an additive restore.
+// The packaged manual case must still verify visible order and interaction.
 import {
   assert,
   assertEquals,
