@@ -10,6 +10,8 @@ import { createBirpc } from "birpc";
 import { isDevLaunchPage } from "../../../../../libs/ui/settings-rpc-origin.ts";
 import { devPort } from "../../../../../libs/shared/dev-ports/defines.ts";
 import type { AppLifecycleSettings } from "#libs/pwa/appLifecycleTypes.ts";
+import { getFirefoxSettingsSearchCatalog } from "../../../../modules/common/firefox-settings-search/catalog.ts";
+import type { FirefoxLocalizationConstructor } from "../../../../modules/common/firefox-settings-search/types.ts";
 
 type SettingsPageParentFunctions =
   & NRSettingsParentFunctions
@@ -76,10 +78,24 @@ function readDirectPreference<T extends boolean | string>(
   });
 }
 
-declare const Services: { prefs: DirectPreferenceService };
+/** Minimal browser-window surface needed to open Firefox preferences. */
+interface FirefoxBrowserWindow {
+  openPreferences?: (
+    paneId?: string,
+    extraArgs?: { urlParams?: Record<string, string> },
+  ) => void;
+}
+
+declare const Services: {
+  prefs: DirectPreferenceService;
+  wm: {
+    getMostRecentWindow(windowType: string): FirefoxBrowserWindow | null;
+  };
+};
 declare const ChromeUtils: {
   importESModule(moduleUri: string): unknown;
 };
+declare const Localization: FirefoxLocalizationConstructor;
 declare global {
   interface Window {
     NRSettingsSend: (data: string) => void;
@@ -122,6 +138,12 @@ const isSettingsLocalhost = isDevLaunchPage(
   devPort("settings", 0),
 );
 
+/**
+ * Creates the low-level transport used by the settings page RPC bridge.
+ *
+ * @param resolveBridge Resolver for the privileged window hosting the bridge.
+ * @returns Transport functions compatible with birpc.
+ */
 export function createSettingsBridgeTransport(
   resolveBridge: () => Promise<Window> = waitForSettingsBridge,
 ): {
@@ -178,7 +200,35 @@ function sendSettingsBridgeMessage(data: string): Promise<void> {
   return settingsBridgeTransport.post(data);
 }
 
+/**
+ * Opens Firefox preferences directly from a privileged about:hub document.
+ *
+ * @param paneId Firefox preferences pane identifier.
+ * @param groupId Optional Firefox preferences group identifier.
+ * @returns Whether a valid preferences target was opened.
+ */
+function openFirefoxSettingsInBrowser(
+  paneId: string,
+  groupId?: string,
+): Promise<boolean> {
+  const win = Services.wm.getMostRecentWindow("navigator:browser");
+  if (
+    !/^[A-Za-z0-9_-]{1,100}$/.test(paneId) ||
+    (groupId !== undefined && !/^[A-Za-z0-9_-]{1,100}$/.test(groupId)) ||
+    typeof win?.openPreferences !== "function"
+  ) {
+    return Promise.resolve(false);
+  }
+  win.openPreferences(paneId, {
+    urlParams: groupId ? { floorpSettingGroup: groupId } : undefined,
+  });
+  return Promise.resolve(true);
+}
+
 const directServicesFunctions: SettingsPageParentFunctions = {
+  getFirefoxSettingsSearchCatalog: () =>
+    getFirefoxSettingsSearchCatalog(Localization),
+  openFirefoxSettings: openFirefoxSettingsInBrowser,
   getWebAppLifecycleSettings: () => {
     const { NativeAppRuntime } = ChromeUtils.importESModule(
       "resource://noraneko/modules/pwa/NativeAppRuntime.sys.mjs",
