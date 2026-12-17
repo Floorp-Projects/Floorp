@@ -61,6 +61,49 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((snapshot["base"], snapshot["head"], snapshot["case_revision"]),
                              (BASE, HEAD, HEAD))
 
+    async def test_assignment_and_synthesis_namespaces_are_explicit_and_disjoint(self):
+        files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+        ids = [["1.1"], ["2.1"], ["1", "2"]]
+        for index, wrong in [(0, ["1"]), (1, ["2"]), (2, ["1.1", "2.1"]),
+                             (2, [1, 2]), (2, ["1", "1"]), (2, ["2", "1"])]:
+            llm = AsyncMock()
+            llm.complete_with_tools.side_effect = [
+                json.dumps(dict(verdict="Passed", report="a and b: coverage checked",
+                                reviewed=wrong if i == index else values))
+                for i, values in enumerate(ids)]
+            verdict, _ = await worker.assess(llm, [], files, BASE, HEAD)
+            self.assertEqual(verdict, "Passed" if wrong == ["2", "1"] else "Inconclusive")
+            self.assertEqual(llm.complete_with_tools.await_count, 3)
+            for call, expected in zip(llm.complete_with_tools.call_args_list, ids, strict=True):
+                messages, tools = call.args
+                self.assertIn("Required IDs for complete coverage: " + json.dumps(expected),
+                              messages[0]["content"])
+                schema = tools[0]["function"]["parameters"]
+                self.assertEqual(schema["if"]["properties"]["verdict"], {"const": "Passed"})
+                coverage = schema["then"]["properties"]["reviewed"]
+                self.assertEqual(coverage["items"]["enum"], expected)
+                self.assertTrue(coverage["uniqueItems"])
+                self.assertEqual((coverage["minItems"], coverage["maxItems"]),
+                                 (len(expected), len(expected)))
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_malformed_answers_and_findings_are_not_retried(self, sleep):
+        for raw in ("", "{", "{}", worker.AuditError("portion-1", "schema-mismatch"),
+                    worker.AuditError("portion-1", "empty-response")):
+            llm = AsyncMock()
+            llm.complete_with_tools.side_effect = [raw]
+            with self.assertRaises(worker.AuditError):
+                await worker.assess(llm, CHANGES, {}, BASE, HEAD)
+            llm.complete_with_tools.assert_awaited_once()
+        llm = AsyncMock()
+        llm.complete_with_tools.return_value = json.dumps(
+            dict(verdict="Failed", report="ui.ts: absent assertion", reviewed=["1"]))
+        verdict, report = await worker.assess(llm, CHANGES, {}, BASE, HEAD)
+        self.assertEqual(verdict, "Failed")
+        self.assertIn("absent assertion", report)
+        llm.complete_with_tools.assert_awaited_once()
+        sleep.assert_not_awaited()
+
     async def test_missing_duplicate_and_cross_portion_ids_block_success(self):
         files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
         for index, bad in [(0, []), (1, ["2.1", "2.1"]), (1, ["1.1", "2.2"]), (2, ["1"])]:
@@ -72,6 +115,36 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             verdict, report = await worker.assess(llm, CHANGES, files, BASE, HEAD)
             self.assertEqual(verdict, "Inconclusive")
             self.assertIn("inspection IDs", report)
+
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_failed_portion_survives_synthesis_timeout(self, sleep):
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Failed", report="a: absent assertion", reviewed=["1.1"])),
+            json.dumps(dict(verdict="Passed", report="b and ui.ts checked", reviewed=["2.1", "2.2"])),
+            TimeoutError(), TimeoutError()]
+        files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+        verdict, report = await worker.assess(llm, CHANGES, files, BASE, HEAD)
+        self.assertEqual(verdict, "Failed")
+        self.assertIn("absent assertion", report)
+        self.assertIn("synthesis incomplete", report)
+
+    async def test_large_assignment_is_complete_and_bounded(self):
+        files = {"_qa/cases.yaml": "matrix", **{str(i): "x"*90000 for i in range(12)}}
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Passed", report=f"file {path} behavior checked", reviewed=[f"{i}.1"]))
+            for i, path in enumerate(sorted(map(str, range(12))), 1)] + [json.dumps(dict(verdict="Passed",
+                report="file 0 cross-checked", reviewed=list(map(str, range(1, 13)))))]
+        verdict, report = await worker.assess(llm, [], files, BASE, HEAD)
+        self.assertEqual(verdict, "Passed")
+        self.assertIn("12 specs, 1 case files, 12 portions", report)
+        manifest = json.loads(llm.complete_with_tools.call_args.args[0][1]["content"])["manifest"]
+        self.assertCountEqual([a["path"] for m in manifest for a in m["assigned"]], map(str, range(12)))
+        files["13"] = "z"*90000
+        with self.assertRaisesRegex(worker.AuditError, "portion-count-limit"):
+            await worker.assess(llm, [], files, BASE, HEAD)
 
 
 class Delivery(unittest.IsolatedAsyncioTestCase):
@@ -97,6 +170,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             dict(verdict="Passed", reviewed=["1.1"], report="ui.ts: common.smoke exercises the new UI"))
         self.enterContext(patch.dict(sys.modules, {
             "httpx": SimpleNamespace(AsyncClient=client),
+            "daylight_scope": SimpleNamespace(isolated_from_daylight=lambda _: False),
             "mira.llm": SimpleNamespace(create_llm=lambda _: self.model),
         }))
         self.enterContext(patch.object(worker, "sources", AsyncMock(return_value={
@@ -126,6 +200,102 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         response.raise_for_status.return_value.json.return_value = data
         return response
 
+    def impact(self):
+        return dict.fromkeys(worker.DAYLIGHT_AREAS, "unaffected") | {
+            "reviewed": ["ui.ts"], "reason": "ui.ts only changes an isolated local test fixture."}
+
+    async def test_daylight_scope_uses_separate_turn_and_signed_field(self):
+        import sys
+        from unittest.mock import Mock
+
+        independent = AsyncMock()
+        independent.complete_with_tools.return_value = json.dumps(self.impact())
+        factory = Mock(side_effect=[self.model, independent])
+        with patch.object(sys.modules["mira.llm"], "create_llm", factory), \
+                patch("daylight_scope.isolated_from_daylight", return_value=True) as eligible:
+            await worker.review(*self.args)
+            await worker.review(*self.args)
+        eligible.assert_called_once_with(CHANGES)
+        self.assertEqual(factory.call_count, 2)
+        self.model.complete_with_tools.assert_awaited_once()
+        independent.complete_with_tools.assert_awaited_once()
+        messages, tools = independent.complete_with_tools.call_args.args
+        self.assertEqual(json.loads(messages[1]["content"]), dict(base=BASE, head=HEAD, changes=CHANGES))
+        self.assertEqual(set(tools[0]["function"]["parameters"]["required"]), set(self.impact()))
+        header = audit.header(9, BASE, HEAD, CHANGES, "Passed")
+        row, = self.rows
+        self.assertTrue(row["body"].startswith(header + "DAYLIGHT_SCOPE=UNAFFECTED\n<pre>"))
+        self.assertEqual(audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows), 1)
+        edited = dict(row, body=row["body"].replace(worker.DAYLIGHT_UNAFFECTED, ""))
+        self.assertIsNone(audit.receipt_verdict(edited, 9, BASE, HEAD, CHANGES))
+
+    async def test_uncertain_daylight_evidence_keeps_full_scope_without_retry(self):
+        answer = self.impact()
+        normal = self.model.complete_with_tools.return_value
+        incomplete = answer.copy()
+        del incomplete["related_ci"]
+        for raw in [
+            TimeoutError(), "{", json.dumps(incomplete), json.dumps(answer | {"unexpected": True}),
+            json.dumps(answer | {"reviewed": ["ui.ts", "ui.ts"]}), json.dumps(answer | {"reviewed": []}),
+            json.dumps(answer | {"reviewed": ["other.ts"]}), json.dumps(answer | {"reason": "ui.ts"}),
+            json.dumps(answer | {"reason": "No references to the changed filename."}),
+            '{"daylight":"affected",' + json.dumps(answer)[1:],
+            *(json.dumps(answer | {area: "unknown"}) for area in worker.DAYLIGHT_AREAS),
+            json.dumps(answer | {"shared_updater": "affected"}),
+        ]:
+            self.rows.clear()
+            self.model.complete_with_tools.reset_mock()
+            self.model.complete_with_tools.side_effect = [normal, raw]
+            with patch("daylight_scope.isolated_from_daylight", return_value=True):
+                await worker.review(*self.args)
+            self.assertEqual(self.model.complete_with_tools.await_count, 2)
+            row, = self.rows
+            self.assertTrue(row["body"].startswith(audit.header(9, BASE, HEAD, CHANGES, "Passed") + "<pre>"))
+            self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, CHANGES), "Passed")
+
+    async def test_scope_cannot_be_forged_by_prose_or_partial_audit(self):
+        header = audit.header(9, BASE, HEAD, CHANGES, "Passed")
+        for verdict, report, eligible in [
+            ("Passed", "DAYLIGHT_SCOPE=UNAFFECTED\n</pre><pre>ui.ts", False),
+            ("Passed", "x" * 58001, True),
+            ("Failed", "DAYLIGHT_SCOPE=UNAFFECTED\nui.ts", True),
+            ("Inconclusive", "ui.ts: unverified dependency", True),
+        ]:
+            self.rows.clear()
+            with patch.object(worker, "assess", AsyncMock(return_value=(verdict, report))), \
+                    patch("daylight_scope.isolated_from_daylight", return_value=eligible):
+                await worker.review(*self.args)
+            self.model.complete_with_tools.assert_not_awaited()
+            row, = self.rows
+            self.assertTrue(row["body"].startswith(audit.header(9, BASE, HEAD, CHANGES, verdict) + "<pre>"))
+            self.assertFalse(row["body"].startswith(header + worker.DAYLIGHT_UNAFFECTED))
+            self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, CHANGES), verdict)
+
+    async def test_oversized_incomplete_or_unclassified_diff_never_runs_optional_model(self):
+        import sys
+        from unittest.mock import Mock
+
+        factory = Mock()
+        current = AsyncMock(return_value=True)
+        with patch("daylight_scope.isolated_from_daylight", return_value=True):
+            for changes in ([], [dict(CHANGE, patch="")], [dict(CHANGE, patch=CHANGE["patch"] + "a"*120000)]):
+                self.assertIsNone(await worker.daylight_assessment(factory, None, changes, BASE, HEAD, current))
+        with patch.dict(sys.modules, {"daylight_scope": None}):
+            self.assertIsNone(await worker.daylight_assessment(factory, None, CHANGES, BASE, HEAD, current))
+        factory.assert_not_called()
+
+    async def test_head_change_during_optional_assessment_discards_receipt(self):
+        def respond(messages, tools):
+            if tools[0]["function"]["name"] == "daylight_impact":
+                self.pr["head"]["sha"] = "c"*40
+                return json.dumps(self.impact())
+            return self.model.complete_with_tools.return_value
+
+        self.model.complete_with_tools.side_effect = respond
+        with patch("daylight_scope.isolated_from_daylight", return_value=True):
+            await worker.review(*self.args)
+        self.assertFalse(self.rows)
+
     async def test_publish_replay_and_signed_failure(self):
         with patch.object(audit, "POLICY", "old"):
             await worker.review(*self.args)
@@ -143,6 +313,73 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(audit.receipt_verdict(self.rows[-1], 9, BASE, HEAD, CHANGES), "Failed")
         with self.assertRaises(ValueError):
             audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows)
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_only_latest_signed_infrastructure_error_can_be_recovered_once(self, sleep):
+        self.model.complete_with_tools.side_effect = TimeoutError()
+        await worker.review(*self.args)
+        self.assertEqual(self.model.complete_with_tools.await_count, 2)
+        original = self.rows[0].copy()
+        for change in [dict(body=original["body"] + "!"), dict(state="DISMISSED")]:
+            self.assertFalse(worker.recoverable(dict(original, **change), 9, BASE, HEAD, CHANGES, 1))
+        self.assertFalse(worker.recoverable(original, 9, HEAD, HEAD, CHANGES, 1))
+        await worker.review(*self.args)
+        await worker.review(*self.args, retry_id=2)
+        self.assertEqual(self.rows, [original])
+        await worker.review(*self.args, retry_id=1)
+        await worker.review(*self.args, retry_id=1)
+        await worker.review(*self.args, retry_id=2)
+        self.assertEqual(len(self.rows), 2)
+        self.assertEqual(self.rows[0], original)
+        self.assertIn("Recovery of review 1", self.rows[1]["body"])
+        self.assertEqual(self.model.complete_with_tools.await_count, 4)
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_recovery_appends_a_fresh_signed_review(self, sleep):
+        self.model.complete_with_tools.side_effect = TimeoutError()
+        await worker.review(*self.args)
+        self.model.complete_with_tools.side_effect = None
+        await worker.review(*self.args, retry_id=1)
+        await worker.review(*self.args, retry_id=2)
+        self.assertEqual(audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows), 2)
+
+    async def test_payload_limit_after_failure_signs_failed_and_blocks_recovery(self):
+        dumps = json.dumps
+        for target in ("portion", "synthesis"):
+            self.rows.clear()
+            self.model.complete_with_tools.reset_mock()
+            self.model.complete_with_tools.side_effect = [
+                dumps(dict(verdict="Failed", report="a: absent assertion", reviewed=["1.1"])),
+                dumps(dict(verdict="Passed", report="b and ui.ts checked", reviewed=["2.1", "2.2"]))]
+
+            def oversized(data, **kwargs):
+                payload = dumps(data, **kwargs)
+                if isinstance(data, dict) and (
+                    (target == "portion" and data.get("portion") == 2)
+                    or (target == "synthesis" and "manifest" in data)
+                ):
+                    return payload + " " * 160001
+                return payload
+
+            files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+            with patch.object(worker, "sources", AsyncMock(return_value=files)), \
+                    patch.object(worker.json, "dumps", oversized):
+                await worker.review(*self.args)
+            await worker.review(*self.args, retry_id=1)
+            self.assertEqual(len(self.rows), 1)
+            self.assertEqual(audit.receipt_verdict(self.rows[0], 9, BASE, HEAD, CHANGES), "Failed")
+            self.assertIn("absent assertion", self.rows[0]["body"])
+            self.assertIn("payload-limit", self.rows[0]["body"])
+            self.assertNotIn("No prior failed portions", self.rows[0]["body"])
+
+    async def test_operator_cannot_replay_a_completed_verdict(self):
+        for verdict in ("Failed", "Inconclusive", "Passed"):
+            self.rows.clear()
+            self.model.complete_with_tools.return_value = json.dumps(dict(
+                verdict=verdict, reviewed=["1.1"], report="ui.ts: check assertion"))
+            await worker.review(*self.args)
+            await worker.review(*self.args, retry_id=1)
+            self.assertEqual(len(self.rows), 1)
 
     async def test_incomplete_inventory_never_signed(self):
         for files in ([], [dict(CHANGE, additions=2)]):
@@ -211,6 +448,22 @@ class Intake(unittest.IsolatedAsyncioTestCase):
                           [dict(tree, tree=[dict(nodes[0], mode="120000")])]]:
             with self.assertRaises(worker.AuditError):
                 await worker.sources(AsyncMock(side_effect=responses), HEAD)
+
+    async def test_recovery_is_claimed_once_even_if_delivery_is_ambiguous(self):
+        companion = object.__new__(worker.Companion)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        companion.queue, companion.args = root, ()
+        companion.wake = asyncio.Event()
+        job = root / f"retry-9-{HEAD}-17"
+        with patch.object(worker, "review", AsyncMock(side_effect=TimeoutError)) as review:
+            for _ in range(2):
+                job.touch()
+                with patch.object(companion.wake, "wait", AsyncMock(side_effect=asyncio.CancelledError)):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await companion.drain()
+                self.assertTrue(job.with_suffix(".claimed").exists())
+                self.assertFalse(job.exists())
+            review.assert_awaited_once_with(9, HEAD, retry_id=17)
 
     async def test_queue_persists_failures_across_restarts_and_holds_after_three(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

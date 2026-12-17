@@ -169,27 +169,47 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    To rotate, provision a replacement, update the environment secret,
    verify a new shadow session, then revoke the previous key. On suspected
    exposure revoke immediately, stop shadow runs and inspect access history.
-3. Deploy the [static QA policy](mira_policy.md), mira_worker.py and
+3. Deploy the [static QA policy](mira_policy.md), mira_worker.py, daylight_scope.py and
    mira_audit.py together from a reviewed revision on the trusted Mira host.
    Keep the Ed25519 key in the Mira service credential qa-signing.pem.
    Pin its public key on protected main. The isolated ACP worker never
    receives signing credentials. Rotate keys and policy together with CI.
    The worker assigns IDs to patches and specifications in each portion.
    The final synthesis checks the portion manifest against the reports.
-   Missing, repeated or foreign IDs block a pass. The manifest records input
-   distribution. It cannot establish that the model understood a change.
+   Each portion reports dotted assignment IDs such as `"1.1"`. Synthesis
+   reports string portion numbers such as `"1"` and `"2"`, never dotted IDs.
+   The ACP schema constrains passes and the worker independently checks
+   exact membership. Missing, repeated or foreign IDs block a pass.
+   The manifest records input distribution. It cannot establish that
+   the model understood a change.
    After a reviewed policy update, redeliver the original synchronize
    event on the trusted host for the current HEAD. The latest valid receipt
    with this policy, base, HEAD and file inventory suppresses duplicate work,
    including Failed or Inconclusive outcomes. A stale policy cannot suppress
    a new audit. Do not replay to obtain a preferred verdict.
+   In the single-process deployment, only after confirming the ACP
+   incident is resolved and the queue is idle, a trusted host operator
+   may create one empty file in the private service working directory
+   at `qa-pending/retry-<PR>-<40-lowercase-head>-<review-id>`. Use the
+   latest signed receipt for this exact comparison. Only a worker-generated
+   timeout, unexpected EOF, transport failure or worker exit during a
+   portion or synthesis with the no-prior-failure marker qualifies. Legacy
+   receipts lack that guarantee. Record the incident and the review ID.
+   The worker consumes the request as a persistent `.claimed` file. Keep it
+   even if publication is ambiguous and inspect GitHub before intervening.
+   Recovery adds a signed review citing the original and cannot be chained.
+   Never remove audit history. A substantive failure requires a corrected PR.
+   Each turn targets 97,000 serialized input characters plus shared context.
+   A larger individual file still has to pass the original size checks.
+   Up to 12 portions and one synthesis run serially. No input is truncated
+   for admission. Trust the signed inventory for counts.
    On startup check the worker, verifier and policy SHA-256 values in
    the Mira journal against the LF Git blobs. Use a single process per
    persistent queue. Inspect stage, head, portion, size, duration and
    verdict without recording raw model output or authorization data.
-   Transient reads get up to three attempts and malformed or transient
-   model exchanges get two. Completed verdicts are never retried for
-   quality. An ambiguous POST requires a new receipt lookup before
+   Transient reads get up to three attempts and model transport failures
+   get up to two. Never retry malformed answers or completed verdicts.
+   An ambiguous POST requires a new receipt lookup before
    delivery. After three queue failures the job moves to a .held file.
    Resolve the logged cause and check the latest receipt before replay.
    The webhook runs the audit separately from ordinary review. Only a
@@ -410,6 +430,25 @@ set. CI checks the reviewer and comment again before emitting a pass.
 This does not replace release approval. For small Stable comparisons, any
 missing or shortened patches must be recovered from both pinned trees within
 the source budget before case authoring. A missing or oversized input blocks.
+
+### Daylight applicability on pull requests
+
+Audit the complete matrix before determining scope. All 38 manual target
+pairs remain required by default. Only a complete change to the explicitly
+listed test-only paths in [daylight_scope.py](daylight_scope.py) can qualify.
+The Daylight build includes Floorp source, so ordinary shipping changes,
+shared updater code, signing, packaging, branding, registration, authentication,
+CI, dependencies and unknown changes keep the full requirement.
+
+After a passing coverage audit, Mira separately evaluates every file and
+all nine impact areas. Only an affirmative no-impact assessment produces
+the signed DAYLIGHT_SCOPE=UNAFFECTED line immediately before the report.
+A missing or uncertain assessment keeps all cases. An invalid audit blocks QA.
+The controller checks the signed scope and complete file list again before
+accepting results. The plan and summary identify the review and omitted keys.
+This leaves 24 manual pairs for a qualifying PR. No skipped case is a pass.
+Stable coverage is unchanged. Run the full Daylight matrix before any
+Daylight publication, irrespective of the scope of earlier PRs.
 
 ### Daylight manual evidence
 
