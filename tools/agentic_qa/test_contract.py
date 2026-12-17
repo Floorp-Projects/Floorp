@@ -466,6 +466,13 @@ class GateTest(unittest.TestCase):
                         stages["x86_64.retry"]["input_sha256"] = digest("unrelated")
                         with self.assertRaises(ValueError):
                             verify(stages=stages, views=views)
+                    if key == "daylight.product-isolation" and target == "macos-arm64":
+                        for cpu in ("aarch64", "x86_64"):
+                            for action in ("password_restart", "usb_registration", "usb_sign_in"):
+                                name = f"{cpu}.{action}"
+                                bad = {**stages[name], "status": "no-prompt"}
+                                with self.assertRaises(ValueError):
+                                    verify(stages={**stages, name: bad}, views=views)
                     if key == "daylight.macos-channel":
                         for cpu in ("aarch64", "x86_64"):
                             for path in ("framework", "pending"):

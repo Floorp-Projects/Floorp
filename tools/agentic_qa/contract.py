@@ -406,6 +406,11 @@ def daylight_checks(key, target):
     if key == "daylight.product-isolation" and target == "windows-x64":
         checks.update(unsigned_dll="no-repack", replaced_dll="no-repack", extra_file="no-repack",
                       authenticode="verified", browser_hash="matched", updater_hash="matched")
+    if key == "daylight.product-isolation" and target == "macos-arm64":
+        checks.update(profile="absent", app_id="absent", managed_passkey="absent",
+                      forbidden_app_id="rejected", forbidden_passkey="rejected",
+                      password_restart="verified", usb_registration="server-verified",
+                      usb_sign_in="server-verified", platform_prompt="absent")
     system = {"linux-x64": "Linux", "windows-x64": "WINNT", "macos-arm64": "Darwin"}[target]
     cpus = ["x86_64", "aarch64"] if system == "Darwin" else ["x86_64"]
     if key == "daylight.full-mar-package":
