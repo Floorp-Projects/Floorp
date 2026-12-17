@@ -50,6 +50,18 @@ class ManualFormTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worksheet(plan, TARGET, TRACKED["common.smoke"])
 
+    def test_linux_update_witness_fields(self):
+        key = "daylight.signed-full-update"
+        for platform, count in (("linux-x64", 11), ("windows-x64", 9), ("macos-arm64", 18)):
+            stages = worksheet(plan_for(), platform, TRACKED[key])["stages"]
+            self.assertEqual(len(stages), count)
+            for name, fields in stages.items():
+                extended = platform == "linux-x64" and name in qa.LINUX_UPDATE_CHANNELS
+                for field in ("channel", "profile_before", "profile_after",
+                              "replacement_launched", "replacement_launches"):
+                    self.assertEqual(field in fields, extended)
+                self.assertTrue(all(value is None for value in fields.values()))
+
     def test_history_stages_and_image_slots_do_not_overlap(self):
         key = "workspaces.reopen-recent-backup"
         self.assertNotIn(key, qa.CHECKPOINTS)

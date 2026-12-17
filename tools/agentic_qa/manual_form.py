@@ -38,7 +38,7 @@ def worksheet(plan, target, item):
     if key in qa.DAYLIGHT:
         form["views"] = dict(baseline="baseline.png", results="results.png")
         form["stages"] = {
-            name: dict.fromkeys("status artifact input_sha256 before after log_sha256".split())
+            name: dict.fromkeys(sorted(qa.daylight_fields(key, target, name)))
             for name in qa.daylight_checks(key, target)
         }
     return form
