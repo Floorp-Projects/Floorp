@@ -433,7 +433,6 @@ This does not replace release approval. For small Stable comparisons, any
 missing or shortened patches must be recovered from both pinned trees within
 the source budget before case authoring. A missing or oversized input blocks.
 
-
 ### Prepare a manual comment offline
 
 Use a trusted checkout and a private working directory outside the repository.
@@ -453,9 +452,9 @@ the listed filenames. Only enter `pass` after checking every criterion.
 Keep a failure or blocker for investigation. Never upload the directory.
 The second command validates local fields and encodes images in a new
 `draft.txt`. Inspect the text and every image for accuracy and privacy.
-Only an authorized tester may post the two lines once on the exact commit.
+Only Ryosuke-Asano may post the two lines once on the exact commit.
 The helper cannot check live GitHub state, attest to observations, submit
-comments or grant independent approval.
+comments or grant personal approval.
 
 ### Full Stable review for oversized uncapped comparisons
 
@@ -477,7 +476,6 @@ and the controller input in 2 MiB. Never split a file, drop content or
 substitute excerpts for an oversized part. Check contract capacity and
 the model's context limits before enabling. A digest binds the submitted
 material but cannot prove the model retained it.
-
 
 ### Daylight manual evidence
 
