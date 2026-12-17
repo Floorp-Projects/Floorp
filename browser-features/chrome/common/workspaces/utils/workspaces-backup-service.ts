@@ -280,7 +280,11 @@ const excludeFromBackup = (tab: XULElement, privateId: number | null) =>
 const flushTabHistories = async (
   windows: BrowserWindow[],
   privateId: number | null,
+  lifetime: AbortSignal,
 ): Promise<void> => {
+  if (lifetime.aborted || globalThis.closed) {
+    throw new Error("tab-history-flush-interrupted");
+  }
   const { TabStateFlusher } = ChromeUtils.importESModule(
     "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
   ) as { TabStateFlusher: { flush(browser: unknown): Promise<unknown> } };
@@ -295,6 +299,32 @@ const flushTabHistories = async (
   };
   const detach: (() => void)[] = [];
   let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  // Other windows can outlive the global that owns the flush promise and
+  // its timeout. Remove their listeners synchronously during owner teardown.
+  const interrupted = Promise.withResolvers<null>();
+  let cancelled = false;
+  let detachFailed = false;
+  const cleanup = () => {
+    globalThis.removeEventListener("unload", cancel);
+    lifetime.removeEventListener("abort", cancel);
+    globalThis.clearTimeout(timer);
+    watched.clear();
+    for (const remove of detach.splice(0)) {
+      try {
+        remove();
+      } catch {
+        // A destroyed browser must not prevent cleanup of surviving peers.
+        detachFailed = true;
+      }
+    }
+  };
+  const cancel = () => {
+    cancelled = true;
+    cleanup();
+    interrupted.resolve(null);
+  };
+  globalThis.addEventListener("unload", cancel, { once: true });
+  lifetime.addEventListener("abort", cancel, { once: true });
   try {
     for (const win of windows) {
       const gBrowser = win.gBrowser as
@@ -339,11 +369,12 @@ const flushTabHistories = async (
         updates.push(TabStateFlusher.flush(browser));
       }
     }
-    if (!updates.length) return;
+    if (cancelled) throw new Error("tab-history-flush-interrupted");
     // A hung or crashed tab must not leave a backup running indefinitely or
     // let a destructive restore proceed with an unreliable safety copy.
     const results = await Promise.race([
       Promise.all(updates),
+      interrupted.promise,
       new Promise<never>((_, reject) => {
         timer = globalThis.setTimeout(
           () => reject(new Error("tab-history-flush-timeout")),
@@ -351,14 +382,17 @@ const flushTabHistories = async (
         );
       }),
     ]);
+    if (cancelled || results === null) {
+      throw new Error("tab-history-flush-interrupted");
+    }
     if (results.includes(false)) throw new Error("tab-history-flush-failed");
     if (navigated || !unchanged.every((check) => check())) {
       throw new Error("tab-navigated-during-flush");
     }
   } finally {
-    globalThis.clearTimeout(timer);
-    for (const remove of detach) remove();
+    cleanup();
   }
+  if (detachFailed) throw new Error("tab-history-listener-cleanup-failed");
 };
 
 /* -------------------------------------------------------------------------
@@ -604,6 +638,7 @@ export class WorkspacesBackupService {
   private readonly enabledObserver: () => void;
   private readonly wakeObserver: () => void;
   private disposed = false;
+  private readonly lifetime = new AbortController();
   private cleanupInFlight: Promise<void> | null = null;
   /**
    * Per-window restore guard. The process-wide lock lives in the parent actor;
@@ -1224,6 +1259,7 @@ export class WorkspacesBackupService {
       return;
     }
     this.disposed = true;
+    this.lifetime.abort();
     if (this.timer !== null) {
       globalThis.clearTimeout(this.timer);
       this.timer = null;
@@ -1821,7 +1857,11 @@ export class WorkspacesBackupService {
     }
     const sessionStore = await ensureSessionStore();
     const privateContainerUserContextId = captureContainerId();
-    await flushTabHistories(windows, privateContainerUserContextId);
+    await flushTabHistories(
+      windows,
+      privateContainerUserContextId,
+      this.lifetime.signal,
+    );
     // The scheduler can overlap the start of a restore in another window.
     // Its safety copy is part of the restore and must still be allowed.
     if (kind !== "pre-restore" && this.isRestoreInFlightInAnyWindow()) {

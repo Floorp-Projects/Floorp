@@ -446,6 +446,74 @@ async function testCancelledHistoryFlush(): Promise<void> {
   });
 }
 
+// A closed owner can no longer run its timeout or promise continuations.
+// The surviving window must release its listener before the flush resolves.
+async function testFlushOwnerClosed(): Promise<void> {
+  await withCleanup(async () => {
+    await withWindows(false, false, async (open) => {
+      const survivor = (await open()) as QaWindow;
+      const owner = (await open()) as QaWindow;
+      const backup = owner.workspacesBackupFuncs;
+      assert(backup, "owner exposes the backup API");
+      const tabs = gb(survivor) as QaGBrowser & {
+        addTabsProgressListener(listener: unknown): void;
+        removeTabsProgressListener(listener: unknown): void;
+      };
+      const held = tabs.getBrowserForTab(tabs.selectedTab);
+      const hold = Promise.withResolvers<boolean>();
+      const flush = TabStateFlusher.flush;
+      const add = tabs.addTabsProgressListener;
+      const remove = tabs.removeTabsProgressListener;
+      let registration: unknown;
+      let observed: unknown;
+      const removed = new Set<unknown>();
+      tabs.addTabsProgressListener = function (listener) {
+        add.call(this, listener);
+        registration = listener;
+      };
+      tabs.removeTabsProgressListener = function (listener) {
+        remove.call(this, listener);
+        removed.add(listener);
+      };
+      TabStateFlusher.flush = (browser) => {
+        if (browser !== held) return flush.call(TabStateFlusher, browser);
+        observed = registration;
+        return hold.promise;
+      };
+      try {
+        const capture = backup.backupNow().then(
+          () => "published",
+          (error: Error) => error.message,
+        );
+        await waitFor(() => !!observed, "survivor is being flushed");
+        assert(!removed.has(observed), "listener remains during the flush");
+        owner.close();
+        await waitFor(
+          () => owner.closed && removed.has(observed),
+          "closing owner removes listener from surviving window",
+          5000,
+        );
+        const outcome = await Promise.race([
+          capture,
+          new Promise<string>((resolve) =>
+            setTimeout(() => resolve("pending"), 5000)
+          ),
+        ]);
+        assertEquals(
+          outcome,
+          "tab-history-flush-interrupted",
+          "capture aborted while still held",
+        );
+      } finally {
+        hold.resolve(true);
+        TabStateFlusher.flush = flush;
+        tabs.addTabsProgressListener = add;
+        tabs.removeTabsProgressListener = remove;
+      }
+    }, false);
+  });
+}
+
 // Keep a second live tab outstanding after the first tab has flushed.
 async function testInterruptedCapture(
   hung: boolean,
@@ -1482,6 +1550,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "H-26 eager container history has no placeholder load",
       fn: testContainerHistoryPlaceholder,
+    },
+    {
+      name: "closing the flush owner releases other windows",
+      fn: testFlushOwnerClosed,
     },
     {
       name: "H-27 hung flush aborts and releases the next backup",
