@@ -26,7 +26,6 @@ type TestTab = XULElement & {
     currentURI: { spec: string };
     contentDocument: Document | null;
   };
-  splitview: { unsplitTabs(trigger?: string | null): void } | null;
 };
 
 type OpenTabsMetrics = {
@@ -49,6 +48,22 @@ async function waitFor(check: () => boolean, message: string): Promise<void> {
   assert(check(), message);
 }
 
+function resolveCSSLength(
+  doc: Document,
+  view: Window,
+  value: string,
+  fallback: number,
+): number {
+  const probe = doc.createElement("div");
+  probe.style.cssText =
+    `position:absolute;visibility:hidden;width:${value};height:0`;
+  doc.body.appendChild(probe);
+  const probeStyle = view.getComputedStyle(probe);
+  const width = probeStyle ? parseFloat(probeStyle.width) : NaN;
+  probe.remove();
+  return Number.isFinite(width) && width >= 0 ? width : fallback;
+}
+
 function readOpenTabsMetrics(tab: TestTab): OpenTabsMetrics | null {
   const doc = tab.linkedBrowser?.contentDocument;
   const component = doc?.querySelector("splitview-opentabs");
@@ -63,12 +78,18 @@ function readOpenTabsMetrics(tab: TestTab): OpenTabsMetrics | null {
   const rootStyle = view.getComputedStyle(doc.documentElement);
   if (!rootStyle) return null;
   const rootFontSize = parseFloat(rootStyle.fontSize);
-  const pageWidth = parseFloat(
-    rootStyle.getPropertyValue("--page-main-content-width"),
-  ) || 664;
+  const spaceLargeValue = rootStyle.getPropertyValue("--space-large").trim();
+  const spaceLarge = spaceLargeValue
+    ? resolveCSSLength(doc, view, spaceLargeValue, rootFontSize)
+    : rootFontSize;
+  const pageWidthValue = rootStyle.getPropertyValue("--page-main-content-width")
+    .trim();
+  const pageWidth = pageWidthValue
+    ? resolveCSSLength(doc, view, pageWidthValue, 664)
+    : 664;
   const expectedWidth = Math.min(
     pageWidth,
-    Math.max(0, hostWidth - rootFontSize * 2),
+    Math.max(0, hostWidth - spaceLarge * 2),
   );
   return {
     hostWidth,
@@ -94,6 +115,97 @@ function assertResponsiveWidth(
   assertEquals(metrics.horizontalOverflow, false, `${label} has no overflow`);
 }
 
+async function waitForResponsiveMetrics(
+  tab: TestTab,
+  matches: (metrics: OpenTabsMetrics) => boolean,
+  message: string,
+): Promise<OpenTabsMetrics> {
+  let latest: OpenTabsMetrics | null = null;
+  for (let attempt = 0; attempt < 150; attempt++) {
+    latest = readOpenTabsMetrics(tab);
+    if (
+      latest !== null &&
+      Math.abs(latest.cardWidth - latest.expectedWidth) <= 1 &&
+      Math.abs(latest.searchWidth - latest.expectedWidth) <= 1 &&
+      matches(latest)
+    ) {
+      return latest;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`${message}; latest=${JSON.stringify(latest)}`);
+}
+
+function createTestSheetURI(): nsIURI {
+  return createOpenTabsWidthSheetURI(
+    `${OPEN_TABS_WIDTH_CSS}\n/* opentabs-width test-owned sheet */`,
+  );
+}
+
+function once(fn: () => void): () => void {
+  let called = false;
+  return () => {
+    if (called) return;
+    called = true;
+    fn();
+  };
+}
+
+function registerTestOverride(
+  logger: ConsoleInstance,
+  uri: nsIURI,
+): () => void {
+  return createRoot((disposeRoot) => {
+    initOpenTabsWidthOverride(logger, uri);
+    return disposeRoot;
+  });
+}
+
+function removeTestSheetRegistrations(uri: nsIURI): void {
+  for (let index = 0; index < 2; index++) {
+    if (!sheetService.sheetRegistered(uri, sheetType)) return;
+    try {
+      sheetService.unregisterSheet(uri, sheetType);
+    } catch {
+      return;
+    }
+  }
+}
+
+function testOpenTabsWidthSheetLifecycle(): void {
+  const logger = console as unknown as ConsoleInstance;
+  const uri = createTestSheetURI();
+  assertEquals(
+    sheetService.sheetRegistered(uri, sheetType),
+    false,
+    "test-owned sheet starts unregistered",
+  );
+
+  const firstDispose = once(registerTestOverride(logger, uri));
+  const secondDispose = once(registerTestOverride(logger, uri));
+  try {
+    assert(
+      sheetService.sheetRegistered(uri, sheetType),
+      "duplicate owners register the sheet",
+    );
+    firstDispose();
+    assert(
+      sheetService.sheetRegistered(uri, sheetType),
+      "one duplicate registration survives the first owner",
+    );
+    secondDispose();
+    assertEquals(
+      sheetService.sheetRegistered(uri, sheetType),
+      false,
+      "the last owner unregisters the sheet",
+    );
+  } finally {
+    firstDispose();
+    secondDispose();
+    removeTestSheetRegistrations(uri);
+  }
+}
+
 async function testOpenTabsResponsiveWidth(): Promise<void> {
   assert(
     OPEN_TABS_WIDTH_CSS.includes("var(--page-main-content-width, 664px)"),
@@ -105,8 +217,8 @@ async function testOpenTabsResponsiveWidth(): Promise<void> {
   const hadEnabledPref = Services.prefs.prefHasUserValue(enabledPref);
   const enabledPrefValue = Services.prefs.getBoolPref(enabledPref, false);
   const originalTab = browser.selectedTab;
-  const uri = createOpenTabsWidthSheetURI();
-  const initiallyRegistered = sheetService.sheetRegistered(uri, sheetType);
+  const productionUri = createOpenTabsWidthSheetURI();
+  const testUri = createTestSheetURI();
   const logger = console as unknown as ConsoleInstance;
   const panels = document.getElementById("tabbrowser-tabpanels")!;
   const originalMaxWidth = panels.style.getPropertyValue("max-width");
@@ -124,13 +236,14 @@ async function testOpenTabsResponsiveWidth(): Promise<void> {
 
   Services.prefs.setBoolPref(enabledPref, true);
   try {
-    dispose = createRoot((disposeRoot) => {
-      initOpenTabsWidthOverride(logger);
-      return disposeRoot;
-    });
     assert(
-      sheetService.sheetRegistered(uri, sheetType),
-      "the width override sheet is registered",
+      sheetService.sheetRegistered(productionUri, sheetType),
+      "split view startup registers the production width override",
+    );
+    dispose = registerTestOverride(logger, testUri);
+    assert(
+      sheetService.sheetRegistered(testUri, sheetType),
+      "the test-owned width override sheet is registered",
     );
 
     const source = browser.addTab("about:blank", options) as TestTab;
@@ -153,23 +266,53 @@ async function testOpenTabsResponsiveWidth(): Promise<void> {
     );
 
     panels.style.setProperty("max-width", "1000px");
-    await waitFor(
-      () => (readOpenTabsMetrics(picker)?.hostWidth ?? 0) > 430,
+    const wide = await waitForResponsiveMetrics(
+      picker,
+      (metrics) => metrics.hostWidth > 430,
       "wide pane layout settles",
     );
-    const wide = readOpenTabsMetrics(picker);
-    assert(wide, "wide metrics are available");
     assert(wide.hostWidth > 430, "wide test pane is wide enough to expand");
     assertResponsiveWidth(wide, "wide pane");
     assert(wide.cardWidth > 358, "wide pane expands beyond 358px");
 
+    const openTabsRoot = picker.linkedBrowser.contentDocument?.documentElement;
+    assert(openTabsRoot, "open tabs document root is available");
+    const originalPageWidth = openTabsRoot.style.getPropertyValue(
+      "--page-main-content-width",
+    );
+    const originalPageWidthPriority = openTabsRoot.style.getPropertyPriority(
+      "--page-main-content-width",
+    );
+    try {
+      openTabsRoot.style.setProperty("--page-main-content-width", "400px");
+      const capped = await waitForResponsiveMetrics(
+        picker,
+        (metrics) => Math.abs(metrics.cardWidth - 400) <= 1,
+        "the upper width cap applies",
+      );
+      assertResponsiveWidth(capped, "capped pane");
+      assert(
+        capped.cardWidth < wide.cardWidth,
+        "the width ceiling can clamp the expanded card",
+      );
+    } finally {
+      if (originalPageWidth) {
+        openTabsRoot.style.setProperty(
+          "--page-main-content-width",
+          originalPageWidth,
+          originalPageWidthPriority,
+        );
+      } else {
+        openTabsRoot.style.removeProperty("--page-main-content-width");
+      }
+    }
+
     panels.style.setProperty("max-width", "700px");
-    await waitFor(
-      () => (readOpenTabsMetrics(picker)?.expectedWidth ?? Infinity) < 358,
+    const narrow = await waitForResponsiveMetrics(
+      picker,
+      (metrics) => metrics.expectedWidth < 358,
       "narrow pane layout settles",
     );
-    const narrow = readOpenTabsMetrics(picker);
-    assert(narrow, "narrow metrics are available");
     assert(narrow.expectedWidth < 358, "narrow test pane must shrink");
     assertResponsiveWidth(narrow, "narrow pane");
     assert(narrow.cardWidth < 358, "narrow pane shrinks below 358px");
@@ -193,22 +336,39 @@ async function testOpenTabsResponsiveWidth(): Promise<void> {
       panels.style.removeProperty("max-width");
     }
     dispose();
-    assertEquals(
-      sheetService.sheetRegistered(uri, sheetType),
-      initiallyRegistered,
-      "test-owned sheet registration is balanced",
+    const testSheetRegisteredAfterDispose = sheetService.sheetRegistered(
+      testUri,
+      sheetType,
     );
+    const productionSheetRegisteredAfterDispose = sheetService.sheetRegistered(
+      productionUri,
+      sheetType,
+    );
+    removeTestSheetRegistrations(testUri);
     if (hadEnabledPref) {
       Services.prefs.setBoolPref(enabledPref, enabledPrefValue);
     } else Services.prefs.clearUserPref(enabledPref);
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => resolve())
     );
+    assertEquals(
+      testSheetRegisteredAfterDispose,
+      false,
+      "test-owned sheet registration is balanced",
+    );
+    assertEquals(
+      productionSheetRegisteredAfterDispose,
+      true,
+      "production sheet registration survives test cleanup",
+    );
   }
 }
 
 export async function runAllTests(): Promise<void> {
   await runTests("opentabs-width.test.ts", [{
+    name: "open tabs width sheet registration is owner-balanced",
+    fn: testOpenTabsWidthSheetLifecycle,
+  }, {
     name: "open tabs picker width is responsive and the sheet is balanced",
     fn: testOpenTabsResponsiveWidth,
   }]);

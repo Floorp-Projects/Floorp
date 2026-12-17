@@ -13,17 +13,21 @@ export const OPEN_TABS_WIDTH_CSS = `:root {
   ) !important;
 }`;
 
-export function createOpenTabsWidthSheetURI(): nsIURI {
+export function createOpenTabsWidthSheetURI(
+  css = OPEN_TABS_WIDTH_CSS,
+): nsIURI {
   return Services.io.newURI(
-    `data:text/css;charset=utf-8,${encodeURIComponent(OPEN_TABS_WIDTH_CSS)}`,
+    `data:text/css;charset=utf-8,${encodeURIComponent(css)}`,
   );
 }
 
-export function initOpenTabsWidthOverride(logger: ConsoleInstance): void {
+export function initOpenTabsWidthOverride(
+  logger: ConsoleInstance,
+  uri = createOpenTabsWidthSheetURI(),
+): void {
   const sheetService = Cc["@mozilla.org/content/style-sheet-service;1"]
     .getService(Ci.nsIStyleSheetService);
   const sheetType = Ci.nsIStyleSheetService.AGENT_SHEET as number;
-  const uri = createOpenTabsWidthSheetURI();
 
   try {
     sheetService.loadAndRegisterSheet(uri, sheetType);
