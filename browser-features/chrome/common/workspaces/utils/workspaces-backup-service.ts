@@ -281,6 +281,7 @@ const flushTabHistories = async (
   windows: BrowserWindow[],
   privateId: number | null,
   lifetime: AbortSignal,
+  onInterrupted?: (reason: Error) => void,
 ): Promise<void> => {
   if (lifetime.aborted || globalThis.closed) {
     throw new Error("tab-history-flush-interrupted");
@@ -322,6 +323,9 @@ const flushTabHistories = async (
     cancelled = true;
     cleanup();
     interrupted.resolve(null);
+    // Nested continuations may never run in the closing window. Settle the
+    // public promise here while the listener is still in the flush phase.
+    onInterrupted?.(new Error("tab-history-flush-interrupted"));
   };
   globalThis.addEventListener("unload", cancel, { once: true });
   lifetime.addEventListener("abort", cancel, { once: true });
@@ -727,16 +731,19 @@ export class WorkspacesBackupService {
     this.scheduleNext(1_000);
   }
 
-  public async backupNow(
+  public backupNow(
     kind: WorkspaceBackupKind = "manual",
   ): Promise<WorkspaceBackupSummary> {
-    // A capture taken mid-restore (in any window: the capture spans all of
-    // them) would record a half-replaced state.
-    if (this.isRestoreInFlightInAnyWindow()) {
-      throw new Error("restore-in-progress");
-    }
-    const { summary } = await this.captureAndWrite(kind);
-    return summary;
+    return new Promise((resolve, reject) => {
+      // A capture taken mid-restore would record a half-replaced state.
+      if (this.isRestoreInFlightInAnyWindow()) {
+        throw new Error("restore-in-progress");
+      }
+      this.captureAndWrite(kind, undefined, false, reject).then(
+        ({ summary }) => resolve(summary),
+        reject,
+      );
+    });
   }
 
   /**
@@ -752,12 +759,21 @@ export class WorkspacesBackupService {
       workspacesTruncated: boolean;
     }) => boolean,
     deferRetention = false,
+    onInterrupted?: (reason: Error) => void,
   ): Promise<{
     summary: WorkspaceBackupSummary;
     capturedTabs: Set<XULElement>;
     workspacesTruncated: boolean;
     storeFingerprint: string;
   }> {
+    if (this.disposed) {
+      // Preserve validation errors for explicit captures on a stopped
+      // service, without registering listeners or advancing lastRun.
+      if (isWorkspacesEnabled() && !this.captureWorkspaceState().state) {
+        throw new Error("workspace-state-unavailable");
+      }
+      throw new Error("tab-history-flush-interrupted");
+    }
     if (kind !== "pre-restore") {
       // Write the run timestamp before capturing to reduce duplicate runs
       // across windows. See the class comment for the trade-off.
@@ -765,7 +781,7 @@ export class WorkspacesBackupService {
     }
 
     const { file, capturedTabs, workspacesTruncated, storeFingerprint } =
-      await this.captureAllWorkspaces(kind);
+      await this.captureAllWorkspaces(kind, onInterrupted);
     // Validate before writing or applying retention: a rejected pre-restore
     // copy must never enter the backup list nor evict an older usable one.
     if (
@@ -1845,6 +1861,7 @@ export class WorkspacesBackupService {
    */
   private async captureAllWorkspaces(
     kind: WorkspaceBackupKind,
+    onInterrupted?: (reason: Error) => void,
   ): Promise<{
     file: WorkspaceBackupFile;
     capturedTabs: Set<XULElement>;
@@ -1861,6 +1878,7 @@ export class WorkspacesBackupService {
       windows,
       privateContainerUserContextId,
       this.lifetime.signal,
+      onInterrupted,
     );
     // The scheduler can overlap the start of a restore in another window.
     // Its safety copy is part of the restore and must still be allowed.
