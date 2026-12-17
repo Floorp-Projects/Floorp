@@ -46,7 +46,23 @@ jobs:
         run: |
           set -euo pipefail
           app="$RUNNER_TEMP/product/Floorp Daylight.app"
-          codesign --force --sign - --options runtime --entitlements .github/daylight/firefox.browser.xml "$app"
+          python3 - <<'PYTHON'
+          import sys, subprocess, os
+          from pathlib import Path
+          from unittest.mock import patch
+          sys.path.insert(0, ".github/daylight")
+          import mac
+          run = subprocess.run
+          def adhoc(cmd, **kwargs):
+              if cmd[0] == "/usr/bin/codesign" and "--sign" in cmd:
+                  assert cmd[2:7] == ["--sign", "-", "--keychain", "unused", "--options"]
+                  cmd = cmd[:4] + cmd[6:]
+                  cmd.remove("--timestamp")
+              return run(cmd, **kwargs)
+          with patch.object(mac.trust, "validate") as production_trust, patch("subprocess.run", side_effect=adhoc):
+              mac.sign(Path(os.environ["RUNNER_TEMP"]) / "product/Floorp Daylight.app", "-", "unused")
+              production_trust.assert_called_once()
+          PYTHON
           python3 .github/daylight/check.py signed-mac "$app"
           echo "Both Daylight slices have the initial seven entitlements"
           cp .github/daylight/firefox.browser.xml "$RUNNER_TEMP/bad.plist"
