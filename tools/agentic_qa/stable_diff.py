@@ -129,7 +129,7 @@ def complete_patches(base, head, rows):
     changed = {path for path in old.keys() | new.keys() if old.get(path) != new.get(path)}
     names = {r[k] for r in rows for k in ("path", "previous_filename") if k in r}
     require(names == changed, "Incomplete Stable path inventory")
-    budget = 80000
+    budget = 1024 * 1024
     for row in rows:
         paths = [row[k] for k in ("previous_filename", "path") if k in row]
         if row["incomplete"]:

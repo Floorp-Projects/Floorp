@@ -100,6 +100,26 @@ def check_plan(plan, expected, run, attempt):
     else:
         sessions = [audit["author"], audit["reviewer"], plan["executor"]]
         require(all(sessions) and len(set(sessions)) == len(sessions), "Independent sessions required")
+        if "full_review" in audit or "reviewed_full" in audit:
+            proof = audit["full_review"]
+            count = proof["create"]["count"]
+            require(positive(count) and count <= len(items) == proof["audit"]["count"]
+                    and proof["created"] == digest({k: proof[k] for k in ("base", "head", "parts", "create")})
+                    and "comparison" not in audit and "reviewed_diff" not in audit
+                    and proof["base"] == plan["base"] and proof["head"] == plan["head"]
+                    and proof["audit"]["cases"] == digest(items)
+                    and proof["create"]["cases"] == digest(items[:count])
+                    and proof["impact"] == digest(audit["impact"])
+                    and digest(proof) == audit.get("reviewed_full"), "Changed full review")
+            parts = proof["parts"]
+            require(1 <= len(parts) <= 8 and len(set(parts)) == len(parts)
+                    and all(re.fullmatch("[a-f0-9]{64}", v) for v in parts), "Invalid full review inventory")
+            for role in ("create", "audit"):
+                records = proof[role]["records"]
+                require([r["part"] for r in records] == parts and all(
+                    re.fullmatch("[a-f0-9]{64}", r["prompt"]) and isinstance(r["summary"], str)
+                    and 0 < len(r["summary"].strip())
+                    and len(r["summary"].encode()) <= 2048 for r in records), "Missing full review records")
         if "comparison" in audit or "reviewed_diff" in audit:
             info = audit.get("comparison", {})
             require(info.get("base") == plan["base"] and info.get("head") == plan["head"]

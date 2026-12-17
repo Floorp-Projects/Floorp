@@ -21,6 +21,7 @@ from pr_build import github_api
 import scope
 import stable
 import stable_diff
+import stable_turns
 from transport import fetch_results, receipts, result_artifacts
 
 WORK = Path("_dist/agentic-qa")
@@ -162,7 +163,13 @@ def instructions(plan):
         else:
             require(all(row["patch"] and not row["incomplete"] for row in context["diff"]),
                     "Incomplete Stable patch")
-        author, proposal = role("create", cases.GENERATION_RULES +
+        full = "comparison" not in context and stable_turns.needed(context)
+        review_role = role
+        if full:
+            def review_role(name, contract, data):
+                guidance = (SKILLS / f"floorp-qa-{name}/SKILL.md").read_text(encoding="utf-8")
+                return stable_turns.review(name, guidance, contract, data, audit)
+        author, proposal = review_role("create", cases.GENERATION_RULES +
             ' Return {"impact":"analysis", "additions":[...]}. Include migration risks.', context)
         require(isinstance(proposal["impact"], str) and 0 < len(proposal["impact"]) <= 4000,
                 "No change analysis")
@@ -174,7 +181,7 @@ def instructions(plan):
             extra = (' For this large change, check the complete path list and the excerpt limits. '
                      'If sufficient, also return "reviewed_diff" equal to comparison.digest. '
                      'Otherwise reject with the missing context in findings.')
-        reviewer, result = role("audit",
+        reviewer, result = review_role("audit",
             'Return {"approved":boolean,"findings":[blocking finding strings]}. '
             'Require differential coverage. Reject insufficient change or spec context.' + extra, context)
         require(author != reviewer and result["approved"] is True and result["findings"] == [],
