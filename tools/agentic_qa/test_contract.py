@@ -474,7 +474,15 @@ class GateTest(unittest.TestCase):
                             verify(stages={k: v for k, v in stages.items() if k != name}, views=views)
                     if key == "daylight.signed-full-update":
                         if linux_update:
-                            for suffix in ("valid", "channel_missing", "channel_foreign", "retry"):
+                            from itertools import combinations
+                            controls = ("valid", "channel_missing", "channel_foreign", "retry")
+                            for left, right in combinations(controls, 2):
+                                reused = deepcopy(stages)
+                                reused["x86_64." + right]["log_sha256"] = stages["x86_64." + left]["log_sha256"]
+                                with self.subTest(reused=(left, right)), self.assertRaisesRegex(
+                                        ValueError, "Repeated Daylight log"):
+                                    verify(stages=reused, views=views)
+                            for suffix in controls:
                                 name = "x86_64." + suffix
                                 row = stages[name]
                                 other = "x86_64.valid" if suffix != "valid" else "x86_64.retry"

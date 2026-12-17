@@ -508,7 +508,7 @@ def daylight_proof(key, data):
     require(isinstance(data.get("stages"), tuple), "Missing Daylight records")
     stages = unique(data["stages"])
     require(stages.keys() == expected.keys(), "Incomplete Daylight coverage")
-    records, logs = {}, set()
+    records = {}
     for name, status in expected.items():
         require(isinstance(stages[name], tuple), "Missing Daylight checkpoint")
         row = unique(stages[name])
@@ -517,8 +517,6 @@ def daylight_proof(key, data):
                     isinstance(row[k], str) and re.fullmatch("[0-9a-f]{64}", row[k])
                     for k in ("input_sha256", "before", "after", "log_sha256")),
                 "Missing Daylight artifact or hashes")
-        require(row["log_sha256"] not in logs, "Repeated Daylight log")
-        logs.add(row["log_sha256"])
         # Only the Mac harness may demonstrate a channel-specific earlier rejection.
         early = (key == "daylight.macos-channel" and status == "UPDATE_SETTINGS_FILE_CHANNEL"
                  and row["status"] == "early-channel-rejection")
@@ -526,6 +524,10 @@ def daylight_proof(key, data):
         require((row["before"] != row["after"]) == (status == "updated-once"),
                 "Unexpected Daylight installation change")
         records[name] = row
+    # Across the entire target, including all pairs of Linux valid,
+    # channel_missing, channel_foreign and retry, require independent logs.
+    require(len({row["log_sha256"] for row in records.values()}) == len(expected),
+            "Repeated Daylight log")
     if key == "daylight.signed-full-update":
         if data["target"] == "linux-x64":
             check_linux_update(records)
