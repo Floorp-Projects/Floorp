@@ -416,6 +416,9 @@ DAYLIGHT = {
 
 def daylight_checks(key, target):
     checks = DAYLIGHT[key].copy()
+    if key == "daylight.signed-full-update" and target == "linux-x64":
+        checks.update(channel_missing="UPDATE_SETTINGS_FILE_CHANNEL",
+                      channel_foreign="UPDATE_SETTINGS_FILE_CHANNEL")
     if key == "daylight.product-isolation" and target == "windows-x64":
         checks.update(unsigned_dll="no-repack", replaced_dll="no-repack", extra_file="no-repack",
                       authenticode="verified", browser_hash="matched", updater_hash="matched")
@@ -436,6 +439,42 @@ def daylight_checks(key, target):
     return expected
 
 
+# Bind both negative controls and the final retry to the original signed
+# input. Independent inspection of the native logs remains mandatory.
+LINUX_UPDATE_CHANNELS = {
+    "x86_64.valid": "floorp-daylight",
+    "x86_64.channel_missing": "absent",
+    "x86_64.channel_foreign": "foreign",
+    "x86_64.retry": "floorp-daylight",
+}
+
+
+def daylight_fields(key, target, name):
+    fields = set("status artifact input_sha256 before after log_sha256".split())
+    if (key == "daylight.signed-full-update" and target == "linux-x64"
+            and name in LINUX_UPDATE_CHANNELS):
+        fields.update(("channel", "profile_before", "profile_after",
+                       "replacement_launched", "replacement_launches"))
+    return fields
+
+
+def check_linux_update(records):
+    original = records["x86_64.valid"]
+    marker = original["profile_before"]
+    require(isinstance(marker, str) and re.fullmatch("[0-9a-f]{64}", marker),
+            "Invalid Linux Daylight profile marker")
+    for name, channel in LINUX_UPDATE_CHANNELS.items():
+        row = records[name]
+        launched = channel == "floorp-daylight"
+        require(all(row[k] == original[k] for k in ("artifact", "input_sha256", "before")),
+                "Linux Daylight control differs from signed input")
+        require(row["channel"] == channel and row["replacement_launched"] is launched
+                and type(row["replacement_launches"]) is int
+                and row["replacement_launches"] == int(launched)
+                and row["profile_before"] == row["profile_after"] == marker,
+                "Incorrect Linux Daylight channel control")
+
+
 def daylight_proof(key, data):
     expected = daylight_checks(key, data["target"])
     require(isinstance(data.get("stages"), tuple), "Missing Daylight records")
@@ -445,7 +484,7 @@ def daylight_proof(key, data):
     for name, status in expected.items():
         require(isinstance(stages[name], tuple), "Missing Daylight checkpoint")
         row = unique(stages[name])
-        require(set(row) == {"status", "artifact", "input_sha256", "before", "after", "log_sha256"}
+        require(set(row) == daylight_fields(key, data["target"], name)
                 and positive(row["artifact"]) and all(
                     isinstance(row[k], str) and re.fullmatch("[0-9a-f]{64}", row[k])
                     for k in ("input_sha256", "before", "after", "log_sha256")),
@@ -460,6 +499,8 @@ def daylight_proof(key, data):
                 "Unexpected Daylight installation change")
         records[name] = row
     if key == "daylight.signed-full-update":
+        if data["target"] == "linux-x64":
+            check_linux_update(records)
         for name, row in records.items():
             if name.endswith(".retry"):
                 original = records[name.removesuffix(".retry") + ".valid"]
