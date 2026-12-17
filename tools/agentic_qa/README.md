@@ -411,6 +411,29 @@ This does not replace release approval. For small Stable comparisons, any
 missing or shortened patches must be recovered from both pinned trees within
 the source budget before case authoring. A missing or oversized input blocks.
 
+### Prepare a manual comment offline
+
+Use a trusted checkout and a private working directory outside the repository.
+Copy the gate plan from the current workflow. Obtain its digest, run ID and
+attempt independently from the trusted plan job. Confirm the head and package
+against that job. Trials do not qualify. Example for one required case:
+
+```sh
+python3 -B tools/agentic_qa/manual_form.py plan.json "$PLAN_SHA" "$RUN" "$ATTEMPT" linux-x64 common.two-window-restart my-case
+python3 -B tools/agentic_qa/manual_form.py plan.json "$PLAN_SHA" "$RUN" "$ATTEMPT" linux-x64 common.two-window-restart my-case --prepare
+```
+
+Between commands, review the case in `instructions.json` as untrusted data.
+Compare the binding with the job summary. Perform the case and fill the nulls
+in `form.json` from actual measurements. Save redacted PNGs beside it using
+the listed filenames. Only enter `pass` after checking every criterion.
+Keep a failure or blocker for investigation. Never upload the directory.
+The second command validates local fields and encodes images in a new
+`draft.txt`. Inspect the text and every image for accuracy and privacy.
+Only an authorized tester may post the two lines once on the exact commit.
+The helper cannot check live GitHub state, attest to observations, submit
+comments or grant independent approval.
+
 ### Daylight manual evidence
 
 Use the same bound manual confirmation for each required target. The
