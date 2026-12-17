@@ -482,6 +482,14 @@ For each scenario record the actual `status`, numeric source `artifact` ID,
 scenario trace, and `before` and `after` SHA-256 hashes of the same monitored
 installation tree. For packaging and isolation controls monitor the baseline
 that must remain untouched. Successful updates must change the tree.
+On Linux x64, signed-full-update requires channel, profile_before,
+profile_after, replacement_launched and replacement_launches for the valid
+case, missing settings, foreign channel and retry. Use floorp-daylight,
+absent, foreign and floorp-daylight respectively. Record a boolean and the
+actual integer launch count. Compare the same profile marker on all copies.
+Keep the varied settings file out of the monitored binary tree on each copy.
+The channel diagnostic alone cannot establish that installation was blocked.
+
 Retry the valid MAR on the restored original and compare the exact artifact
 and tree hashes. For Mac record both CPUs. Only a documented earlier
 channel-specific rejection may use `early-channel-rejection` in place of
