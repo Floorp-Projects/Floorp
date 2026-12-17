@@ -119,11 +119,11 @@ Deno.test("canonical Runtime lock pins the complete reviewed source closure", ()
   }, {
     "repository": "Floorp-Projects/Floorp-Runtime",
     "trackingRef": "nora-0.2.0",
-    "ref": "daily-1237",
-    "commit": "269393119c6785e918c12cdc7731f4768c7135a0",
-    "tree": "151f3f7c5c03a89a1a44ebcbd46d2caeacfc27ab",
+    "ref": "daily-1240",
+    "commit": "75ca0d64d57bf2797f074686ed0eb4e01feff348",
+    "tree": "a2437566852cac02faad258e26eb087d636762cc",
     "release": {
-      "id": 484605535,
+      "id": 485814741,
       "immutable": false,
     },
     "materialsCount": 54,
@@ -160,51 +160,51 @@ Deno.test("canonical Runtime lock pins each platform's own binary identity", () 
   const expected = [
     {
       "tuple": "linux/aarch64",
-      "assetId": 889884697,
-      "assetSize": 82906720,
+      "assetId": 893884574,
+      "assetSize": 82874420,
       "assetSha":
-        "87f1299715ec832395238e0a5cc0296b538a5d87a9fd8090ec915972667018eb",
-      "iniId": 889884702,
+        "1928a140b8d9f95dfffc4c3bbc83f30a1bc854afc8bfb0191dd00f5c6645edd4",
+      "iniId": 893884572,
       "iniSize": 551,
       "iniSha":
-        "028821d72012c88b28814bbb750dbfb2062682916c6149f01ed73e0f20007cd4",
-      "buildId": "20261216073925",
+        "dd3158822cc95cf71f4e6ee797277308e9152616456b9bd7d50f31147bbdd271",
+      "buildId": "20261216170733",
     },
     {
       "tuple": "linux/x86_64",
-      "assetId": 889884701,
-      "assetSize": 91819908,
+      "assetId": 893884564,
+      "assetSize": 92139516,
       "assetSha":
-        "17347470d0d0193e077926371cc6fd2362efc6a481d6e20802a3c02969e66812",
-      "iniId": 889884698,
+        "e12e6c44bde31971c610d911f8a76e851613fcc99fae159244fe55ca54b8b45e",
+      "iniId": 893884567,
       "iniSize": 551,
       "iniSha":
-        "46d49397b53f25297317cee46b7c77dfa05eb62ce791b5c4cdf2841d1cf85263",
-      "buildId": "20261216073925",
+        "978448e88c99fed04de3e0a0b711797dff72990d0d8c5e8d99c9790489bb9109",
+      "buildId": "20261216170733",
     },
     {
       "tuple": "macos/universal",
-      "assetId": 889884707,
-      "assetSize": 203396801,
+      "assetId": 893884568,
+      "assetSize": 205879223,
       "assetSha":
-        "c8bcbd6ddb94fd42fefb289b00a055dfdd3d40c25ea9df7b4983c9857c367c33",
-      "iniId": 889884700,
+        "6ae11cdcf14f13e6d90c59c67d3eb10cc4144d2f6184d700fd6701381fc0994f",
+      "iniId": 893884571,
       "iniSize": 551,
       "iniSha":
-        "a9b230b8796d73674608e9e568605edb0197306d8a5b912c7c844ebce531333c",
-      "buildId": "20261216073925",
+        "4766148c3a5ee5fa1b071abb89f125c51637b09b27ce4fd69d947fc50bf9b3d7",
+      "buildId": "20261216170733",
     },
     {
       "tuple": "windows/x86_64",
-      "assetId": 889884705,
-      "assetSize": 146800353,
+      "assetId": 893884565,
+      "assetSize": 145844367,
       "assetSha":
-        "28a74a6bba8755c7280e1108917006a66e2686d2894890fb711d2be786048435",
-      "iniId": 889884708,
+        "e3cc2022c0638b7bc849fe2d12fcad30be668d5f8e7f3046a35ad83103c73305",
+      "iniId": 893884569,
       "iniSize": 551,
       "iniSha":
-        "1ac0f73fb296fe1a1da3db042713c1549f4da074e81bf11c7e598af9c39428b0",
-      "buildId": "20261216073925",
+        "d461cd526f405c4461b40f803e7c1d8b6ee03d6cfdd5421fa4d44b01fb889350",
+      "buildId": "20261216170733",
     },
   ];
 
