@@ -2,3 +2,8 @@
 /.github/CODEOWNERS @Ryosuke-Asano
 /.github/workflows/ @Ryosuke-Asano
 /.github/actions/ @Ryosuke-Asano
+
+# Controller, adapters, mandatory common coverage and reviewer instructions.
+/tools/agentic_qa/ @Ryosuke-Asano
+/.agents/skills/floorp-qa-*/ @Ryosuke-Asano
+/_qa/ @Ryosuke-Asano

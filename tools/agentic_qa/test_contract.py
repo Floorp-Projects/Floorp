@@ -1,0 +1,611 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Synthetic contract fixtures. No result here counts as a browser or reviewer run."""
+
+import base64
+from copy import deepcopy
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+import zlib
+
+from cases import OPERATIONS, PR, STABLE, discover
+from contract import aggregate, binding, canonical, check_plan, digest, png, proof_file, read_json, record
+from contract import CHECKPOINTS, CHECKPOINT_VIEWS, manual_confirmations, manual_obligation
+from test_cases import FILES, PATHS, TRACKED
+
+
+TARGET = "linux-x64"
+HEAD, BASE = "a" * 40, "b" * 40
+RUN, ATTEMPT = 888, 2
+
+
+def plan_for(mode="pr"):
+    items = [item for item in discover(FILES, PATHS) if mode in item["modes"]]
+    builds = {}
+    for i, target in enumerate(sorted(PR if mode == "pr" else STABLE)):
+        builds[target] = dict(head=HEAD, target=target, run=RUN, attempt=ATTEMPT, artifact=100 + i,
+                              digest=digest(target), version="160.0", floorp_version="12.22.0",
+                              build_id="20261201000000")
+        if mode == "stable":
+            builds[target].update(
+                sha256=digest([target, HEAD]),
+                previous=dict(head=BASE, asset=200 + i, sha256=digest([target, BASE]),
+                              version="159.0", floorp_version="12.21.4", build_id="20261101000000"),
+            )
+    audit = dict(head=HEAD, approved=True, findings=[], digest=digest(items), candidates=digest(builds))
+    if mode == "pr":
+        audit.update(review_id=456)
+    else:
+        audit.update(author="writer", reviewer="auditor")
+    return dict(schema=1, mode=mode, run=RUN, attempt=ATTEMPT, head=HEAD, base=BASE, pr=123, pr_author=567,
+                source_run=RUN, review_id=audit.get("review_id"), order=[c["key"] for c in items],
+                candidates=builds, cases=items, audit=audit, executor="operator")
+
+
+def manual_identity(plan, item, target=TARGET):
+    def running(build):
+        return dict(abi="aarch64" if target.endswith("arm64") else "x86_64",
+                    version=build["version"], floorp_version=build["floorp_version"],
+                    build_id=build["build_id"], platform_id=build["build_id"],
+                    build_id2=build.get("build_id2", "5670e7fe-d9a4-488c-beb6-814ed899e9f0"),
+                    sha256=build.get("sha256", build.get("digest")))
+    candidate = plan["candidates"][target]
+    data = dict(target=target, running=running(candidate))
+    if item["fixture"] == "previous-stable":
+        data["previous_running"] = running(candidate["previous"])
+    return data
+
+
+def screenshot(color=0, pixels=None):
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    header = struct.pack(">2I5B", 64, 64, 8, 0, 0, 0, 0)
+    if pixels is None:
+        pixels = zlib.compress((b"\0" + bytes([color]) * 64) * 64)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+
+
+def simulated_case(root, item, build, index, plan):
+    def boot(product):
+        prior = product["head"] == BASE
+        return {"boot": dict(
+            version=product["version"], build_id=product["build_id"], platform_id=product["build_id"],
+            floorp_version=product["floorp_version"],
+            build_id2=f"5670e7fe-d9a4-488c-beb6-814ed899e9f{int(prior)}",
+            abi="aarch64" if build["target"].endswith("arm64") else "x86_64",
+        )}
+
+    steps = item["steps"]
+    events = [boot(build["previous"] if "update" in steps else build)]
+    evidence = []
+    for offset, step in enumerate(steps, start=1):
+        if step in ("restart", "update"):
+            events.extend([{"exit": 0}, {"session_sha256": digest([index, offset])}, boot(build)])
+        events.append({"step": step, "observed": {name: True for name in OPERATIONS[step]}})
+        if step == "pwa-cancel":
+            evidence.append(f"{index}-prompt.png")
+            (root / evidence[-1]).write_bytes(screenshot(index * 10 + offset + 1))
+            events[-1].update(navigation="menu", viewport_css_px=1024, prompt=evidence[-1])
+        if step == "recent-backup":
+            evidence.append(f"{index}-page.png")
+            (root / evidence[-1]).write_bytes(screenshot(index * 10 + offset + 1))
+            events[-1].update(navigation="menu", viewport_css_px=1024, page=evidence[-1],
+                              cached_before_save="first", backup_sha256=digest([index, offset]), backup_click_ms=123,
+                              history=dict(matches=1, url="last", entries=["first", "last"], index=2))
+        if offset == len(steps) or steps[offset] in ("restart", "update"):
+            evidence.append(f"{index}-{offset}.png")
+            (root / evidence[-1]).write_bytes(screenshot(index * 10 + offset))
+    events.append({"exit": 0})
+    if "restore" in steps:
+        events.append({"consumed_sha256": next(e["session_sha256"] for e in events if "session_sha256" in e)})
+    screens = {name: proof_file(root, name) for name in evidence}
+    evidence.append(f"{index}.json")
+    row = dict(key=item["key"], observed=item["expect"], duration_ms=1234, status="pass",
+               evidence=evidence, version=build["version"], build_id=build["build_id"])
+    proof = digest(binding(plan, build["target"], item))
+    (root / evidence[-1]).write_bytes(canonical(dict(row, binding=proof, screens=screens, steps=steps, events=events)))
+    return row
+
+
+def simulated_outage(root, item, plan, target, name):
+    row = dict(key=item["key"], status="blocked", reason="environment", observed={}, duration_ms=1,
+               evidence=[name], version="", build_id="")
+    log = dict(row, steps=item["steps"], events=[{"blocked": "no-display"}], screens={},
+               binding=digest(binding(plan, target, item)))
+    (root / name).write_bytes(canonical(log))
+    return row
+
+
+class PlanTest(unittest.TestCase):
+    def test_frozen_plan_and_current_execution(self):
+        plan = plan_for()
+        expected = digest(plan)
+        check_plan(plan, expected, RUN, ATTEMPT)
+        for stamp, run, attempt in ((expected, 887, ATTEMPT), (expected, RUN, 1), ("0" * 64, RUN, ATTEMPT)):
+            with self.subTest(run=run, attempt=attempt), self.assertRaises(ValueError):
+                check_plan(plan, stamp, run, attempt)
+
+    def test_audit_is_required_for_this_exact_matrix(self):
+        for patch in ({"head": BASE}, {"approved": False}, {"approved": 1}, {"findings": ["missing case"]},
+                      {"review_id": 0}, {"digest": "0" * 64}, {"candidates": "1" * 64}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                plan = plan_for()
+                plan["audit"].update(patch)
+                check_plan(plan, digest(plan), RUN, ATTEMPT)
+
+    def test_reject_incomplete_or_unrelated_inputs(self):
+        for mutate in (
+            lambda p: p.update(mode="trial"),
+            lambda p: p["candidates"].pop(TARGET),
+            lambda p: p["candidates"][TARGET].update(head=BASE),
+            lambda p: p["candidates"][TARGET].update(target="windows-x64"),
+            lambda p: p["candidates"][TARGET].update(artifact=True),
+            lambda p: p["candidates"][TARGET].update(attempt=0),
+            lambda p: p["candidates"][TARGET].update(digest="invalid"),
+            lambda p: p["candidates"][TARGET].update(build_id="2026"),
+            lambda p: p["cases"].pop(0),
+            lambda p: p["cases"].append(p["cases"][0]),
+        ):
+            plan = plan_for()
+            mutate(plan)
+            plan["audit"].update(digest=digest(plan["cases"]), candidates=digest(plan["candidates"]))
+            with self.subTest(mutate=mutate), self.assertRaises(ValueError):
+                check_plan(plan, digest(plan), RUN, ATTEMPT)
+
+    def test_signed_lineage_and_distinct_sessions(self):
+        for mutate in (
+            lambda p: p["audit"].update(reviewer="writer"),
+            lambda p: p.update(executor="auditor"),
+            lambda p: p["candidates"][TARGET].update(run=887),
+            lambda p: p["candidates"][TARGET].update(attempt=1),
+            lambda p: p["candidates"][TARGET].update(sha256=""),
+            lambda p: p["candidates"][TARGET]["previous"].update(head=HEAD),
+        ):
+            plan = plan_for("stable")
+            mutate(plan)
+            plan["audit"]["candidates"] = digest(plan["candidates"])
+            with self.subTest(mutate=mutate), self.assertRaises(ValueError):
+                check_plan(plan, digest(plan), RUN, ATTEMPT)
+
+    def test_order_and_provenance_cannot_disagree_with_audited_obligations(self):
+        for mutate in (
+            lambda p: p.update(order=[]),
+            lambda p: p["order"].append(p["order"][0]),
+            lambda p: p["order"].pop(),
+            lambda p: p.update(review_id=789),
+            lambda p: p.update(pr_author=True),
+            lambda p: p.update(source_run=900),
+            lambda p: p["cases"][0].update(targets=[TARGET]),
+            lambda p: p["cases"][0].update(required=False),
+            lambda p: p["cases"][0].update(steps=["startup"]),
+            lambda p: p["candidates"][TARGET].update(attempt=ATTEMPT + 1),
+            lambda p: p["candidates"][TARGET].update(artifact=p["candidates"]["windows-x64"]["artifact"]),
+        ):
+            plan = plan_for()
+            mutate(plan)
+            plan["audit"].update(digest=digest(plan["cases"]), candidates=digest(plan["candidates"]))
+            with self.subTest(mutation=mutate), self.assertRaises(ValueError):
+                check_plan(plan, digest(plan), RUN, ATTEMPT)
+
+
+class GateTest(unittest.TestCase):
+    def prepare(self, mode="pr", manual=False, optional=False):
+        self.plan = plan_for(mode)
+        if manual:
+            self.plan["cases"][-1].update(
+                automation="manual", targets=[TARGET], steps=["Inspect tab overlap at 200% zoom"],
+                exclusions={t: "Separate layout" for t in STABLE - {TARGET}},
+                expect={"criterion": "No overlapping tabs"},
+            )
+        if optional:
+            self.plan["cases"][-1]["required"] = False
+        self.plan["audit"]["digest"] = digest(self.plan["cases"])
+        check_plan(self.plan, digest(self.plan), RUN, ATTEMPT)
+        temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.roots = {}
+        for target, build in self.plan["candidates"].items():
+            folder = temp / target
+            folder.mkdir()
+            self.roots[target] = folder
+            rows = [simulated_case(folder, case, build, i, self.plan) for i, case in enumerate(self.plan["cases"])
+                    if case["automation"] == "auto" and target in case["targets"]]
+            record(self.plan, target, rows, folder)
+        self.folder = self.roots[TARGET]
+        self.results = self.folder / "results.json"
+        self.rows = read_json(self.results)
+
+    def reject(self, rows, comments=()):
+        self.results.write_bytes(canonical(rows))
+        with self.assertRaises(ValueError):
+            aggregate(self.plan, self.roots, comments, [42])
+
+    def test_complete_pr_and_stable(self):
+        for mode, count in (("pr", 3), ("stable", 5)):
+            with self.subTest(mode=mode):
+                self.prepare(mode)
+                report = aggregate(self.plan, self.roots)
+                self.assertEqual(len(self.plan["candidates"]), count)
+                self.assertEqual(len(report["results"]), sum(
+                    len(set(i["targets"]) & self.plan["candidates"].keys()) for i in self.plan["cases"]))
+                self.assertFalse(report["manual"] or report["investigate"])
+
+    def test_missing_duplicate_unplanned_or_unexecuted(self):
+        self.prepare()
+        with self.assertRaises(ValueError):
+            aggregate(self.plan, {TARGET: self.folder})
+        self.reject(self.rows[1:])
+        self.reject(self.rows + self.rows[:1])
+        self.reject([dict(self.rows[0], key="other.new"), *self.rows[1:]])
+        for status in ("skipped", "cancelled", "manual-required", "blocked", "fail"):
+            with self.subTest(status=status):
+                self.reject([dict(self.rows[0], status=status), *self.rows[1:]])
+
+    def test_optional_uncertainty_is_reported_but_a_regression_still_blocks(self):
+        self.prepare(optional=True)
+        optional = next(i for i in self.plan["cases"] if not i["required"])
+        target = next(t for t in self.roots if t in optional["targets"])
+        self.results = self.roots[target] / "results.json"
+        self.rows = read_json(self.results)
+        row = next(r for r in self.rows if r["key"] == optional["key"])
+        row.update(status="blocked", observed={}, reason="environment")
+        self.results.write_bytes(canonical(self.rows))
+        report = aggregate(self.plan, self.roots)
+        self.assertEqual(report["investigate"], [[target, row["key"], "blocked"]])
+        row.update(status="fail", observed={"ready": False})
+        self.reject(self.rows)
+
+    def test_reject_stale_or_swapped_results(self):
+        self.prepare()
+        for field, value in (
+            ("plan", "0" * 64), ("run", 887), ("attempt", 1), ("target", "windows-x64"),
+            ("case_digest", "a" * 64), ("expect", {}), ("version", "159.0"),
+            ("build_id", "20261101000000"), ("observed", {}), ("duration_ms", 0),
+            ("observed", dict(self.rows[0]["expect"], ready=1)),
+        ):
+            with self.subTest(field=field):
+                self.reject([dict(self.rows[0], **{field: value}), *self.rows[1:]])
+        for key, value in (("artifact", 1234), ("digest", "a" * 64), ("head", BASE),
+                           ("target", "windows-x64"), ("attempt", 1), ("run", 887)):
+            with self.subTest(candidate_field=key):
+                rows = deepcopy(self.rows)
+                rows[0]["candidate"][key] = value
+                self.reject(rows)
+
+    def test_missing_altered_or_reused_evidence(self):
+        self.prepare()
+        image = next(name for name in self.rows[0]["evidence"] if name.endswith(".png"))
+        log = next(name for name in self.rows[0]["evidence"] if name.endswith(".json"))
+        for missing in (log, image):
+            rows = deepcopy(self.rows)
+            del rows[0]["evidence"][missing]
+            self.reject(rows)
+        rows = deepcopy(self.rows)
+        other = rows[1]["evidence"]
+        previous = next(n for n in other if n.endswith(".png"))
+        second_log = next(n for n in other if n.endswith(".json"))
+        original = read_json(self.folder / second_log)
+        changed = deepcopy(original)
+        other.pop(previous)
+        other[image] = rows[0]["evidence"][image]
+        changed["screens"] = {image: other[image]}
+        changed["evidence"] = [image, second_log]
+        (self.folder / second_log).write_bytes(canonical(changed))
+        other[second_log] = proof_file(self.folder, second_log)
+        self.results.write_bytes(canonical(rows))
+        with self.assertRaisesRegex(ValueError, "Reused or altered evidence"):
+            aggregate(self.plan, self.roots)
+        (self.folder / second_log).write_bytes(canonical(original))
+        (self.folder / image).write_bytes(screenshot(9))
+        self.reject(self.rows)
+        (self.folder / image).write_bytes(screenshot()[:-1] + b"x")
+        self.rows[0]["evidence"][image] = proof_file(self.folder, image)
+        current = read_json(self.folder / log)
+        current["screens"][image] = self.rows[0]["evidence"][image]
+        (self.folder / log).write_bytes(canonical(current))
+        self.rows[0]["evidence"][log] = proof_file(self.folder, log)
+        self.results.write_bytes(canonical(self.rows))
+        with self.assertRaisesRegex(ValueError, "Invalid screenshot chunk"):
+            aggregate(self.plan, self.roots)
+        (self.folder / image).unlink()
+        self.reject(self.rows)
+
+    def test_rehashed_log_must_prove_the_audited_sequence(self):
+        self.prepare()
+        path = self.folder / "0.json"
+        original = read_json(path)
+        for mutate in (
+            lambda log: log.update(binding="0" * 64),
+            lambda log: log.update(screens={}),
+            lambda log: log["evidence"].append(log["evidence"][0]),
+            lambda log: log.update(status="fail"),
+            lambda log: log.update(steps=["startup"]),
+            lambda log: log.update(events=[]),
+            lambda log: log["events"][0]["boot"].update(build_id="20261101000000"),
+            lambda log: log["events"][0]["boot"].update(floorp_version="12.21.4"),
+            lambda log: log["events"][0]["boot"].update(build_id2="5670e7fe-d9a4-488c-beb6-814ed899e9f3"),
+            lambda log: log["events"][1]["observed"].update(ready=False),
+            lambda log: log["events"].pop(2),
+            lambda log: log["events"][-1].update(exit=1),
+        ):
+            with self.subTest(mutate=mutate):
+                log = deepcopy(original)
+                mutate(log)
+                path.write_bytes(canonical(log))
+                self.rows[0]["evidence"][path.name] = proof_file(self.folder, path.name)
+                self.reject(self.rows)
+
+    def test_substituted_screenshot_with_updated_result_hash(self):
+        self.prepare()
+        name = next(n for n in self.rows[0]["evidence"] if n.endswith(".png"))
+        (self.folder / name).write_bytes(screenshot(120))
+        self.rows[0]["evidence"][name] = proof_file(self.folder, name)
+        self.reject(self.rows)
+
+    def test_restart_and_update_must_consume_the_saved_session(self):
+        self.prepare("stable")
+        for row in self.rows:
+            if row["key"] not in {"common.session", "common.upgrade"}:
+                continue
+            name = next(n for n in row["evidence"] if n.endswith(".json"))
+            original = read_json(self.folder / name)
+            for tail in ([], [{"consumed_sha256": "1" * 64}]):
+                log = deepcopy(original)
+                log["events"][-1:] = tail
+                (self.folder / name).write_bytes(canonical(log))
+                row["evidence"][name] = proof_file(self.folder, name)
+                self.reject(self.rows)
+            (self.folder / name).write_bytes(canonical(original))
+            row["evidence"][name] = proof_file(self.folder, name)
+        self.results.write_bytes(canonical(self.rows))
+        self.assertFalse(aggregate(self.plan, self.roots)["manual"])
+
+    def test_reject_unsafe_or_ambiguous_files(self):
+        self.prepare()
+        for name in ("../image.png", "results.json", "/tmp/a.json"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                proof_file(self.folder, name)
+        self.results.write_text('[{"status":"fail","status":"pass"}]')
+        with self.assertRaises(ValueError):
+            read_json(self.results)
+        for invalid in (b"", screenshot()[:-12], screenshot() + b"extra"):
+            with self.assertRaises(ValueError):
+                png(invalid)
+
+    def test_framing_and_crc_are_insufficient_for_a_screenshot(self):
+        for pixels in (b"not pixels", zlib.compress(b"short"), zlib.compress(bytes(65 * 65)),
+                       zlib.compress(bytes([5]) * 65 * 64), zlib.compress(bytes(65 * 64)) + b"extra"):
+            with self.assertRaises(ValueError):
+                png(screenshot(pixels=pixels))
+
+    def confirmation(self, item, target=TARGET, **edits):
+        data = dict(binding=digest(binding(self.plan, target, item)), status="pass",
+                    measured=item["expect"], observed="The tab strip has no overlap.", screenshot=base64.b64encode(screenshot()).decode())
+        data.update(manual_identity(self.plan, item, target))
+        data.update(edits)
+        return dict(id=99, user={"id": 42, "type": "User"}, commit_id=HEAD, created_at="t", updated_at="t",
+                    body="floorp-qa-v1\n" + json.dumps(data))
+
+    def test_same_candidate_manual_evidence_only(self):
+        self.prepare(manual=True)
+        item = self.plan["cases"][-1]
+        good = self.confirmation(item)
+        self.reject(self.rows)
+        self.reject(self.rows, [good, good])
+        for bad in (
+            self.confirmation(item, target="windows-x64"), self.confirmation(self.plan["cases"][0]),
+            self.confirmation(item, status="fail"), self.confirmation(item, observed="ok"),
+            self.confirmation(item, measured={"criterion": "Other case"}), self.confirmation(item, screenshot=""), dict(good, commit_id=BASE), dict(good, updated_at="later"),
+            dict(good, body=good["body"].replace("{", '{"status":"fail",', 1)),
+            dict(good, user={"id": 43, "type": "User"}), dict(good, user={"id": 42, "type": "Bot"}),
+        ):
+            with self.subTest(body=bad["body"][:64]):
+                self.reject(self.rows, [bad])
+        other = deepcopy(self.plan)
+        other["candidates"][TARGET]["artifact"] += 1
+        self.reject(self.rows, [self.confirmation(item, binding=digest(binding(other, TARGET, item)))])
+        report = aggregate(self.plan, self.roots, [good], [42])
+        self.assertEqual([(c["user"], c["comment"]) for c in report["manual"]], [(42, 99)])
+
+    def test_github_crlf_confirmation(self):
+        self.prepare(manual=True)
+        comment = self.confirmation(self.plan["cases"][-1])
+        comment["body"] = comment["body"].replace("\n", "\r\n")
+        self.assertEqual(len(aggregate(self.plan, self.roots, [comment], [42])["manual"]), 1)
+
+    def test_plan_limit_is_checked_before_publication(self):
+        from contract import PLAN_LIMIT, write_plan
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "plan.json"
+            plan = {"note": "x" * (PLAN_LIMIT - len(canonical({"note": ""})))}
+            write_plan(path, plan)
+            self.assertEqual(read_json(path), plan)
+            with self.assertRaisesRegex(ValueError, "reader limit"):
+                write_plan(path, {"note": plan["note"] + "x"})
+            self.assertEqual(read_json(path), plan)
+
+    def test_daylight_manual_proof_requires_all_platform_records(self):
+        from contract import DAYLIGHT, daylight_checks
+
+        self.assertEqual(set(DAYLIGHT), {k for k in TRACKED if k.startswith("daylight.")})
+        self.plan = plan_for()
+        for key in DAYLIGHT:
+            item = TRACKED[key]
+            for target in item["targets"]:
+                pending = {digest(binding(self.plan, target, item)): item}
+
+                def verify(**fields):
+                    comment = self.confirmation(item, target, **fields)
+                    return manual_confirmations(self.plan, pending, [comment], {42})[0]
+
+                stages = {}
+                for name, status in daylight_checks(key, target).items():
+                    stages[name] = dict(status=status, artifact=77, input_sha256=digest("input"),
+                                        log_sha256=digest(name), before=digest("original"),
+                                        after=digest("updated" if status == "updated-once" else "original"))
+                views = {name: base64.b64encode(screenshot(i)).decode()
+                         for i, name in enumerate(("baseline", "results"), 1)}
+                with self.subTest(key=key, target=target):
+                    self.assertEqual(verify(stages=stages, views=views)["stages"], stages)
+                    for fields in ({}, {"views": views}, {"stages": stages}):
+                        with self.assertRaises(ValueError):
+                            verify(**fields)
+                    first, second, *_ = stages
+                    for edit in (dict(status="pass"), dict(artifact=0), dict(input_sha256=""),
+                                 dict(log_sha256=stages[second]["log_sha256"]),
+                                 dict(after=digest("unexpected"))):
+                        with self.assertRaises(ValueError):
+                            verify(stages={**stages, first: {**stages[first], **edit}}, views=views)
+                    for name in stages:
+                        with self.assertRaises(ValueError):
+                            verify(stages={k: v for k, v in stages.items() if k != name}, views=views)
+                    if key == "daylight.signed-full-update":
+                        stages["x86_64.retry"]["input_sha256"] = digest("unrelated")
+                        with self.assertRaises(ValueError):
+                            verify(stages=stages, views=views)
+                    if key == "daylight.product-isolation" and target == "macos-arm64":
+                        for cpu in ("aarch64", "x86_64"):
+                            for action in ("password_restart", "usb_registration", "usb_sign_in"):
+                                name = f"{cpu}.{action}"
+                                bad = {**stages[name], "status": "no-prompt"}
+                                with self.assertRaises(ValueError):
+                                    verify(stages={**stages, name: bad}, views=views)
+                    if key == "daylight.macos-channel":
+                        for cpu in ("aarch64", "x86_64"):
+                            for path in ("framework", "pending"):
+                                stages[f"{cpu}.{path}_nil"]["status"] = "early-channel-rejection"
+                        self.assertEqual(verify(stages=stages, views=views)["stages"], stages)
+
+    def test_intermediate_checkpoints_are_required_and_bound(self):
+        self.plan = plan_for("stable")
+        for key, expected in CHECKPOINTS.items():
+            item = TRACKED[key]
+            pending = {digest(binding(self.plan, TARGET, item)): item}
+            stages = deepcopy(expected)
+            if key == "workspaces.container-history":
+                stages.update(saved_sha256="d"*64, reopened_sha256="d"*64)
+            if key == "pwa.reset-deleted-container":
+                stages.update(created_container=8, saved_container=8)
+            views = {name: base64.b64encode(screenshot(i)).decode()
+                     for i, name in enumerate(CHECKPOINT_VIEWS[key].split(), 3)}
+            proof = {"stages": stages, "views": views}
+            if key == "workspaces.upgrade-workspace-backup":
+                proof["history"] = dict(click_ms=5000, saved_sha256="a"*64, reopened_sha256="a"*64,
+                                        back=base64.b64encode(screenshot(1)).decode(),
+                                        forward=base64.b64encode(screenshot(2)).decode())
+
+            def verify(data):
+                return manual_confirmations(self.plan, pending, [self.confirmation(item, **data)], {42})
+
+            self.assertEqual(verify(proof)[0]["stages"], stages)
+            first, second = list(views)[:2]
+            for invalid in ({}, {**views, first: views[second]}, {**views, first: "AA=="},
+                            {**views, first: base64.b64encode(screenshot()).decode()}):
+                with self.assertRaises(ValueError):
+                    verify(dict(proof, views=invalid))
+            for field in stages:
+                with self.subTest(case=key, field=field), self.assertRaises(ValueError):
+                    verify(dict(proof, stages=dict(stages, **{field: None})))
+            with self.assertRaises(ValueError):
+                verify({})
+            if "history" in proof:
+                with self.assertRaises(ValueError):
+                    verify({"stages": stages})
+                with self.assertRaises(ValueError):
+                    verify(dict(proof, history=dict(proof["history"], click_ms=5001)))
+
+    def test_manual_reopen_needs_timing_record_and_three_distinct_views(self):
+        self.plan = plan_for()
+        item = TRACKED["workspaces.reopen-recent-backup"]
+        pending = {digest(binding(self.plan, TARGET, item)): manual_obligation(item)}
+        history = dict(click_ms=5000, saved_sha256=HEAD[:1] * 64, reopened_sha256=HEAD[:1] * 64,
+                       back=base64.b64encode(screenshot(1)).decode(),
+                       forward=base64.b64encode(screenshot(2)).decode())
+
+        stages_ok = dict(tabs=[["Settings", "Last"], ["Settings", "First"], ["Settings", "Last"]],
+                         selected=["Last", "First", "Last"], index=[2, 1, 2],
+                         behind=[["First"], [], ["First"]], ahead=[[], ["Last"], []],
+                         back=[True, False, True], forward=[False, True, False])
+
+        def verify(stages=stages_ok, **fields):
+            comment = self.confirmation(item, stages=stages, **fields)
+            return manual_confirmations(self.plan, pending, [comment], {42})
+
+        self.assertEqual(verify(history=history)[0]["history"], dict(history, stages=stages_ok))
+        for edit in (None, {}, dict(selected=["First", "First", "Last"]), dict(index=[2, 2, 2]),
+                     dict(ahead=[[], [], []]), dict(behind=[["about:blank"], [], ["First"]]),
+                     dict(forward=[False, True, True]), dict(back=[True]*3),
+                     *(dict(tabs=[tabs]*3) for tabs in (["Last"], ["Settings", "Last", "Last"],
+                                                       ["Settings", "Last", "about:blank"]))):
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                verify(history=history, stages=stages_ok | edit if edit else edit)
+        with self.assertRaises(ValueError):
+            verify()
+        for key in history:
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                verify(history={k: v for k, v in history.items() if k != key})
+        for edit in (dict(click_ms=0), dict(click_ms=True), dict(click_ms=5001),
+                     dict(reopened_sha256="b" * 64), dict(back=history["forward"]),
+                     dict(forward=base64.b64encode(screenshot()).decode()), dict(back="AAAA")):
+            with self.subTest(change=edit), self.assertRaises(ValueError):
+                verify(history=history | edit)
+
+    def test_outage_cannot_replace_automated_persistence_proof(self):
+        for key in ("common.session", "common.upgrade", "pwa.cancel-removal", "workspaces.recent-backup"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "automated evidence"):
+                manual_obligation(TRACKED[key])
+
+    def test_an_old_duplicate_field_does_not_poison_new_evidence_on_the_same_commit(self):
+        self.prepare(manual=True)
+        item = self.plan["cases"][-1]
+        current = self.confirmation(item)
+        previous = self.confirmation(item, binding="b" * 64)
+        previous.update(id=97, body=previous["body"].replace("{", '{"status":"fail",', 1))
+        report = aggregate(self.plan, self.roots, [previous, current], [42])
+        self.assertEqual([entry["comment"] for entry in report["manual"]], [99])
+        ambiguous = current["body"][:-1] + ', "binding":"' + 'b' * 64 + '"}'
+        self.reject(self.rows, [dict(current, id=98, body=ambiguous), current])
+
+    def test_invalid_confirmation_json_only_blocks_its_current_binding(self):
+        self.prepare(manual=True)
+        item = self.plan["cases"][-1]
+        current = self.confirmation(item)
+        for extra in (',', ', "extra":' + '[' * 2000):
+            previous = self.confirmation(item, binding="b" * 64)
+            previous.update(id=97, body=previous["body"][:-1] + extra)
+            report = aggregate(self.plan, self.roots, [previous, current], [42])
+            self.assertEqual([entry["comment"] for entry in report["manual"]], [99])
+            self.reject(self.rows, [dict(current, id=98, body=current["body"][:-1] + extra), current])
+
+    def test_manual_substitute_only_for_unobserved_environment_failure(self):
+        self.prepare()
+        item = self.plan["cases"][0]
+        confirmation = self.confirmation(item)
+        rows = self.rows
+        rows[0].update(status="blocked", reason="environment", observed={}, evidence={})
+        self.reject(rows, [confirmation])
+        rows[0].update(simulated_outage(self.folder, item, self.plan, TARGET, "outage.json"))
+        rows[0]["evidence"] = {"outage.json": proof_file(self.folder, "outage.json")}
+        self.reject(rows)
+        for wrong in ({}, {"ready": True}, {k: 1 for k in item["expect"]}):
+            self.reject(rows, [self.confirmation(item, measured=wrong)])
+        running = manual_identity(self.plan, item)["running"]
+        self.reject(rows, [self.confirmation(item, running=None)])
+        for field in running:
+            with self.subTest(field=field):
+                self.reject(rows, [self.confirmation(item, running=dict(running, **{field: "wrong"}))])
+        report = aggregate(self.plan, self.roots, [confirmation], [42])
+        self.assertEqual(len(report["manual"]), 1)
+        for change in ({"status": "fail"}, {"status": "manual-required"}, {"reason": "unknown"},
+                       {"observed": {"ready": False}}, {"version": "160.0"}, {"evidence": {}}):
+            with self.subTest(change=change):
+                self.reject([dict(rows[0], **change), *rows[1:]], [confirmation])
+        path = self.folder / "outage.json"
+        log = read_json(path)
+        log["events"].insert(0, {"boot": {}})
+        path.write_bytes(canonical(log))
+        rows[0]["evidence"] = {path.name: proof_file(self.folder, path.name)}
+        self.reject(rows, [confirmation])

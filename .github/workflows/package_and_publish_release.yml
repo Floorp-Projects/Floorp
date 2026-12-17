@@ -530,10 +530,34 @@ jobs:
         needs.verify-mac-aarch64.outputs.record_artifact_id,
         needs.verify-mac-aarch64.outputs.record_artifact_digest) }}
 
+  agentic-qa:
+    name: Stable Agentic QA
+    needs: assemble-release-bundle
+    if: >-
+      ${{ inputs.validation_only != true && inputs.alpha != true &&
+          (vars.AGENTIC_QA_STABLE == 'shadow' || vars.AGENTIC_QA_STABLE == 'enforce') }}
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/agentic_qa.yml
+    with:
+      bundle: >-
+        ${{ format('{{"name":"{0}","id":{1},"digest":"{2}"}}',
+        needs.assemble-release-bundle.outputs.artifact_name,
+        needs.assemble-release-bundle.outputs.artifact_id,
+        needs.assemble-release-bundle.outputs.artifact_digest) }}
+
   publish:
     name: Publish verified release
-    needs: assemble-release-bundle
-    if: ${{ inputs.validation_only != true && inputs.alpha != true }}
+    needs: [assemble-release-bundle, agentic-qa]
+    # The optional QA job can be skipped. Keep assembly mandatory even then.
+    if: >-
+      ${{ !cancelled() && inputs.validation_only != true && inputs.alpha != true &&
+          needs.assemble-release-bundle.result == 'success' &&
+          (vars.AGENTIC_QA_STABLE == '' || vars.AGENTIC_QA_STABLE == 'off' ||
+           vars.AGENTIC_QA_STABLE == 'shadow' ||
+           (vars.AGENTIC_QA_STABLE == 'enforce' && needs.agentic-qa.result == 'success' &&
+            needs.agentic-qa.outputs.verdict == 'pass')) }}
     permissions:
       actions: read
       contents: write

@@ -30,3 +30,11 @@ Use explicit types or `unknown` in place of `any`. Keep feature types in `types.
 ## Runtime changes
 
 Keep Runtime changes as patches in this repository. Cross-platform patches go in [.github/patches/floorp-runtime/common](.github/patches/floorp-runtime/common/README.md). Validate them against the source commit in [floorp-runtime.lock.json](floorp-runtime.lock.json) in isolation. The [package workflow](.github/workflows/package.yml) uses prebuilt native artifacts. Changes that require recompilation need a rebuilt Runtime.
+
+## Agentic QA
+
+Use the [authoring Skill](.agents/skills/floorp-qa-create/SKILL.md) for feature
+changes. Put cases beside the implementation in `_qa/*.yaml` and add a new
+mandatory case for a new feature. Keep applicable deterministic tests. See the
+[QA runbook](tools/agentic_qa/README.md) for validation, independent audit,
+product trials and handling failures.

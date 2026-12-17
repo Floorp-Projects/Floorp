@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: MPL-2.0
+name: PR Agentic QA
+on:
+  workflow_run:
+    workflows: [PR QA candidate]
+    types: [completed]
+
+permissions: {}
+concurrency:
+  group: >-
+    qa-pr-${{ github.event.workflow_run.display_title == 'Metadata only' && github.run_id ||
+              github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
+jobs:
+  qa:
+    if: >-
+      github.repository == 'Floorp-Projects/Floorp' &&
+      github.event.workflow_run.display_title != 'Metadata only' &&
+      (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce')
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    uses: ./.github/workflows/agentic_qa.yml
+    with:
+      source_run: ${{ format('{0}', github.event.workflow_run.id) }}
+
+  independent-review:
+    needs: qa
+    if: vars.AGENTIC_QA_PR == 'enforce' && needs.qa.outputs.verdict == 'pass'
+    environment: agentic-qa-pr-evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.qa.outputs.verdict_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa/report
+      - name: Require external review of the exact evidence and recheck the head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_PLAN_SHA: ${{ needs.qa.outputs.plan_sha }}
+          QA_FINGERPRINT: ${{ needs.qa.outputs.fingerprint }}
+          QA_MAINTAINERS: ${{ vars.AGENTIC_QA_MAINTAINERS }}
+        run: python3 -B tools/agentic_qa/controller.py confirm
+
+  status:
+    needs: [qa, independent-review]
+    if: >-
+      always() && github.repository == 'Floorp-Projects/Floorp' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.workflow_run.display_title != 'Metadata only' &&
+      (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      statuses: write
+      pull-requests: read
+    steps:
+      # workflow_run itself is attached to main. Report only to the exact PR SHA.
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        env:
+          VERIFIED: >-
+            ${{ needs.qa.result == 'success' && (needs.qa.outputs.verdict == 'exempt' ||
+                (needs.qa.outputs.verdict == 'pass' &&
+                 (vars.AGENTIC_QA_PR == 'shadow' || needs.independent-review.result == 'success'))) }}
+          PR_NUMBER: ${{ needs.qa.outputs.pr }}
+          MERGE_BINDING: ${{ needs.qa.outputs.merge_binding }}
+          ROLLOUT: ${{ vars.AGENTIC_QA_PR }}
+          VERDICT: ${{ needs.qa.outputs.verdict }}
+        with:
+          script: |
+            const source = context.payload.workflow_run;
+            if (source.event !== "pull_request" || source.pull_requests.length > 1 ||
+                source.path !== ".github/workflows/pr_qa_candidate.yml") {
+              core.setFailed("Missing verified PR association");
+              return;
+            }
+            const number = Number(process.env.PR_NUMBER || source.pull_requests[0]?.number);
+            if (!Number.isSafeInteger(number) || number < 1) {
+              core.setFailed("Unverified pull request");
+              return;
+            }
+            const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: number});
+            if (pr.state !== "open" || pr.head.sha !== source.head_sha || pr.base.ref !== "main" ||
+                pr.head.repo.id !== source.head_repository.id) {
+              core.setFailed("PR updated or closed");
+              return;
+            }
+            // A reported common ancestor needs the exact merge proven by intake.
+            const verified = process.env.VERIFIED === "true" && source.conclusion === "success";
+            const ok = pr.base.sha === context.sha
+              ? verified && !process.env.MERGE_BINDING
+              : verified && /^[0-9a-f]{40}$/.test(pr.merge_commit_sha) &&
+                process.env.MERGE_BINDING === [context.sha, pr.base.sha, pr.merge_commit_sha].join(":");
+            await github.rest.repos.createCommitStatus({
+              ...context.repo, sha: source.head_sha, context: process.env.ROLLOUT === "shadow" ?
+                "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA",
+              state: ok ? "success" : "failure",
+              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              description: ok ? (process.env.VERDICT === "exempt" ? "Verified prose-only change" :
+                "All required observations verified") : "Blocked or failed. Inspect the QA run."
+            });
+            if (!ok) core.setFailed("No verified verdict");

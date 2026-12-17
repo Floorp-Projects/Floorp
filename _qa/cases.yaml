@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: MPL-2.0
+area: common
+items:
+  - id: smoke
+    spec: docs/development/firefox-product-cohort.md
+    purpose: A first launch of the installed package can browse and manage tabs.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: fresh
+    steps: [startup, navigate, tabs]
+    expect: {ready: true, loaded: true, tab_roundtrip: true}
+    observation: Verify a responsive window, the loaded fixture and selection after opening and closing a tab.
+    cleanup: Quit Floorp and remove the disposable profile.
+
+  - id: session
+    spec: tools/agentic_qa/packaged-restart.md
+    purpose: Window management, preference persistence and normal session recovery work together.
+    modes: [stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: fresh
+    steps: [startup, windows, prefs, restart, restore]
+    expect:
+      ready: true
+      window_roundtrip: true
+      pref_changed: true
+      tabs_seeded: true
+      clean_restart: true
+      pref_saved: true
+      session_restored: true
+      tab_order: true
+      tab_selected: true
+      closed_tab_absent: true
+    observation: Check window count, the saved preference, two open tabs in order, the active page and absence of a deliberately closed tab after clean restart.
+    cleanup: Quit the second instance and remove the disposable profile.
+
+  - id: upgrade
+    spec: tools/agentic_qa/packaged-restart.md
+    purpose: Opening a profile created by the previous Stable preserves a changed preference and browsing session.
+    modes: [stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: previous-stable
+    steps: [startup, prefs, update, restore]
+    expect:
+      ready: true
+      pref_changed: true
+      tabs_seeded: true
+      updated: true
+      pref_saved: true
+      session_restored: true
+      tab_order: true
+      tab_selected: true
+      closed_tab_absent: true
+    observation: Verify the build transition, the original session bytes and preference, both open tabs in order, selection and absence of the closed tab on the candidate.
+    cleanup: Stop both owned installations and discard their shared test profile.
+  - id: two-window-restart
+    spec: tools/agentic_qa/packaged-restart.md
+    purpose: A clean restart preserves two separate normal windows and their individual selections.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Run python3 -B tools/agentic_qa/local_pages.py. In a fresh candidate profile enable Open previous windows and tabs. Disable Workspaces. Use only loopback URLs from this server.
+      - Open First and Last in that order in window A. Close all other tabs and select Last. Open another normal window B with only One and Two in that order and select One. Capture both windows.
+      - Quit the whole application normally with both windows still open. Restart the same candidate and profile with no URL arguments. Inspect both windows before changing either selection.
+    expect:
+      criterion: Exactly two normal windows return. A contains only First then Last with Last selected. B contains only One then Two with One selected. No duplicate, blank or exchanged tabs occur.
+    observation: Record ordered tab titles and selected URLs per window before quit and after restart. Attach a labeled PNG showing both stages and both windows.
+    cleanup: Quit, remove the temporary profile and stop the loopback server.

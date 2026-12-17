@@ -1,0 +1,629 @@
+# SPDX-License-Identifier: MPL-2.0
+"""The CI controller owns the plan. Browser jobs can only supply observations."""
+import base64
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import zlib
+
+from backup import CLICK_WINDOW_MS, EXPECTED_HISTORY
+from cases import COMMON, OPERATIONS, PR, STABLE, require
+from pwa import STORE_DIGEST
+
+RUNNERS = {
+    "linux-x64": "ubuntu-24.04",
+    "linux-arm64": "ubuntu-24.04-arm",
+    "macos-x64": "macos-15-intel",
+    "macos-arm64": "macos-15",
+    "windows-x64": "windows-2025",
+}
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
+
+
+def digest(value):
+    return hashlib.sha256(canonical(value)).hexdigest()
+
+
+def unique(pairs):
+    require(len(dict(pairs)) == len(pairs), "Repeated JSON field")
+    return dict(pairs)
+
+
+PLAN_LIMIT = 1024 * 1024
+
+
+def write_plan(path: Path, plan):
+    data = canonical(plan)
+    require(len(data) <= PLAN_LIMIT, "Plan exceeds reader limit")
+    path.write_bytes(data)
+
+
+def read_json(path: Path, limit=PLAN_LIMIT):
+    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= limit,
+            "Missing or oversized JSON file")
+    return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def positive(value):
+    return type(value) is int and value > 0
+
+
+def check_plan(plan, expected, run, attempt):
+    require(digest(plan) == expected and positive(plan.get("schema")) and plan["schema"] == 1, "Plan changed")
+    require(positive(plan["run"]) and positive(plan["attempt"]) and (plan["run"], plan["attempt"]) == (run, attempt), "Stale QA attempt")
+    mode = plan["mode"]
+    require(mode in {"pr", "stable"}, "A trial cannot qualify a candidate")
+    targets = PR if mode == "pr" else STABLE
+    require(set(plan["candidates"]) == targets and re.fullmatch("[a-f0-9]{40}", plan["head"]),
+            "Incomplete candidate matrix")
+    for target, build in plan["candidates"].items():
+        require(build["target"] == target and build["head"] == plan["head"]
+                and all(positive(build[k]) for k in ("artifact", "run", "attempt"))
+                and re.fullmatch("[a-f0-9]{64}", build["digest"])
+                and re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", build.get("floorp_version", ""))
+                and re.fullmatch("[0-9]{14}", build["build_id"]) and build["version"],
+                "Invalid candidate identity")
+        if mode == "stable":
+            require((build["run"], build["attempt"]) == (run, attempt)
+                    and build["previous"]["head"] == plan["base"] and build["sha256"],
+                    "Unverified Stable lineage")
+    items, audit = plan["cases"], plan["audit"]
+    keys = {item["key"] for item in items}
+    require(len(keys) == len(items) <= 48 and all(
+        key in keys for key, (modes, _) in COMMON.items() if mode in modes
+    ), "Missing or duplicate cases")
+    order = plan.get("order")
+    require(isinstance(order, list) and len(order) == len(keys) and set(order) == keys,
+            "Execution order must cover every audited case exactly once")
+    for item in items:
+        require(mode in item["modes"] and targets.intersection(item["targets"]),
+                "Case does not apply to this plan")
+        if item["key"] in COMMON:
+            require(item["required"] is True and item["automation"] == "auto"
+                    and set(item["targets"]) >= targets and item["steps"] == COMMON[item["key"]][1],
+                    "Weakened common case")
+    require(audit["head"] == plan["head"] and audit["approved"] is True
+            and audit["findings"] == [] and audit["digest"] == digest(items)
+            and audit["candidates"] == digest(plan["candidates"]), "Audit does not cover plan")
+    if mode == "pr":
+        require(positive(audit["review_id"]) and audit["review_id"] == plan["review_id"]
+                and positive(plan["pr"]) and positive(plan.get("pr_author")), "Missing PR identity or dedicated review")
+        require(positive(plan["source_run"]) and {c["run"] for c in plan["candidates"].values()} ==
+                {plan["source_run"]} and len({c["attempt"] for c in plan["candidates"].values()}) == 1
+                and len({c["artifact"] for c in plan["candidates"].values()}) == len(PR),
+                "Mixed or duplicate PR candidates")
+    else:
+        sessions = [audit["author"], audit["reviewer"], plan["executor"]]
+        require(all(sessions) and len(set(sessions)) == len(sessions), "Independent sessions required")
+        if "comparison" in audit or "reviewed_diff" in audit:
+            info = audit.get("comparison", {})
+            require(info.get("base") == plan["base"] and info.get("head") == plan["head"]
+                    and positive(info.get("paths")) and type(info.get("excerpts")) is int
+                    and 0 <= info["excerpts"] <= info["paths"]
+                    and re.fullmatch("[a-f0-9]{64}", info.get("digest", ""))
+                    and info["digest"] == audit.get("reviewed_diff"),
+                    "Unverified Stable comparison")
+
+
+def binding(plan, target, item):
+    return {
+        "plan": digest(plan), "run": plan["run"], "attempt": plan["attempt"],
+        "target": target, "candidate": plan["candidates"][target],
+        "key": item["key"], "case_digest": digest(item), "expect": item["expect"],
+    }
+
+
+def png(data):
+    """Check the 8-bit, non-interlaced PNG scanlines produced by the adapters."""
+    require(data[:8] == b"\x89PNG\r\n\x1a\n", "Expected a screenshot")
+    pos, pixels = 8, bytearray()
+    while pos + 12 <= len(data):
+        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        end = pos + size + 12
+        require(end <= len(data) and zlib.crc32(data[pos + 4:end - 4]) ==
+                int.from_bytes(data[end - 4:end], "big"), "Invalid screenshot chunk")
+        if pos == 8:
+            require(kind == b"IHDR" and size == 13, "Missing screenshot header")
+            width, height, depth, color, method, filtering, interlace = struct.unpack(">2I5B", data[16:29])
+            channels = {0: 1, 2: 3, 4: 2, 6: 4}
+            require(depth == 8 and color in channels and method == filtering == interlace == 0,
+                    "Unsupported screenshot format")
+            stride = 1 + width * channels[color]
+            expected = stride * height
+            require(64 <= width <= 8192 and 64 <= height <= 8192 and expected <= 64 * 1024**2,
+                    "Invalid screenshot dimensions")
+        elif kind == b"IDAT":
+            pixels.extend(data[pos + 8:end - 4])
+        elif kind == b"IHDR":
+            raise ValueError("Repeated screenshot header")
+        if kind == b"IEND":
+            require(end == len(data) and size == 0 and pixels, "Incomplete screenshot")
+            decoder = zlib.decompressobj()
+            try:
+                scanlines = decoder.decompress(pixels, expected + 1)
+            except zlib.error as exc:
+                raise ValueError("Invalid screenshot data") from exc
+            require(decoder.eof and not decoder.unused_data and len(scanlines) == expected
+                    and all(value <= 4 for value in scanlines[::stride]), "Invalid screenshot scanlines")
+            return
+        pos = end
+    raise ValueError("Truncated screenshot")
+
+
+def proof_file(root, name):
+    require(re.fullmatch(r"[A-Za-z0-9_-]{1,96}\.(png|json)", name) and name != "results.json",
+            "Invalid evidence path")
+    path = root / name
+    require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= 8 * 1024**2,
+            "Invalid evidence file")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def batch(plan, target):
+    items = {c["key"]: c for c in plan["cases"]}
+    ordered = [items[k] for k in plan.get("order", items)]
+    if "exploration" in plan:
+        ordered.append(plan["exploration"])
+    return [item for item in ordered if target in item["targets"]]
+
+
+def record(plan, target, rows, root):
+    items = {case["key"]: case for case in batch(plan, target)}
+    for row in rows:
+        item = items[row["key"]]
+        row.update(binding(plan, target, item))
+        row["evidence"] = {name: proof_file(root, name) for name in row["evidence"]}
+    for item in items.values():
+        if item["automation"] == "manual":
+            rows.append(dict(binding(plan, target, item), status="manual-required",
+                             observed={}, duration_ms=0, evidence={}))
+    (root / "results.json").write_bytes(canonical(rows))
+
+
+def check_log(row, item, root, used, identity):
+    require(isinstance(row["evidence"], dict), "Invalid evidence list")
+    logs = []
+    pictures = {}
+    for name, sha in row["evidence"].items():
+        require(name not in used and proof_file(root, name) == sha, "Reused or altered evidence")
+        used.add(name)
+        if name.endswith(".png"):
+            png((root / name).read_bytes())
+            pictures[name] = sha
+        else:
+            logs.append(read_json(root / name))
+    require(len(logs) == 1, "Expected one action log")
+    log = logs[0]
+    require(log.get("binding") == digest(identity) and log.get("screens") == pictures,
+            "Action log does not cover this execution and its screenshots")
+    require(log["steps"] == item["steps"] and all(
+        canonical(log[k]) == canonical(row[k])
+        for k in ("key", "observed", "version", "build_id", "status", "duration_ms")
+    ), "Action log is inconsistent")
+    require(len(log["evidence"]) == len(row["evidence"]) and
+            set(log["evidence"]) == set(row["evidence"]), "Incorrect evidence index")
+    return log, pictures
+
+
+def check_proof(row, item, root, used, builds, identity):
+    log, pictures = check_log(row, item, root, used, identity)
+    events = iter(log["events"])
+    build = row["candidate"]
+    abi = "aarch64" if row["target"].endswith("arm64") else "x86_64"
+
+    def boot(expected):
+        actual = next(events, {}).get("boot", {})
+        require(actual.get("abi") == abi and actual.get("version") == expected["version"]
+                and actual.get("build_id") == actual.get("platform_id") == expected["build_id"]
+                and actual.get("floorp_version") == expected["floorp_version"]
+                and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", actual.get("build_id2", "")) and ("build_id2" not in expected
+                or expected["build_id2"] == actual["build_id2"]), "Wrong running build")
+        # The unsigned package has no release manifest. Its generated BuildID2
+        # must still be identical across every launch of the same artifact.
+        require(builds.setdefault(expected["head"], actual["build_id2"]) == actual["build_id2"],
+                "Inconsistent Floorp BuildID2")
+        return actual["build_id2"]
+
+    first = boot(build["previous"] if "update" in item["steps"] else build)
+    expected_screens, saved, backup = 1, None, None
+    for step in item["steps"]:
+        if step in ("restart", "update"):
+            require(canonical(next(events, None)) == b'{"exit":0}', "Missing clean shutdown")
+            if "prefs" in item["steps"][:item["steps"].index(step)]:
+                saved = next(events, {}).get("session_sha256", "")
+                require(re.fullmatch("[0-9a-f]{64}", saved), "Missing persisted session")
+            require((boot(build) != first) == (step == "update"), "Unexpected build transition")
+            expected_screens += 1
+        expected = {"step": step, "observed": dict.fromkeys(OPERATIONS[step], True)}
+        actual = next(events, {})
+        if step == "pwa-cancel":
+            prompt = actual.get("prompt")
+            require(actual.get("navigation") in ("menu", "sidebar") and positive(actual.get("viewport_css_px"))
+                    and isinstance(prompt, str) and prompt.endswith("-prompt.png") and prompt in pictures
+                    and len(set(pictures.values())) == 2, "Missing navigation or distinct Web Apps prompt")
+            expected.update(navigation=actual["navigation"], viewport_css_px=actual["viewport_css_px"], prompt=prompt)
+            expected_screens += 1
+        if step == "recent-backup":
+            page, backup = actual.get("page"), actual.get("backup_sha256", "")
+            require(actual.get("navigation") in ("menu", "sidebar") and positive(actual.get("viewport_css_px"))
+                    and isinstance(page, str) and page.endswith("-page.png") and page in pictures
+                    and positive(actual.get("backup_click_ms"))
+                    and actual["backup_click_ms"] <= min(CLICK_WINDOW_MS, row["duration_ms"])
+                    and len(set(pictures.values())) == 2 and re.fullmatch("[0-9a-f]{64}", backup),
+                    "Missing manual backup, current page or Settings record")
+            expected.update(navigation=actual["navigation"], viewport_css_px=actual["viewport_css_px"],
+                            page=page, cached_before_save="first", backup_sha256=backup, history=EXPECTED_HISTORY,
+                            backup_click_ms=actual["backup_click_ms"])
+            expected_screens += 1
+        require(canonical(actual) == canonical(expected), "Missing or failed operation")
+    tail = [{"exit": 0}]
+    if "pwa-cancel" in item["steps"]:
+        tail.append({"pwa_store_sha256": STORE_DIGEST})
+    if backup:
+        tail.append({"persisted_backup_sha256": backup})
+    if saved:
+        tail.append({"consumed_sha256": saved})
+    require(len(pictures) == expected_screens and canonical(list(events)) == canonical(tail),
+            "Incomplete shutdown or session consumption evidence")
+
+
+def check_unstarted(row, item, root, used, identity):
+    """A partial or failed product run is never a display outage."""
+    require(row.get("observed") == {}, "Product observations cannot be superseded")
+    if item["automation"] == "manual":
+        require(row["status"] == "manual-required" and row["evidence"] == {}
+                and type(row["duration_ms"]) is int and row["duration_ms"] == 0,
+                "Invalid planned manual row")
+        return
+    require(row["status"] == "blocked" and row["target"].startswith("linux-")
+            and row.get("reason") == "environment" and row.get("version") == row.get("build_id") == ""
+            and positive(row["duration_ms"]), "No manual override for ambiguous execution")
+    log, pictures = check_log(row, item, root, used, identity)
+    require(not pictures and log.get("reason") == "environment"
+            and log["events"] == [{"blocked": "no-display"}], "Missing prelaunch display evidence")
+
+
+class MissingConfirmation(ValueError):
+    """A maintainer has not yet submitted a result for this binding."""
+
+
+def manual_obligation(item):
+    # A screenshot cannot replace proof of which build consumed a saved
+    # session or the byte-level checks performed after a clean shutdown.
+    if item["automation"] == "auto":
+        require(not {"restore", "recent-backup", "pwa-cancel"}.intersection(item["steps"]),
+                "This case requires automated evidence on a working display")
+    return item
+
+
+REOPEN_STAGES = {
+    "tabs": [["Settings", page] for page in ("Last", "First", "Last")],
+    "selected": ["Last", "First", "Last"], "index": [2, 1, 2],
+    "behind": [["First"], [], ["First"]], "ahead": [[], ["Last"], []],
+    "back": [True, False, True], "forward": [False, True, False],
+}
+
+
+def history_checkpoints(data, key):
+    """Require a bound record and three screenshots for a manual reopen."""
+    fields = data.get("history")
+    require(isinstance(fields, tuple), "Missing reopen checkpoints")
+    result = unique(fields)
+    require(set(result) == {"click_ms", "saved_sha256", "reopened_sha256", "back", "forward"}
+            and positive(result["click_ms"]) and result["click_ms"] <= CLICK_WINDOW_MS
+            and isinstance(result["saved_sha256"], str)
+            and re.fullmatch("[0-9a-f]{64}", result["saved_sha256"])
+            and result["saved_sha256"] == result["reopened_sha256"],
+            "Invalid backup interval or record identity")
+    screens = [data["screenshot"], result["back"], result["forward"]]
+    require(all(isinstance(value, str) for value in screens), "Missing history screenshots")
+    images = [base64.b64decode(value, validate=True) for value in screens]
+    require(len(set(images)) == 3, "Repeated history screenshot")
+    for image in images[1:]:
+        png(image)
+    if key == "workspaces.reopen-recent-backup":
+        fields = data.get("stages")
+        require(isinstance(fields, tuple) and canonical(unique(fields)) == canonical(REOPEN_STAGES),
+                "Incorrect restored tab or history transitions")
+        result["stages"] = dict(fields)
+    return result
+
+
+# The values are observed before each transition, not reconstructed from
+# the final state. A maintainer still checks the labeled PNG against them.
+CHECKPOINTS = {
+    "workspaces.archive-history": dict(archived=["B"], remaining=[], restored=["B"], tabs=2,
+        selected=1, containers=[1, 1, 1, 2, 2, 2], positions=[2, 1, 2, 2, 1, 2],
+        sequence=["Last", "First", "Last"] * 2, back=[True, False, True] * 2,
+        forward=[False, True, False] * 2, other=["Other"]),
+    "workspaces.container-history": dict(containers=[1]*5, selected=[True]*5,
+        sequence=["Last", "First", "about:blank", "First", "Last"], added_tabs=1,
+        positions=[3, 2, 1, 2, 3], entries=3, initial_forward=False, blank_back=False, final_forward=False),
+    "pwa.confirm-removal": dict(initial=["qa-sample-0", "qa-sample-1"], dialog="QA Blue App",
+        immediate=["qa-sample-1"], reloaded=["qa-sample-1"], restarted=["qa-sample-1"],
+        menu=["qa-sample-1"], before_restart=["https://example.invalid/floorp-qa:1", "qa-sample-1", 1],
+        after_restart=["https://example.invalid/floorp-qa:1", "qa-sample-1", 1]),
+    "pwa.reset-deleted-container": dict(renamed=["QA Ocean", "QA Red App"],
+        deleted_warning=True, reset_warning=False, restarted_warning=False,
+        restarted=["qa-sample-0", "QA Ocean", 0, "qa-sample-1", "QA Red App", 0]),
+    "workspaces.restored-sidebar-workspaces": dict(initial=["First", "Last"], selected="Last",
+        switches=["First", "Last", "Other", "Last"], b_tabs=["Other"],
+        b_bookmarks=["Other", "Other"], a_bookmarks=["Last", "Last"],
+        vertical_and_sidebar_visible=True, closed_before=1, closed_after=0, restored_count=1),
+    "workspaces.upgrade-workspace-backup": dict(visible="First", hidden="Other", after_reset=[],
+        settings_open=True, last_count=1, other_count=1, sequence=["Last", "First", "Last"]),
+    "workspaces.reopen-layout": dict(group=["One", "Two"], split=["Left", "Right"],
+        cleared=["Settings"], collapsed=["Settings", "Left", "Right"], expanded_count=5),
+    "common.two-window-restart": dict(before=[["First", "Last", "Last"], ["One", "Two", "One"]],
+        after=[["First", "Last", "Last"], ["One", "Two", "One"]], windows=2),
+}
+
+
+# Keep the main build/contact sheet and the named transition images separate.
+CHECKPOINT_VIEWS = {
+    "workspaces.archive-history": "before archived restored back forward activated second_back second_forward removed other",
+    "workspaces.container-history": "last back_first blank forward_first forward_last",
+    "pwa.confirm-removal": "initial dialog immediate reloaded restarted menu",
+    "pwa.reset-deleted-container": "renamed deleted_warning reset restarted",
+    "workspaces.restored-sidebar-workspaces": "initial first last other returned",
+    "workspaces.upgrade-workspace-backup": "initial reset reopened",
+    "workspaces.reopen-layout": "initial cleared collapsed expanded",
+    "common.two-window-restart": "before after",
+}
+
+
+# A maintainer must retain the native logs behind each digest for independent
+# inspection. The controller can check the shape and consistency, not their truth.
+DAYLIGHT = {
+    "daylight.update-route": {
+        "empty_feed": "no-offer", "invalid_abi": "no-request",
+        "foreign_channel": "no-request", "stable": "unchanged",
+    },
+    "daylight.signed-full-update": {
+        "valid": "updated-once", "retry": "updated-once", "same": "suppressed",
+        "older": "suppressed", "mismatch": "no-updater", "stable_mar": "verification-failed",
+        "starlight_mar": "verification-failed", "modified_mar": "verification-failed",
+        "stable_receives_daylight": "rejected",
+    },
+    "daylight.elevated-channel": {
+        **dict.fromkeys("missing_file missing_key empty stable multiple".split(), "UPDATE_SETTINGS_FILE_CHANNEL"),
+        "valid": "updated-once",
+    },
+    "daylight.full-mar-package": {
+        **dict.fromkeys("digest commit companion platform sequence machine_version header".split(), "no-handoff"),
+        "retention": "approved", "unsigned": "rejected-unpublished", "metadata": "matched",
+        **dict.fromkeys(["linux", "windows", "universal"], "MAR1/0/floorp-daylight/163.0"),
+    },
+    "daylight.macos-channel": {
+        **{f"{path}_{value}": "UPDATE_SETTINGS_FILE_CHANNEL"
+           for path in ("framework", "pending")
+           for value in "absent nil null_utf8 empty stable starlight multiple".split()},
+        "framework_valid": "accepted", "pending_valid": "accepted", "signed_app": "updated-once",
+    },
+    "daylight.product-isolation": {
+        **dict.fromkeys("actor ref rerun queued_release foreign_artifact zip_hash apple_profile".split(),
+                        "no-submission"),
+        "default": "no-signing-or-retention", "trust": "verified", "stable_first": "isolated",
+        "daylight_first": "isolated", "uninstall": "stable-unchanged",
+    },
+}
+
+
+def daylight_checks(key, target):
+    checks = DAYLIGHT[key].copy()
+    if key == "daylight.product-isolation" and target == "windows-x64":
+        checks.update(unsigned_dll="no-repack", replaced_dll="no-repack", extra_file="no-repack",
+                      authenticode="verified", browser_hash="matched", updater_hash="matched")
+    if key == "daylight.product-isolation" and target == "macos-arm64":
+        checks.update(profile="absent", app_id="absent", managed_passkey="absent",
+                      forbidden_app_id="rejected", forbidden_passkey="rejected",
+                      password_restart="verified", usb_registration="server-verified",
+                      usb_sign_in="server-verified", platform_prompt="absent")
+    system = {"linux-x64": "Linux", "windows-x64": "WINNT", "macos-arm64": "Darwin"}[target]
+    cpus = ["x86_64", "aarch64"] if system == "Darwin" else ["x86_64"]
+    if key == "daylight.full-mar-package":
+        return checks
+    expected = {}
+    for cpu in cpus:
+        if key == "daylight.update-route":
+            checks["route"] = f"https://updates.floorp.app/browser/daylight/{system}/{cpu}/update.xml"
+        expected.update({f"{cpu}.{name}": value for name, value in checks.items()})
+    return expected
+
+
+def daylight_proof(key, data):
+    expected = daylight_checks(key, data["target"])
+    require(isinstance(data.get("stages"), tuple), "Missing Daylight records")
+    stages = unique(data["stages"])
+    require(stages.keys() == expected.keys(), "Incomplete Daylight coverage")
+    records, logs = {}, set()
+    for name, status in expected.items():
+        require(isinstance(stages[name], tuple), "Missing Daylight checkpoint")
+        row = unique(stages[name])
+        require(set(row) == {"status", "artifact", "input_sha256", "before", "after", "log_sha256"}
+                and positive(row["artifact"]) and all(
+                    isinstance(row[k], str) and re.fullmatch("[0-9a-f]{64}", row[k])
+                    for k in ("input_sha256", "before", "after", "log_sha256")),
+                "Missing Daylight artifact or hashes")
+        require(row["log_sha256"] not in logs, "Repeated Daylight log")
+        logs.add(row["log_sha256"])
+        # Only the Mac harness may demonstrate a channel-specific earlier rejection.
+        early = (key == "daylight.macos-channel" and status == "UPDATE_SETTINGS_FILE_CHANNEL"
+                 and row["status"] == "early-channel-rejection")
+        require(row["status"] == status or early, "Wrong Daylight outcome")
+        require((row["before"] != row["after"]) == (status == "updated-once"),
+                "Unexpected Daylight installation change")
+        records[name] = row
+    if key == "daylight.signed-full-update":
+        for name, row in records.items():
+            if name.endswith(".retry"):
+                original = records[name.removesuffix(".retry") + ".valid"]
+                require(all(row[k] == original[k] for k in ("artifact", "input_sha256", "before", "after")),
+                        "Daylight retry differs from positive control")
+    return records
+
+
+def check_views(key, data):
+    fields = data.get("views")
+    require(isinstance(fields, tuple), "Missing checkpoint images")
+    views = unique(fields)
+    names = "baseline results" if key in DAYLIGHT else CHECKPOINT_VIEWS[key]
+    require(set(views) == set(names.split()), "Incorrect checkpoint images")
+    history = dict(data["history"]) if key == "workspaces.upgrade-workspace-backup" else {}
+    seen = {base64.b64decode(data["screenshot"], validate=True)}
+    if history:
+        seen.update(base64.b64decode(history[k], validate=True) for k in ("back", "forward"))
+    for value in views.values():
+        require(isinstance(value, str), "Missing checkpoint image")
+        image = base64.b64decode(value, validate=True)
+        require(image not in seen, "Repeated checkpoint image")
+        png(image)
+        seen.add(image)
+    return views
+
+
+def check_stages(key, fields):
+    require(isinstance(fields, tuple), "Missing manual checkpoints")
+    stages = unique(fields)
+    expected = CHECKPOINTS[key]
+    if key == "workspaces.container-history":
+        saved = stages.get("saved_sha256")
+        require(isinstance(saved, str) and re.fullmatch("[a-f0-9]{64}", saved), "Missing container backup digest")
+        expected = dict(expected, saved_sha256=saved, reopened_sha256=saved)
+    if key == "pwa.reset-deleted-container":
+        created = stages.get("created_container")
+        require(positive(created) and created != 1, "Expected a new temporary container")
+        expected = dict(expected, created_container=created, saved_container=created)
+    require(canonical(stages) == canonical(expected), "Incorrect manual checkpoints")
+    return stages
+
+
+def check_running_build(plan, item, proof, data):
+    target = data.get("target")
+    require(isinstance(target, str) and target in plan["candidates"] and target in item["targets"]
+            and digest(binding(plan, target, item)) == proof, "Wrong manual target")
+    build = plan["candidates"][target]
+    identities = {}
+    for field, expected in [("running", build)] + (
+            [("previous_running", build["previous"])] if item["fixture"] == "previous-stable" else []):
+        fields = data.get(field)
+        require(isinstance(fields, tuple), "Missing manual build identity")
+        actual = unique(fields)
+        expected_fields = dict(version=expected["version"], floorp_version=expected["floorp_version"],
+                               build_id=expected["build_id"], platform_id=expected["build_id"],
+                               abi="aarch64" if target.endswith("arm64") else "x86_64",
+                               sha256=expected.get("sha256", expected.get("digest")))
+        require(all(actual.get(k) == v for k, v in expected_fields.items())
+                and isinstance(actual.get("build_id2"), str)
+                and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", actual["build_id2"])
+                and ("build_id2" not in expected or actual["build_id2"] == expected["build_id2"]),
+                "Manual build differs from candidate")
+        identities[field] = actual
+    return dict(target=target, **identities)
+
+
+def manual_confirmations(plan, pending, comments, maintainers):
+    """Resolve each pending binding from GitHub metadata, independent of the runner."""
+    if not pending:
+        return []
+    required, matches = set(pending), {}
+    require(isinstance(pending, dict), "Missing measured expectations")
+    launches = {}
+    for comment in comments:
+        user = comment.get("user") or {}
+        if (not positive(user.get("id")) or user["id"] not in maintainers or user["type"] != "User"
+                or comment["commit_id"] != plan["head"] or not comment["body"].startswith(("floorp-qa-v1\n", "floorp-qa-v1\r\n"))):
+            continue
+        raw = comment["body"].split("\n", 1)[1]
+        # An earlier attempt on this commit can have malformed proof. Check
+        # *all* binding fields before enforcing uniqueness on this attempt.
+        try:
+            fields = json.loads(raw, object_pairs_hook=tuple)
+        except (ValueError, RecursionError):
+            require(not any(proof in raw for proof in required), "Invalid manual confirmation")
+            continue
+        if not isinstance(fields, tuple) or not any(
+            k == "binding" and isinstance(v, str) and v in required for k, v in fields
+        ):
+            continue
+        data = unique(fields)
+        require(data["binding"] not in matches, "Ambiguous maintainer confirmation")
+        require(positive(comment["id"]) and comment["created_at"] == comment["updated_at"]
+                and data["status"] == "pass"
+                and isinstance(data["observed"], str) and 12 <= len(data["observed"].strip()) <= 2048,
+                "Invalid manual observation")
+        item = pending[data["binding"]]
+        measured = data.get("measured")
+        require(isinstance(measured, tuple) and
+                canonical(unique(measured)) == canonical(item["expect"]),
+                "Manual measurements differ from the audited expectation")
+        data["measured"] = dict(measured)
+        png(base64.b64decode(data["screenshot"], validate=True))
+        matches[data["binding"]] = {"user": user["id"], "comment": comment["id"], **{
+            k: data[k] for k in ("binding", "measured", "observed", "screenshot")
+        }}
+        identity = check_running_build(plan, item, data["binding"], data)
+        instance = identity["running"]["build_id2"]
+        require(launches.setdefault(identity["target"], instance) == instance, "Inconsistent manual build")
+        matches[data["binding"]].update(identity)
+        if item["key"] in CHECKPOINTS:
+            matches[data["binding"]]["stages"] = check_stages(item["key"], data.get("stages"))
+        if item["key"] in {"workspaces.reopen-recent-backup", "workspaces.upgrade-workspace-backup"}:
+            matches[data["binding"]]["history"] = history_checkpoints(data, item["key"])
+        if item["key"].startswith("daylight."):
+            require(item["key"] in DAYLIGHT, "Unknown Daylight proof contract")
+            matches[data["binding"]]["stages"] = daylight_proof(item["key"], data)
+        if item["key"] in CHECKPOINTS or item["key"] in DAYLIGHT:
+            matches[data["binding"]]["views"] = check_views(item["key"], data)
+    if matches.keys() != required:
+        raise MissingConfirmation("Missing maintainer confirmation")
+    return [matches[proof] for proof in pending]
+
+
+def inspect_results(plan, roots):
+    """Check every product result before asking for any missing human proof."""
+    require(set(roots) == set(plan["candidates"]), "Incomplete runner set")
+    summary, pending = {"results": [], "investigate": []}, {}
+    for target, root in roots.items():
+        todo = {case["key"]: case for case in batch(plan, target)}
+        build = plan["candidates"][target]
+        used, builds = set(), {}
+        for row in read_json(root / "results.json"):
+            item = todo.pop(row["key"], None)
+            require(item is not None, "Duplicate or unplanned result")
+            identity = binding(plan, target, item)
+            require(all(canonical(row[k]) == canonical(v) for k, v in identity.items()),
+                    "Result does not match frozen identity")
+            status = row["status"]
+            require(status in {"blocked", "manual-required", "fail", "pass"}, "Unknown result")
+            if status == "fail":
+                raise ValueError("Product failure requires correction and a new run")
+            if status == "pass":
+                require(item["automation"] == "auto" and positive(row["duration_ms"])
+                        and (row["version"], row["build_id"]) == (build["version"], build["build_id"])
+                        and canonical(row["observed"]) == canonical(item["expect"]),
+                        "Measured values differ from the audited expectation")
+                check_proof(row, item, root, used, builds, identity)
+            elif item["required"]:
+                check_unstarted(row, item, root, used, identity)
+                proof = digest(identity)
+                require(proof not in pending, "Duplicate manual obligation")
+                pending[proof] = manual_obligation(item)
+            else:
+                summary["investigate"].append([target, item["key"], status])
+            summary["results"].append({
+                k: row[k] for k in ("target", "key", "duration_ms", "status", "observed")
+            })
+        require(not todo, "Missing planned results")
+    return summary, pending
+
+
+def aggregate(plan, roots, comments=(), maintainers=()):
+    """Check the entire Cartesian obligation set against a previously verified plan."""
+    summary, pending = inspect_results(plan, roots)
+    return dict(summary, manual=manual_confirmations(plan, pending, comments, maintainers))

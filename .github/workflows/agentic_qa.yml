@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: MPL-2.0
+# Both callers grant read-only permissions to this workflow. Only the PR
+# caller needs PR and commit-status visibility. No inherited secrets.
+name: Agentic QA
+on:
+  workflow_call:
+    inputs:
+      source_run:
+        type: string
+      bundle:
+        type: string
+    outputs:
+      pr:
+        value: ${{ jobs.plan.outputs.pr }}
+      merge_binding:
+        value: ${{ jobs.plan.outputs.merge_binding }}
+      plan_id:
+        value: ${{ jobs.plan.outputs.plan_id }}
+      plan_sha:
+        value: ${{ jobs.plan.outputs.plan_sha }}
+      fingerprint:
+        value: ${{ jobs.gate.outputs.fingerprint }}
+      verdict_id:
+        value: ${{ jobs.gate.outputs.verdict_id }}
+      verdict:
+        value: ${{ jobs.gate.outputs.verdict || jobs.plan.outputs.exempt }}
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'Floorp-Projects/Floorp' && github.ref == 'refs/heads/main' && github.ref_protected &&
+      ((github.event_name == 'workflow_run' && inputs.source_run != '' && inputs.bundle == '') ||
+       (github.event_name == 'workflow_dispatch' && inputs.source_run == '' && inputs.bundle != ''))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    environment: agentic-qa-controller
+    outputs:
+      mode: ${{ steps.intake.outputs.mode }}
+      pr: ${{ steps.intake.outputs.pr }}
+      merge_binding: ${{ steps.intake.outputs.merge_binding }}
+      exempt: ${{ steps.intake.outputs.mode == 'exempt' && 'exempt' || '' }}
+      plan_id: ${{ steps.upload.outputs.artifact-id }}
+      plan_sha: ${{ steps.controller.outputs.plan_sha }}
+      matrix: ${{ steps.controller.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          # Only Stable planning needs the previous release tree. Never
+          # check out a candidate PR in a controller job.
+          fetch-depth: ${{ inputs.bundle != '' && '0' || '1' }}
+          persist-credentials: false
+      - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
+        if: inputs.bundle != ''
+        with:
+          deno-version: v2.9.6
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Check scope, current revision, audit and build provenance
+        id: intake
+        env:
+          SOURCE_RUN: ${{ inputs.source_run }}
+          BUNDLE: ${{ inputs.bundle }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/agentic_qa/controller.py prepare
+      - if: steps.intake.outputs.mode != 'exempt'
+        run: python3 -B tools/agentic_qa/devin.py install
+      - name: Seal audited action batches
+        id: controller
+        if: steps.intake.outputs.mode != 'exempt'
+        env:
+          WINDSURF_API_KEY: ${{ secrets.WINDSURF_API_KEY }}
+        run: python3 -B tools/agentic_qa/controller.py plan
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload
+        with:
+          name: qa-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _dist/agentic-qa/report
+          retention-days: 7
+          if-no-files-found: error
+
+  execute:
+    needs: plan
+    if: needs.plan.outputs.mode == 'pr' || needs.plan.outputs.mode == 'stable'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/agentic_qa_product.yml
+    with:
+      kind: gate
+      matrix: ${{ needs.plan.outputs.matrix }}
+      plan_id: ${{ needs.plan.outputs.plan_id }}
+      plan_sha: ${{ needs.plan.outputs.plan_sha }}
+
+  gate:
+    name: Verify every required observation
+    needs: [plan, execute]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    environment: agentic-qa-controller
+    env:
+      QA_PLAN_SHA: ${{ needs.plan.outputs.plan_sha }}
+    outputs:
+      verdict: ${{ steps.final.outputs.verdict }}
+      fingerprint: ${{ steps.final.outputs.fingerprint }}
+      verdict_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa/report
+      - name: Verify result matrix and evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_MAINTAINERS: ${{ vars.AGENTIC_QA_MAINTAINERS }}
+        run: python3 -B tools/agentic_qa/controller.py collect
+      - run: python3 -B tools/agentic_qa/devin.py install
+      - name: Inspect verified observations
+        env:
+          WINDSURF_API_KEY: ${{ secrets.WINDSURF_API_KEY }}
+        run: python3 -B tools/agentic_qa/controller.py observe
+      - id: final
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_MAINTAINERS: ${{ vars.AGENTIC_QA_MAINTAINERS }}
+        run: python3 -B tools/agentic_qa/controller.py final
+      - if: always()
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-verdict-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _dist/agentic-qa/report
+          retention-days: 7
+          if-no-files-found: error

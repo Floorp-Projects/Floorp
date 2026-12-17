@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MPL-2.0
+area: pwa
+items:
+  - id: cancel-removal
+    spec: browser-features/pages-settings/test/integration/management.test.ts
+    purpose: Cancelling removal in Web Apps keeps both entries for the same page in different containers.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: fresh
+    steps: [startup, pwa-cancel]
+    expect:
+      ready: true
+      apps_listed: true
+      app_selected: true
+      removal_cancelled: true
+      apps_reloaded: true
+    observation: Open Settings. Use Open navigation if collapsed. Choose Web Apps, check both names, capture the removal prompt for QA Blue App and cancel. Reopen and capture both entries. Check the unchanged store after a clean quit.
+    cleanup: Discard the profile. Native app registration is disabled. Never confirm removal or launch the apps.
+  - id: reset-deleted-container
+    spec: browser-features/pages-settings/test/integration/management.test.ts
+    purpose: Renaming one app and changing another app’s container preserves both identities through restart.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Use only a disposable offline VM with no host integration or shared folders. With Floorp closed create the edit profile per tools/agentic_qa/README.md. Start the candidate with this profile. Allow guest-only launcher updates. Do not launch an app.
+      - Verify floorp.browser.ssb.enabled is true, pwa_container_support has variant enabled and the browser menu lists both apps under Web Apps. Confirm Settings > Web Apps shows a Container button on QA Red App. Block if missing. Force enrollment alone does not establish the variant.
+      - Use Rename App on QA Blue App and enter QA Ocean. Confirm Rename. Before navigating check that the dialog closes, QA Ocean replaces the old name and QA Red App is unchanged.
+      - Create a disposable QA container. In Settings > Web Apps change QA Red App to that container and Save. Reopen Settings and verify both rows.
+      - Remove only the disposable container in Settings. Reopen Web Apps and use the inline reset on Red. Quit, restart and inspect Web Apps and the stored entries.
+    expect:
+      criterion: QA Ocean is visible immediately and after restart in container 0 with the original Blue ID. The old name never returns after confirmation. Red shows the new container after Save, a deleted-container warning after removal and no warning after reset. Both rows remain distinct, with Red in container 0 after restart.
+    observation: Record names, both IDs and container IDs at each stage and capture Web Apps after restart. Block if the experiment or disposable fixture is unavailable.
+    cleanup: Quit and discard the entire VM including guest launcher changes. Never use a shared desktop or a personal profile.
+  - id: confirm-removal
+    spec: browser-features/pages-settings/test/integration/management.test.ts
+    purpose: Confirming uninstall removes only the selected Web App when two containers share a URL.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - In a new disposable offline VM without shared folders, roaming profiles or host integration, prepare qa-remove per tools/agentic_qa/README.md. Record ssb/ssb.json before launch. Never use real apps.
+      - Start the packaged candidate with qa-remove. Confirm SSB is enabled and Settings > Web Apps lists QA Blue App and QA Red App for the same URL in containers 0 and 1. Block on missing prerequisites. Do not launch either app.
+      - Choose Uninstall App on QA Blue App. Verify the dialog names Blue only. Click Uninstall once. Before any navigation, reload or focus change, record the dialog and both row positions.
+      - Reload Settings and inspect Web Apps. Quit normally, inspect ssb/ssb.json and restart the same build with the same profile. Recheck Web Apps and the browser menu, then quit and inspect the store again.
+    expect:
+      criterion: The dialog closes without error and Blue disappears immediately before navigation. Red remains visible exactly once. After reload and restart only QA Red App is listed. Both saved stores contain only https://example.invalid/floorp-qa:1 with the original Red ID qa-sample-1, URL and container 1. Blue never reappears.
+    observation: Record the build and target. Capture the initial rows, dialog, immediate list, restarted list and menu in a single annotated PNG. Record the before and after store keys, IDs, URLs and containers. A missing bridge response, stale Blue row or missing Red row fails.
+    cleanup: Quit and destroy the entire VM including guest launcher changes. Never run on a shared desktop.

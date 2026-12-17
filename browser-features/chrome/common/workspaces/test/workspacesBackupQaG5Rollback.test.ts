@@ -50,6 +50,9 @@ const backupDir = (): string =>
 
 function openTab(win: BackupTestWindow, url: string): XULElement {
   const tab = win.gBrowser.addTab("about:blank", {
+    // SessionStore owns the initial load. An independent placeholder
+    // navigation could interrupt the first backup before rollback is tested.
+    skipLoad: true,
     triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
     inBackground: true,
   }) as XULElement;
@@ -69,6 +72,26 @@ function openTab(win: BackupTestWindow, url: string): XULElement {
     }),
   );
   return tab;
+}
+
+async function waitForRestoredSelection(tab: XULElement, url: string) {
+  const browser = (tab as XULElement & {
+    linkedBrowser: {
+      currentURI: { spec: string };
+      webProgress: { isLoadingDocument: boolean };
+    };
+  }).linkedBrowser;
+  await waitFor(
+    () =>
+      !tab.hasAttribute("pending") &&
+      browser.currentURI.spec === url && !browser.webProgress.isLoadingDocument,
+    "selected fixture tab finishes session restore",
+  );
+  assertEquals(
+    tabUrls(tab).join(","),
+    url,
+    "fixture has exactly its original entry",
+  );
 }
 
 function browserWindows(): BackupTestWindow[] {
@@ -189,6 +212,7 @@ async function prepareScenario(win: BackupTestWindow): Promise<Scenario> {
   const b1 = openTab(win, urls.b1);
   win.gBrowser.selectedTab = b1;
   await settle();
+  await waitForRestoredSelection(b1, urls.b1);
   const summary = await backup.backupNow();
   assertEquals(summary.mode, "workspaces", "capture uses workspaces mode");
 
@@ -198,6 +222,7 @@ async function prepareScenario(win: BackupTestWindow): Promise<Scenario> {
   const c1 = openTab(win, urls.c1);
   win.gBrowser.selectedTab = c1;
   await settle();
+  await waitForRestoredSelection(c1, urls.c1);
   const tabs = [...win.gBrowser.tabs] as XULElement[];
   return {
     win,

@@ -1,7 +1,7 @@
 ---
 title: "Architecture Overview"
 sidebar_label: "Architecture"
-floorp_commit: "57ffb309b0944a62ac6efc51c42d9aeba191c466"
+floorp_commit: "d2987eb441506625ee754d8340344c08c29c9474"
 generated: true
 ---
 # Architecture Overview
@@ -131,6 +131,9 @@ Deno task inventory comes from `deno.json` and currently lists 34 tasks. The fel
 
 CI workflows recorded in the docs inventory:
 
+- `.github/workflows/agentic_qa_pr.yml` - triggers: `workflow_run`
+- `.github/workflows/agentic_qa_product.yml` - triggers: `workflow_call`
+- `.github/workflows/agentic_qa.yml` - triggers: `workflow_call`
 - `.github/workflows/assemble-release-bundle.yml` - triggers: `workflow_call`
 - `.github/workflows/build_installers.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/collect_firefox_tests.yml` - triggers: `workflow_dispatch`
@@ -148,6 +151,7 @@ CI workflows recorded in the docs inventory:
 - `.github/workflows/package_and_publish_release.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/package.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/ppa_index_check.yml` - triggers: `pull_request`, `push`
+- `.github/workflows/pr_qa_candidate.yml` - triggers: `pull_request`
 - `.github/workflows/publish_alpha.yml` - triggers: `workflow_call`
 - `.github/workflows/publish_ppa.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/publish_release.yml` - triggers: `workflow_call`

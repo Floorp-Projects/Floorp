@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: MPL-2.0
+area: workspaces
+items:
+  # workspaces.recent-backup companion browser regressions in the linked spec:
+  # H-27 timeout/retry exact index and history, H-28/29 navigation and Back,
+  # H-30 safety copy, H-31 new tab, H-34/35 identity change (manual/safety),
+  # H-36 window close, H-37 pending tab activation, H-38 concurrent restore.
+  # These require the browser
+  # harness. A successful packaged trial alone does not certify these cases.
+  - id: recent-backup
+    spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
+    purpose: A manual backup taken just after following a link keeps the new page and its Back entry together.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: fresh
+    steps: [startup, recent-backup]
+    expect:
+      ready: true
+      first_page_saved: true
+      followed_link: true
+      manual_backup: true
+      current_history: true
+    observation: With Workspaces off, open Settings and visit two loopback pages in a second tab. Verify the first stored entry, click the link, confirm the parent still caches only First while Last is visible and use Back up now within five seconds. Match the visible manual record to its file, check both history entries and the selected index, and compare the file digest after shutdown.
+    cleanup: Stop the local server and discard the temporary profile and its backup.
+  - id: reopen-recent-backup
+    spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
+    purpose: Reopening a recent manual backup in the PR package restores the selected page and exactly two history entries.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Run python3 -B tools/agentic_qa/local_pages.py on the target. In a disposable packaged PR profile with Workspaces off open Settings > Backup and the printed First URL in separate tabs. Keep the server running.
+      - On First click Open next page. Once Last appears switch to Settings and click Back up now within 5000 ms of following the link. Record the interval and the manual record time. Block if the timing or record identity cannot be established.
+      - Record the SHA-256 of the saved backup. Close the source tab. Choose Reopen tabs on that same manual record, verify the record and file hash again and confirm Reopen. Inspect the restored page before navigating. Select the restored tab if needed.
+      - Inspect the Back and Forward menus. Click Back once, inspect both navigation controls, then click Forward once and inspect them again.
+    expect:
+      criterion: Exactly one restored content tab shows Last at index 2 with only First behind it and Forward disabled. Back shows First with Back disabled and only Last ahead. Forward returns to Last with Forward disabled. There is no extra blank entry or duplicate tab. Settings remains open.
+    observation: Record the candidate, target, click interval, record time, both SHA-256 values, URLs and control states per tools/agentic_qa/README.md. Capture distinct PNGs for restored Last, Back to First and Forward to Last showing the tab strip and history at each step. A saved file alone cannot prove restoration.
+    cleanup: Quit, discard the disposable profile and stop the loopback server.
+  - id: reopen-layout
+    spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
+    purpose: Reopening a backup preserves group and split membership independently of page history.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Run python3 -B tools/agentic_qa/local_pages.py. In a fresh profile with Workspaces off open Settings > Backup plus One, Two, Left and Right from the local server.
+      - Use tab controls to group One and Two under QA Pair and put Left and Right together in a split view in that order. Block if either action is unavailable. Capture the layout.
+      - Choose Back up now. Record the manual entry time and file hash. Close all four content tabs and verify only Settings remains. Use Reopen tabs on that same entry and confirm Reopen.
+      - Inspect the strip, collapse and expand QA Pair, then select Left and inspect both panes.
+    expect:
+      criterion: Each content URL returns exactly once. Collapsing QA Pair hides only One and Two. Expanding restores them in order. Left and Right are outside the group and visible side by side in that order. Settings stays open.
+    observation: Record the manual entry and SHA-256 and capture the source layout, cleared strip, collapsed group and expanded group with both panes in a labeled PNG.
+    cleanup: Quit and discard the test profile and backup. Stop the loopback server.
+  - id: upgrade-workspace-backup
+    spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
+    purpose: Reopen a backup made just after navigation in an upgraded two-workspace profile without losing or hiding a page.
+    modes: [stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: previous-stable
+    steps:
+      - Run python3 -B tools/agentic_qa/local_pages.py. On the previous Stable, create a temporary profile with session restore on. In separate workspaces visit local pages First and Other. First links to Last. Return to the first workspace and quit normally.
+      - Open that profile in the signed candidate. Keep the local server running. Confirm First is visible and Other is hidden. Open Settings > Backup in a separate tab.
+      - On First, follow the link to Last. Once Last is visible, switch straight to Settings and click Back up now. Measure both clicks with a monotonic clock. Block if over 5000 ms. Note the manual record, time and file SHA-256.
+      - In the temporary profile turn off session restore and Workspaces and restart the candidate. Check that First, Last and Other are closed.
+      - In Settings > Backup choose Reopen tabs on that manual record after matching its SHA-256 and confirm Reopen. Select Last, go Back, then Forward. Inspect both history menus at each step.
+    expect:
+      criterion: Record a link-to-backup interval of at most 5000 ms. Settings stays open. Last and Other are visible exactly once, with distinct readable tab labels. Last initially shows Last, Last has only First behind it and no Forward. Back shows First with no Back and only Last ahead. Forward shows Last with no Forward. Record the transition and attach a redacted screenshot showing both tabs and the selected Last page.
+    observation: Capture distinct PNGs for Last, Back to First and Forward to Last. Record the target, both build identities, the manual record time and the visible page before and after each action. Confirm that the tab labels and selected content agree.
+    cleanup: Quit normally, discard the temporary profile and stop the loopback server.
+  - id: restored-sidebar-workspaces
+    spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
+    purpose: Switching workspaces after restart preserves the selected vertical tab and sidebar in each workspace.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Run python3 -B tools/agentic_qa/local_pages.py. Enable session restore, Workspaces, vertical tabs and panel sidebar. In workspace A open local pages First, Last and Closed. Close Closed and select Last.
+      - In workspace B open Other. Return to A and quit normally. Restart the same build without changing settings.
+      - Before interaction inspect A, vertical tab labels and panel sidebar. Click First, then Last. Switch to B and back to A using visible workspace controls. In B and again on returning to A, open Bookmarks from the panel rail and close it. Record the selected page before and after each toggle.
+      - Open History and Recently Closed Tabs. Restore Closed once. Check its URL and that it leaves the closed list.
+    expect:
+      criterion: A initially shows First and Last in order with Last selected. B shows only Other. Returning to A selects Last. Vertical tabs and the panel rail stay visible and clickable. The Bookmarks panel opens and closes in both workspaces without changing the selected URL or tab order. Closed is absent from open tabs until restored exactly once from History.
+    observation: Record visible URLs, order, selection and closed list before and after each switch and restore. Attach a screenshot of A showing the restored page and both rails.
+    cleanup: Quit and remove the disposable profile and local pages.
+  - id: container-history
+    spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
+    purpose: Reopen one selected container tab without losing the intentional blank entry or adding a placeholder.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Run python3 -B tools/agentic_qa/local_pages.py --container-profile in a temporary directory using an absolute script path. Keep the server running. Record the printed file SHA-256. Start the packaged build with the printed new profile path and no other profiles.
+      - Verify Workspaces off, container 1 present and only Settings open. Open Settings > Backup and match the printed manual record and file hash before choosing Reopen tabs and confirming Reopen. Block on any missing precondition.
+      - Without selecting a tab inspect selection, container indicator, URL and navigation menus. Go Back twice, then Forward twice. Inspect container, selection and both history menus at each step.
+    expect:
+      criterion: Exactly one new tab is selected in container 1 showing Last at index 3 with no Forward. Its history is exactly about:blank, First, Last. Back shows First then about:blank with no Back. Forward shows First then Last with no Forward. Selection and container 1 persist throughout.
+    observation: Capture the build, record, selected strip, container indicator and history menus at every stop in a labeled PNG. Record file SHA-256 before and at reopen, the five URLs and navigation bounds. Verify no duplicate blank or external page.
+    cleanup: Quit, remove only the generated temporary profile and stop the loopback server.
+  - id: archive-history
+    spec: browser-features/chrome/common/workspaces/toolbar/popup-element.tsx
+    purpose: Restore an archived workspace from the toolbar with both selected and background container histories intact.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Start python3 -B tools/agentic_qa/local_pages.py and launch the exact package with an isolated profile. Enable Workspaces and Containers. Keep workspace A with only Other and create B. Block if the two default containers 1 and 2 cannot be identified.
+      - In B open First in container 1 and click Open next page. In a second tab in container 2 do the same. Close any initial empty tab. Select the first tab. Verify exactly First then Last in both histories and wait for SessionStore to persist them before archiving.
+      - Archive B from its workspace context menu. Verify only A with Other remains active and exactly one B appears in the archive list. Use the toolbar workspace popup to restore B once. Before clicking a tab inspect selection, order, container indicators, URL and history.
+      - In the selected tab navigate Back to First and Forward to Last. Activate the second tab, verify Last loads and repeat Back and Forward. Inspect both history boundaries and containers at each step. Reopen the archive list then switch to A.
+    expect:
+      criterion: B returns once with two tabs in order, first selected. Both show Last at index 2 with no Forward, Back reaches First with no Back, and Forward restores Last with no Forward. Containers stay 1 then 2. No blank, duplicate or missing entry appears. B leaves the archive list and A still contains only Other.
+    observation: Record the package and container IDs, selected strip before interaction, archive list before and after, ordered URL sequences and navigation bounds. Capture both container indicators and all navigation transitions as labeled views.
+    cleanup: Quit the packaged browser, stop the loopback server and remove the disposable profile.

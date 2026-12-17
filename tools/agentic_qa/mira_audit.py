@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Shared receipt format for the trusted Mira server and protected-main controller."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+REPO = "Floorp-Projects/Floorp"
+TITLE = "## Floorp Agentic QA Audit"
+POLICY = Path(__file__).with_name("mira_policy.md").read_text(encoding="utf8")
+PUBLIC = """-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAFsVSEZy/rV2NKKVa7tTVsY9UJU6vHrAcKyBbqimuzEs=
+-----END PUBLIC KEY-----
+"""
+MARK = "\n\n<!-- floorp-qa-v1 "
+
+
+def header(number, base, head, changes, verdict):
+    # The immutable head includes the entire matrix, including unchanged cases.
+    keys = ("filename", "previous_filename", "status", "additions", "deletions")
+    scope = sorted([[row.get(k) for k in keys] for row in changes])
+    digest = hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
+    policy = hashlib.sha256(POLICY.encode()).hexdigest()
+    return (f"{TITLE}\n\n**{verdict}** · Static coverage only\n\n"
+            f"{REPO} #{number} · Base `{base}` · HEAD / cases `{head}`\n\n"
+            f"Scope ({len(scope)} files) `{digest}` · Policy `{policy}`\n\n")
+
+
+def dedicated(row, head):
+    author = row["user"]
+    return (author["login"] == "floorp-review[bot]" and author["id"] == 369911452
+            and author["type"] == "Bot" and row["commit_id"] == head
+            and (row.get("body") or "").startswith(TITLE))
+
+
+def valid_signature(body, signature):
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "key").write_bytes(PUBLIC.encode())
+        (root / "message").write_bytes(body.encode())
+        (root / "signature").write_bytes(bytes.fromhex(signature))
+        return subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", "key",
+             "-in", "message", "-sigfile", "signature"], cwd=root,
+            capture_output=True, timeout=10,
+        ).returncode == 0
+
+
+def receipt_verdict(review, number, base, head, changes):
+    """Match a signed receipt, including negative outcomes for delivery deduplication."""
+    if (not dedicated(review, head) or review["state"] != "COMMENTED"
+            or type(review["id"]) is not int or review["id"] <= 0):
+        return None
+    body, _, suffix = review["body"].replace("\r\n", "\n").rpartition(MARK)
+    if not suffix.endswith(" -->") or len(suffix) != 132:
+        return None
+    for verdict in ("Passed", "Failed", "Inconclusive"):
+        if body.startswith(header(number, base, head, changes, verdict)):
+            try:
+                if valid_signature(body, suffix[:-4]):
+                    return verdict
+            except ValueError:
+                return None
+    return None
+
+
+def verify(number, base, head, changes, api):
+    matches = []
+    for page in range(1, 101):
+        rows = api(f"pulls/{number}/reviews?per_page=100&page={page}")
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise ValueError("Invalid reviews")
+        matches.extend(row for row in rows if dedicated(row, head))
+        if len(rows) < 100:
+            break
+    else:
+        raise ValueError("Incomplete review listing")
+    if not matches:
+        raise ValueError("Missing Mira QA audit")
+    review = max(matches, key=lambda row: row["id"])
+    if receipt_verdict(review, number, base, head, changes) != "Passed":
+        raise ValueError("Unsuccessful, stale or invalid Mira QA audit")
+    return review["id"]

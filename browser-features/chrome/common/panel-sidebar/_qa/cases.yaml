@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MPL-2.0
+area: panel-sidebar
+items:
+  - id: vertical-tabs
+    spec: browser-features/chrome/common/panel-sidebar/test/panelSidebarLayout.test.ts
+    purpose: Toggling Floorp's panel sidebar with native vertical tabs preserves ordinary tab use.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: fresh
+    steps: [startup, navigate, sidebar, tabs]
+    expect: {ready: true, loaded: true, sidebar_toggled: true, tab_roundtrip: true}
+    observation: Verify the tab strip is vertical in the native sidebar and the same selected tab, browser and URI survive both panel sidebar toggles. Open and close a tab and check selection returns.
+    cleanup: Quit Floorp and discard the profile with its test layout preferences.
+
+  - id: restored-tabs
+    spec: tools/agentic_qa/packaged-restart.md
+    purpose: A restart preserves the selected page and tab order while Floorp's panel sidebar shares the window with vertical tabs.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: fresh
+    steps: [startup, navigate, sidebar, tabs, prefs, restart, restore, restored-sidebar]
+    expect:
+      ready: true
+      loaded: true
+      sidebar_toggled: true
+      tab_roundtrip: true
+      pref_changed: true
+      tabs_seeded: true
+      clean_restart: true
+      pref_saved: true
+      session_restored: true
+      tab_order: true
+      tab_selected: true
+      closed_tab_absent: true
+      layout_restored: true
+      tab_switch: true
+    observation: Check the saved open tabs and selection, verify that the closed tab stays closed, then switch to the previous tab and back in the restored vertical strip with the panel sidebar present.
+    cleanup: Quit the restarted browser and remove its disposable profile.

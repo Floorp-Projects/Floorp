@@ -269,6 +269,21 @@ async function testPerWindowTabLimit(): Promise<void> {
     win.gBrowser.pinTab(tabs[11]);
     win.gBrowser.selectedTab = tabs[999];
     await settle();
+    // Selecting the lazy last tab starts a real session restore. This case
+    // measures truncation of a stable window. H-37 separately requires a
+    // capture during activation to abort, without retrying that capture.
+    await waitFor(() => {
+      const selected = tabs[999] as XULElement & {
+        linkedBrowser: {
+          currentURI: { spec: string };
+          webProgress: { isLoadingDocument: boolean };
+        };
+      };
+      return win.gBrowser.selectedTab === selected &&
+        !selected.hasAttribute("pending") &&
+        selected.linkedBrowser.currentURI.spec === `${PREFIX}/c01-999` &&
+        !selected.linkedBrowser.webProgress.isLoadingDocument;
+    }, "C-01 selected lazy tab completes its original navigation");
     assertEquals(win.gBrowser.tabs.length, 1001, "C-01 1001 tabs");
     const since = Date.now();
     const file = await readBackup((await backup.backupNow()).fileName);
