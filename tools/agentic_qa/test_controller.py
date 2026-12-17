@@ -134,6 +134,48 @@ class Controller(unittest.TestCase):
             self.pr_input()
         self.ask.assert_not_called()
 
+    def test_daylight_needs_a_signed_scope_header_and_a_complete_isolated_diff(self):
+        self.changes = [dict(filename="browser-features/chrome/common/split-view/test/splitViewUtilities.test.ts",
+                             status="modified", additions=1, deletions=0, changes=1,
+                             patch="@@ -20,0 +21 @@\n+// Cover reversed pane order.")]
+        header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
+        marker = "DAYLIGHT_SCOPE=UNAFFECTED\n"
+        row = dict(id=111, state="COMMENTED", commit_id=HEAD,
+                   user=dict(login="floorp-review[bot]", type="Bot", id=369911452))
+        def get(endpoint):
+            return row if endpoint == "pulls/9/reviews/111" else self.get(endpoint)
+        self.github.side_effect = get
+        def count(items):
+            return sum(len(set(i["targets"]) & {"linux-x64", "windows-x64", "macos-arm64"})
+                       for i in items if i["automation"] == "manual")
+        with patch("controller.inventory", return_value=list(TRACKED.values())), \
+                patch("cases.local", return_value=list(TRACKED.values())), \
+                patch("mira_audit.valid_signature", return_value=True) as signature:
+            def receipt(text):
+                row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
+            receipt("<pre>" + marker)
+            self.assertEqual(count(self.pr_input()["context"]["cases"]), 38)
+            receipt(marker + "<pre>")
+            prepared = self.pr_input()
+            items = prepared["context"]["cases"]
+            self.assertEqual(count(items), 24)
+            self.assertEqual(prepared["context"]["daylight_excluded"], sorted(ci.DAYLIGHT))
+            self.ask.return_value = "operator", dict(order=[i["key"] for i in items], explore=[])
+            plan = ci.instructions(prepared)
+            ci.recheck(plan)
+            receipt("<pre>")
+            with self.assertRaises(ValueError):
+                ci.recheck(plan)
+            receipt(marker + "<pre>")
+            signature.return_value = False
+            with self.assertRaises(ValueError):
+                self.pr_input()
+            signature.return_value = True
+            self.changes[0]["filename"] = ".github/workflows/package.yml"
+            self.assertEqual(count(self.pr_input()["context"]["cases"]), 38)
+            with self.assertRaises(ValueError):
+                ci.recheck(plan)
+
     def test_pr_rechecks_live_head_review_and_package(self):
         plan = self.pr_plan()
         ci.recheck(plan)

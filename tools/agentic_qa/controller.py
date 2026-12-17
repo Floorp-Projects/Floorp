@@ -14,6 +14,8 @@ from cases import require
 from contract import (RUNNERS, MissingConfirmation, binding, canonical, check_plan, digest, write_plan,
                       inspect_results, manual_confirmations, manual_obligation, positive, read_json)
 import devin
+import daylight_scope
+from contract import DAYLIGHT
 import mira_audit
 from evidence_summary import write_summary
 import pr_build
@@ -94,6 +96,26 @@ def require_current_main(expected):
             "Cannot confirm the current main branch for this PR candidate")
 
 
+def pr_cases(items, number, base, head, changes, review):
+    """Apply a signed scope decision only to the known Daylight manual cases."""
+    applicable = [item for item in items if "pr" in item["modes"]]
+    daylight = [item for item in applicable if item["key"] in DAYLIGHT]
+    if (len(daylight) != len(DAYLIGHT)
+            or not all(item["source"] == ".github/daylight/_qa/cases.yaml"
+                       and item["required"] is True and item["automation"] == "manual"
+                       for item in daylight)
+            or not daylight_scope.isolated_from_daylight(changes)):
+        return applicable, []
+    receipt = github_api(f"pulls/{number}/reviews/{review}")
+    require(receipt["id"] == review
+            and mira_audit.receipt_verdict(receipt, number, base, head, changes) == "Passed",
+            "Invalid scope receipt")
+    prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE=UNAFFECTED\n<pre>"
+    if not receipt["body"].replace("\r\n", "\n").startswith(prefix):
+        return applicable, []
+    return [item for item in applicable if item["key"] not in DAYLIGHT], sorted(DAYLIGHT)
+
+
 def prepare(run, attempt, sha, source_run, bundle):
     require(bool(source_run) != bool(bundle), "Select exactly one source")
     merge = ""
@@ -116,6 +138,7 @@ def prepare(run, attempt, sha, source_run, bundle):
             return dict(mode="exempt", reason=reason, head=head, pr=number, base=sha, merge_binding=merge)
         review = mira_audit.verify(number, sha, head, changes, github_api)
         base, mode = sha, "pr"
+        items, omitted = pr_cases(items, number, base, head, changes, review)
     else:
         candidates = stable.resolve(bundle, sha, run, attempt)
         head, base = sha, candidates["linux-x64"]["previous"]["head"]
@@ -125,6 +148,8 @@ def prepare(run, attempt, sha, source_run, bundle):
                 and 0 < len(changes) <= stable_diff.API_LIMIT, "Incomplete Stable diff or wrong lineage")
         number, review, items, mode = None, None, cases.local(), "stable"
     context = brief(changes, [item for item in items if mode in item["modes"]])
+    if mode == "pr" and omitted:
+        context["daylight_excluded"] = omitted
     if mode == "stable":
         context.update(base=base, head=head)
         if len(changes) == stable_diff.API_LIMIT:
@@ -188,6 +213,8 @@ def instructions(plan):
     else:
         require(positive(plan["review_id"]), "Missing dedicated PR audit")
         audit.update(review_id=plan["review_id"])
+        if context.get("daylight_excluded"):
+            audit["daylight_excluded"] = context["daylight_excluded"]
     audit.update(approved=True, findings=[], digest=digest(items))
 
     # Let ACP schedule the sealed batches and select one bounded exploration.
@@ -232,13 +259,18 @@ If no impacted case supports an interaction, leave it empty.
 def recheck(plan):
     if plan["mode"] == "pr":
         current, pr, merge = pr_build.resolve_for_base(plan["pr"], plan["source_run"], plan["base"])
+        changes = pr_changes(plan["pr"], pr)
         require(current == plan["candidates"] and
                 mira_audit.verify(plan["pr"], plan["base"], plan["head"],
-                                  pr_changes(plan["pr"], pr), github_api) == plan["audit"]["review_id"],
+                                  changes, github_api) == plan["audit"]["review_id"],
                 "The PR candidate or review changed")
         require(pr["state"] == "open" and pr["head"]["sha"] == plan["head"]
                 and pr["user"]["id"] == plan["pr_author"]
                 and merge == plan["merge_binding"], "PR head or base changed")
+        expected, omitted = pr_cases(inventory(plan["head"]), plan["pr"], plan["base"],
+                                     plan["head"], changes, plan["audit"]["review_id"])
+        require(omitted == plan["audit"].get("daylight_excluded", [])
+                and digest(expected) == digest(plan["cases"]), "PR scope or cases changed")
         require_current_main(plan["base"])
     else:
         stable.verify_artifacts(plan["bundle"], plan["head"], plan["run"], plan["attempt"], plan["candidates"])

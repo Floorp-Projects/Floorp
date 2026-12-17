@@ -169,7 +169,7 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    To rotate, provision a replacement, update the environment secret,
    verify a new shadow session, then revoke the previous key. On suspected
    exposure revoke immediately, stop shadow runs and inspect access history.
-3. Deploy the [static QA policy](mira_policy.md), mira_worker.py and
+3. Deploy the [static QA policy](mira_policy.md), mira_worker.py, daylight_scope.py and
    mira_audit.py together from a reviewed revision on the trusted Mira host.
    Keep the Ed25519 key in the Mira service credential qa-signing.pem.
    Pin its public key on protected main. The isolated ACP worker never
@@ -430,6 +430,25 @@ set. CI checks the reviewer and comment again before emitting a pass.
 This does not replace release approval. For small Stable comparisons, any
 missing or shortened patches must be recovered from both pinned trees within
 the source budget before case authoring. A missing or oversized input blocks.
+
+### Daylight applicability on pull requests
+
+Audit the complete matrix before determining scope. All 38 manual target
+pairs remain required by default. Only a complete change to the explicitly
+listed test-only paths in [daylight_scope.py](daylight_scope.py) can qualify.
+The Daylight build includes Floorp source, so ordinary shipping changes,
+shared updater code, signing, packaging, branding, registration, authentication,
+CI, dependencies and unknown changes keep the full requirement.
+
+After a passing coverage audit, Mira separately evaluates every file and
+all nine impact areas. Only an affirmative no-impact assessment produces
+the signed DAYLIGHT_SCOPE=UNAFFECTED line immediately before the report.
+A missing or uncertain assessment keeps all cases. An invalid audit blocks QA.
+The controller checks the signed scope and complete file list again before
+accepting results. The plan and summary identify the review and omitted keys.
+This leaves 24 manual pairs for a qualifying PR. No skipped case is a pass.
+Stable coverage is unchanged. Run the full Daylight matrix before any
+Daylight publication, irrespective of the scope of earlier PRs.
 
 ### Daylight manual evidence
 
