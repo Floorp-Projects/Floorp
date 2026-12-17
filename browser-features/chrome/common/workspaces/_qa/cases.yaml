@@ -44,7 +44,7 @@ items:
     observation: Record the candidate, target, click interval, record time, both SHA-256 values, URLs and control states per tools/agentic_qa/README.md. Capture distinct PNGs for restored Last, Back to First and Forward to Last showing the tab strip and history at each step. A saved file alone cannot prove restoration.
     cleanup: Quit, discard the disposable profile and stop the loopback server.
   - id: reopen-layout
-    spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
+    spec: tools/agentic_qa/test_manual_form.py
     purpose: Reopening a backup preserves group and split membership independently of page history.
     modes: [pr, stable]
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
@@ -56,7 +56,9 @@ items:
       - Run python3 -B tools/agentic_qa/local_pages.py. In a fresh profile with Workspaces off open Settings > Backup plus One, Two, Left and Right from the local server.
       - Use tab controls to group One and Two under QA Pair and put Left and Right together in a split view in that order. Block if either action is unavailable. Capture the layout.
       - Choose Back up now. Record the manual entry time and file hash. Close all four content tabs and verify only Settings remains. Use Reopen tabs on that same entry and confirm Reopen.
+      - Before interacting capture the reopened strip. Match each URL exactly once, one QA Pair label with only One then Two as members, and Left and Right outside it in one split. Record the ordered lists from the UI. The H-22/H-23 URL checks in workspacesBackupQaG4TabContent.test.ts alone cannot establish membership.
       - Inspect the strip, collapse and expand QA Pair, then select Left and inspect both panes.
+      - Provide distinct labeled initial, cleared, reopened, collapsed, expanded and panes PNGs. Record the visible tabs and hidden members on collapse, the label and ordered members on expansion, and both visible page labels from left to right after selecting Left. Block on missing evidence or unavailable controls.
     expect:
       criterion: Each content URL returns exactly once. Collapsing QA Pair hides only One and Two. Expanding restores them in order. Left and Right are outside the group and visible side by side in that order. Settings stays open.
     observation: Record the manual entry and SHA-256 and capture the source layout, cleared strip, collapsed group and expanded group with both panes in a labeled PNG.
