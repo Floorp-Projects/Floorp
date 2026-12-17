@@ -446,6 +446,16 @@ class GateTest(unittest.TestCase):
                     stages[name] = dict(status=status, artifact=77, input_sha256=digest("input"),
                                         log_sha256=digest(name), before=digest("original"),
                                         after=digest("updated" if status == "updated-once" else "original"))
+                linux_update = key == "daylight.signed-full-update" and target == "linux-x64"
+                if linux_update:
+                    for suffix, channel in (("valid", "floorp-daylight"), ("channel_missing", "absent"),
+                                            ("channel_foreign", "foreign"), ("retry", "floorp-daylight")):
+                        launched = suffix in ("valid", "retry")
+                        stages["x86_64." + suffix].update(
+                            channel=channel, replacement_launched=launched, replacement_launches=int(launched),
+                            profile_before=digest("marker"), profile_after=digest("marker"))
+                else:
+                    self.assertFalse({"x86_64.channel_missing", "x86_64.channel_foreign"} & stages.keys())
                 views = {name: base64.b64encode(screenshot(i)).decode()
                          for i, name in enumerate(("baseline", "results"), 1)}
                 with self.subTest(key=key, target=target):
@@ -463,6 +473,37 @@ class GateTest(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             verify(stages={k: v for k, v in stages.items() if k != name}, views=views)
                     if key == "daylight.signed-full-update":
+                        if linux_update:
+                            for suffix in ("valid", "channel_missing", "channel_foreign", "retry"):
+                                name = "x86_64." + suffix
+                                row = stages[name]
+                                other = "x86_64.valid" if suffix != "valid" else "x86_64.retry"
+                                edits = [
+                                    dict(channel="wrong"), dict(profile_after=digest("different")),
+                                    dict(profile_before=digest("new"), profile_after=digest("new")),
+                                    dict(input_sha256=digest("different")), dict(artifact=78),
+                                    dict(before=digest("different")), dict(after=digest("different")),
+                                    dict(status="early-channel-rejection"), dict(log_sha256="invalid"),
+                                    dict(log_sha256=stages[other]["log_sha256"]),
+                                    dict(replacement_launched=not row["replacement_launched"]),
+                                    dict(replacement_launched=row["replacement_launches"]),
+                                    dict(replacement_launches=row["replacement_launched"]),
+                                    dict(replacement_launches=2), dict(replacement_launches=-1),
+                                    dict(replacement_launches=1 - row["replacement_launches"]),
+                                ]
+                                for edit in edits:
+                                    with self.subTest(stage=name, field=list(edit)), self.assertRaises(ValueError):
+                                        verify(stages={**stages, name: row | edit}, views=views)
+                                for field in row:
+                                    partial = {k: v for k, v in row.items() if k != field}
+                                    with self.subTest(stage=name, missing=field), self.assertRaises(ValueError):
+                                        verify(stages={**stages, name: partial}, views=views)
+                            forged = deepcopy(stages)
+                            for row in forged.values():
+                                if "profile_before" in row:
+                                    row.update(profile_before="malformed", profile_after="malformed")
+                            with self.assertRaises(ValueError):
+                                verify(stages=forged, views=views)
                         stages["x86_64.retry"]["input_sha256"] = digest("unrelated")
                         with self.assertRaises(ValueError):
                             verify(stages=stages, views=views)

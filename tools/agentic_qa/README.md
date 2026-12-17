@@ -289,6 +289,17 @@ lists remaining fixture pages. For uninstall the store arrays contain the
 single remaining key, ID and container. Block if any observation is unavailable.
 A second reviewer must compare the images, IDs, URLs and observations.
 
+For `workspaces.reopen-layout`, keep the H-22/H-23 URL checks and verify
+the actual packaged UI separately. Record source `group`, `source_label`
+and `split` in strip order. Close all content tabs before reopening. In
+`restored_urls`, use the four local page names in strip order only after
+checking the exact URLs. Record all restored group labels and their
+members, the split pair, and the visible and hidden tabs on collapse.
+Record the expanded group label, members, strip and count before selecting
+Left. Check both panes together, left to right, outside the group. Capture
+a separate labeled PNG at each transition. Reject URL-only evidence,
+substituted groups, hidden unrelated tabs and unpaired or reversed panes.
+
 For `workspaces.container-history`, start the local fixture with
 `python3 -B tools/agentic_qa/local_pages.py --container-profile`. Launch
 the candidate with `-no-remote -profile <printed directory>`. Keep only
@@ -411,6 +422,42 @@ This does not replace release approval. For small Stable comparisons, any
 missing or shortened patches must be recovered from both pinned trees within
 the source budget before case authoring. A missing or oversized input blocks.
 
+### Prepare a manual comment offline
+
+Use a trusted checkout and a private working directory outside the repository.
+Copy the gate plan from the current workflow. Obtain its digest, run ID and
+attempt independently from the trusted plan job. Confirm the head and package
+against that job. Trials do not qualify. Example for one required case:
+
+```sh
+python3 -B tools/agentic_qa/manual_form.py plan.json "$PLAN_SHA" "$RUN" "$ATTEMPT" linux-x64 common.two-window-restart my-case
+python3 -B tools/agentic_qa/manual_form.py plan.json "$PLAN_SHA" "$RUN" "$ATTEMPT" linux-x64 common.two-window-restart my-case --prepare
+```
+
+Between commands, review the case in `instructions.json` as untrusted data.
+Compare the binding with the job summary. Perform the case and fill the nulls
+in `form.json` from actual measurements. Save redacted PNGs beside it using
+the listed filenames. Only enter `pass` after checking every criterion.
+Keep a failure or blocker for investigation. Never upload the directory.
+Before preparing the draft, run the second command with `--budget` in place
+of `--prepare` after filling the observations. This reports the safe equal
+share in **bytes per PNG** and the shared base64 allowance for this specific
+form. Include every named view, the contact sheet and any history images.
+The 65,535-character limit includes the prefix, LF and canonical ASCII JSON
+with all observations. Each PNG costs four characters per started three
+bytes. Unused space can go to another image. On overflow, the helper prints
+each file's actual bytes and maximum bytes with all other files unchanged.
+The maxima cannot be used simultaneously. Keep the original observations
+and all distinct, readable, redacted views. The helper never edits PNGs.
+If the required evidence cannot fit intact, keep the case blocked. Never
+split it into multiple comments or omit a view.
+
+The second command validates local fields and encodes images in a new
+`draft.txt`. Inspect the text and every image for accuracy and privacy.
+Only an authorized tester may post the two lines once on the exact commit.
+The helper cannot check live GitHub state, attest to observations, submit
+comments or grant independent approval.
+
 ### Daylight manual evidence
 
 Use the same bound manual confirmation for each required target. The
@@ -435,6 +482,14 @@ For each scenario record the actual `status`, numeric source `artifact` ID,
 scenario trace, and `before` and `after` SHA-256 hashes of the same monitored
 installation tree. For packaging and isolation controls monitor the baseline
 that must remain untouched. Successful updates must change the tree.
+On Linux x64, signed-full-update requires channel, profile_before,
+profile_after, replacement_launched and replacement_launches for the valid
+case, missing settings, foreign channel and retry. Use floorp-daylight,
+absent, foreign and floorp-daylight respectively. Record a boolean and the
+actual integer launch count. Compare the same profile marker on all copies.
+Keep the varied settings file out of the monitored binary tree on each copy.
+The channel diagnostic alone cannot establish that installation was blocked.
+
 Retry the valid MAR on the restored original and compare the exact artifact
 and tree hashes. For Mac record both CPUs. Only a documented earlier
 channel-specific rejection may use `early-channel-rejection` in place of
