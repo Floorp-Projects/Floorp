@@ -10,6 +10,7 @@ import { isWorkspaceBackupWindow } from "../utils/workspaces-backup-helpers.ts";
 
 type Tab = {
   name: string;
+  pinned?: boolean;
   group?: { label: string; tabs: Tab[] };
   splitview?: { tabs: Tab[] };
 };
@@ -123,6 +124,39 @@ export async function runAllTests() {
           failures === 2 && other.every((row) => row.ok),
           "reject missing group API and reversed panes",
         );
+      },
+    },
+    {
+      name:
+        "Unsupported source containers retain eligible tabs without layout records",
+      fn() {
+        // There is no stored container to rebuild in these cases. Only a
+        // failure applying a recorded layout counts as a layout failure.
+        for (const reason of ["noncontiguous", "pinned", "mixed", "label"]) {
+          const source = fixture();
+          if (reason === "noncontiguous") {
+            source.splice(1, 0, { name: "Between" });
+          }
+          if (reason === "pinned") source[0].pinned = true;
+          if (reason === "mixed") {
+            source[0].splitview = { tabs: [source[0], source[1]] };
+          }
+          if (reason === "label") source[0].group!.label = "invalid\nlabel";
+          const order = source.map((t) => t.name);
+          const layout = captureLayout(source);
+          assertEquals(
+            JSON.stringify(layout),
+            JSON.stringify([
+              { kind: "split", start: source.length - 2, count: 2 },
+            ]),
+            reason + " omits only unsupported group",
+          );
+          assertEquals(
+            JSON.stringify(source.map((t) => t.name)),
+            JSON.stringify(order),
+            reason + " keeps tabs in order",
+          );
+        }
       },
     },
     {
