@@ -4,6 +4,7 @@ on:
     branches: [qa/12.21.6-1240-smoke]
 permissions:
   contents: read
+  actions: read
 jobs:
   smoke:
     strategy:
@@ -28,11 +29,23 @@ jobs:
         run: |
           set -eu
           case "$RUNNER_OS" in
-            Windows) id=894201596; file=setup.exe; sha=e66d3235ddca40e553886a1ed520d2bc90c8bdf2f157cdce181ff8c9e58cb792 ;;
-            macOS) id=894201595; file=app.dmg; sha=d6af3595f501371c2f4512abe0f985bc85b067ae8d8ec796da9f62be7e52501d ;;
-            Linux) id=894201601; file=app.tar.xz; sha=cbf5642d0b21877b29fb87833da2cf87e60d11e0a992bf925ba91674256a2aef ;;
+            Windows) id=17084179125; file=setup.exe; sha=e66d3235ddca40e553886a1ed520d2bc90c8bdf2f157cdce181ff8c9e58cb792 ;;
+            macOS) id=17084281990; file=app.dmg; sha=d6af3595f501371c2f4512abe0f985bc85b067ae8d8ec796da9f62be7e52501d ;;
+            Linux) id=17083576636; file=app.tar.xz; sha=cbf5642d0b21877b29fb87833da2cf87e60d11e0a992bf925ba91674256a2aef ;;
           esac
-          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$file"
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > package.zip
+          python - "$file" "$sha" <<'PY'
+          import hashlib, sys, zipfile, shutil
+          with zipfile.ZipFile("package.zip") as archive:
+              for path in archive.namelist():
+                  with archive.open(path) as f:
+                      if hashlib.file_digest(f,"sha256").hexdigest()==sys.argv[2]:
+                          with archive.open(path) as src, open(sys.argv[1],"wb") as dst:
+                              shutil.copyfileobj(src,dst)
+                          break
+              else:
+                  sys.exit("No file matching draft digest")
+          PY
           python -c 'import hashlib,sys; h=hashlib.file_digest(open(sys.argv[1],"rb"),"sha256").hexdigest();print(h);assert h==sys.argv[2]' "$file" "$sha"
       - if: runner.os == 'Windows'
         shell: pwsh
