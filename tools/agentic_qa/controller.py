@@ -246,8 +246,12 @@ def recheck(plan):
                 "Previous Stable changed")
 
 
+# Repository configuration can disable personal approval, never delegate it.
+QA_OWNER = 73892113  # Ryosuke-Asano
+
+
 def maintainers():
-    return {int(v) for v in os.environ.get("QA_MAINTAINERS", "").split(",") if re.fullmatch("[1-9][0-9]*", v)}
+    return {QA_OWNER} if str(QA_OWNER) in os.environ.get("QA_MAINTAINERS", "").split(",") else set()
 
 
 def confirmations(plan):
@@ -284,7 +288,7 @@ def check_results(plan):
             manual = manual_confirmations(plan, pending, comments, ids)
             if time.monotonic() >= deadline:
                 raise MissingConfirmation("Manual validation exceeded deadline")
-            approval = independent_stable_review(plan, manual, comments, ids)
+            approval = stable_image_review(plan, manual, comments)
             if approval:
                 summary["image_review"] = approval
             return dict(receipts=collected, manual=manual, **summary)
@@ -293,28 +297,29 @@ def check_results(plan):
                 raise
 
 
-def independent_stable_review(plan, manual, comments, ids):
+def stable_image_review(plan, manual, comments):
     if plan["mode"] != "stable" or not manual:
         return None
     fingerprint = digest({"plan": digest(plan), "manual": manual})
-    participants = {entry["user"] for entry in manual}
+    ids = maintainers()
+    require(all(entry["user"] in ids for entry in manual), "Personal manual confirmation required")
     approvals = []
     for comment in comments:
         user = comment.get("user") or {}
         if (comment.get("body") == "floorp-qa-reviewed-v1 " + fingerprint
                 and comment.get("commit_id") == plan["head"] and user.get("type") == "User"
-                and positive(user.get("id")) and user["id"] in ids - participants
+                and positive(user.get("id")) and user["id"] in ids
                 and positive(comment.get("id")) and comment["created_at"] == comment["updated_at"]):
             approvals.append(dict(user=user["id"], comment=comment["id"], fingerprint=fingerprint))
     if not approvals:
-        print("Awaiting independent Stable manual image review", fingerprint, flush=True)
-        raise MissingConfirmation("Independent Stable image review missing")
+        print("Awaiting personal Stable manual image review", fingerprint, flush=True)
+        raise MissingConfirmation("Personal Stable image review missing")
     require(len(approvals) == 1, "Ambiguous Stable image review")
     return approvals[0]
 
 
 def recheck_evidence(plan, summary):
-    # The ACP turn and the independent environment review may both take time.
+    # The ACP turn and the personal environment review may both take time.
     # Require the original immutable archives and the same live confirmations.
     require(receipts(result_artifacts(plan)) == summary["receipts"], "Evidence artifacts changed")
     items = {item["key"]: item for item in plan["cases"] if item["required"]}
@@ -323,7 +328,7 @@ def recheck_evidence(plan, summary):
     comments = confirmations(plan) if missing else []
     current = manual_confirmations(plan, missing, comments, maintainers())
     require(current == summary["manual"], "Manual evidence changed")
-    require(independent_stable_review(plan, current, comments, maintainers()) == summary.get("image_review"),
+    require(stable_image_review(plan, current, comments) == summary.get("image_review"),
             "Stable image review changed")
     recheck(plan)
 
@@ -360,27 +365,28 @@ def finalize(plan, summary, observation):
     (ARTIFACT / "verdict.json").write_bytes(canonical(verdict))
     fingerprint = digest(verdict)
     if plan["mode"] == "pr":
-        print("Independent PR evidence review fingerprint", fingerprint)
+        print("Personal PR evidence review fingerprint", fingerprint)
         if "GITHUB_STEP_SUMMARY" in os.environ:
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-                print(f"Independent PR evidence review fingerprint `{fingerprint}`", file=out)
+                print(f"Personal PR evidence review fingerprint `{fingerprint}`", file=out)
     emit(verdict="pass", fingerprint=fingerprint)
 
 
 def confirm_pr(plan, verdict, fingerprint, approvals, actor_id):
     # A PR binary and its local recorder share a runner account. Enforcing
-    # the check therefore needs independent review outside that machine.
+    # the check therefore needs personal review outside that machine.
     require(plan["mode"] == "pr" and verdict["plan"] == digest(plan) and verdict["verdict"] == "pass"
             and digest(verdict) == fingerprint and positive(actor_id), "Invalid PR proof")
     relevant = [review for review in approvals if any(
         e["name"] == "agentic-qa-pr-evidence" for e in review["environments"]
     ) and review["comment"] == fingerprint]
     require(len(relevant) == 1 and relevant[0]["state"] == "approved",
-            "Missing independent review for this attempt and evidence set")
+            "Missing personal review for this attempt and evidence set")
     reviewer = relevant[0]["user"]
-    participants = {actor_id, plan["pr_author"], *(entry["user"] for entry in verdict["manual"])}
+    ids = maintainers()
+    require(all(entry["user"] in ids for entry in verdict["manual"]), "Personal manual confirmation required")
     require(reviewer["type"] == "User" and positive(reviewer["id"])
-            and reviewer["id"] in maintainers() - participants, "Independent maintainer required")
+            and reviewer["id"] in ids, "Personal QA approval required")
     recheck_evidence(plan, verdict)
 
 

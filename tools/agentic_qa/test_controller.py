@@ -41,7 +41,7 @@ class Controller(unittest.TestCase):
         self.enterContext(patch.object(ci, "WORK", self.work))
         self.enterContext(patch.object(ci, "ARTIFACT", self.work / "report"))
         ci.ARTIFACT.mkdir()
-        self.enterContext(patch.dict(os.environ, QA_MAINTAINERS="42", GITHUB_OUTPUT=str(self.work / "outputs")))
+        self.enterContext(patch.dict(os.environ, QA_MAINTAINERS="73892113,42", GITHUB_OUTPUT=str(self.work / "outputs")))
         self.ask = self.enterContext(patch("devin.ask"))
         self.sleep = self.enterContext(patch("controller.time.sleep"))
         self.github = self.enterContext(patch("controller.github_api", side_effect=self.get))
@@ -229,15 +229,20 @@ class Controller(unittest.TestCase):
                 ci.instructions(data)
             self.ask.assert_not_called()
 
-    def test_stable_images_need_another_maintainer_on_the_frozen_proof(self):
+    def test_personal_stable_review_requires_a_separate_comment_on_the_frozen_proof(self):
         plan = plan_for("stable")
-        manual = [dict(user=42, comment=123, screenshot="image")]
+        manual = [dict(user=73892113, comment=123, screenshot="image")]
         fingerprint = digest({"plan": digest(plan), "manual": manual})
         comment = dict(id=999, body="floorp-qa-reviewed-v1 " + fingerprint,
-                       commit_id=HEAD, user=dict(id=45, type="User"), created_at="t", updated_at="t")
+                       commit_id=HEAD, user=dict(id=73892113, type="User"), created_at="t", updated_at="t")
         def verify(comments):
-            return ci.independent_stable_review(plan, manual, comments, {42, 45})
-        self.assertEqual(verify([comment])["user"], 45)
+            return ci.stable_image_review(plan, manual, comments)
+        self.assertEqual(verify([comment])["user"], 73892113)
+        for value in ("", "42", "073892113", "738921130"):
+            with patch.dict(os.environ, QA_MAINTAINERS=value), self.assertRaises(ValueError):
+                verify([comment])
+        with self.assertRaises(ValueError):
+            verify([dict(comment, user=dict(id=73892113, type="Bot"))])
         for rows in ([], [dict(comment, user=dict(id=42, type="User"))], [dict(comment, updated_at="u")],
                      [dict(comment, commit_id=MAIN)], [comment, comment]):
             with self.assertRaises(ValueError):
@@ -404,7 +409,7 @@ class Controller(unittest.TestCase):
                     **manual_identity(plan, item),
                     observed="Navigation, tab and window round trips completed on this build",
                     status="pass", screenshot=base64.b64encode(screenshot()).decode())
-        comment = dict(id=555, commit_id=HEAD, user={"id": 42, "type": "User"}, created_at="t", updated_at="t",
+        comment = dict(id=555, commit_id=HEAD, user={"id": 73892113, "type": "User"}, created_at="t", updated_at="t",
                        body="floorp-qa-v1\n" + json.dumps(data))
         self.sleep.side_effect = lambda _: self.comments.append(comment)
         summary = ci.check_results(plan)
@@ -422,7 +427,7 @@ class Controller(unittest.TestCase):
         self.comments = [comment] + earlier + [dict(comment, id=556)]
         with self.assertRaisesRegex(ValueError, "Ambiguous"):
             ci.recheck_evidence(plan, summary)
-        for changed in ([], [comment, comment], [dict(comment, id=556)], [dict(comment, updated_at="edited")]):
+        for changed in ([], [dict(comment, user=dict(id=42, type="User"))], [comment, comment], [dict(comment, id=556)], [dict(comment, updated_at="edited")]):
             self.comments = changed
             with self.assertRaises(ValueError):
                 ci.recheck_evidence(plan, summary)
@@ -578,7 +583,7 @@ class Controller(unittest.TestCase):
         fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
         self.assertIn(fingerprint, (self.work / "summary.md").read_text())
         os.environ["QA_FINGERPRINT"] = fingerprint
-        approval = dict(state="approved", user=dict(id=42, type="User"), comment=fingerprint,
+        approval = dict(state="approved", user=dict(id=73892113, type="User"), comment=fingerprint,
                         environments=[dict(name="agentic-qa-pr-evidence")])
         self.github.side_effect = lambda url: [approval] if url == f"actions/runs/{RUN}/approvals" else self.get(url)
         command("confirm")

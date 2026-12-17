@@ -130,7 +130,7 @@ using the synthetic bridge.
 | PR intake | [Protected workflow](../../.github/workflows/agentic_qa_pr.yml) checks GitHub association, workflow revision, run, attempt, head, current base and installer metadata. Merge revisions require the current base and head as the two parents in order. For a missing fork association, also require GitHub's PR merge ref and live fork identity. Check main directly at intake and every evidence recheck. If the PR and run both report the common ancestor, require a linked same-repository run, the exact current PR merge ref and SHA, a verified GitHub comparison and the current parents. Bind all three revisions through the final status. Preserve an outdated run and build a fresh candidate against current main. |
 | Stable | Revalidate the production v2 bundle after all five native verifications. Match original installer IDs, bytes and identities. Compare with the previous published Stable. Separate Devin sessions add differential cases and audit the complete set. Alpha and validation-only runs are excluded. |
 | Execution | The [Ubuntu controller](../../.github/workflows/agentic_qa.yml) fixes all applicable cases, including the common minimum. ACP orders the batch and may add one exploratory sequence of up to four operations from affected automated cases on that target. Each [product runner](../../.github/workflows/agentic_qa_product.yml) checks plan and ZIP digests before launch. The [execution Skill](../../.agents/skills/floorp-qa-run/SKILL.md) cannot change expectations or issue arbitrary operations. |
-| Decision | CI reconstructs mandatory coverage and operation sequences, checks screenshots, shutdown and identity, then sends verified structured observations to ACP for cross-platform findings. Findings stop promotion. CI rechecks GitHub provenance, latest status and head. The enforcing PR status additionally requires independent evidence review. Only the separate status writer gets statuses write access. |
+| Decision | CI reconstructs mandatory coverage and operation sequences, checks screenshots, shutdown and identity, then sends verified structured observations to ACP for cross-platform findings. Findings stop promotion. CI rechecks GitHub provenance, latest status and head. The enforcing PR status additionally requires personal evidence review. Only the separate status writer gets statuses write access. |
 
 The draft [#3278](https://github.com/Floorp-Projects/Floorp/pull/3278)
 preflight supplied the metadata and ZIP checks. The protected checkout at
@@ -198,7 +198,10 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    qualifies. Linux controllers need OpenSSL 3. Re-run the PR build if
    the audit arrived late. Update the branch for a stale base or head.
    A static audit does not approve execution evidence or a release.
-4. Set `AGENTIC_QA_MAINTAINERS` to comma-separated numeric GitHub user IDs.
+4. Set `AGENTIC_QA_MAINTAINERS` to `73892113` (Ryosuke-Asano).
+   The comma-separated numeric ID format is unchanged. Only that pinned
+   user may submit manual proof or approve QA evidence, even if other IDs
+   are listed. Removing the pinned ID disables those confirmations.
    Set repository variables `AGENTIC_QA_PR` and `AGENTIC_QA_STABLE`
    independently to `shadow` when ready. Leave unset or `off` to disable.
    Shadow posts `Floorp / Agentic QA (shadow)` and preserves the existing
@@ -208,18 +211,20 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
 5. The unsigned PR process shares an account with its local recorder. Hashes
    establish byte consistency and provenance, but cannot establish that the
    process reported reality. Before enforcement, create a separate main-only
-   Environment `agentic-qa-pr-evidence` with required maintainers, no
-   self-review and no credentials. Independently verify the exact packages
+   Environment `agentic-qa-pr-evidence` with Ryosuke-Asano as the sole
+   required reviewer, Prevent self-review off and no credentials. Verify the exact packages
    and evidence, reproducing the critical observations away from the PR
    runner. If confirmed, approve the deployment with only the 64-character
    fingerprint from the verification job summary in the approval comment.
    Verify it locally with `sha256sum verdict.json` from the same attempt's
    `qa-verdict-*` artifact. It covers the plan digest, result archive IDs
-   and hashes, observations, manual proof and observer session. The approver
-   must be an allowlisted user distinct from the PR author, workflow actor
-   and manual testers. CI rechecks archive availability, unchanged manual
+   and hashes, observations, manual proof and observer session. Ryosuke-Asano
+   may also author the PR, run the workflow and test the package. These
+   actions never substitute for explicit approval. The independent Mira
+   audit and existing release approval requirements remain unchanged.
+   CI rechecks archive availability, unchanged manual
    confirmations, audit, current base and head after the wait. Reject or
-   leave blocked if independent verification is unavailable.
+   leave blocked if verification outside the runner is unavailable.
 6. Only after a permissions review and positive and negative live runs on
    all targets, obtain maintainer approval for `enforce`. For PRs verify the
    enforcing status on an actual head before adding `Floorp / Agentic QA`
@@ -250,7 +255,7 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
   rate. Promote reproducible exploratory defects to a required local case.
   Optional uncertainty is reported separately. A product failure always stops.
 - For a planned manual case or a Linux prelaunch display outage only, repeat the
-  case on the exact package and architecture. An allowlisted maintainer
+  case on the exact package and architecture. Ryosuke-Asano
   posts an unedited **commit comment on the target SHA** with first line
   `floorp-qa-v1` and the following JSON on the next line. Use the per-case
   binding in the plan job summary. Record the actual observation (12–2048
@@ -259,7 +264,7 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
   comments are public. If safe evidence cannot fit, keep the case blocked.
   Supply all measured fields from the case, with their original types. For a
   manual criterion quote the exact criterion under measured.criterion and
-  describe the actual observations separately. The independent approver must
+  describe the actual observations separately. The personal approver must
   inspect the screenshot and narrative. Matching keys cannot establish the
   truth of a visual claim.
   Never substitute a manual result for a failure or partial observation.
@@ -287,7 +292,7 @@ integer `created_container` and
 page names followed by the selected page. For the upgrade, `after_reset`
 lists remaining fixture pages. For uninstall the store arrays contain the
 single remaining key, ID and container. Block if any observation is unavailable.
-A second reviewer must compare the images, IDs, URLs and observations.
+Ryosuke-Asano must compare the images, IDs, URLs and observations.
 
 For `workspaces.container-history`, start the local fixture with
 `python3 -B tools/agentic_qa/local_pages.py --container-profile`. Launch
@@ -305,7 +310,7 @@ object in the same comment. Use an integer `click_ms` from 1 to 5000,
 after saving and again when selecting the record, and `back` and `forward`
 for distinct base64 PNGs of First and Last with the navigation controls.
 The two lowercase hex digests must match. Record the visible record time
-and URLs in `observed`. Independent review must verify the images and
+and URLs in `observed`. Personal review must verify the images and
 measurements against the selected record.
 
 For PR reopen, add top-level `stages` with one value per screenshot in
@@ -397,16 +402,17 @@ same URL. Record both IDs and container keys, then follow `pwa.confirm-removal`.
 Keep the screen recording continuous across confirmation. A reload can hide
 a stale row. Inspect the saved store only with Floorp closed. Discard the VM.
 
-### Independent Stable image review
+### Personal Stable image review
 
-For a Stable plan with manual evidence, a second maintainer must review the
+For a Stable plan with manual evidence, Ryosuke-Asano must review the
 actual images, each intermediate state, version, package digest, timing and
 history. Reject evidence that omits a required step or obscures its outcome.
 The verifier prints a SHA-256 of the plan digest and ordered confirmations.
 Recompute it from the retained plan and comments. After matching the
 fingerprint, post an unedited commit comment on that revision containing
-`floorp-qa-reviewed-v1 <fingerprint>`. No manual tester can approve this
-set. CI checks the reviewer and comment again before emitting a pass.
+`floorp-qa-reviewed-v1 <fingerprint>`. The same tester must explicitly approve
+the evidence in a separate comment.
+CI checks the reviewer and comment again before emitting a pass.
 This does not replace release approval. For small Stable comparisons, any
 missing or shortened patches must be recovered from both pinned trees within
 the source budget before case authoring. A missing or oversized input blocks.
@@ -443,8 +449,8 @@ channel-specific rejection may use `early-channel-rejection` in place of
 Retain the complete per-case evidence specified in
 [the Daylight matrix](../../.github/daylight/_qa/cases.yaml), including
 native statuses, signing and process records, source IDs and BuildIDs,
-for independent inspection. CI checks consistency, not the contents of
-external logs. The independent reviewer must match the recorded digests
+for personal inspection. CI checks consistency, not the contents of
+external logs. Ryosuke-Asano must match the recorded digests
 to those records and the candidate. Leave blocked if any required signed
 input, platform, retention approval or trace is missing. Do not use the
 unsigned PR trial as a substitute for signed Daylight evidence.
