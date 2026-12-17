@@ -6,16 +6,9 @@ app="$RUNNER_TEMP/unsigned/Floorp Daylight.app"
 out="$RUNNER_TEMP/signed"
 dmg="$out/floorp-daylight-macOS-universal.dmg"
 case "$1" in
-  profile)
-    : "${PROFILE:?Daylight Developer ID profile is required}"
-    printf '%s' "$PROFILE" | base64 -D > "$RUNNER_TEMP/daylight.provisionprofile"
-    unset PROFILE
-    security cms -D -i "$RUNNER_TEMP/daylight.provisionprofile" | python3 .github/daylight/check.py profile
-    ;;
   sign)
     : "${P12:?Developer ID certificate required}" "${PASSWORD:?P12 password required}"
     mkdir "$out"
-    cp "$RUNNER_TEMP/daylight.provisionprofile" "$app/Contents/embedded.provisionprofile"
     cert="$RUNNER_TEMP/daylight.p12"
     keychain="$RUNNER_TEMP/daylight.keychain-db"
     trap 'rm -f "$cert"; security delete-keychain "$keychain" || true' EXIT
@@ -31,6 +24,7 @@ case "$1" in
       sed -nE 's/^[[:space:]]*[0-9]+\) ([A-F0-9]{40}) "Developer ID Application: .*\(DV2U35YBHT\)".*/\1/p')"
     [[ "$identity" =~ ^[A-F0-9]{40}$ ]]
     python3 .github/daylight/mac.py "$identity" "$keychain"
+    python3 .github/daylight/check.py signed-mac "$app"
     hdiutil create -volname 'Floorp Daylight' -srcfolder "$RUNNER_TEMP/unsigned" -format UDZO "$dmg"
     codesign --sign "$identity" --keychain "$keychain" --timestamp "$dmg"
     codesign --verify "$dmg"
@@ -54,6 +48,7 @@ case "$1" in
     test -d "$installed/Contents/MacOS"
     test "$(plutil -extract CFBundleIdentifier raw "$installed/Contents/Info.plist")" = app.floorp.FloorpDaylight
     codesign --verify --deep --strict --all-architectures "$installed"
+    python3 .github/daylight/check.py signed-mac "$installed"
     spctl --assess --type execute "$installed"
     COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/daylight-macos-tree.tar" -C "$mount" 'Floorp Daylight.app'
     ;;
