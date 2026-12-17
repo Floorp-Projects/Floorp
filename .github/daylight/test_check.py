@@ -41,6 +41,8 @@ class Routing(unittest.TestCase):
             with patch("subprocess.check_output", return_value=plistlib.dumps(ent)) as display:
                 check.verify_mac_entitlements(app)
                 self.assertEqual([c.args[0][3] for c in display.call_args_list], ["arm64", "x86_64"])
+                for call in display.call_args_list:
+                    self.assertIn("--xml", call.args[0])
             for key in ("com.apple.developer.web-browser.public-key-credential",
                         "com.apple.application-identifier", "com.apple.security.get-task-allow"):
                 bad = plistlib.dumps({**ent, key: True})

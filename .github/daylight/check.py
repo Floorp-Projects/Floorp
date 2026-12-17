@@ -44,7 +44,7 @@ def verify_mac_entitlements(app):
     expected = mac_policy(app)
     for arch in ("arm64", "x86_64"):
         raw = subprocess.check_output([
-            "/usr/bin/codesign", "--display", "--arch", arch, "--entitlements", "-", app,
+            "/usr/bin/codesign", "--display", "--arch", arch, "--entitlements", "-", "--xml", app,
         ])
         require(plistlib.loads(raw) == expected, f"Unexpected {arch} browser entitlements")
 
