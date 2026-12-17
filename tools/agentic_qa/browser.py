@@ -152,59 +152,83 @@ def _browser(binary, profile, port, expected, events):
             host.close()
 
 
+START_TAB = """
+const gb = window.wrappedJSObject.gBrowser;
+const tab = gb.selectedTab;
+function check() {
+  if (!tab?.linkedPanel) return "unlinked";
+  if (tab.hidden) return "hidden";
+  if (tab.hasAttribute("pending")) return "pending";
+  const bc = gb.selectedBrowser?.browsingContext;
+  if (!bc?.isActive) return "inactive";
+  if (!bc.currentWindowGlobal) return "no-document";
+  if (!bc.currentWindowGlobal?.isCurrentGlobal) return "stale";
+  return gb.selectedBrowser.webProgress.isLoadingDocument ? "loading" : true;
+}
+"""
+
+
+def _bind_start_tab(client):
+    """Bind the visible document before the first content action on a fresh profile."""
+    _, wait, _, _ = controls(client)
+    stage = "inspect-start-tab"
+    try:
+        # Report only a fixed label from the final readiness snapshot.
+        deadline = time.monotonic() + 15
+        reason = "unknown"
+        while time.monotonic() < deadline:
+            state = client.script(START_TAB + "return check();")
+            if state is True:
+                break
+            reason = state if state in ("unlinked", "hidden", "pending", "inactive", "no-document", "stale", "loading") else "unknown"
+            time.sleep(0.15)
+        else:
+            raise Mismatch("missing-idle-start-tab-" + reason)
+        # Startup can replace the initial WebDriver tab. Recheck at binding.
+        tab = client.script(START_TAB + """
+            if (check() !== true) return null;
+            const {NavigableManager} = ChromeUtils.importESModule(
+                "chrome://remote/content/shared/NavigableManager.sys.mjs");
+            return [tab.linkedPanel, NavigableManager.getIdForBrowser(gb.selectedBrowser)];
+        """)
+        if not isinstance(tab, list) or len(tab) != 2 or not all(isinstance(v, str) and v for v in tab):
+            raise Mismatch("missing-start-tab")
+        panel, handle = tab
+        stage = "enter-local-page"
+        client.context("content")
+        stage = "bind-start-tab"
+        client.switch(handle)  # focus=False keeps the user's selection intact.
+        stage = "inspect-start-page"
+        wait("missing-visible-start-page", """document.visibilityState === 'visible' &&
+            document.readyState === 'complete'""")
+        return panel
+    except RuntimeError as exc:
+        if stage == "inspect-start-page":
+            # Preserve only a fixed WebDriver category. No exception body,
+            # document URL or profile data belongs in a public artifact.
+            for code in ("no such window", "javascript error", "script timeout",
+                         "unexpected alert open", "invalid session id"):
+                if str(exc).startswith("WebDriver:ExecuteScript: {'error': '" + code + "'"):
+                    stage += "-" + code.replace(" ", "-")
+                    break
+        raise ControlUnavailable(stage) from None
+
+
+def _bind_settings_tab(client):
+    # Settings adapters first check chrome preferences, then enter content.
+    try:
+        _bind_start_tab(client)
+    finally:
+        client.context("chrome")
+
+
 def _navigate(client):
     """Exercise a real link with WebDriver and confirm the independent HTTP receipt."""
     _, wait, _, _ = controls(client)
     with local_pages.serve() as pages:
-        stage = "inspect-start-tab"
+        stage = "bind-start-tab"
         try:
-            # Session restore and delayed startup can finish while the foreground
-            # document is still loading. Don't interrupt that load with the test.
-            # Report the last failed precondition, never a URL or page text.
-            # Keep the 15 s deadline and require all predicates in one snapshot.
-            deadline = time.monotonic() + 15
-            reason = "unknown"
-            while time.monotonic() < deadline:
-                state = client.script("""
-                    const gb = window.wrappedJSObject.gBrowser;
-                    const tab = gb.selectedTab;
-                    if (!tab?.linkedPanel) return "unlinked";
-                    if (tab.hidden) return "hidden";
-                    if (tab.hasAttribute("pending")) return "pending";
-                    const bc = gb.selectedBrowser?.browsingContext;
-                    if (!bc?.isActive) return "inactive";
-                    if (!bc.currentWindowGlobal?.isCurrentGlobal) return "stale";
-                    return gb.selectedBrowser.webProgress.isLoadingDocument ? "loading" : true;
-                """)
-                if state is True:
-                    break
-                reason = state if state in ("unlinked", "hidden", "pending", "inactive", "stale", "loading") else "unknown"
-                time.sleep(0.15)
-            else:
-                raise Mismatch("missing-idle-start-tab-" + reason)
-            # Startup can replace the tab Marionette attached to. Bind to the
-            # browser the user sees, never the first handle in an unordered list.
-            tab = client.script("""
-                const {NavigableManager} = ChromeUtils.importESModule(
-                    "chrome://remote/content/shared/NavigableManager.sys.mjs");
-                const gb = window.wrappedJSObject.gBrowser;
-                const tab = gb.selectedTab;
-                if (!tab?.linkedPanel || tab.hidden || tab.hasAttribute("pending") ||
-                    !gb.selectedBrowser?.browsingContext?.isActive ||
-                    !gb.selectedBrowser.browsingContext.currentWindowGlobal?.isCurrentGlobal ||
-                    gb.selectedBrowser.webProgress.isLoadingDocument) return null;
-                return [gb.selectedTab.linkedPanel, NavigableManager.getIdForBrowser(gb.selectedBrowser)];
-            """)
-            if not isinstance(tab, list) or len(tab) != 2 or not all(isinstance(v, str) and v for v in tab):
-                raise Mismatch("missing-start-tab")
-            panel, handle = tab
-            stage = "enter-local-page"
-            client.context("content")
-            stage = "bind-start-tab"
-            client.switch(handle)  # focus=False keeps the user's selection intact.
-            stage = "inspect-start-page"
-            wait("missing-visible-start-page", """document.visibilityState === 'visible' &&
-                document.readyState === 'complete'""")
+            panel = _bind_start_tab(client)
             stage = "navigate-first-page"
             client.navigate(pages.first)
             # Navigation completion alone does not guarantee a rendered link.
@@ -222,15 +246,9 @@ def _navigate(client):
             stage = "inspect-last-page"
             wait("missing-visible-last-page", """document.visibilityState === 'visible' &&
                 document.readyState === 'complete' && document.title === 'Last'""")
-        except RuntimeError as exc:
-            if stage == "inspect-start-page":
-                # Preserve only a fixed WebDriver category. No exception body,
-                # document URL or profile data belongs in a public artifact.
-                for code in ("no such window", "javascript error", "script timeout",
-                             "unexpected alert open", "invalid session id"):
-                    if str(exc).startswith("WebDriver:ExecuteScript: {'error': '" + code + "'"):
-                        stage += "-" + code.replace(" ", "-")
-                        break
+        except ControlUnavailable:
+            raise
+        except RuntimeError:
             if stage == "navigate-first-page":
                 # Distinguish delivery to the loopback handler without retaining
                 # a URL, a browser-supplied message or a profile path.
@@ -396,8 +414,10 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         elif step == "update":
                             values = {"updated": events[0]["boot"]["build_id2"] != identity["build_id2"]}
                         elif step == "pwa-cancel":
+                            _bind_settings_tab(client)
                             values = pwa.cancel(client, capture_prompt)
                         elif step == "recent-backup":
+                            _bind_settings_tab(client)
                             with local_pages.serve() as pages:
                                 record, delay_ms = backup.save(client, pages, capture_page)
                             if delay_ms > backup.CLICK_WINDOW_MS:

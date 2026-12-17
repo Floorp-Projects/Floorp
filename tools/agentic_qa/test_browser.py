@@ -175,17 +175,6 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(client.receive(), [])
 
 
-class LaunchTest(unittest.TestCase):
-    @patch("subprocess.Popen")
-    def test_default_and_product_arguments(self, spawn):
-        for bidi in (False, True):
-            for options, urls in (({}, ["about:blank"]), ({"open_blank": False}, [])):
-                browser.native.HostProcess("floorp", "floorp", "profile", ".", None, bidi=bidi, **options)
-                self.assertEqual(spawn.call_args.args[0], [
-                    "floorp", "--no-remote", "--profile", "profile", "--marionette",
-                    "--remote-allow-system-access", *(["--remote-debugging-port", "0"] if bidi else []), *urls])
-
-
 class NavigationTest(unittest.TestCase):
     def setUp(self):
         self.client = Mock()
@@ -265,7 +254,7 @@ class NavigationTest(unittest.TestCase):
         self.client.context.assert_called_with("chrome")
 
     def test_idle_timeout_reports_only_fixed_last_state_and_never_rebinds(self):
-        for state in ("unlinked", "hidden", "pending", "inactive", "stale", "loading", "private URL", 1):
+        for state in ("unlinked", "hidden", "pending", "inactive", "no-document", "stale", "loading", "private URL", 1):
             expected = "unknown" if state in ("private URL", 1) else state
             self.client.script.side_effect = ["loading", state]
             with self.subTest(state=state), patch("browser.time.monotonic", side_effect=[0, 1, 14, 15]), \
@@ -275,6 +264,18 @@ class NavigationTest(unittest.TestCase):
             self.client.switch.assert_not_called()
             self.client.navigate.assert_not_called()
             self.client.command.assert_not_called()
+
+    def test_settings_bind_only_the_selected_tab_before_any_navigation(self):
+        self.client.script.side_effect = self.start
+        browser._bind_settings_tab(self.client)
+        self.client.switch.assert_called_once_with("selected-handle")
+        self.client.context.assert_called_with("chrome")
+        self.client.script.side_effect = [True, None]
+        with self.assertRaisesRegex(browser.Mismatch, "missing-start-tab"):
+            browser._bind_settings_tab(self.client)
+        self.client.context.assert_called_with("chrome")
+        self.client.switch.assert_called_once()
+        self.client.navigate.assert_not_called()
 
     def test_stalled_launch_or_missing_selection_never_navigates(self):
         for replies, failure in (([False], "missing-idle-start-tab"), ([True, None], "missing-start-tab"),

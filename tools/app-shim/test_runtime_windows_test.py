@@ -25,6 +25,17 @@ BROWSER_PID = 4200
 START = "2026-11-07T06:00:00.0000000Z"
 
 
+class LaunchTest(unittest.TestCase):
+    @patch("subprocess.Popen")
+    def test_default_and_product_arguments(self, spawn):
+        for bidi in (False, True):
+            for options, urls in (({}, ["about:blank"]), ({"open_blank": False}, [])):
+                runtime.HostProcess("floorp", "floorp", "profile", ".", None, bidi=bidi, **options)
+                self.assertEqual(spawn.call_args.args[0], [
+                    "floorp", "--no-remote", "--profile", "profile", "--marionette",
+                    "--remote-allow-system-access", *(["--remote-debugging-port", "0"] if bidi else []), *urls])
+
+
 class WindowsHostProcessTests(unittest.TestCase):
     def setUp(self):
         windows = patch.object(runtime, "IS_WINDOWS", True)
