@@ -1,4 +1,4 @@
-name: Floorp 12.21.6 smoke
+name: Floorp 12.21.6 extended QA
 on:
   push:
     branches: [qa/12.21.6-1240-smoke]
@@ -80,4 +80,4 @@ jobs:
           tar xf app.tar.xz
           echo "QA_BINARY=$PWD/floorp/floorp" >> "$GITHUB_ENV"
       - run: python -m pip install -q marionette_driver==3.8.0
-      - run: python -u qa-smoke/smoke.py
+      - run: python -u qa-smoke/extended.py

@@ -21,7 +21,7 @@ def start(exe, profile):
         "marionette.port": port,
         "browser.shell.checkDefaultBrowser": False,
         "browser.startup.homepage": "about:blank",
-        "browser.startup.page": 0,
+        "browser.startup.page": int(os.getenv("QA_STARTUP", "0")),
         "browser.download.dir": str(profile / "Downloads"),
         "browser.download.folderList": 2,
         "browser.download.useDownloadDir": True,
@@ -45,7 +45,7 @@ def start(exe, profile):
             str(profile),
             "--marionette",
             "--remote-allow-system-access",
-            "about:blank",
+            *([] if os.getenv("QA_STARTUP") else ["about:blank"]),
         ],
         env={
             **os.environ,
