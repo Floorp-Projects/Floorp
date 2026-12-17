@@ -77,6 +77,9 @@ def check_plan(plan, expected, run, attempt):
     require(len(keys) == len(items) <= 48 and all(
         key in keys for key, (modes, _) in COMMON.items() if mode in modes
     ), "Missing or duplicate cases")
+    if "daylight_excluded" in audit:
+        require(mode == "pr" and audit["daylight_excluded"] == sorted(DAYLIGHT)
+                and not keys.intersection(DAYLIGHT), "Invalid Daylight exclusion")
     order = plan.get("order")
     require(isinstance(order, list) and len(order) == len(keys) and set(order) == keys,
             "Execution order must cover every audited case exactly once")
