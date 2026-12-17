@@ -183,6 +183,22 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    with this policy, base, HEAD and file inventory suppresses duplicate work,
    including Failed or Inconclusive outcomes. A stale policy cannot suppress
    a new audit. Do not replay to obtain a preferred verdict.
+   In the single-process deployment, only after confirming the ACP
+   incident is resolved and the queue is idle, a trusted host operator
+   may create one empty file in the private service working directory
+   at `qa-pending/retry-<PR>-<40-lowercase-head>-<review-id>`. Use the
+   latest signed receipt for this exact comparison. Only a worker-generated
+   timeout, unexpected EOF, transport failure or worker exit during a
+   portion or synthesis with the no-prior-failure marker qualifies. Legacy
+   receipts lack that guarantee. Record the incident and the review ID.
+   The worker consumes the request as a persistent `.claimed` file. Keep it
+   even if publication is ambiguous and inspect GitHub before intervening.
+   Recovery adds a signed review citing the original and cannot be chained.
+   Never remove audit history. A substantive failure requires a corrected PR.
+   Each turn targets 97,000 serialized input characters plus shared context.
+   A larger individual file still has to pass the original size checks.
+   Up to 12 portions and one synthesis run serially. No input is truncated
+   for admission. Trust the signed inventory for counts.
    On startup check the worker, verifier and policy SHA-256 values in
    the Mira journal against the LF Git blobs. Use a single process per
    persistent queue. Inspect stage, head, portion, size, duration and

@@ -74,6 +74,36 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             self.assertIn("inspection IDs", report)
 
 
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_failed_portion_survives_synthesis_timeout(self, sleep):
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Failed", report="a: absent assertion", reviewed=["1.1"])),
+            json.dumps(dict(verdict="Passed", report="b and ui.ts checked", reviewed=["2.1", "2.2"])),
+            TimeoutError(), TimeoutError()]
+        files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+        verdict, report = await worker.assess(llm, CHANGES, files, BASE, HEAD)
+        self.assertEqual(verdict, "Failed")
+        self.assertIn("absent assertion", report)
+        self.assertIn("synthesis incomplete", report)
+
+    async def test_large_assignment_is_complete_and_bounded(self):
+        files = {"_qa/cases.yaml": "matrix", **{str(i): "x"*90000 for i in range(12)}}
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Passed", report=f"file {path} behavior checked", reviewed=[f"{i}.1"]))
+            for i, path in enumerate(sorted(map(str, range(12))), 1)] + [json.dumps(dict(verdict="Passed",
+                report="file 0 cross-checked", reviewed=list(map(str, range(1, 13)))))]
+        verdict, report = await worker.assess(llm, [], files, BASE, HEAD)
+        self.assertEqual(verdict, "Passed")
+        self.assertIn("12 specs, 1 case files, 12 portions", report)
+        manifest = json.loads(llm.complete_with_tools.call_args.args[0][1]["content"])["manifest"]
+        self.assertCountEqual([a["path"] for m in manifest for a in m["assigned"]], map(str, range(12)))
+        files["13"] = "z"*90000
+        with self.assertRaisesRegex(worker.AuditError, "portion-count-limit"):
+            await worker.assess(llm, [], files, BASE, HEAD)
+
+
 class Delivery(unittest.IsolatedAsyncioTestCase):
     """Exercise publication and replay with ephemeral OpenSSL keys and no network."""
 
@@ -144,6 +174,44 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows)
 
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_only_latest_signed_infrastructure_error_can_be_recovered_once(self, sleep):
+        self.model.complete_with_tools.side_effect = TimeoutError()
+        await worker.review(*self.args)
+        self.assertEqual(self.model.complete_with_tools.await_count, 2)
+        original = self.rows[0].copy()
+        for change in [dict(body=original["body"] + "!"), dict(state="DISMISSED")]:
+            self.assertFalse(worker.recoverable(dict(original, **change), 9, BASE, HEAD, CHANGES, 1))
+        self.assertFalse(worker.recoverable(original, 9, HEAD, HEAD, CHANGES, 1))
+        await worker.review(*self.args)
+        await worker.review(*self.args, retry_id=2)
+        self.assertEqual(self.rows, [original])
+        await worker.review(*self.args, retry_id=1)
+        await worker.review(*self.args, retry_id=1)
+        await worker.review(*self.args, retry_id=2)
+        self.assertEqual(len(self.rows), 2)
+        self.assertEqual(self.rows[0], original)
+        self.assertIn("Recovery of review 1", self.rows[1]["body"])
+        self.assertEqual(self.model.complete_with_tools.await_count, 4)
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_recovery_appends_a_fresh_signed_review(self, sleep):
+        self.model.complete_with_tools.side_effect = TimeoutError()
+        await worker.review(*self.args)
+        self.model.complete_with_tools.side_effect = None
+        await worker.review(*self.args, retry_id=1)
+        await worker.review(*self.args, retry_id=2)
+        self.assertEqual(audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows), 2)
+
+    async def test_operator_cannot_replay_a_completed_verdict(self):
+        for verdict in ("Failed", "Inconclusive", "Passed"):
+            self.rows.clear()
+            self.model.complete_with_tools.return_value = json.dumps(dict(
+                verdict=verdict, reviewed=["1.1"], report="ui.ts: check assertion"))
+            await worker.review(*self.args)
+            await worker.review(*self.args, retry_id=1)
+            self.assertEqual(len(self.rows), 1)
+
     async def test_incomplete_inventory_never_signed(self):
         for files in ([], [dict(CHANGE, additions=2)]):
             self.files = files
@@ -211,6 +279,22 @@ class Intake(unittest.IsolatedAsyncioTestCase):
                           [dict(tree, tree=[dict(nodes[0], mode="120000")])]]:
             with self.assertRaises(worker.AuditError):
                 await worker.sources(AsyncMock(side_effect=responses), HEAD)
+
+    async def test_recovery_is_claimed_once_even_if_delivery_is_ambiguous(self):
+        companion = object.__new__(worker.Companion)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        companion.queue, companion.args = root, ()
+        companion.wake = asyncio.Event()
+        job = root / f"retry-9-{HEAD}-17"
+        with patch.object(worker, "review", AsyncMock(side_effect=TimeoutError)) as review:
+            for _ in range(2):
+                job.touch()
+                with patch.object(companion.wake, "wait", AsyncMock(side_effect=asyncio.CancelledError)):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await companion.drain()
+                self.assertTrue(job.with_suffix(".claimed").exists())
+                self.assertFalse(job.exists())
+            review.assert_awaited_once_with(9, HEAD, retry_id=17)
 
     async def test_queue_persists_failures_across_restarts_and_holds_after_three(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
