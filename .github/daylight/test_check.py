@@ -94,5 +94,14 @@ class Routing(unittest.TestCase):
                      "secrets.APPLE_PROVISIONING_PROFILE_BASE64", "publish_release", "package.yml"):
             self.assertNotIn(text, workflow)
         self.assertNotIn("secrets.", workflow.split("  windows:\n")[0])
+        submissions = workflow.split("uses: signpath/github-action-submit-signing-request@")[1:]
+        self.assertEqual(len(submissions), 2)
+        for step, source, slug in zip(submissions, ("core", "installer"),
+                                     ("daylight-core-signing", "daylight-stub-signing")):
+            fields = [line.strip() for line in step.split("\n      - ", 1)[0].splitlines()]
+            self.assertIn("project-slug: Floorp", fields)
+            self.assertIn("signing-policy-slug: release-signing", fields)
+            self.assertIn("artifact-configuration-slug: " + slug, fields)
+            self.assertIn("github-artifact-id: ${{ steps." + source + ".outputs.artifact-id }}", fields)
         for mode in ("windows", "macos"):
             self.assertIn(f"needs.gate.result == 'success' && inputs.mode == '{mode}'", workflow)
