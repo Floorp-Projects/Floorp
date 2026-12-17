@@ -308,6 +308,12 @@ The two lowercase hex digests must match. Record the visible record time
 and URLs in `observed`. Independent review must verify the images and
 measurements against the selected record.
 
+For PR reopen, add top-level `stages` with one value per screenshot in
+restored, Back, Forward order. Record `tabs` (Settings first, then every
+content tab), `selected` title, one-based `index`, all titles `behind` and
+`ahead`, and Boolean `back` and `forward` availability. Use the page labels
+from the loopback server. See REOPEN_STAGES in contract.py for the schema.
+
 ```json
 {"target":"linux-x64","running":{"version":"<version>","floorp_version":"<Floorp version>","build_id":"<BuildID>","platform_id":"<platform BuildID>","build_id2":"<BuildID2>","abi":"x86_64","sha256":"<digest>"},"binding":"<case binding>","status":"pass","measured":{"ready":true},"observed":"<measured result>","screenshot":"<base64 PNG>"}
 ```

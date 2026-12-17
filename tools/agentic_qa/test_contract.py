@@ -525,11 +525,23 @@ class GateTest(unittest.TestCase):
                        back=base64.b64encode(screenshot(1)).decode(),
                        forward=base64.b64encode(screenshot(2)).decode())
 
-        def verify(**fields):
-            comment = self.confirmation(item, **fields)
+        stages_ok = dict(tabs=[["Settings", "Last"], ["Settings", "First"], ["Settings", "Last"]],
+                         selected=["Last", "First", "Last"], index=[2, 1, 2],
+                         behind=[["First"], [], ["First"]], ahead=[[], ["Last"], []],
+                         back=[True, False, True], forward=[False, True, False])
+
+        def verify(stages=stages_ok, **fields):
+            comment = self.confirmation(item, stages=stages, **fields)
             return manual_confirmations(self.plan, pending, [comment], {42})
 
-        self.assertEqual(verify(history=history)[0]["history"], history)
+        self.assertEqual(verify(history=history)[0]["history"], dict(history, stages=stages_ok))
+        for edit in (None, {}, dict(selected=["First", "First", "Last"]), dict(index=[2, 2, 2]),
+                     dict(ahead=[[], [], []]), dict(behind=[["about:blank"], [], ["First"]]),
+                     dict(forward=[False, True, True]), dict(back=[True]*3),
+                     *(dict(tabs=[tabs]*3) for tabs in (["Last"], ["Settings", "Last", "Last"],
+                                                       ["Settings", "Last", "about:blank"]))):
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                verify(history=history, stages=stages_ok | edit if edit else edit)
         with self.assertRaises(ValueError):
             verify()
         for key in history:

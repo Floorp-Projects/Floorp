@@ -301,7 +301,15 @@ def manual_obligation(item):
     return item
 
 
-def history_checkpoints(data):
+REOPEN_STAGES = {
+    "tabs": [["Settings", page] for page in ("Last", "First", "Last")],
+    "selected": ["Last", "First", "Last"], "index": [2, 1, 2],
+    "behind": [["First"], [], ["First"]], "ahead": [[], ["Last"], []],
+    "back": [True, False, True], "forward": [False, True, False],
+}
+
+
+def history_checkpoints(data, key):
     """Require a bound record and three screenshots for a manual reopen."""
     fields = data.get("history")
     require(isinstance(fields, tuple), "Missing reopen checkpoints")
@@ -318,6 +326,11 @@ def history_checkpoints(data):
     require(len(set(images)) == 3, "Repeated history screenshot")
     for image in images[1:]:
         png(image)
+    if key == "workspaces.reopen-recent-backup":
+        fields = data.get("stages")
+        require(isinstance(fields, tuple) and canonical(unique(fields)) == canonical(REOPEN_STAGES),
+                "Incorrect restored tab or history transitions")
+        result["stages"] = dict(fields)
     return result
 
 
@@ -561,7 +574,7 @@ def manual_confirmations(plan, pending, comments, maintainers):
         if item["key"] in CHECKPOINTS:
             matches[data["binding"]]["stages"] = check_stages(item["key"], data.get("stages"))
         if item["key"] in {"workspaces.reopen-recent-backup", "workspaces.upgrade-workspace-backup"}:
-            matches[data["binding"]]["history"] = history_checkpoints(data)
+            matches[data["binding"]]["history"] = history_checkpoints(data, item["key"])
         if item["key"].startswith("daylight."):
             require(item["key"] in DAYLIGHT, "Unknown Daylight proof contract")
             matches[data["binding"]]["stages"] = daylight_proof(item["key"], data)
