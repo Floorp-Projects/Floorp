@@ -92,6 +92,18 @@ class Workflows(unittest.TestCase):
         self.assertIn("inputs.kind == 'gate'", jobs["product"]["if"])
         self.assertIn("needs.trial-plan.outputs.plan_sha", jobs["product"]["env"]["QA_PLAN_SHA"])
 
+    def test_callers_name_only_the_controller_environment_secret(self):
+        key = "WINDSURF_API_KEY"
+        self.assertEqual(workflow("agentic_qa")["on"]["workflow_call"]["secrets"],
+                         {key: {"required": "false"}})
+        for source, job in (("agentic_qa_pr", "qa"), ("package_and_publish_release", "agentic-qa")):
+            call = workflow(source)["jobs"][job]
+            self.assertEqual(call["uses"], "./.github/workflows/agentic_qa.yml")
+            self.assertEqual(call["secrets"], {key: "${{ secrets.WINDSURF_API_KEY }}"})
+            self.assertNotIn("environment", call)
+        self.assertNotIn("secrets", workflow("agentic_qa")["jobs"]["execute"])
+        self.assertNotIn("secrets", str(workflow("agentic_qa_product")))
+
     def test_controller_receives_credentials_only_in_isolated_turns(self):
         jobs = workflow("agentic_qa")["jobs"]
         self.assertEqual(jobs["plan"]["if"].split("((")[0].strip(),

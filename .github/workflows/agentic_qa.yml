@@ -4,6 +4,9 @@
 name: Agentic QA
 on:
   workflow_call:
+    secrets:
+      WINDSURF_API_KEY:
+        required: false
     inputs:
       source_run:
         type: string

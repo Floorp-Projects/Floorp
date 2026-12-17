@@ -540,6 +540,10 @@ jobs:
       actions: read
       contents: read
     uses: ./.github/workflows/agentic_qa.yml
+    # Name only this key so the called jobs can resolve the controller
+    # environment secret. Never inherit signing or publication credentials.
+    secrets:
+      WINDSURF_API_KEY: ${{ secrets.WINDSURF_API_KEY }}
     with:
       bundle: >-
         ${{ format('{{"name":"{0}","id":{1},"digest":"{2}"}}',
