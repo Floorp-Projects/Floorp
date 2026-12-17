@@ -64,8 +64,7 @@ async def retry(stage, operation, attempts=3):
             if attempt == attempts or code not in {
                 "timeout", "http-429", "http-500", "http-502", "http-503", "http-504",
                 "ConnectError", "ReadError", "RemoteProtocolError", "unexpected-eof",
-                "transport-or-protocol-failure", "worker-exited", "empty-response",
-                "invalid-json", "schema-mismatch",
+                "transport-or-protocol-failure", "worker-exited",
             }:
                 raise AuditError(stage, code) from None
             await asyncio.sleep(3 * 2**(attempt - 1))
@@ -209,9 +208,25 @@ async def assess(llm, changes, files, base, head, current=None):
                     "report": f"{stage} incomplete ({failure(exc)}) after failure."}
 
     async def inspect_stage(stage, task, data, required):
-        schema = dict(SCHEMA, required=[*SCHEMA["required"], "reviewed"],
-                      properties={**SCHEMA["properties"],
-                                  "reviewed": {"type": "array", "items": {"type": "string"}}})
+        if stage == "synthesis":
+            instructions = ("Use only string portion numbers for reviewed. Reconcile each report "
+                            "against its entire portion. Dotted patch/spec IDs in the manifest "
+                            "identify dependencies and must never appear in reviewed.")
+        else:
+            instructions = ("Use only dotted string IDs from this portion's assigned list for "
+                            "reviewed. Never return portion numbers or another portion's IDs.")
+        # The ACP adapter validates Draft 2020-12 before returning any answer.
+        # Constrain passes without discarding a finding with incomplete coverage.
+        coverage = {"type": "array", "minItems": len(required), "maxItems": len(required),
+                    "uniqueItems": True, "items": {"type": "string", "enum": list(required)}}
+        schema = {
+            **SCHEMA,
+            "required": [*SCHEMA["required"], "reviewed"],
+            "properties": {**SCHEMA["properties"],
+                           "reviewed": {"type": "array", "items": {"type": "string"}}},
+            "if": {"properties": {"verdict": {"const": "Passed"}}},
+            "then": {"properties": {"reviewed": coverage}},
+        }
         payload = json.dumps(data, ensure_ascii=False)
         if len(payload) > 160000:
             raise AuditError(stage, "payload-limit")
@@ -219,8 +234,9 @@ async def assess(llm, changes, files, base, head, current=None):
             {"role": "system", "content": audit.POLICY + "\n" + task +
              " The worker supplies all inventory totals. Do not estimate or restate counts."
              " Use exactly three fields: verdict, report (12-5000 characters), reviewed."
-             " Return reviewed as the exact list of string IDs you inspected in this task."
-             " Never claim work on another portion. Write a concise plain-text report in English with"
+             " " + instructions + " Required IDs for complete coverage: " + json.dumps(required) +
+             ". Report only IDs actually inspected, each once. If incomplete, do not pass."
+             " Write a concise plain-text report in English with"
              " at least one exact assigned filename, case IDs, observations and corrections. Never reproduce secrets or embed Markdown."},
             {"role": "user", "content": payload},
         ]

@@ -61,6 +61,49 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((snapshot["base"], snapshot["head"], snapshot["case_revision"]),
                              (BASE, HEAD, HEAD))
 
+    async def test_assignment_and_synthesis_namespaces_are_explicit_and_disjoint(self):
+        files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+        ids = [["1.1"], ["2.1"], ["1", "2"]]
+        for index, wrong in [(0, ["1"]), (1, ["2"]), (2, ["1.1", "2.1"]),
+                             (2, [1, 2]), (2, ["1", "1"]), (2, ["2", "1"])]:
+            llm = AsyncMock()
+            llm.complete_with_tools.side_effect = [
+                json.dumps(dict(verdict="Passed", report="a and b: coverage checked",
+                                reviewed=wrong if i == index else values))
+                for i, values in enumerate(ids)]
+            verdict, _ = await worker.assess(llm, [], files, BASE, HEAD)
+            self.assertEqual(verdict, "Passed" if wrong == ["2", "1"] else "Inconclusive")
+            self.assertEqual(llm.complete_with_tools.await_count, 3)
+            for call, expected in zip(llm.complete_with_tools.call_args_list, ids, strict=True):
+                messages, tools = call.args
+                self.assertIn("Required IDs for complete coverage: " + json.dumps(expected),
+                              messages[0]["content"])
+                schema = tools[0]["function"]["parameters"]
+                self.assertEqual(schema["if"]["properties"]["verdict"], {"const": "Passed"})
+                coverage = schema["then"]["properties"]["reviewed"]
+                self.assertEqual(coverage["items"]["enum"], expected)
+                self.assertTrue(coverage["uniqueItems"])
+                self.assertEqual((coverage["minItems"], coverage["maxItems"]),
+                                 (len(expected), len(expected)))
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_malformed_answers_and_findings_are_not_retried(self, sleep):
+        for raw in ("", "{", "{}", worker.AuditError("portion-1", "schema-mismatch"),
+                    worker.AuditError("portion-1", "empty-response")):
+            llm = AsyncMock()
+            llm.complete_with_tools.side_effect = [raw]
+            with self.assertRaises(worker.AuditError):
+                await worker.assess(llm, CHANGES, {}, BASE, HEAD)
+            llm.complete_with_tools.assert_awaited_once()
+        llm = AsyncMock()
+        llm.complete_with_tools.return_value = json.dumps(
+            dict(verdict="Failed", report="ui.ts: absent assertion", reviewed=["1"]))
+        verdict, report = await worker.assess(llm, CHANGES, {}, BASE, HEAD)
+        self.assertEqual(verdict, "Failed")
+        self.assertIn("absent assertion", report)
+        llm.complete_with_tools.assert_awaited_once()
+        sleep.assert_not_awaited()
+
     async def test_missing_duplicate_and_cross_portion_ids_block_success(self):
         files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
         for index, bad in [(0, []), (1, ["2.1", "2.1"]), (1, ["1.1", "2.2"]), (2, ["1"])]:
