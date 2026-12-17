@@ -47,6 +47,24 @@ function assertDeepEquals(
 }
 
 function testLayoutResolution(): void {
+  for (
+    const layout of [
+      "grid-3pane-right-main",
+      "grid-3pane-top-main",
+      "grid-3pane-bottom-main",
+    ] as const
+  ) {
+    assertEquals(
+      getEffectiveSplitViewLayout(layout, 3),
+      layout,
+      "retain the three-pane arrangement",
+    );
+    assertEquals(
+      getEffectiveSplitViewLayout(layout, 2),
+      "horizontal",
+      "restore side by side after losing one pane",
+    );
+  }
   assertEquals(
     getEffectiveSplitViewLayout("horizontal", 2),
     "horizontal",
