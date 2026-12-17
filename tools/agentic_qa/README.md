@@ -310,6 +310,17 @@ lists remaining fixture pages. For uninstall the store arrays contain the
 single remaining key, ID and container. Block if any observation is unavailable.
 Ryosuke-Asano must compare the images, IDs, URLs and observations.
 
+For `workspaces.reopen-layout`, keep the H-22/H-23 URL checks and verify
+the actual packaged UI separately. Record source `group`, `source_label`
+and `split` in strip order. Close all content tabs before reopening. In
+`restored_urls`, use the four local page names in strip order only after
+checking the exact URLs. Record all restored group labels and their
+members, the split pair, and the visible and hidden tabs on collapse.
+Record the expanded group label, members, strip and count before selecting
+Left. Check both panes together, left to right, outside the group. Capture
+a separate labeled PNG at each transition. Reject URL-only evidence,
+substituted groups, hidden unrelated tabs and unpaired or reversed panes.
+
 For `workspaces.container-history`, start the local fixture with
 `python3 -B tools/agentic_qa/local_pages.py --container-profile`. Launch
 the candidate with `-no-remote -profile <printed directory>`. Keep only

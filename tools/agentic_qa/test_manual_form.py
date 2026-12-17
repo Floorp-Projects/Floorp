@@ -28,6 +28,54 @@ class ManualFormTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worksheet(plan, TARGET, TRACKED["common.smoke"])
 
+    def test_reopen_layout_rejects_lost_membership_even_with_all_urls(self):
+        item = TRACKED["workspaces.reopen-layout"]
+        stages = dict(
+            group=["One", "Two"], split=["Left", "Right"], source_label="QA Pair",
+            cleared=["Settings"], restored_labels=["QA Pair"], restored_members=["One", "Two"],
+            restored_split=["Left", "Right"], restored_urls=["One", "Two", "Left", "Right"],
+            collapsed=["Settings", "Left", "Right"], hidden=["One", "Two"],
+            expanded_count=5, expanded_label="QA Pair", expanded_members=["One", "Two"],
+            expanded_tabs=["Settings", "One", "Two", "Left", "Right"],
+            selected="Left", visible_panes=["Left", "Right"], panes_outside_group=True,
+        )
+        for mode in ("pr", "stable"):
+            plan = plan_for(mode)
+            plan["cases"].append(item)
+            plan["order"].append(item["key"])
+            plan["audit"]["digest"] = qa.digest(plan["cases"])
+            qa.check_plan(plan, qa.digest(plan), plan["run"], plan["attempt"])
+            form = worksheet(plan, TARGET, item)
+            self.assertEqual(set(form["views"]), set("initial cleared reopened collapsed expanded panes".split()))
+            self.assertTrue(all(value is None for value in form["stages"].values()))
+            form.update(manual_identity(plan, item), status="pass", measured=item["expect"],
+                        observed="Synthetic group and split transitions")
+            with tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / "form.json"
+                for index, name in enumerate([form["screenshot"], *form["views"].values()]):
+                    (path.parent / name).write_bytes(screenshot(index))
+
+                def draft(**changes):
+                    path.write_bytes(qa.canonical(dict(form, stages=stages | changes)))
+                    return prepare(plan, TARGET, item, path)
+
+                comment = dict(id=1, user=dict(id=2, type="User"), commit_id=plan["head"],
+                               created_at="t", updated_at="t", body=draft())
+                result = qa.manual_confirmations(plan, {form["binding"]: item}, [comment], {2})
+                self.assertEqual(result[0]["stages"], stages)
+                for change in (dict(restored_labels=["Other"]), dict(restored_members=[]),
+                               dict(restored_members=["One", "Two", "Left"]), dict(restored_split=[]),
+                               dict(collapsed=["Settings", "Left"]), dict(hidden=["Two"]),
+                               dict(expanded_label="Renamed"), dict(expanded_members=["Two", "One"]),
+                               dict(expanded_tabs=["Settings", "Two", "One", "Left", "Right"]),
+                               dict(visible_panes=["Right", "Left"]), dict(panes_outside_group=False),
+                               dict(restored_urls=["One", "One", "Left", "Right"])):
+                    with self.subTest(mode=mode, change=change), self.assertRaises(ValueError):
+                        draft(**change)
+                (path.parent / form["views"]["panes"]).unlink()
+                with self.assertRaises(ValueError):
+                    draft()
+
     def test_local_draft_round_trip(self):
         plan = plan_for()
         item = TRACKED["common.two-window-restart"]

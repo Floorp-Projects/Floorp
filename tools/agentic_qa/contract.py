@@ -378,7 +378,12 @@ CHECKPOINTS = {
     "workspaces.upgrade-workspace-backup": dict(visible="First", hidden="Other", after_reset=[],
         settings_open=True, last_count=1, other_count=1, sequence=["Last", "First", "Last"]),
     "workspaces.reopen-layout": dict(group=["One", "Two"], split=["Left", "Right"],
-        cleared=["Settings"], collapsed=["Settings", "Left", "Right"], expanded_count=5),
+        source_label="QA Pair", restored_labels=["QA Pair"], restored_members=["One", "Two"],
+        restored_split=["Left", "Right"], restored_urls=["One", "Two", "Left", "Right"],
+        cleared=["Settings"], collapsed=["Settings", "Left", "Right"], hidden=["One", "Two"],
+        expanded_count=5, expanded_label="QA Pair", expanded_members=["One", "Two"],
+        expanded_tabs=["Settings", "One", "Two", "Left", "Right"],
+        selected="Left", visible_panes=["Left", "Right"], panes_outside_group=True),
     "common.two-window-restart": dict(before=[["First", "Last", "Last"], ["One", "Two", "One"]],
         after=[["First", "Last", "Last"], ["One", "Two", "One"]], windows=2),
 }
@@ -392,7 +397,7 @@ CHECKPOINT_VIEWS = {
     "pwa.reset-deleted-container": "renamed deleted_warning reset restarted",
     "workspaces.restored-sidebar-workspaces": "initial first last other returned",
     "workspaces.upgrade-workspace-backup": "initial reset reopened",
-    "workspaces.reopen-layout": "initial cleared collapsed expanded",
+    "workspaces.reopen-layout": "initial cleared reopened collapsed expanded panes",
     "common.two-window-restart": "before after",
 }
 
