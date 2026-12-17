@@ -32,6 +32,20 @@ const tests: TestCase[] = [
                 description: "Choose and arrange browser menu items",
                 independentProfile: "Independent profile",
               },
+              design: {
+                hideTabBar: "Hide Tab Bar (Horizontal or Multi-row)",
+                hideTabBarDescription: "Window control buttons are not moved.",
+                hideTabBarAndTitleBar: "Hide Tab Bar & Title Bar",
+                hideTabBarAndTitleBarDescription:
+                  "Window control buttons move to the navigation bar.",
+                "chrome-extras": {
+                  hidden: {
+                    tabbar: "Hide Tab Bar Completely",
+                    tabbarNote:
+                      "When enabled, window control buttons may be hidden together with the tab bar.",
+                  },
+                },
+              },
               workspaces: {
                 title: "Workspaces",
                 toolbar: "Show workspace name on toolbar",
@@ -88,6 +102,30 @@ const tests: TestCase[] = [
         field!.title,
         "Show workspace name next to the icon",
         "Field title uses fallback translation",
+      );
+      const tabbarHidingRoutes = documents.filter((document) =>
+        document.id.startsWith("field:") &&
+        (document.route.includes("position-hide-horizontal-tabbar") ||
+          document.route.includes("position-optimise-to-vertical-tabbar") ||
+          document.route.includes("hidden-tabbar"))
+      ).map((document) => document.route).sort();
+      assertEquals(
+        JSON.stringify(tabbarHidingRoutes),
+        JSON.stringify([
+          "/features/design/chrome-extras?setting=hidden-tabbar",
+          "/features/design?setting=position-hide-horizontal-tabbar",
+          "/features/design?setting=position-optimise-to-vertical-tabbar",
+        ]),
+        "All three tab bar hiding destinations are indexed",
+      );
+      const windowControlMatches = documents.filter((document) =>
+        document.id.startsWith("field:") &&
+        document.normalizedText.includes("window control buttons")
+      );
+      assertEquals(
+        windowControlMatches.length,
+        3,
+        "Window control button descriptions are searchable on each direct destination",
       );
       assertEquals(
         new Set(documents.map((document) => document.id)).size,

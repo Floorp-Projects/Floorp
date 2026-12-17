@@ -122,10 +122,15 @@ export function Tabbar() {
           <div className="flex flex-col">
             {[
               { value: "default", label: "design.default" },
-              { value: "hide-horizontal-tabbar", label: "design.hideTabBar" },
+              {
+                value: "hide-horizontal-tabbar",
+                label: "design.hideTabBar",
+                description: "design.hideTabBarDescription",
+              },
               {
                 value: "optimise-to-vertical-tabbar",
                 label: "design.hideTabBarAndTitleBar",
+                description: "design.hideTabBarAndTitleBarDescription",
               },
               {
                 value: "bottom-of-navigation-toolbar",
@@ -135,17 +140,32 @@ export function Tabbar() {
                 value: "bottom-of-window",
                 label: "design.showTabBarOnBottomOfWindow",
               },
-            ].map(({ value, label }) => (
-              <label key={value} className="flex items-center space-x-2">
+            ].map(({ value, label, description }) => (
+              <label key={value} className="flex items-start space-x-2 py-1">
                 <input
+                  id={`position-${value}`}
                   type="radio"
                   name="position"
                   value={value}
                   checked={getValues("position") === value}
                   onChange={(e) =>
                     setValue("position", e.target.value)}
+                  aria-describedby={description
+                    ? `position-${value}-description`
+                    : undefined}
+                  className="mt-1"
                 />
-                <span>{t(label)}</span>
+                <span>
+                  <span>{t(label)}</span>
+                  {description && (
+                    <span
+                      id={`position-${value}-description`}
+                      className="block text-sm text-muted-foreground"
+                    >
+                      {t(description)}
+                    </span>
+                  )}
+                </span>
               </label>
             ))}
           </div>
