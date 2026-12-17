@@ -67,7 +67,9 @@ case "$1" in
     app="$RUNNER_TEMP/product/Floorp Daylight.app"
     mv "$RUNNER_TEMP/x86_64/Floorp Daylight.app" "$app"
     ./mach python toolkit/mozapps/installer/unify.py "$app" "$RUNNER_TEMP/aarch64/Floorp Daylight.app"
-    "$LIPO" "$app/Contents/MacOS/floorp" -verify_arch x86_64 arm64
+    archs="$("$LIPO" -archs "$app/Contents/MacOS/floorp")"
+    echo "Universal Daylight architectures: $archs"
+    [[ "$archs" == "x86_64 arm64" || "$archs" == "arm64 x86_64" ]]
     (cd "$floorp" && bash "$support/inject.sh" "$app/Contents/Resources")
     ./mach python .github/workflows/scripts/repack_mac_debug_runtime.py --app "$app" \
       --expected-build-id "$MOZ_BUILD_DATE" --compiled-source-commit "$rev" --evidence "$RUNNER_TEMP/omni.json"
