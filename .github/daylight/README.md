@@ -16,7 +16,7 @@ exposure is approved. Only a first-attempt pair with matching BuildIDs may
 enter universal assembly. Both architectures use production optimization,
 the Daylight MAR pair and Xcode 27.2 (27B52). The native setup adaptation
 comes from Floorp-Signing-Validation 0138f41874be82cced0b0e8932dd5849b2f57c99.
-Leave signing idle until the universal product and its profile are qualified.
+Qualify both slices and the initial entitlement set before signing.
 Validation runs, private test packages and the legacy beta release are ineligible.
 The artifact names are daylight-windows-unsigned (setup.exe and core/) and
 daylight-macos-unsigned (Floorp Daylight.app/). Preserve exact casing and files,
@@ -30,10 +30,19 @@ Before approving each request, match the protected Floorp-Projects/Floorp main
 commit, daylight-os-signing.yml dispatch, run ID and uploaded artifact ID
 to the corresponding GitHub Actions step. Never rename the Daylight product
 to match Stable. The macOS steps reuse the Developer ID certificate and notary
-credentials. Register the Developer ID profile for app.floorp.FloorpDaylight as
-DAYLIGHT_APPLE_PROVISIONING_PROFILE_BASE64. The XML files here are from Runtime
-89636e493a61cfabe77203fbedafba3f2c6c5cb0 security/mac/hardenedruntime/production,
-with the browser application identifier set to DV2U35YBHT.app.floorp.FloorpDaylight.
+credentials. For the first macOS Daylight release, omit the managed browser
+passkey entitlement and its application identifier. Reject embedded profiles
+and check the signed entitlements on both slices before packaging and again
+on the mounted, notarized DMG. Keep the app ID app.floorp.FloorpDaylight.
+Gecko falls back to its built-in WebAuthn implementation. Disclose that
+Apple platform passkeys are unavailable before users install the preview.
+Test a USB security key and password login separately on disposable accounts.
+
+After Apple approves the capability, restore the two keys from the production
+template for DV2U35YBHT.app.floorp.FloorpDaylight, require a matching unexpired
+Developer ID profile, and update the signed checks in the same reviewed change.
+Verify a signed upgrade and platform passkey registration and login before rollout.
+Never use Stable's profile or enable the feature based on secret availability.
 
 Actions artifacts in this public repository may be downloadable by GitHub users.
 Respect the initial distribution hold before exposing product binaries. Outputs
