@@ -197,6 +197,18 @@ async def assess(llm, changes, files, base, head, current=None):
 
     async def ask(task, data, required):
         stage = "synthesis" if "manifest" in data else f"portion-{data['portion']}"
+        try:
+            return await inspect_stage(stage, task, data, required)
+        except Exception as exc:
+            # Cover payload construction, model calls and output validation.
+            # Preserve the actual failed portion and never label an unexamined
+            # portion as a substantive finding. The final verdict remains Failed.
+            if not any(p["verdict"] == "Failed" for p in parts):
+                raise
+            return {"verdict": "Inconclusive",
+                    "report": f"{stage} incomplete ({failure(exc)}) after failure."}
+
+    async def inspect_stage(stage, task, data, required):
         schema = dict(SCHEMA, required=[*SCHEMA["required"], "reviewed"],
                       properties={**SCHEMA["properties"],
                                   "reviewed": {"type": "array", "items": {"type": "string"}}})
@@ -231,14 +243,7 @@ async def assess(llm, changes, files, base, head, current=None):
                 raise AuditError(stage, "schema-mismatch")
             return answer
 
-        try:
-            answer = await retry(stage, invoke, attempts=2)
-        except AuditError as exc:
-            # Never turn an earlier substantive failure into an operator-
-            # retryable timeout if synthesis or another portion fails.
-            if any(p["verdict"] == "Failed" for p in parts):
-                return {"verdict": "Failed", "report": f"{stage} incomplete ({exc.code}) after failure."}
-            raise
+        answer = await retry(stage, invoke, attempts=2)
         inspected = answer.get("reviewed")
         if (not isinstance(inspected, list) or not all(isinstance(i, str) for i in inspected)
                 or sorted(inspected) != sorted(required)):
