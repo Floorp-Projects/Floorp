@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 import asyncio
 import base64
+import hashlib
 import hmac
 import json
 from pathlib import Path
@@ -60,6 +61,24 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             snapshot = json.loads(data["content"])
             self.assertEqual((snapshot["base"], snapshot["head"], snapshot["case_revision"]),
                              (BASE, HEAD, HEAD))
+
+    async def test_report_budget_and_rejection_include_whitespace(self):
+        for extra in ("", " ", "x"):
+            llm = AsyncMock()
+            report = "ui.ts: ".ljust(4999, "a") + "b" + extra
+            llm.complete_with_tools.return_value = json.dumps(
+                dict(verdict="Passed", report=report, reviewed=["1.1"]))
+            if extra:
+                with self.assertRaisesRegex(worker.AuditError, "schema-mismatch"):
+                    await worker.assess(llm, CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+            else:
+                verdict, _ = await worker.assess(llm, CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+                self.assertEqual(verdict, "Passed")
+            llm.complete_with_tools.assert_awaited_once()
+            messages, tools = llm.complete_with_tools.call_args.args
+            self.assertIn("Aim for 1800 characters total", messages[0]["content"])
+            schema = tools[0]["function"]["parameters"]
+            self.assertEqual(schema["properties"]["report"]["maxLength"], 5000)
 
     async def test_assignment_and_synthesis_namespaces_are_explicit_and_disjoint(self):
         files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
@@ -145,6 +164,107 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
         files["13"] = "z"*90000
         with self.assertRaisesRegex(worker.AuditError, "portion-count-limit"):
             await worker.assess(llm, [], files, BASE, HEAD)
+
+
+class ReconstructedPatch(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.responses = {}
+        self.merge = "c" * 40
+
+        def put(commit, tree, raw):
+            sha = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+            self.responses["git/commits/" + commit] = dict(sha=commit, tree=dict(sha=tree))
+            node = dict(path="ui.ts", type="blob", mode="100644", sha=sha, size=len(raw))
+            self.responses[f"git/trees/{tree}?recursive=1"] = dict(sha=tree, truncated=False, tree=[node])
+            self.responses["git/blobs/" + sha] = dict(
+                sha=sha, size=len(raw), encoding="base64", content=base64.b64encode(raw).decode())
+            return sha
+
+        self.before = put(self.merge, "d"*40, b"old\n")
+        self.after = put(HEAD, "e"*40, b"new\n")
+        self.row = {k: v for k, v in CHANGE.items() if k != "patch"}
+        self.compare = dict(base_commit=dict(sha=BASE), merge_base_commit=dict(sha=self.merge),
+                            commits=[dict(sha=HEAD)], files=[dict(self.row, sha=self.after)])
+        self.responses[f"compare/{BASE}...{HEAD}"] = self.compare
+
+    async def restore(self, rows=None):
+        get = AsyncMock(side_effect=self.responses.__getitem__)
+        await worker.restore_patch(get, [self.row] if rows is None else rows, BASE, HEAD, {"ui.ts": self.after})
+
+    async def test_exact_merge_base_and_verified_pair(self):
+        await self.restore()
+        self.assertEqual(self.row["patch"], "@@ -1,1 +1,1 @@\n-old\n+new")
+        self.assertEqual(self.row["reconstructed"], dict(
+            merge_base=self.merge, before=self.before, after=self.after))
+        self.assertTrue(worker.complete(self.row))
+        self.assertEqual(audit.header(9, BASE, HEAD, [self.row], "Passed"),
+                         audit.header(9, BASE, HEAD, CHANGES, "Passed"))
+
+    async def test_reject_unverified_inventory_tree_or_blob(self):
+        tree = self.responses[f"git/trees/{'d'*40}?recursive=1"]
+        blob = self.responses["git/blobs/" + self.before]
+        for target, edit in [
+            (self.compare["base_commit"], dict(sha=HEAD)),
+            (self.compare["commits"][0], dict(sha=BASE)),
+            (self.compare["files"][0], dict(filename="other.ts")),
+            (self.compare["files"][0], dict(sha=self.before)),
+            (self.responses["git/commits/" + self.merge], dict(sha=BASE)),
+            (tree, dict(truncated=True)), (tree, dict(sha=HEAD)),
+            (tree["tree"][0], dict(mode="120000")), (tree["tree"][0], dict(size=128001)),
+            (blob, dict(content=base64.b64encode(b"bad\n").decode())),
+            (blob, dict(encoding="unknown")), (blob, dict(sha=HEAD)),
+        ]:
+            with self.subTest(edit=edit), patch.dict(target, edit), self.assertRaises(worker.AuditError):
+                await self.restore()
+            self.assertNotIn("patch", self.row)
+        self.row["additions"] = self.compare["files"][0]["additions"] = 2
+        with self.assertRaisesRegex(worker.AuditError, "line-count-mismatch"):
+            await self.restore()
+        self.assertNotIn("patch", self.row)
+
+    async def test_reject_binary_and_unbounded_inputs_even_with_valid_blob_ids(self):
+        tree = self.responses[f"git/trees/{'d'*40}?recursive=1"]
+        for raw in (b"old\0\n", b"old", b"old\r\n", b"old\n"*1801):
+            sha = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+            tree["tree"][0].update(size=len(raw), sha=sha)
+            self.responses["git/blobs/" + sha] = dict(
+                sha=sha, size=len(raw), encoding="base64", content=base64.b64encode(raw).decode())
+            with self.assertRaisesRegex(worker.AuditError, "unsupported-text"):
+                await self.restore()
+            self.assertNotIn("patch", self.row)
+
+    async def test_never_fill_partial_rename_or_multiple_gaps(self):
+        for rows in ([dict(self.row, patch="@@ partial")], [dict(self.row, status="renamed")],
+                     [self.row, dict(self.row, filename="two.ts")]):
+            with self.assertRaisesRegex(worker.AuditError, "unsupported-gap"):
+                await self.restore(rows)
+
+    async def test_unicode_bytes_and_indivisible_hunks(self):
+        before = ["A"*40000, *map(str, range(10)), "B"*40000]
+        after = ["Ж"*18000, *map(str, range(10)), "Ї"*18000]
+        hunks = worker.text_hunks(before, after)
+        self.assertEqual(len(hunks), 2)
+        row = dict(self.row, additions=2, deletions=2, patch="\n".join(hunks),
+                   reconstructed={"merge_base": self.merge, "before": self.before, "after": self.after})
+        self.assertTrue(worker.complete(row))
+        parts = list(worker.patch_inputs([row]))
+        self.assertEqual([part["patch"] for part in parts], hunks)
+        self.assertEqual([part["patch_part"] for part in parts], [1, 2])
+        self.assertGreater(len(json.dumps(parts[0])), 147000)
+        self.assertLess(worker.encoded_size(parts[0]), 80000)
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Passed", report="ui.ts translations checked", reviewed=ids))
+            for ids in (["1.1"], ["2.1"], ["1", "2"])]
+        verdict, report = await worker.assess(llm, [row], {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+        self.assertEqual(verdict, "Passed")
+        self.assertIn("1 changed paths, 0 specs", report)
+        manifest = json.loads(llm.complete_with_tools.call_args.args[0][1]["content"])["manifest"]
+        self.assertEqual([(entry["patch_part"], entry["patch_parts"]) for portion in manifest
+                          for entry in portion["assigned"]], [(1, 2), (2, 2)])
+        with self.assertRaisesRegex(worker.AuditError, "item-size-limit"):
+            await worker.assess(llm, [dict(CHANGE, patch="@@ original\n-old\n+" + "Ж"*80000)],
+                                {}, BASE, HEAD)
 
 
 class Delivery(unittest.IsolatedAsyncioTestCase):
