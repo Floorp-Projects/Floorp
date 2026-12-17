@@ -682,7 +682,7 @@ async function testContainers(): Promise<void> {
         tab(missing, { userContextId: 4242 }),
       ],
     }]),
-    async (win, result) => {
+    async (win, result, before) => {
       assert(
         result.success,
         `H-04 restore with deleted container succeeds ${
@@ -693,6 +693,22 @@ async function testContainers(): Promise<void> {
       const b = findTab(win, missing);
       assert(a && b, "both tabs restored");
       assertEquals(a.getAttribute("usercontextid"), "1", "H-03 container kept");
+      const added = newTabs(win, before);
+      assertEquals(added.length, 2, "H-04 exactly two restored tabs");
+      assert(
+        a !== b && added.includes(a) && added.includes(b),
+        "H-04 restore both distinct URLs into the target window",
+      );
+      assertEquals(
+        b.getAttribute("usercontextid"),
+        "0",
+        "H-04 deleted container falls back to the default container",
+      );
+      assertEquals(
+        (b as unknown as { userContextId: number }).userContextId,
+        0,
+        "H-04 restored tab has no orphan cookie jar",
+      );
       await note("H-04 usercontextid", {
         attribute: b.getAttribute("usercontextid"),
         identity: (b as unknown as { userContextId?: number }).userContextId,
@@ -1259,7 +1275,16 @@ async function testSsbWindow(): Promise<void> {
           () => !!findTab(ssb, url),
           "SSB window shows its start URL",
         );
+        assertEquals(
+          ssb.document.documentElement.getAttribute("taskbartab"),
+          "qa-g4-ssb",
+          "H-21 fixture is a taskbar tab window",
+        );
         win.focus();
+        await waitFor(
+          () => Services.wm.getMostRecentWindow("navigator:browser") === win,
+          "H-21 focus the normal window before capture",
+        );
         const summary = await backup.backupNow();
         track(summary.fileName);
         const file = await readBackup(summary.fileName);
@@ -1270,12 +1295,38 @@ async function testSsbWindow(): Promise<void> {
           captured,
           ssbAttr: ssb.document.documentElement.getAttribute("taskbartab"),
         });
+        // Tabs-mode captures non-private browser windows. Each unfocused
+        // window restores separately, without replacing the original tabs.
+        assertEquals(file.mode, "tabs", "H-21 additive tabs mode");
+        const records = file.windows.flatMap((w) =>
+          w.tabs.filter((t) => t.url === url).map(() => w)
+        );
+        assertEquals(records.length, 1, "H-21 capture the SSB URL once");
+        assert(!records[0].isFocused, "H-21 SSB is not the restore target");
+        const original = findTab(ssb, url);
+        assert(original, "H-21 original SSB tab still present");
+        const priorWindows = browserWindows();
         const before = [...gb(win).tabs];
         const result = await backup.restoreBackup(summary.fileName);
         await settle();
         assert(
           result.success,
           `H-21 restore succeeds ${JSON.stringify(result)}`,
+        );
+        const matches = browserWindows().flatMap((owner) =>
+          gb(owner).tabs.filter((t) => tabUrls(owner, t).includes(url))
+            .map((tab) => ({ owner, tab }))
+        );
+        assertEquals(matches.length, 2, "H-21 original plus exactly one copy");
+        assert(
+          matches.some(({ owner, tab }) => owner === ssb && tab === original),
+          "H-21 original SSB tab survives",
+        );
+        const copy = matches.find(({ owner }) => !priorWindows.includes(owner));
+        assert(copy, "H-21 restore into a new window, never the caller");
+        assert(
+          !copy.owner.document.documentElement.getAttribute("taskbartab"),
+          "H-21 restored window is a normal browser window",
         );
         await note("H-21 restored", {
           intoCurrentWindow: newTabs(win, before).some((t) =>
