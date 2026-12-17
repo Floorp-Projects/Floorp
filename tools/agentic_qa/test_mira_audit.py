@@ -88,13 +88,13 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             ("Passed", {}, CHANGES, "Inconclusive"),
             ("Failed", {}, CHANGES, "Failed"),
         ]:
-            llm.complete_with_tools.return_value = json.dumps(dict(verdict=result, report="Static report", reviewed=["1.1"]))
+            llm.complete_with_tools.return_value = json.dumps(dict(verdict=result, report="ui.ts: check changed UI behavior", reviewed=["1.1"]))
             self.assertEqual((await worker.assess(llm, changes, files, BASE, HEAD))[0], expected)
 
     async def test_all_portions_and_summary_include_revision_and_mode_policy(self):
         llm = AsyncMock()
         llm.complete_with_tools.side_effect = [
-            json.dumps(dict(verdict="Passed", report="Coverage checked", reviewed=ids))
+            json.dumps(dict(verdict="Passed", report="ui.ts, a and b: coverage checked", reviewed=ids))
             for ids in (["1.1"], ["2.1", "2.2"], ["1", "2"])]
         files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
         verdict, _ = await worker.assess(llm, CHANGES, files, BASE, HEAD)
@@ -117,7 +117,114 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             ids[index] = bad
             llm = AsyncMock()
             llm.complete_with_tools.side_effect = [
-                json.dumps(dict(verdict="Passed", report="Coverage checked", reviewed=v)) for v in ids]
+                json.dumps(dict(verdict="Passed", report="ui.ts, a and b: coverage checked", reviewed=v)) for v in ids]
             verdict, report = await worker.assess(llm, CHANGES, files, BASE, HEAD)
             self.assertEqual(verdict, "Inconclusive")
             self.assertIn("inspection IDs", report)
+
+
+class Delivery(unittest.IsolatedAsyncioTestCase):
+    """Exercise publication and replay with ephemeral OpenSSL keys and no network."""
+
+    def setUp(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.openssl("genpkey", "-algorithm", "ED25519", "-out", "test-key")
+        public = self.openssl("pkey", "-in", "test-key", "-pubout").decode()
+        self.enterContext(patch.object(audit, "PUBLIC", public))
+        self.pr = dict(changed_files=1, additions=1, deletions=1, state="open",
+                       head=dict(sha=HEAD), base=dict(sha=BASE))
+        self.rows = []
+        self.files = CHANGES
+        client = MagicMock()
+        client.return_value.__aenter__.return_value.request = self.request
+        self.model = AsyncMock()
+        self.model.complete_with_tools.return_value = json.dumps(
+            dict(verdict="Passed", reviewed=["1.1"], report="ui.ts: common.smoke exercises the new UI"))
+        self.enterContext(patch.dict(sys.modules, {
+            "httpx": SimpleNamespace(AsyncClient=client),
+            "mira.llm": SimpleNamespace(create_llm=lambda _: self.model),
+        }))
+        self.enterContext(patch.object(worker, "sources", AsyncMock(return_value={
+            "_qa/cases.yaml": "area: common\nitems:\n  - id: smoke"})))
+        self.args = 9, HEAD, AsyncMock(), SimpleNamespace(llm=None), self
+
+    def openssl(self, *args):
+        return subprocess.check_output(["openssl", *args], cwd=self.root)
+
+    def sign(self, msg):
+        (self.root / "test-message").write_bytes(msg)
+        return self.openssl("pkeyutl", "-sign", "-inkey", "test-key", "-rawin", "-in", "test-message")
+
+    async def request(self, method, endpoint, **kwargs):
+        from unittest.mock import Mock
+
+        if method == "POST":
+            payload = kwargs["json"]
+            self.assertEqual((payload["event"], payload["commit_id"]), ("COMMENT", HEAD))
+            data = dict(id=len(self.rows)+1, user=dict(login="floorp-review[bot]", type="Bot", id=369911452),
+                        state="COMMENTED", commit_id=HEAD, body=payload["body"])
+            self.rows.append(data)
+        else:
+            data = {"pulls/9": self.pr, "pulls/9/files?per_page=100&page=1": self.files,
+                    "pulls/9/reviews?per_page=100&page=1": self.rows}[endpoint]
+        response = Mock()
+        response.raise_for_status.return_value.json.return_value = data
+        return response
+
+    async def test_publish_replay_and_signed_failure(self):
+        with patch.object(audit, "POLICY", "old"):
+            await worker.review(*self.args)
+        await worker.review(*self.args)
+        await worker.review(*self.args)
+        self.assertEqual(audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows), 2)
+        self.assertEqual(self.model.complete_with_tools.await_count, 2)
+        # An independent later failure must supersede even a valid pass.
+        self.rows.append(dict(self.rows[-1], id=3, state="DISMISSED"))
+        self.model.complete_with_tools.return_value = json.dumps(
+            dict(verdict="Failed", reviewed=["1.1"], report="ui.ts: missing assertion"))
+        await worker.review(*self.args)
+        await worker.review(*self.args)
+        self.assertEqual(len(self.rows), 4)
+        self.assertEqual(audit.receipt_verdict(self.rows[-1], 9, BASE, HEAD, CHANGES), "Failed")
+        with self.assertRaises(ValueError):
+            audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows)
+
+    async def test_incomplete_inventory_never_signed(self):
+        for files in ([], [dict(CHANGE, additions=2)]):
+            self.files = files
+            with self.assertRaises(worker.AuditError):
+                await worker.review(*self.args)
+        self.assertFalse(self.rows)
+        self.model.complete_with_tools.assert_not_awaited()
+
+    async def test_head_moves_during_review(self):
+        def moved(*_):
+            self.pr["head"]["sha"] = "c"*40
+            return json.dumps(dict(verdict="Passed", reviewed=["1.1"], report="ui.ts: text changed"))
+        self.model.complete_with_tools.side_effect = moved
+        await worker.review(*self.args)
+        self.assertFalse(self.rows)
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_id_only_and_malformed_response(self, sleep):
+        for raw in ("{", "{}", json.dumps(dict(verdict="Passed", reviewed=["1.1"],
+                                               report="Everything looks good"))):
+            self.rows.clear()
+            self.model.complete_with_tools.return_value = raw
+            await worker.review(*self.args)
+            self.assertEqual(audit.receipt_verdict(self.rows[-1], 9, BASE, HEAD, CHANGES), "Inconclusive")
+
+    async def test_retry_is_bounded_and_safe(self):
+        with patch.object(worker.asyncio, "sleep", AsyncMock()) as sleep:
+            operation = AsyncMock(side_effect=[TimeoutError("private"), "ok"])
+            self.assertEqual(await worker.retry("files", operation), "ok")
+            operation = AsyncMock(side_effect=TimeoutError("private"))
+            with self.assertRaises(worker.AuditError) as error:
+                await worker.retry("tree", operation)
+            self.assertEqual(str(error.exception), "tree: timeout")
+            self.assertEqual(operation.await_count, 3)
+            self.assertEqual(sleep.await_count, 3)

@@ -183,6 +183,15 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    with this policy, base, HEAD and file inventory suppresses duplicate work,
    including Failed or Inconclusive outcomes. A stale policy cannot suppress
    a new audit. Do not replay to obtain a preferred verdict.
+   On startup check the worker, verifier and policy SHA-256 values in
+   the Mira journal against the LF Git blobs. Use a single process per
+   persistent queue. Inspect stage, head, portion, size, duration and
+   verdict without recording raw model output or authorization data.
+   Transient reads get up to three attempts and malformed or transient
+   model exchanges get two. Completed verdicts are never retried for
+   quality. An ambiguous POST requires a new receipt lookup before
+   delivery. After three queue failures the job moves to a .held file.
+   Resolve the logged cause and check the latest receipt before replay.
    The webhook runs the audit separately from ordinary review. Only a
    signed Passed review from Floorp Review for this PR, base, head
    (including the case revision), policy and changed-file inventory
