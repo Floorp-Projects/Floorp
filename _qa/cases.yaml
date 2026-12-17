@@ -16,7 +16,7 @@ items:
     cleanup: Quit Floorp and remove the disposable profile.
 
   - id: session
-    spec: tools/workspace-restart-development/README.md
+    spec: tools/agentic_qa/packaged-restart.md
     purpose: Window management, preference persistence and normal session recovery work together.
     modes: [stable]
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
@@ -40,7 +40,7 @@ items:
     cleanup: Quit the second instance and remove the disposable profile.
 
   - id: upgrade
-    spec: tools/workspace-restart-development/README.md
+    spec: tools/agentic_qa/packaged-restart.md
     purpose: Opening a profile created by the previous Stable preserves a changed preference and browsing session.
     modes: [stable]
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
@@ -62,7 +62,7 @@ items:
     observation: Verify the build transition, the original session bytes and preference, both open tabs in order, selection and absence of the closed tab on the candidate.
     cleanup: Stop both owned installations and discard their shared test profile.
   - id: two-window-restart
-    spec: tools/workspace-restart-development/README.md
+    spec: tools/agentic_qa/packaged-restart.md
     purpose: A clean restart preserves two separate normal windows and their individual selections.
     modes: [pr, stable]
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]

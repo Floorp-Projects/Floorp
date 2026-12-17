@@ -16,7 +16,7 @@ items:
     cleanup: Quit Floorp and discard the profile with its test layout preferences.
 
   - id: restored-tabs
-    spec: tools/workspace-restart-development/README.md
+    spec: tools/agentic_qa/packaged-restart.md
     purpose: A restart preserves the selected page and tab order while Floorp's panel sidebar shares the window with vertical tabs.
     modes: [pr, stable]
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
