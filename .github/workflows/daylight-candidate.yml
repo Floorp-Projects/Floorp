@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: fadbafd4406b5051c88f632c050e31c7f32b37e5
+          ref: 668e74b68c6bcd0cf2dc7a5bf2439810b0a0d114
           persist-credentials: false
       - name: Verify ZIP, Daylight identity, anchors, route and Windows inventory
         env:
@@ -25,16 +25,16 @@ jobs:
           import check, windows_tree
           def api(path):
               return json.loads(subprocess.check_output(["gh", "api", "repos/Floorp-Projects/Floorp/actions/" + path]))
-          run = api("runs/49988772300")
-          artifact = api("artifacts/17092981084")
-          digest = "ce5667acb15bf078e9b35eadc61a78472775b2cddf3388b663acb62d5b6d80ab"
+          run = api("runs/50110845392")
+          artifact = api("artifacts/17152402584")
+          digest = "8f14d3328a0d8aeef0d6c5760fb5b3207ca184a6bd182457710ab413eff06bc2"
           check.validate_source(run, artifact, "windows", digest)
-          check.require(run["head_sha"] == "fadbafd4406b5051c88f632c050e31c7f32b37e5", "Unexpected revision")
-          check.unpack("17092981084", digest, "windows")
+          check.require(run["head_sha"] == "668e74b68c6bcd0cf2dc7a5bf2439810b0a0d114", "Unexpected revision")
+          check.unpack("17152402584", digest, "windows")
           root = Path(os.environ["RUNNER_TEMP"]) / "unsigned"
           files = windows_tree.inventory(root)
           for name in ("core/floorp-daylight.exe", "core/updater.exe", "setup.exe"):
-              print(name, windows_tree.digest(root / name))
+              print(name, windows_tree.digest(root / name).hex())
           print("BuildID", check.ini(root / "core/application.ini")["App"]["BuildID"])
           for ext in (".exe", ".dll"):
               matched = [p for p in files if p.suffix.lower() == ext]
