@@ -45,7 +45,11 @@ mock_lipo() {
     *) return 1 ;;
   esac
 }
-python3() { [[ $2 == product && $4 == macos ]]; echo validate >> "$RUNNER_TEMP/log"; }
+python3() {
+  [[ $# == 4 && $1 == "$root/.github/daylight/check.py" && $2 == product &&
+     $3 == "$RUNNER_TEMP/product" && $4 == macos ]] || return 1
+  echo validate >> "$RUNNER_TEMP/log"
+}
 echo 'echo inject >> "$RUNNER_TEMP/log"' > "$root/.github/daylight/inject.sh"
 cat > "$root/runtime/mach" <<'MACH'
 #!/usr/bin/env bash
