@@ -9,6 +9,7 @@ import { Avatar, AvatarImage } from "@/components/common/avatar.tsx";
 import { useTranslation } from "react-i18next";
 import type { AccountsFormData } from "@/types/pref.ts";
 import { ExternalLink, Settings } from "lucide-react";
+import { openBrowserPageInTab } from "@/lib/open-browser-page.ts";
 
 type AccountsProps = {
   accountAndProfileData: AccountsFormData | null;
@@ -52,8 +53,9 @@ export function Accounts({ accountAndProfileData }: AccountsProps) {
         </div>
 
         <a
-          href="https://accounts.firefox.com/signin"
+          href="https://accounts.firefox.com/settings"
           target="_blank"
+          rel="noopener noreferrer"
           className={styles.link}
         >
           {t("accounts.manageMozillaAccount")}
@@ -61,11 +63,9 @@ export function Accounts({ accountAndProfileData }: AccountsProps) {
         </a>
 
         <a
-          href="#"
-          onClick={(e) => {
-            e.preventDefault();
-            globalThis.NRAddTab("about:preferences#sync");
-          }}
+          href="about:preferences#sync"
+          onClick={(event) =>
+            openBrowserPageInTab(event, "about:preferences#sync")}
           className={styles.link}
         >
           {t("accounts.manageFirefoxFeatureSync")}

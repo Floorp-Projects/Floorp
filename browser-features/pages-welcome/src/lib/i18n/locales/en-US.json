@@ -129,7 +129,7 @@
       "choiceDescription": "Choose automatic display after updates and how your blockers work on the Floorp blog.",
       "dismiss": "Not now"
     },
-    "learnMore": "Read about our funding and this setting (Japanese)",
+    "learnMore": "Read about our funding and this setting",
     "title": "Release notes and supporting Floorp",
     "description": "Advertising revenue supports Floorp development and operation. Choose how to open release notes after updates. You can change this later in Settings → Updates & Experiments.",
     "disabled": {
