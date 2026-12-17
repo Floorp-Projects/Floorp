@@ -322,10 +322,10 @@ const flushTabHistories = async (
   const cancel = () => {
     cancelled = true;
     cleanup();
-    interrupted.resolve(null);
     // Nested continuations may never run in the closing window. Settle the
     // public promise here while the listener is still in the flush phase.
     onInterrupted?.(new Error("tab-history-flush-interrupted"));
+    interrupted.resolve(null);
   };
   globalThis.addEventListener("unload", cancel, { once: true });
   lifetime.addEventListener("abort", cancel, { once: true });
@@ -734,12 +734,21 @@ export class WorkspacesBackupService {
   public backupNow(
     kind: WorkspaceBackupKind = "manual",
   ): Promise<WorkspaceBackupSummary> {
-    return new Promise((resolve, reject) => {
+    // A caller in another browser window can outlive this one. Use the
+    // shared chrome global for the public promise and its reaction jobs:
+    // Gecko stops dispatching jobs in the inner window during unload.
+    const shared = Cu.getGlobalForObject(Services) as {
+      Promise: PromiseConstructor;
+      Error: ErrorConstructor;
+    };
+    return new shared.Promise<WorkspaceBackupSummary>((resolve, reject) => {
       // A capture taken mid-restore would record a half-replaced state.
       if (this.isRestoreInFlightInAnyWindow()) {
         throw new Error("restore-in-progress");
       }
-      this.captureAndWrite(kind, undefined, false, reject).then(
+      const interrupt = (reason: Error) =>
+        reject(new shared.Error(reason.message));
+      this.captureAndWrite(kind, undefined, false, interrupt).then(
         ({ summary }) => resolve(summary),
         reject,
       );
