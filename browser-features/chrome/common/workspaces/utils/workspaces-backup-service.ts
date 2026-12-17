@@ -551,6 +551,8 @@ export interface RestoreTabsResult {
   outcomes: RestoreTabOutcome[];
   /** Number of captured windows that could not be opened. */
   windowFailures: number;
+  /** Failed native container or selection operations, independent of live tabs. */
+  layoutFailures: number;
   /** Tabs that failed to restore (skipped tabs are not failures). */
   failedCount: number;
   /** Tabs intentionally not opened, e.g. for unsupported URLs. */
@@ -563,6 +565,7 @@ export interface RestoreBackupResult {
   error?: string;
   /** Tabs skipped for unsupported URLs, when an additive restore ran. */
   skippedCount?: number;
+  layoutFailures?: number;
 }
 
 const countFailures = (outcomes: RestoreTabOutcome[]): number =>
@@ -1028,10 +1031,16 @@ export class WorkspacesBackupService {
       if (workspacesEnabled) {
         this.refreshTabsVisibility();
       }
-      if (result.windowFailures > 0 || result.failedCount > 0) {
+      if (
+        result.windowFailures > 0 || result.failedCount > 0 ||
+        result.layoutFailures > 0
+      ) {
         return {
           success: false,
           error: "restore-partial-failure",
+          ...(result.layoutFailures
+            ? { layoutFailures: result.layoutFailures }
+            : {}),
           skippedCount: result.skippedCount,
         };
       }
@@ -1080,6 +1089,7 @@ export class WorkspacesBackupService {
     }));
     const outcomes: RestoreTabOutcome[] = [];
     let windowFailures = 0;
+    let layoutFailures = 0;
 
     if (!options.splitWindows || windows.length <= 1) {
       const tabs = windows.flatMap((window) => window.tabs);
@@ -1089,12 +1099,18 @@ export class WorkspacesBackupService {
       });
       let offset = 0;
       for (const captured of windows) {
-        restoreLayout(currentBrowser, captured.layout, flatOutcomes, offset);
+        layoutFailures += restoreLayout(
+          currentBrowser,
+          captured.layout,
+          flatOutcomes,
+          offset,
+        );
         offset += captured.tabs.length;
       }
       return {
         outcomes: flatOutcomes,
         windowFailures: 0,
+        layoutFailures,
         failedCount: countFailures(flatOutcomes),
         skippedCount: countSkipped(flatOutcomes),
       };
@@ -1125,7 +1141,11 @@ export class WorkspacesBackupService {
           gBrowser: currentBrowser,
           resolveWorkspaceId: () => options.assignWorkspaceId,
         });
-        restoreLayout(currentBrowser, captured.layout, result);
+        layoutFailures += restoreLayout(
+          currentBrowser,
+          captured.layout,
+          result,
+        );
         outcomes.push(...result);
         continue;
       }
@@ -1161,7 +1181,7 @@ export class WorkspacesBackupService {
         gBrowser: newBrowser,
         resolveWorkspaceId: () => options.assignWorkspaceId,
       });
-      restoreLayout(newBrowser, captured.layout, result);
+      layoutFailures += restoreLayout(newBrowser, captured.layout, result);
       outcomes.push(...result);
 
       // Only discard the placeholder tabs once no tab in this window failed and
@@ -1193,6 +1213,7 @@ export class WorkspacesBackupService {
     return {
       outcomes,
       windowFailures,
+      layoutFailures,
       failedCount: countFailures(outcomes),
       skippedCount: countSkipped(outcomes),
     };

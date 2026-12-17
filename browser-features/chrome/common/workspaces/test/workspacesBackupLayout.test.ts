@@ -60,7 +60,11 @@ export async function runAllTests() {
           ok: true,
           tab,
         }));
-        restoreLayout(browser, layout, rows, 1);
+        assertEquals(
+          restoreLayout(browser, layout, rows, 1),
+          0,
+          "no layout failures",
+        );
         assert(rows.every((r) => r.ok), "all fresh tabs placed");
         assertEquals(browser.selectedTab, settings, "preserve focus");
         const [one, two, left, right] = fresh;
@@ -97,17 +101,17 @@ export async function runAllTests() {
         );
         const rows = makeTabs().map((tab) => ({ ok: true, tab }));
         rows[0].ok = false;
-        restoreLayout(
+        const failed = restoreLayout(
           { selectedTab: null, addTabSplitView: () => null },
           captureLayout(fixture()),
           rows,
         );
         assert(
-          rows[1].ok && !rows[2].ok && !rows[3].ok,
+          failed === 1 && !rows[0].ok && rows.slice(1).every((row) => row.ok),
           "skip incomplete group, flag missing split",
         );
         const other = makeTabs().map((tab) => ({ ok: true, tab }));
-        restoreLayout(
+        const failures = restoreLayout(
           {
             selectedTab: null,
             addTabSplitView: (tabs) => ({ tabs: [...tabs].reverse() }),
@@ -116,8 +120,54 @@ export async function runAllTests() {
           other,
         );
         assert(
-          other.every((row) => !row.ok),
+          failures === 2 && other.every((row) => row.ok),
           "reject missing group API and reversed panes",
+        );
+      },
+    },
+    {
+      name: "Partial native attachment leaves restored tab outcomes intact",
+      fn() {
+        const rows = makeTabs().map((tab) => Object.freeze({ ok: true, tab }));
+        const settings: Tab = { name: "Settings" };
+        const browser = {
+          selectedTab: settings,
+          addTabGroup(tabs: Tab[], { label }: { label: string }): never {
+            tabs[0].group = { label, tabs: [tabs[0]] };
+            this.selectedTab = tabs[0];
+            throw new Error("second member unavailable");
+          },
+          addTabSplitView(tabs: Tab[]) {
+            const splitview = { tabs };
+            for (const tab of tabs) tab.splitview = splitview;
+            return splitview;
+          },
+        };
+        assertEquals(
+          restoreLayout(browser, captureLayout(fixture()), rows),
+          1,
+          "one failed container",
+        );
+        assertEquals(
+          rows.filter((row) => row.ok).length,
+          4,
+          "all four live tabs count",
+        );
+        assert(rows[0].tab.group && !rows[1].tab.group, "partial native group");
+        assert(
+          rows[2].tab.splitview &&
+            rows[2].tab.splitview === rows[3].tab.splitview,
+          "later split restored",
+        );
+        assertEquals(
+          browser.selectedTab,
+          settings,
+          "restore selection after failure",
+        );
+        assertEquals(
+          restoreLayout(browser, undefined, rows),
+          0,
+          "old backups have no layout failures",
         );
       },
     },

@@ -68,7 +68,7 @@ export function captureLayout<T extends object>(tabs: T[]): BackupLayout[] {
   return layout;
 }
 
-type Outcome<T> = { ok: boolean; tab?: T; error?: string };
+type Outcome<T> = { readonly ok: boolean; readonly tab?: T };
 type Browser<T> = {
   selectedTab: T | null;
   addTabGroup?(
@@ -86,10 +86,11 @@ type Browser<T> = {
 export function restoreLayout<T extends object>(
   browser: Browser<T>,
   layout: BackupLayout[] | undefined,
-  outcomes: Outcome<T>[],
+  outcomes: readonly Outcome<T>[],
   offset = 0,
-): void {
-  if (!layout?.length) return;
+): number {
+  if (!layout?.length) return 0;
+  let failures = 0;
   const selected = browser.selectedTab;
   for (const item of layout) {
     const start = offset + item.start;
@@ -120,13 +121,17 @@ export function restoreLayout<T extends object>(
         throw new Error("layout-mismatch");
       }
     } catch {
-      for (const row of rows) {
-        row.ok = false;
-        row.error = "layout-restore-failed";
-      }
+      // The browser can attach some members before throwing. These tabs
+      // are live and must still count for placeholder cleanup.
+      failures++;
     }
   }
-  if (selected && browser.selectedTab !== selected) {
-    browser.selectedTab = selected;
+  try {
+    if (selected && browser.selectedTab !== selected) {
+      browser.selectedTab = selected;
+    }
+  } catch {
+    failures++;
   }
+  return failures;
 }
