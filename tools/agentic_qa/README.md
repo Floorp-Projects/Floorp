@@ -349,7 +349,7 @@ from the loopback server. See REOPEN_STAGES in contract.py for the schema.
 - Budgets are three concurrent builds of at most 90 minutes each, three
   concurrent product jobs of 25 minutes each, and two controller jobs of
   22 minutes each. ACP uses at most two isolated turns for a PR and four
-  for Stable, 135 seconds per turn, 256 KiB input and 2 MiB response stream.
+  for ordinary Stable runs, 135 seconds per turn, 256 KiB input and 2 MiB response stream.
   At most 48 planned cases and one optional exploration are dispatched per
   target. The Stable author may add twelve cases. Large or truncated diffs
   need explicit review.
@@ -427,6 +427,7 @@ This does not replace release approval. For small Stable comparisons, any
 missing or shortened patches must be recovered from both pinned trees within
 the source budget before case authoring. A missing or oversized input blocks.
 
+
 ### Prepare a manual comment offline
 
 Use a trusted checkout and a private working directory outside the repository.
@@ -449,6 +450,28 @@ The second command validates local fields and encodes images in a new
 Only an authorized tester may post the two lines once on the exact commit.
 The helper cannot check live GitHub state, attest to observations, submit
 comments or grant independent approval.
+
+### Full Stable review for oversized uncapped comparisons
+
+For fewer than 300 files and more than 80,000 recovered patch bytes, the
+author and the independent reviewer each receive all complete patches in
+their own session. Both roles see the full case set, specs and path list
+with each batch. Require an explicit empty findings list, exact part digest
+and nonempty impact summary per batch. A final turn considers interactions
+across all batches and must acknowledge the digest of the ordered records.
+The reviewer sees the final case set including additions. Stop on any
+uncertainty, missing context or partial result. Never retry a rejection.
+
+There are up to eight batches per role and one final turn per role, up to
+20 total Stable turns across four sessions. Each multi-turn session has
+a 360 second wall clock deadline, including the individual 135 second
+limits. Per-turn input and stream limits are unchanged. A complete file
+record must fit in 116,000 canonical bytes, aggregate recovery in 1 MiB,
+and the controller input in 2 MiB. Never split a file, drop content or
+substitute excerpts for an oversized part. Check contract capacity and
+the model's context limits before enabling. A digest binds the submitted
+material but cannot prove the model retained it.
+
 
 ### Daylight manual evidence
 
