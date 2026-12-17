@@ -23,9 +23,12 @@ daylight-macos-unsigned (Floorp Daylight.app/). Preserve exact casing and files,
 including hidden files. Do not supply symlinks. Use the verified Daylight updater,
 both public trust anchors and the Daylight route before building omni.ja.
 
-The Windows jobs reuse the Floorp project, release-signing policy and the two
-artifact configurations. Confirm the SignPath origin policy accepts this workflow
-and Daylight filenames before spending quota. Never rename the Daylight product
+The Windows jobs share the Floorp project and release-signing policy. Submit
+daylight-windows-core to `daylight-core-signing` and daylight-windows-installer
+to `daylight-stub-signing`. The shared policy accepts other workflows too.
+Before approving each request, match the protected Floorp-Projects/Floorp main
+commit, daylight-os-signing.yml dispatch, run ID and uploaded artifact ID
+to the corresponding GitHub Actions step. Never rename the Daylight product
 to match Stable. The macOS steps reuse the Developer ID certificate and notary
 credentials. Register the Developer ID profile for app.floorp.FloorpDaylight as
 DAYLIGHT_APPLE_PROVISIONING_PROFILE_BASE64. The XML files here are from Runtime
