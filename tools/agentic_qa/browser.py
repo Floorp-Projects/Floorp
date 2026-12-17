@@ -158,14 +158,28 @@ def _navigate(client):
         try:
             # Session restore and delayed startup can finish while the foreground
             # document is still loading. Don't interrupt that load with the test.
-            wait("missing-idle-start-tab", """(() => {
-                const gb = window.wrappedJSObject.gBrowser;
-                const tab = gb.selectedTab;
-                return tab?.linkedPanel && !tab.hidden && !tab.hasAttribute("pending") &&
-                    gb.selectedBrowser?.browsingContext?.isActive &&
-                    gb.selectedBrowser.browsingContext.currentWindowGlobal?.isCurrentGlobal &&
-                    !gb.selectedBrowser.webProgress.isLoadingDocument;
-            })()""")
+            # Report the last failed precondition, never a URL or page text.
+            # Keep the 15 s deadline and require all predicates in one snapshot.
+            deadline = time.monotonic() + 15
+            reason = "unknown"
+            while time.monotonic() < deadline:
+                state = client.script("""
+                    const gb = window.wrappedJSObject.gBrowser;
+                    const tab = gb.selectedTab;
+                    if (!tab?.linkedPanel) return "unlinked";
+                    if (tab.hidden) return "hidden";
+                    if (tab.hasAttribute("pending")) return "pending";
+                    const bc = gb.selectedBrowser?.browsingContext;
+                    if (!bc?.isActive) return "inactive";
+                    if (!bc.currentWindowGlobal?.isCurrentGlobal) return "stale";
+                    return gb.selectedBrowser.webProgress.isLoadingDocument ? "loading" : true;
+                """)
+                if state is True:
+                    break
+                reason = state if state in ("unlinked", "hidden", "pending", "inactive", "stale", "loading") else "unknown"
+                time.sleep(0.15)
+            else:
+                raise Mismatch("missing-idle-start-tab-" + reason)
             # Startup can replace the tab Marionette attached to. Bind to the
             # browser the user sees, never the first handle in an unordered list.
             tab = client.script("""

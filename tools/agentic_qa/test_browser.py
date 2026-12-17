@@ -249,6 +249,18 @@ class NavigationTest(unittest.TestCase):
         self.client.command.assert_not_called()
         self.client.context.assert_called_with("chrome")
 
+    def test_idle_timeout_reports_only_fixed_last_state_and_never_rebinds(self):
+        for state in ("unlinked", "hidden", "pending", "inactive", "stale", "loading", "private URL", 1):
+            expected = "unknown" if state in ("private URL", 1) else state
+            self.client.script.side_effect = ["loading", state]
+            with self.subTest(state=state), patch("browser.time.monotonic", side_effect=[0, 1, 14, 15]), \
+                    patch("browser.time.sleep"), self.assertRaisesRegex(
+                        browser.Mismatch, f"^missing-idle-start-tab-{expected}$"):
+                browser._navigate(self.client)
+            self.client.switch.assert_not_called()
+            self.client.navigate.assert_not_called()
+            self.client.command.assert_not_called()
+
     def test_stalled_launch_or_missing_selection_never_navigates(self):
         for replies, failure in (([False], "missing-idle-start-tab"), ([True, None], "missing-start-tab"),
                                  ([True, self.tab, False], "missing-visible-start-page")):
