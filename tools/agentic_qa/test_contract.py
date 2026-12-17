@@ -427,6 +427,51 @@ class GateTest(unittest.TestCase):
                 write_plan(path, {"note": plan["note"] + "x"})
             self.assertEqual(read_json(path), plan)
 
+    def test_daylight_manual_proof_requires_all_platform_records(self):
+        from contract import DAYLIGHT, daylight_checks
+
+        self.assertEqual(set(DAYLIGHT), {k for k in TRACKED if k.startswith("daylight.")})
+        self.plan = plan_for()
+        for key in DAYLIGHT:
+            item = TRACKED[key]
+            for target in item["targets"]:
+                pending = {digest(binding(self.plan, target, item)): item}
+
+                def verify(**fields):
+                    comment = self.confirmation(item, target, **fields)
+                    return manual_confirmations(self.plan, pending, [comment], {42})[0]
+
+                stages = {}
+                for name, status in daylight_checks(key, target).items():
+                    stages[name] = dict(status=status, artifact=77, input_sha256=digest("input"),
+                                        log_sha256=digest(name), before=digest("original"),
+                                        after=digest("updated" if status == "updated-once" else "original"))
+                views = {name: base64.b64encode(screenshot(i)).decode()
+                         for i, name in enumerate(("baseline", "results"), 1)}
+                with self.subTest(key=key, target=target):
+                    self.assertEqual(verify(stages=stages, views=views)["stages"], stages)
+                    for fields in ({}, {"views": views}, {"stages": stages}):
+                        with self.assertRaises(ValueError):
+                            verify(**fields)
+                    first, second, *_ = stages
+                    for edit in (dict(status="pass"), dict(artifact=0), dict(input_sha256=""),
+                                 dict(log_sha256=stages[second]["log_sha256"]),
+                                 dict(after=digest("unexpected"))):
+                        with self.assertRaises(ValueError):
+                            verify(stages={**stages, first: {**stages[first], **edit}}, views=views)
+                    for name in stages:
+                        with self.assertRaises(ValueError):
+                            verify(stages={k: v for k, v in stages.items() if k != name}, views=views)
+                    if key == "daylight.signed-full-update":
+                        stages["x86_64.retry"]["input_sha256"] = digest("unrelated")
+                        with self.assertRaises(ValueError):
+                            verify(stages=stages, views=views)
+                    if key == "daylight.macos-channel":
+                        for cpu in ("aarch64", "x86_64"):
+                            for path in ("framework", "pending"):
+                                stages[f"{cpu}.{path}_nil"]["status"] = "early-channel-rejection"
+                        self.assertEqual(verify(stages=stages, views=views)["stages"], stages)
+
     def test_intermediate_checkpoints_are_required_and_bound(self):
         self.plan = plan_for("stable")
         for key, expected in CHECKPOINTS.items():

@@ -364,11 +364,98 @@ CHECKPOINT_VIEWS = {
 }
 
 
+# A maintainer must retain the native logs behind each digest for independent
+# inspection. The controller can check the shape and consistency, not their truth.
+DAYLIGHT = {
+    "daylight.update-route": {
+        "empty_feed": "no-offer", "invalid_abi": "no-request",
+        "foreign_channel": "no-request", "stable": "unchanged",
+    },
+    "daylight.signed-full-update": {
+        "valid": "updated-once", "retry": "updated-once", "same": "suppressed",
+        "older": "suppressed", "mismatch": "no-updater", "stable_mar": "verification-failed",
+        "starlight_mar": "verification-failed", "modified_mar": "verification-failed",
+        "stable_receives_daylight": "rejected",
+    },
+    "daylight.elevated-channel": {
+        **dict.fromkeys("missing_file missing_key empty stable multiple".split(), "UPDATE_SETTINGS_FILE_CHANNEL"),
+        "valid": "updated-once",
+    },
+    "daylight.full-mar-package": {
+        **dict.fromkeys("digest commit companion platform sequence machine_version header".split(), "no-handoff"),
+        "retention": "approved", "unsigned": "rejected-unpublished", "metadata": "matched",
+        **dict.fromkeys(["linux", "windows", "universal"], "MAR1/0/floorp-daylight/163.0"),
+    },
+    "daylight.macos-channel": {
+        **{f"{path}_{value}": "UPDATE_SETTINGS_FILE_CHANNEL"
+           for path in ("framework", "pending")
+           for value in "absent nil null_utf8 empty stable starlight multiple".split()},
+        "framework_valid": "accepted", "pending_valid": "accepted", "signed_app": "updated-once",
+    },
+    "daylight.product-isolation": {
+        **dict.fromkeys("actor ref rerun queued_release foreign_artifact zip_hash apple_profile".split(),
+                        "no-submission"),
+        "default": "no-signing-or-retention", "trust": "verified", "stable_first": "isolated",
+        "daylight_first": "isolated", "uninstall": "stable-unchanged",
+    },
+}
+
+
+def daylight_checks(key, target):
+    checks = DAYLIGHT[key].copy()
+    if key == "daylight.product-isolation" and target == "windows-x64":
+        checks.update(unsigned_dll="no-repack", replaced_dll="no-repack", extra_file="no-repack",
+                      authenticode="verified", browser_hash="matched", updater_hash="matched")
+    system = {"linux-x64": "Linux", "windows-x64": "WINNT", "macos-arm64": "Darwin"}[target]
+    cpus = ["x86_64", "aarch64"] if system == "Darwin" else ["x86_64"]
+    if key == "daylight.full-mar-package":
+        return checks
+    expected = {}
+    for cpu in cpus:
+        if key == "daylight.update-route":
+            checks["route"] = f"https://updates.floorp.app/browser/daylight/{system}/{cpu}/update.xml"
+        expected.update({f"{cpu}.{name}": value for name, value in checks.items()})
+    return expected
+
+
+def daylight_proof(key, data):
+    expected = daylight_checks(key, data["target"])
+    require(isinstance(data.get("stages"), tuple), "Missing Daylight records")
+    stages = unique(data["stages"])
+    require(stages.keys() == expected.keys(), "Incomplete Daylight coverage")
+    records, logs = {}, set()
+    for name, status in expected.items():
+        require(isinstance(stages[name], tuple), "Missing Daylight checkpoint")
+        row = unique(stages[name])
+        require(set(row) == {"status", "artifact", "input_sha256", "before", "after", "log_sha256"}
+                and positive(row["artifact"]) and all(
+                    isinstance(row[k], str) and re.fullmatch("[0-9a-f]{64}", row[k])
+                    for k in ("input_sha256", "before", "after", "log_sha256")),
+                "Missing Daylight artifact or hashes")
+        require(row["log_sha256"] not in logs, "Repeated Daylight log")
+        logs.add(row["log_sha256"])
+        # Only the Mac harness may demonstrate a channel-specific earlier rejection.
+        early = (key == "daylight.macos-channel" and status == "UPDATE_SETTINGS_FILE_CHANNEL"
+                 and row["status"] == "early-channel-rejection")
+        require(row["status"] == status or early, "Wrong Daylight outcome")
+        require((row["before"] != row["after"]) == (status == "updated-once"),
+                "Unexpected Daylight installation change")
+        records[name] = row
+    if key == "daylight.signed-full-update":
+        for name, row in records.items():
+            if name.endswith(".retry"):
+                original = records[name.removesuffix(".retry") + ".valid"]
+                require(all(row[k] == original[k] for k in ("artifact", "input_sha256", "before", "after")),
+                        "Daylight retry differs from positive control")
+    return records
+
+
 def check_views(key, data):
     fields = data.get("views")
     require(isinstance(fields, tuple), "Missing checkpoint images")
     views = unique(fields)
-    require(set(views) == set(CHECKPOINT_VIEWS[key].split()), "Incorrect checkpoint images")
+    names = "baseline results" if key in DAYLIGHT else CHECKPOINT_VIEWS[key]
+    require(set(views) == set(names.split()), "Incorrect checkpoint images")
     history = dict(data["history"]) if key == "workspaces.upgrade-workspace-backup" else {}
     seen = {base64.b64decode(data["screenshot"], validate=True)}
     if history:
@@ -470,7 +557,10 @@ def manual_confirmations(plan, pending, comments, maintainers):
             matches[data["binding"]]["stages"] = check_stages(item["key"], data.get("stages"))
         if item["key"] in {"workspaces.reopen-recent-backup", "workspaces.upgrade-workspace-backup"}:
             matches[data["binding"]]["history"] = history_checkpoints(data)
-        if item["key"] in CHECKPOINTS:
+        if item["key"].startswith("daylight."):
+            require(item["key"] in DAYLIGHT, "Unknown Daylight proof contract")
+            matches[data["binding"]]["stages"] = daylight_proof(item["key"], data)
+        if item["key"] in CHECKPOINTS or item["key"] in DAYLIGHT:
             matches[data["binding"]]["views"] = check_views(item["key"], data)
     if matches.keys() != required:
         raise MissingConfirmation("Missing maintainer confirmation")

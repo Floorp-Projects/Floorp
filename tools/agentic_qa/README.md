@@ -404,3 +404,41 @@ set. CI checks the reviewer and comment again before emitting a pass.
 This does not replace release approval. For small Stable comparisons, any
 missing or shortened patches must be recovered from both pinned trees within
 the source budget before case authoring. A missing or oversized input blocks.
+
+### Daylight manual evidence
+
+Use the same bound manual confirmation for each required target. The
+criterion, running build and contact sheet alone cannot pass these cases.
+Include distinct PNGs in `views.baseline` and `views.results`. Attach
+`stages` keyed by the exact scenario IDs. List expected outcomes from the
+repository root with the command below. This prints expectations only.
+
+```sh
+PYTHONPATH=tools/agentic_qa python3 -B - <<'PY'
+from cases import local
+from contract import DAYLIGHT, daylight_checks
+for case in local():
+    if case["key"] in DAYLIGHT:
+        for target in case["targets"]:
+            print(case["key"], target, daylight_checks(case["key"], target))
+PY
+```
+
+For each scenario record the actual `status`, numeric source `artifact` ID,
+`input_sha256` of the package or fixture, `log_sha256` of the distinct
+scenario trace, and `before` and `after` SHA-256 hashes of the same monitored
+installation tree. For packaging and isolation controls monitor the baseline
+that must remain untouched. Successful updates must change the tree.
+Retry the valid MAR on the restored original and compare the exact artifact
+and tree hashes. For Mac record both CPUs. Only a documented earlier
+channel-specific rejection may use `early-channel-rejection` in place of
+`UPDATE_SETTINGS_FILE_CHANNEL`. A loader failure does not qualify.
+
+Retain the complete per-case evidence specified in
+[the Daylight matrix](../../.github/daylight/_qa/cases.yaml), including
+native statuses, signing and process records, source IDs and BuildIDs,
+for independent inspection. CI checks consistency, not the contents of
+external logs. The independent reviewer must match the recorded digests
+to those records and the candidate. Leave blocked if any required signed
+input, platform, retention approval or trace is missing. Do not use the
+unsigned PR trial as a substitute for signed Daylight evidence.
