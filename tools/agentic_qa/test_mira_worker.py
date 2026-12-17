@@ -203,6 +203,35 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         await worker.review(*self.args, retry_id=2)
         self.assertEqual(audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows), 2)
 
+    async def test_payload_limit_after_failure_signs_failed_and_blocks_recovery(self):
+        dumps = json.dumps
+        for target in ("portion", "synthesis"):
+            self.rows.clear()
+            self.model.complete_with_tools.reset_mock()
+            self.model.complete_with_tools.side_effect = [
+                dumps(dict(verdict="Failed", report="a: absent assertion", reviewed=["1.1"])),
+                dumps(dict(verdict="Passed", report="b and ui.ts checked", reviewed=["2.1", "2.2"]))]
+
+            def oversized(data, **kwargs):
+                payload = dumps(data, **kwargs)
+                if isinstance(data, dict) and (
+                    (target == "portion" and data.get("portion") == 2)
+                    or (target == "synthesis" and "manifest" in data)
+                ):
+                    return payload + " " * 160001
+                return payload
+
+            files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+            with patch.object(worker, "sources", AsyncMock(return_value=files)), \
+                    patch.object(worker.json, "dumps", oversized):
+                await worker.review(*self.args)
+            await worker.review(*self.args, retry_id=1)
+            self.assertEqual(len(self.rows), 1)
+            self.assertEqual(audit.receipt_verdict(self.rows[0], 9, BASE, HEAD, CHANGES), "Failed")
+            self.assertIn("absent assertion", self.rows[0]["body"])
+            self.assertIn("payload-limit", self.rows[0]["body"])
+            self.assertNotIn("No prior failed portions", self.rows[0]["body"])
+
     async def test_operator_cannot_replay_a_completed_verdict(self):
         for verdict in ("Failed", "Inconclusive", "Passed"):
             self.rows.clear()
