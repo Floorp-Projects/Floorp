@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -107,11 +108,14 @@ ac_add_options --enable-unverified-updates
             "--disable-updater",
         ):
             self.assertNotIn(option, script)
-        self.assertIn(
-            '"$LIPO" -archs "$app/Contents/MacOS/floorp"', script
+    def test_universal_assembly(self):
+        support = Path(__file__).resolve().parent
+        subprocess.run(
+            ["bash", support / "test_universal.sh"],
+            cwd=support.parents[1],
+            check=True,
+            stdout=subprocess.DEVNULL,
         )
-        self.assertIn('"$archs" == "x86_64 arm64" || "$archs" == "arm64 x86_64"', script)
-        self.assertIn('product "$RUNNER_TEMP/product" macos', script)
 
     def test_cleanup_order(self):
         script = Path(__file__).with_name("build.sh").read_text()
