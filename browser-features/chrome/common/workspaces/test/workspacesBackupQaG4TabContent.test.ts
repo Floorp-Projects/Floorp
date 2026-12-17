@@ -588,6 +588,7 @@ async function testInterruptedCapture(
           "getPublicIdentities",
         );
         const flush = TabStateFlusher.flush;
+        let identityRechecked = false;
         const first = Promise.withResolvers<void>();
         const hold = Promise.withResolvers<boolean>();
         TabStateFlusher.flush = async (browser) => {
@@ -626,11 +627,13 @@ async function testInterruptedCapture(
               Object.defineProperty(identities, "getPublicIdentities", {
                 configurable: true,
                 writable: true,
-                value: () =>
-                  rows.map((row) => ({
+                value: () => {
+                  identityRechecked = true;
+                  return rows.map((row) => ({
                     ...row,
                     floorpPrivateContainer: row === next,
-                  })),
+                  }));
+                },
               });
             } else if (change === "restore") {
               assert(otherBackup, "second window backup controller");
@@ -672,8 +675,28 @@ async function testInterruptedCapture(
             }
             hold.resolve(true);
           }
+          const failure = await capture;
+          if (change === "identity") {
+            // captureAllWorkspaces compares captureContainerId() again after
+            // flushing. H-34 reports private-container-detection-failed;
+            // H-35 wraps that failure as pre-restore-failed before replacement.
+            assert(
+              identityRechecked,
+              "private container rechecked after flush",
+            );
+            assertEquals(
+              tabs.selectedTab,
+              active,
+              "selection survived identity change",
+            );
+            assertEquals(
+              fast.currentURI.spec,
+              start,
+              "original page still visible",
+            );
+          }
           assertEquals(
-            await capture,
+            failure,
             safety
               ? "pre-restore-failed"
               : hung
