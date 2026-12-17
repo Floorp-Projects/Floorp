@@ -2,6 +2,7 @@
 // @colocated-env browser
 
 import { ManifestProcesser } from "../manifestProcesser.ts";
+import type { Browser, Manifest } from "../type.ts";
 import {
   assert,
   assertEquals,
@@ -9,12 +10,56 @@ import {
   type TestCase,
 } from "../../../test/utils/test_harness.ts";
 
+const { ManifestObtainer } = ChromeUtils.importESModule(
+  "moz-src:///dom/manifest/ManifestObtainer.sys.mjs",
+);
+
+function makeBrowserForManifest(
+  spec: string,
+  windowGlobal: object,
+): Browser {
+  return {
+    currentURI: makeURI(spec),
+    contentTitle: "Example page",
+    browsingContext: { currentWindowGlobal: windowGlobal },
+  } as unknown as Browser;
+}
+
+function makeWebManifest(): Manifest {
+  return {
+    id: "cached",
+    name: "Example",
+    start_url: "https://example.com/",
+    scope: "https://example.com/",
+    icon: "",
+    icons: [{
+      src: "https://example.com/icon.png",
+      sizes: ["192x192"],
+    }],
+  };
+}
+
+async function withMockedManifestObtainer(
+  obtainManifest: (browser: Browser) => Promise<Manifest | null>,
+  test: () => Promise<void>,
+): Promise<void> {
+  const original = ManifestObtainer.browserObtainManifest;
+  ManifestObtainer.browserObtainManifest = obtainManifest;
+  try {
+    await test();
+  } finally {
+    ManifestObtainer.browserObtainManifest = original;
+  }
+}
+
 // Access private scopeIncludes via a test helper.
 // Since scopeIncludes is private, we call it through the prototype with
 // bracket notation to avoid TS access errors.
 function scopeIncludes(scope: nsIURI, uri: nsIURI): boolean {
   const instance = new ManifestProcesser();
-    return (instance as unknown as { scopeIncludes: (scope: nsIURI, uri: nsIURI) => boolean })
+  return (instance as unknown as {
+    scopeIncludes: (scope: nsIURI, uri: nsIURI) => boolean;
+  })
     .scopeIncludes(scope, uri);
 }
 
@@ -117,7 +162,8 @@ const tests: TestCase[] = [
     },
   },
   {
-    name: "scopeIncludes: scope without trailing slash still works via filePath prefix",
+    name:
+      "scopeIncludes: scope without trailing slash still works via filePath prefix",
     fn() {
       const scope = makeURI("https://example.com/app");
       const uri = makeURI("https://example.com/app/page.html");
@@ -136,6 +182,181 @@ const tests: TestCase[] = [
     fn() {
       const mp = new ManifestProcesser();
       assert(mp !== null, "should create instance");
+    },
+  },
+  {
+    name: "web manifest metadata is deduped per document and URL",
+    async fn() {
+      let reads = 0;
+      await withMockedManifestObtainer(() => {
+        reads++;
+        return Promise.resolve(makeWebManifest());
+      }, async () => {
+        const processer = new ManifestProcesser();
+        const windowGlobal = {};
+        const browser = makeBrowserForManifest(
+          "https://example.com/app/",
+          windowGlobal,
+        );
+
+        const [first, second] = await Promise.all([
+          processer.getWebManifestMetadata(browser),
+          processer.getWebManifestMetadata(browser),
+        ]);
+        assertEquals(reads, 1, "concurrent checks share one manifest read");
+        assertEquals(first?.name, "Example", "first result has metadata");
+        assertEquals(second?.name, "Example", "second result has metadata");
+
+        first!.name = "mutated";
+        const cached = await processer.getWebManifestMetadata(browser);
+        assertEquals(reads, 1, "completed metadata is reused");
+        assertEquals(
+          cached?.name,
+          "Example",
+          "cached metadata cannot be mutated by a consumer",
+        );
+
+        processer.invalidateWebManifestCache(browser);
+        await processer.getWebManifestMetadata(browser);
+        assertEquals(reads, 2, "explicit invalidation refreshes metadata");
+
+        const reloadedDocument = makeBrowserForManifest(
+          "https://example.com/app/",
+          {},
+        );
+        await processer.getWebManifestMetadata(reloadedDocument);
+        assertEquals(reads, 3, "a reloaded document is not reused");
+
+        const otherUrl = makeBrowserForManifest(
+          "https://example.com/other",
+          windowGlobal,
+        );
+        await processer.getWebManifestMetadata(otherUrl);
+        assertEquals(reads, 4, "a different document URL is not reused");
+      });
+    },
+  },
+  {
+    name: "failed web manifest lookups are deduped per document",
+    async fn() {
+      let reads = 0;
+      await withMockedManifestObtainer(() => {
+        reads++;
+        return Promise.reject(new Error("rate limited"));
+      }, async () => {
+        const processer = new ManifestProcesser();
+        const browser = makeBrowserForManifest(
+          "https://example.com/app/",
+          {},
+        );
+
+        const results = await Promise.allSettled([
+          processer.getWebManifestMetadata(browser),
+          processer.getWebManifestMetadata(browser),
+        ]);
+        assertEquals(reads, 1, "concurrent failures share one manifest read");
+        assert(
+          results.every((result) => result.status === "rejected"),
+          "all consumers observe the cached failure",
+        );
+
+        const reloadedDocument = makeBrowserForManifest(
+          "https://example.com/app/",
+          {},
+        );
+        const retry = await Promise.allSettled([
+          processer.getWebManifestMetadata(reloadedDocument),
+        ]);
+        assertEquals(reads, 2, "a reloaded document allows one retry");
+        assertEquals(
+          retry[0].status,
+          "rejected",
+          "the retried failure is still surfaced",
+        );
+      });
+    },
+  },
+  {
+    name: "passive manifest metadata does not load icons",
+    async fn() {
+      await withMockedManifestObtainer(
+        () => Promise.resolve(makeWebManifest()),
+        async () => {
+          let actorCalls = 0;
+          const windowGlobal = {
+            getActor: () => ({
+              sendQuery: () => {
+                actorCalls++;
+                return Promise.resolve("data:image/png;base64,aa");
+              },
+            }),
+          };
+          const browser = makeBrowserForManifest(
+            "https://example.com/app/",
+            windowGlobal,
+          );
+          const metadata = await new ManifestProcesser()
+            .getManifestMetadataFromBrowser(browser, true);
+
+          assertEquals(
+            actorCalls,
+            0,
+            "metadata checks must not use the icon actor",
+          );
+          assertEquals(
+            metadata?.icons?.[0]?.src,
+            "https://example.com/icon.png",
+            "metadata keeps the original icon URL",
+          );
+        },
+      );
+    },
+  },
+  {
+    name: "full manifest reuses metadata cache and hydrates icons explicitly",
+    async fn() {
+      let manifestReads = 0;
+      await withMockedManifestObtainer(() => {
+        manifestReads++;
+        return Promise.resolve(makeWebManifest());
+      }, async () => {
+        let iconReads = 0;
+        const windowGlobal = {
+          getActor: () => ({
+            sendQuery: (name: string) => {
+              if (name === "LoadIcon") {
+                iconReads++;
+                return Promise.resolve("data:image/png;base64,aa");
+              }
+              return Promise.resolve(null);
+            },
+          }),
+        };
+        const browser = makeBrowserForManifest(
+          "https://example.com/app/",
+          windowGlobal,
+        );
+        const processer = new ManifestProcesser();
+
+        await processer.getManifestMetadataFromBrowser(browser, true);
+        const full = await processer.getManifestFromBrowser(browser, true);
+
+        assertEquals(
+          manifestReads,
+          1,
+          "full manifest creation reuses the cached document metadata",
+        );
+        assertEquals(
+          iconReads,
+          1,
+          "full manifest creation loads the icon once",
+        );
+        assertEquals(
+          full?.icons?.[0]?.src,
+          "data:image/png;base64,aa",
+          "full manifest contains the hydrated icon",
+        );
+      });
     },
   },
 ];

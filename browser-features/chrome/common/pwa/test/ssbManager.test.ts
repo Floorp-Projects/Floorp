@@ -84,6 +84,11 @@ function installOrRunWithManagerLike(
   // browser listeners; only the test's external dependencies are replaced.
   const manager = Object.assign(
     Object.create(SiteSpecificBrowserManager.prototype),
+    {
+      manifestProcesser: {
+        invalidateWebManifestCache: () => {},
+      },
+    },
     managerLike,
   ) as SiteSpecificBrowserManager;
   return SiteSpecificBrowserManager.prototype.installOrRunCurrentPageAsSsb
@@ -122,7 +127,7 @@ async function testPageChangeNotificationSubject(): Promise<void> {
   const manager = managerForPageChange({
     checkSiteCanBeInstall: () => true,
     manifestProcesser: {
-      getManifestFromBrowser: (received: Browser) => {
+      getManifestMetadataFromBrowser: (received: Browser) => {
         manifestBrowser = received;
         return Promise.resolve(makeManifest());
       },
@@ -170,7 +175,7 @@ async function testNonInstallablePageSkipsLookup(): Promise<void> {
   const browser = makeBrowser("about:blank");
   const manager = managerForPageChange({
     manifestProcesser: {
-      getManifestFromBrowser: () => {
+      getManifestMetadataFromBrowser: () => {
         reads++;
         return Promise.resolve(null);
       },
@@ -217,7 +222,7 @@ async function testPageChangeSwitchDuringAwait(): Promise<void> {
       notifications.push(subject);
     const manager = managerForPageChange({
       manifestProcesser: {
-        getManifestFromBrowser: () =>
+        getManifestMetadataFromBrowser: () =>
           pendingStage === "manifest"
             ? pendingManifest.promise
             : Promise.resolve(makeManifest()),
@@ -666,7 +671,7 @@ const tests: TestCase[] = [
           );
           return installedDeferred.promise;
         },
-        getCurrentTabSsb(): Promise<Manifest> {
+        getCurrentTabSsbMetadata(): Promise<Manifest> {
           return Promise.resolve(passedManifest);
         },
         getIdByUrl(
@@ -734,7 +739,7 @@ const tests: TestCase[] = [
         checkPageIsInstalledForContainer(): Promise<boolean> {
           return installedDeferred.promise;
         },
-        getCurrentTabSsb(): Promise<Manifest> {
+        getCurrentTabSsbMetadata(): Promise<Manifest> {
           manifestReads += 1;
           return Promise.resolve(makeManifest("https://original.example/", 7));
         },
@@ -816,7 +821,7 @@ const tests: TestCase[] = [
       const browser = makeBrowser(`${startUrl}account`);
       const managerLike = {
         checkSiteCanBeInstall,
-        getCurrentTabSsb: () => Promise.resolve(containerManifest),
+        getCurrentTabSsbMetadata: () => Promise.resolve(containerManifest),
         dataManager: {
           getCurrentSsbData: () => Promise.resolve(ssbData),
         },
