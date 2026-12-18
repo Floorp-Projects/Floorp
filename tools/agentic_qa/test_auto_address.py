@@ -87,6 +87,42 @@ class Address(unittest.TestCase):
         with self.assertRaisesRegex(Mismatch, "^address-drag-overlay$"):
             address.check_address([True] * 4 + [False, False, True])
 
+    @patch("auto_address.time.sleep")
+    def test_native_double_and_held_drag(self, sleep):
+        events = []
+        def send(*args):
+            events.append(args)
+        address.perform_gesture(send, 10, 10, "double")
+        self.assertEqual(events, [("move", 10, 0), ("down", 10, 1), ("up", 10, 1),
+                                  ("down", 10, 2), ("up", 10, 2)])
+        events.clear()
+        address.perform_gesture(send, 10, 58, "toolbar")
+        self.assertEqual(events, [("move", 10, 0), ("down", 10, 1)] +
+                         [("drag", x, 1) for x in range(16, 59, 6)] + [("up", 58, 1)])
+
+    @patch("auto_address.time.sleep")
+    def test_native_release_after_uncertain_press(self, sleep):
+        send = Mock(side_effect=[None, TimeoutError(), None])
+        with self.assertRaises(TimeoutError):
+            address.perform_gesture(send, 10, 58, "select")
+        self.assertEqual(send.call_count, 3)
+        self.assertEqual(send.call_args.args, ("up", 10, 1))
+
+    @patch("auto_address.time.sleep")
+    def test_native_release_after_motion_error(self, sleep):
+        send = Mock(side_effect=[None, None, OSError(), None])
+        with self.assertRaises(OSError):
+            address.perform_gesture(send, 10, 58, "select")
+        self.assertEqual(send.call_args.args, ("up", 16, 1))
+
+    @patch("auto_address.platform.system", return_value="Linux")
+    @patch("auto_address.time.sleep")
+    @patch("auto_address.subprocess.run")
+    def test_guest_context_menu_uses_secondary_button(self, run, sleep, system):
+        address.native_gesture(20, 20, 40, "menu")
+        self.assertEqual([c.args[0][1:] for c in run.call_args_list],
+                         [["mousemove", "20", "40"], ["mousedown", "3"], ["mouseup", "3"]])
+
     def test_waits_for_completed_stable_selection(self):
         read = Mock(side_effect=[None, None, [1, 2], [1, 5], [1, 5]])
         with patch.object(address, "pointer"), patch.object(address.time, "sleep"):
