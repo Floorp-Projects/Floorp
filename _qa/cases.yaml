@@ -2,7 +2,7 @@
 area: common
 items:
   - id: smoke
-    spec: docs/development/firefox-product-cohort.md
+    spec: tools/agentic_qa/packaged-smoke.md
     purpose: A first launch of the installed package can browse and manage tabs.
     modes: [pr, stable]
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
