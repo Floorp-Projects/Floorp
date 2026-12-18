@@ -626,6 +626,20 @@ jobs:
 
       - name: Install and validate the locked macOS Runtime
         run: deno run -A tools/runtime-lock/runtime_lock_cli.ts install-native
+      # The DMG stores the sources patched by feles-build inside two omnijars.
+      - name: Expand packaged resources for the development launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          resources=_dist/bin/floorp/Floorp.app/Contents/Resources
+          for dir in "$resources" "$resources/browser"; do
+            if [[ -f "$dir/omni.ja" ]]; then
+              python3 -m zipfile -e "$dir/omni.ja" "$dir"
+              mv "$dir/omni.ja" "$dir/omni.ja.original"
+            fi
+          done
+          test -f "$resources/browser/chrome/browser/content/browser/browser-init.js"
+          test -f "$resources/moz-src/browser/components/BrowserGlue.sys.mjs"
       - name: Run all colocated integration tests in Floorp
         run: deno task test --layer all --timeout-ms 1800000 --startup-timeout-ms 300000
       - name: Preserve macOS integration logs
