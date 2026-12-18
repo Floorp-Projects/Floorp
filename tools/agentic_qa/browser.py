@@ -246,9 +246,10 @@ def _navigate(client):
             stage = "inspect-last-page"
             wait("missing-visible-last-page", """document.visibilityState === 'visible' &&
                 document.readyState === 'complete' && document.title === 'Last'""")
+            stage = "return-to-chrome"
         except ControlUnavailable:
             raise
-        except RuntimeError:
+        except (RuntimeError, TimeoutError):
             if stage == "navigate-first-page":
                 # Distinguish delivery to the loopback handler without retaining
                 # a URL, a browser-supplied message or a profile path.
@@ -260,14 +261,19 @@ def _navigate(client):
                     stage = "navigate-unexpected-requests"
             raise ControlUnavailable(stage) from None
         finally:
-            client.context("chrome")
+            try:
+                client.context("chrome")
+            except (RuntimeError, TimeoutError):
+                # A second transport error must not hide the original failure.
+                if stage == "return-to-chrome":
+                    raise ControlUnavailable(stage) from None
         try:
             selected = client.script("""
                 const gb = window.wrappedJSObject.gBrowser;
                 return gb.selectedTab.linkedPanel === arguments[0] &&
                     gb.selectedBrowser.currentURI.spec === arguments[1];
             """, panel, pages.last)
-        except RuntimeError:
+        except (RuntimeError, TimeoutError):
             raise ControlUnavailable("inspect-selected-page") from None
         return {"loaded": selected is True and actual == pages.last and pages.visits == [pages.first, pages.last]}
 
@@ -457,6 +463,8 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         events.append({"session_sha256": saved_digest})
                     else:
                         # SessionWriter may move the clean file on the second quit.
+                        # Compare against the bytes sealed before launch, never
+                        # the candidate's newly written sessionstore.jsonlz4.
                         prior = _session_bytes(profile / "sessionstore-backups" / "previous.jsonlz4")
                         consumed = hashlib.sha256(prior).hexdigest()
                         if consumed != saved_digest:

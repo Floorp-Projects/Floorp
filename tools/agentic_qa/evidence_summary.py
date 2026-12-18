@@ -22,6 +22,9 @@ def write_summary(plan, report, receipts):
     # belong here. Do not render browser output or manual evidence in Markdown.
     with open(path, "a", encoding="utf-8") as out:
         print(f"## {heading}\n", file=out)
+        if plan["mode"] == "pr" and plan["audit"].get("daylight_excluded"):
+            print("Daylight excluded by signed independent review", plan["audit"]["review_id"],
+                  ", ".join(plan["audit"]["daylight_excluded"]), file=out)
         print("These observations do not authorize a merge or publication.\n", file=out)
         print(f"- Tested build `{plan['head']}`", file=out)
         if plan.get("workflow_head", plan["head"]) != plan["head"]:
