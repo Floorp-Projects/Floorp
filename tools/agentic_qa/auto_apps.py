@@ -265,8 +265,14 @@ def decline_ocean_pin(desktop, mouse):
     # Centre of "No, thanks" in the verified toast. No keyboard fallback.
     if not mouse.SetCursorPos(910, 675):
         return False
-    mouse.mouse_event(2, 0, 0, 0, 0)
-    mouse.mouse_event(4, 0, 0, 0, 0)
+    # Keep the pointer on the verified button while Windows processes the
+    # press and release. Never send another click if the dialog stays open.
+    try:
+        mouse.mouse_event(2, 0, 0, 0, 0)
+        time.sleep(.04)
+    finally:
+        mouse.mouse_event(4, 0, 0, 0, 0)
+    time.sleep(.05)
     mouse.SetCursorPos(512, 320)
     return True
 
@@ -286,10 +292,10 @@ def listed(client, blue, red_url, red_container, badge=None):
     # independently persisted identities. Neither step reloads or focuses it.
     names = ([blue] if blue else []) + [RED]
 
-    declined = False
+    pin_state = None
 
     def read():
-        nonlocal declined
+        nonlocal pin_state
         rows = client.script("""
             const visible = """ + VISIBLE + """;
             const alert = document.querySelector('[role=alert]');
@@ -321,10 +327,10 @@ def listed(client, blue, red_url, red_container, badge=None):
             # Never export arbitrary alert text from the product.
             code = rows if rows in {"rename", "container", "native", "uninstall"} else "unknown"
             raise Mismatch("web-app-alert-" + code)
-        if not rows and blue == OCEAN and red_container == 1 and not declined and platform.system() == "Windows":
+        if not rows and blue == OCEAN and red_container == 1 and pin_state != "sent" and platform.system() == "Windows":
             if client.script("""return document.querySelector(
                 '[role=dialog] input[aria-label="Enter new name"]')?.value === "QA Ocean";""") is True:
-                declined = guest_pin_prompt()
+                pin_state = "sent" if guest_pin_prompt() else "unconfirmed"
         if not rows or sorted(row["name"] for row in rows) != sorted(names):
             return None
         for row in rows:
@@ -342,7 +348,12 @@ def listed(client, blue, red_url, red_container, badge=None):
                 return None
         return rows
 
-    rows = until("web-app-list", read)
+    try:
+        rows = until("web-app-list", read)
+    except Mismatch as exc:
+        if str(exc) == "web-app-list" and pin_state:
+            raise Mismatch("web-app-list-pin-" + pin_state) from None
+        raise
     raw = client.command("WebDriver:ExecuteAsyncScript", {"args": [], "script": """
         const done = arguments[0];
         const w = window.wrappedJSObject;
@@ -559,7 +570,8 @@ def observe_rename(client):
         return listed(client, OCEAN, RED_URL, 1, "existing")
     except Mismatch as error:
         label = str(error)
-        if label == "web-app-list":
+        if label in ("web-app-list", "web-app-list-pin-sent", "web-app-list-pin-unconfirmed"):
+            pin = label.removeprefix("web-app-list")
             # Sample the dialog before switching away from the content context.
             try:
                 dialog_state = client.script("""
@@ -571,7 +583,7 @@ def observe_rename(client):
                 dialog_state = None
             if dialog_state not in ("open", "closed", "other"):
                 dialog_state = "unknown"
-            label = "web-app-list-after-rename-dialog-" + dialog_state
+            label = "web-app-list-after-rename-dialog-" + dialog_state + pin
         elif label != "web-app-alert-rename":
             raise
         # WindowsSupport recreates the app directory, icon and shortcut in
