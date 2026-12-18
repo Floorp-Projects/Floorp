@@ -73,5 +73,8 @@ text and use its context menu Copy. Paste into the fixture textarea and compare
 to the input value. Attempt to type into the address field. Check that its value
 and the loaded document have not changed. Drag empty toolbar space and check
 that the window moves. Repeat everything after a normal application quit and
-relaunch of the installed app using the same profile. A screenshot of a settings
+relaunch of the installed app using the same profile. On this second launch,
+collapse the selection before opening the context menu and confirm that
+Copy still yields the full URL. Separately select only a substring and check
+that the menu preserves the selected range. A screenshot of a settings
 row or an HTML-only input cannot substitute for these checks.

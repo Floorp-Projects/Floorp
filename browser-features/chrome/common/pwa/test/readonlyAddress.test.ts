@@ -17,6 +17,7 @@ export async function runAllTests(): Promise<void> {
         "http://www.w3.org/1999/xhtml",
         "input",
       );
+      assert(input instanceof HTMLInputElement, "expected an HTML URL field");
       input.value = "https://example.invalid/app";
       const menu = () =>
         input.dispatchEvent(
