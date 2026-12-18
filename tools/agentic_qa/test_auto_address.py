@@ -160,6 +160,45 @@ class Address(unittest.TestCase):
             client.navigate.assert_not_called()
             client.command.assert_not_called()
 
+    def test_restart_requires_product_expansion_before_native_copy(self):
+        url = "http://127.0.0.1/sample/address"
+        for expands in (True, False):
+            events = []
+            def read(source):
+                self.assertNotIn("field.select()", source)
+                if "address-not-copied" in source:
+                    events.append("reset")
+                else:
+                    self.assertIn("field.setSelectionRange(0, 0)", source)
+                    self.assertIn("e.isTrusted", source)
+                    self.assertIn("field.selectionStart === field.selectionEnd", source)
+                    self.assertIn("e === collapsedEvent", source)
+                    events.append("collapsed")
+                return True
+
+            def script(source, *args):
+                if "popup.activateItem" in source:
+                    self.assertEqual(args, ("restarted",))
+                    self.assertIn('!field.hasAttribute("data-qa-expanded")', source)
+                    events.append("copy" if expands else "refused")
+                    return expands
+                self.assertIn('state === "closed"', source)
+                events.append("closed")
+                return True
+
+            client = Mock()
+            client.script.side_effect = script
+            with patch.object(address, "pointer", side_effect=lambda c, u, g: events.append(g)), \
+                    patch("auto_apps.time.monotonic", side_effect=[0, 1, 22, 23]), \
+                    patch("auto_apps.time.sleep"):
+                if expands:
+                    address.copy_address(client, url, "restarted", read)
+                    self.assertEqual(events, ["reset", "collapsed", "menu", "copy", "closed"])
+                else:
+                    with self.assertRaisesRegex(Mismatch, "^copy-menu$"):
+                        address.copy_address(client, url, "restarted", read)
+                    self.assertEqual(events, ["reset", "collapsed", "menu", "refused"])
+
     def test_copy_activation_error_stops_before_paste(self):
         client = Mock()
         def script(source, *args):
@@ -167,7 +206,7 @@ class Address(unittest.TestCase):
                 return [True] * 7
             if "window.screenX" in source:
                 return [60, 60]
-            if "address-not-copied" in source:
+            if "address-not-copied" in source or "field.select();" in source:
                 return True
             if "popup.activateItem" in source:
                 raise RuntimeError("WebDriver:ExecuteScript: {'error': 'javascript error', 'message': 'private'}")

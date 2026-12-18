@@ -40,6 +40,12 @@ export async function runAllTests(): Promise<void> {
           "true",
           "accessible read-only flag",
         );
+        // Match the restarted Web App fixture. The menu's later listener
+        // must see a full selection created by the product capture handler.
+        input.setSelectionRange(0, 0);
+        assertEquals(selected(), "", "nothing selected at restart");
+        assert(menu(), "right-click can open Copy after restart");
+        assertEquals(seen, input.value, "full URL at restarted menu opening");
         input.setSelectionRange(4, 4);
         assert(menu(), "the native menu stays enabled");
         assertEquals(seen, input.value, "full URL before menu handling");

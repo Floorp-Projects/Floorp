@@ -32,8 +32,11 @@ with both initial_ and restarted_ prefixes. Each must be true.
   stable, distinct nonempty selection ranges.
 - copied requires a fresh context-menu copy and a trusted paste into an empty
   textarea matching the loopback URL. Select all on the first launch. After
-  restart, collapse the selection before opening the context menu and still
-  require the full URL. A pre-existing partial selection must be preserved
+  restart, collapse the selection before opening the context menu. The product
+  configurePwaAddress capture listener must expand it during the trusted
+  contextmenu event. A later listener observes that transition. The runner
+  must never select text on restart before Copy. Require the full URL in the
+  open menu selection and again in the trusted paste. A pre-existing partial selection must be preserved
   as covered by test/readonlyAddress.test.ts. unchanged requires a trusted x keydown
   on the field without an edit or navigation.
 - stationary and moved distinguish a stationary field drag from a horizontal
