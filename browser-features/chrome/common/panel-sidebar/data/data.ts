@@ -210,13 +210,13 @@ export function isPanelSidebarVisible(): boolean {
 }
 
 function createIsPanelSidebarEnabled(): [Accessor<boolean>, Setter<boolean>] {
-  const [isPanelSidebarEnabled, setIsPanelSidebarEnabled] = createSignal<
-    boolean
-  >(
+  const readEnabled = () =>
     Services.prefs.getBoolPref(
       PanelSidebarStaticNames.panelSidebarEnabledPrefName,
       defaultEnabled,
-    ),
+    );
+  const [isPanelSidebarEnabled, setIsPanelSidebarEnabled] = createSignal(
+    readEnabled() || defaultEnabled,
   );
   createEffect(() => {
     Services.prefs.setBoolPref(
@@ -224,13 +224,7 @@ function createIsPanelSidebarEnabled(): [Accessor<boolean>, Setter<boolean>] {
       isPanelSidebarEnabled(),
     );
   });
-  const observer = () =>
-    setIsPanelSidebarEnabled(
-      Services.prefs.getBoolPref(
-        PanelSidebarStaticNames.panelSidebarEnabledPrefName,
-        defaultEnabled,
-      ),
-    );
+  const observer = () => setIsPanelSidebarEnabled(readEnabled());
   Services.prefs.addObserver(
     PanelSidebarStaticNames.panelSidebarEnabledPrefName,
     observer,
