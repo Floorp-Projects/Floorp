@@ -6,10 +6,9 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened, edited]
 
-# Re-evaluate edited descriptions against the existing build on protected main.
+# Editing the PR body must neither restart a build nor supersede its status.
 run-name: >-
-  ${{ github.event.action == 'edited' && !github.event.changes.title && !github.event.changes.body && 'Unrelated edit' ||
-      github.event.action == 'edited' &&
+  ${{ github.event.action == 'edited' &&
       (!github.event.changes.title || contains(github.event.changes.title.from, '[QA trial]') ||
        !contains(github.event.pull_request.title, '[QA trial]') ||
        github.event.pull_request.head.repo.full_name != github.repository) &&

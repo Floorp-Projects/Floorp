@@ -21,7 +21,7 @@ permissions:
 jobs:
   # Exercise the real plan and evidence transport without any audit credentials.
   trial-plan:
-    if: github.event_name == 'pull_request' && inputs.kind != 'gate' && inputs.kind != 'probe'
+    if: github.event_name == 'pull_request' && inputs.kind != 'gate'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -49,7 +49,7 @@ jobs:
   product:
     needs: trial-plan
     if: >-
-      !cancelled() && (inputs.kind == 'gate' || inputs.kind == 'probe' || needs.trial-plan.result == 'success')
+      !cancelled() && (inputs.kind == 'gate' || needs.trial-plan.result == 'success')
     name: ${{ inputs.kind }} / ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
@@ -71,13 +71,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
-      - name: Install guest-only popup capture
-        shell: bash
-        run: |
-          req=$(mktemp)
-          trap 'rm -f "$req"' EXIT
-          echo 'mss==10.1.0 --hash=sha256:9179c110cadfef5dc6dc4a041a0cd161c74c379218648e6640b48c6b5cfe8918' > "$req"
-          python -m pip install --only-binary=:all: --no-deps --require-hashes -r "$req"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ inputs.plan_id || needs.trial-plan.outputs.plan_id }}
@@ -89,11 +82,7 @@ jobs:
         run: python -B tools/agentic_qa/product.py fetch
       - name: Exercise isolated Floorp profiles
         shell: bash
-        env:
-          QA_HOST: ${{ runner.environment }}
         run: |
-          export RUNNER_ENVIRONMENT="$QA_HOST"
-          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]] || exit 70
           if [[ "$RUNNER_OS" == Linux ]]; then
             # xvfb-run can return 1 even after invoking its child.
             # A started product command must never be retried.
@@ -102,7 +91,7 @@ jobs:
             code=0
             xvfb-run -a bash -c '
               touch "$1/started" || exit 70
-              bash tools/agentic_qa/offline.sh || exit 70
+              python -B tools/agentic_qa/product.py run || exit 70
             ' bash "$marker" || code=$?
             if [[ "$code" == 1 && -d "$marker" && ! -e "$marker/started" ]]; then
               unset DISPLAY MOZ_HEADLESS
@@ -110,12 +99,8 @@ jobs:
             else
               exit "$code"
             fi
-          elif [[ "$RUNNER_OS" == macOS ]]; then
-            bash tools/agentic_qa/offline-macos.sh
-          elif [[ "$RUNNER_OS" == Windows ]]; then
-            python -B tools/agentic_qa/product.py run
           else
-            exit 70
+            python -B tools/agentic_qa/product.py run
           fi
       - name: Check existing LaunchServices ownership tests on macOS
         if: inputs.kind == 'release-trial' && runner.os == 'macOS'
@@ -127,14 +112,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ inputs.kind == 'gate' && 'qa-results' || inputs.kind == 'probe' && 'qa-probe' || inputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          name: ${{ inputs.kind == 'gate' && 'qa-results' || inputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
           path: _dist/agentic-qa/evidence
           if-no-files-found: error
           retention-days: 7
 
   verify-trial:
     needs: [trial-plan, product]
-    if: github.event_name == 'pull_request' && inputs.kind != 'gate' && inputs.kind != 'probe'
+    if: github.event_name == 'pull_request' && inputs.kind != 'gate'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
