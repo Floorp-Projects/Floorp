@@ -148,17 +148,23 @@ class Controller(unittest.TestCase):
         def count(items):
             return sum(len(set(i["targets"]) & {"linux-x64", "windows-x64", "macos-arm64"})
                        for i in items if i["automation"] == "manual")
+        def check_manual(items, previous):
+            address = [i for i in items if i["key"] == "pwa.readonly-address"]
+            self.assertEqual(len(address), 1)
+            self.assertTrue(address[0]["required"])
+            self.assertEqual(count(address), 3)
+            self.assertEqual(count(items), previous + 3)
         with patch("controller.inventory", return_value=list(TRACKED.values())), \
                 patch("cases.local", return_value=list(TRACKED.values())), \
                 patch("mira_audit.valid_signature", return_value=True) as signature:
             def receipt(text):
                 row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
             receipt("<pre>" + marker)
-            self.assertEqual(count(self.pr_input()["context"]["cases"]), 38)
+            check_manual(self.pr_input()["context"]["cases"], 38)
             receipt(marker + "<pre>")
             prepared = self.pr_input()
             items = prepared["context"]["cases"]
-            self.assertEqual(count(items), 24)
+            check_manual(items, 24)
             self.assertEqual(prepared["context"]["daylight_excluded"], sorted(ci.DAYLIGHT))
             self.ask.return_value = "operator", dict(order=[i["key"] for i in items], explore=[])
             plan = ci.instructions(prepared)
@@ -172,7 +178,7 @@ class Controller(unittest.TestCase):
                 self.pr_input()
             signature.return_value = True
             self.changes[0]["filename"] = ".github/workflows/package.yml"
-            self.assertEqual(count(self.pr_input()["context"]["cases"]), 38)
+            check_manual(self.pr_input()["context"]["cases"], 38)
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
 
