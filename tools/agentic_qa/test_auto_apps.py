@@ -59,6 +59,45 @@ class WebApps(unittest.TestCase):
                 self.assertEqual(ctx.prefs, {})
                 ctx.launch.assert_not_called()
 
+    def test_guest_reset_uses_raster_icons_and_preserves_every_other_field(self):
+        import base64
+        import struct
+        import zlib
+
+        ctx = SimpleNamespace(key="pwa.reset-deleted-container", isolated_guest=True,
+                              profile=self.profile, prefs={})
+        with patch.object(apps, "reset") as reset:
+            apps.run(ctx)
+        reset.assert_called_once()
+        records = json.loads(self.store.read_bytes())
+        manual = json.loads(pwa.reset_fixture())
+        self.assertEqual(records.keys(), manual.keys())
+        colors = set()
+        for key, app in records.items():
+            prefix, data = app.pop("icon").split(",", 1)
+            self.assertEqual(prefix, "data:image/png;base64")
+            png = base64.b64decode(data, validate=True)
+            contract.png(png)
+            self.assertEqual(struct.unpack(">2I5B", png[16:29]), (128, 128, 8, 2, 0, 0, 0))
+            size = int.from_bytes(png[33:37], "big")
+            pixels = zlib.decompress(png[41:41+size])
+            color = pixels[1:4]
+            self.assertEqual(pixels, (b"\0" + color*128)*128)
+            colors.add(color)
+            manual[key].pop("icon")
+            self.assertEqual(app, manual[key])
+        self.assertEqual(len(colors), 2)
+
+    def test_alert_diagnostics_are_bounded_and_still_fail_before_bridge_read(self):
+        for value in ("rename", "container", "native", "uninstall", "private message"):
+            client = Mock()
+            client.script.return_value = value
+            with self.assertRaises(apps.Mismatch) as exc:
+                apps.listed(client, apps.OCEAN, apps.RED_URL, 7, "QA Temporary")
+            expected = value if value != "private message" else "unknown"
+            self.assertEqual(str(exc.exception), "web-app-alert-" + expected)
+            client.command.assert_not_called()
+
     def test_store_requires_exact_url_id_name_and_key(self):
         url = pwa.URL
         red = json.loads(pwa.STORE)[url + ":1"]

@@ -165,6 +165,28 @@ CONTAINERS = """const {ContextualIdentityService: svc} = ChromeUtils.importESMod
     "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs");"""
 
 
+def reset_store():
+    """Guest launcher writes need decodable, sized icons for scaling and badges."""
+    import base64
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    # Keep the same two identities as the manual fixture. Its empty SVG can
+    # pass straight through on unbadged Linux shortcuts but has no intrinsic
+    # dimensions or painted pixels for native rasterization.
+    apps = json.loads(pwa.reset_fixture())
+    for key, rgb in ((pwa.URL + ":0", b"\x18\x62\xce"), (RED_URL + ":1", b"\xc4\x24\x36")):
+        header = struct.pack(">2I5B", 128, 128, 8, 2, 0, 0, 0)
+        pixels = (b"\0" + rgb * 128) * 128
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+               + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+        apps[key]["icon"] = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    return json.dumps(apps, sort_keys=True, separators=(",", ":")).encode()
+
+
 def unique(pairs):
     require(len(dict(pairs)) == len(pairs), "duplicate-app-field")
     return dict(pairs)
@@ -220,7 +242,15 @@ def listed(client, blue, red_url, red_container, badge=None):
     def read():
         rows = client.script("""
             const visible = """ + VISIBLE + """;
-            if (document.querySelector('[role=alert]')) return "error";
+            const alert = document.querySelector('[role=alert]');
+            if (alert) {
+                const text = alert.innerText.trim();
+                if (text === "Could not rename this Web App.") return "rename";
+                if (text === "Failed to set container") return "container";
+                if (text.startsWith("This macOS Web App keeps the container")) return "native";
+                if (text === "Could not uninstall this Web App.") return "uninstall";
+                return "error";
+            }
             if (location.hash !== '#/features/webapps' ||
                 document.querySelector('[role=dialog], dialog[open]')) return null;
             const apps = Array.from(document.querySelectorAll('button'))
@@ -237,7 +267,10 @@ def listed(client, blue, red_url, red_container, badge=None):
                     reset:buttons.some(b => b.innerText.trim()==="Reset")};
             });
         """)
-        require(rows != "error", "web-app-alert")
+        if isinstance(rows, str):
+            # Never export arbitrary alert text from the product.
+            code = rows if rows in {"rename", "container", "native", "uninstall"} else "unknown"
+            raise Mismatch("web-app-alert-" + code)
         if not rows or sorted(row["name"] for row in rows) != sorted(names):
             return None
         for row in rows:
@@ -524,7 +557,7 @@ def run(ctx):
     store = ctx.profile / "ssb" / "ssb.json"
     store.parent.mkdir(mode=0o700)
     with store.open("xb") as f:
-        f.write(pwa.STORE if uninstall else pwa.reset_fixture().encode())
+        f.write(pwa.STORE if uninstall else reset_store())
     initial = stored(store, BLUE, pwa.URL if uninstall else RED_URL, 1)
     stages = {}
     if uninstall:
