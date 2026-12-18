@@ -29,6 +29,7 @@ import {
   stopWindowsAutoStartedBrowser,
   stopWindowsAutoStartedBrowserWithRootFallback,
   stopWindowsSpawnedChildRootOnly,
+  waitForBatchShutdown,
   type WindowsProcessControlDeps,
   type WindowsProcessRecord,
   writeBrowserTestControlPrefs,
@@ -1454,4 +1455,16 @@ Deno.test("window isolation partitions every discovered file exactly once", () =
     files[4],
   ]]);
   assertEquals(batches.flat().sort(), files.toSorted());
+});
+
+Deno.test("batch restart waits for port release and rejects a persistent listener", async () => {
+  let polls = 0;
+  const pause = () => Promise.resolve();
+  await waitForBatchShutdown(() => Promise.resolve(++polls < 3), pause);
+  assertEquals(polls, 3);
+  await assertRejects(
+    () => waitForBatchShutdown(() => Promise.resolve(true), pause),
+    Error,
+    "Previous test browser still listening",
+  );
 });

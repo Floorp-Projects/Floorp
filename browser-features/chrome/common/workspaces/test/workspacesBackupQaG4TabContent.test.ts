@@ -1543,8 +1543,8 @@ function assertLayout(tabs: LayoutTab[], stage: string): void {
 }
 
 // H-22 / H-23: split view and tab groups survive a round trip.
-async function testSplitViewAndGroups(): Promise<void> {
-  const urls = [0, 1, 2, 3].map((i) => `${PREFIX}/grp-${i}`);
+async function testSplitViewAndGroups(page: string): Promise<void> {
+  const urls = [0, 1, 2, 3].map((i) => `${page}?grp=${i}`);
   await withCleanup(async (track) => {
     await withWindows(false, false, async (open) => {
       const win = (await open()) as QaWindow;
@@ -1558,7 +1558,15 @@ async function testSplitViewAndGroups(): Promise<void> {
           inBackground: true,
         })
       );
-      await settle();
+      await waitFor(
+        () =>
+          created.every((tab, i) => {
+            const browser = g.getBrowserForTab(tab);
+            return browser.currentURI.spec === urls[i] &&
+              browser.contentTitle === "first";
+          }),
+        "all four source tabs finish loading before grouping",
+      );
       assert(typeof g.addTabGroup === "function", "tab groups supported");
       g.addTabGroup(created.slice(0, 2), { label: "QA g4" });
       let split = false;
@@ -1580,15 +1588,16 @@ async function testSplitViewAndGroups(): Promise<void> {
         result.success,
         `H-22/H-23 restore succeeds ${JSON.stringify(result)}`,
       );
-      const added = newTabs(win, before);
-      for (const u of urls) {
-        assert(
-          added.some((t) =>
-            tabUrls(win, t).includes(u)
+      await waitFor(
+        () =>
+          urls.every((url) =>
+            newTabs(win, before).some((tab) =>
+              tabUrls(win, tab).includes(url)
+            )
           ),
-          `${u} restored`,
-        );
-      }
+        "all four group and split URLs restored",
+      );
+      const added = newTabs(win, before);
       await note("H-22/H-23", {
         splitApi: split,
         sourceInSplit,
@@ -1645,7 +1654,7 @@ export async function runAllTests(): Promise<void> {
     { name: "H-21 SSB window round trip", fn: testSsbWindow },
     {
       name: "H-22/23 split view and tab groups round trip",
-      fn: testSplitViewAndGroups,
+      fn: () => withLocalHistoryPages(testSplitViewAndGroups),
     },
     {
       name: "H-24 manual backup immediately after navigation",

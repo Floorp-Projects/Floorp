@@ -2101,6 +2101,21 @@ export function browserBatches(files: string[]): string[][] {
   return [...batches.values()];
 }
 
+// The launcher can exit before the browser releases its Marionette port.
+// Never attach the next batch to a previous browser or kill a new listener.
+export async function waitForBatchShutdown(
+  listening: () => Promise<boolean>,
+  pause: (ms: number) => Promise<void>,
+): Promise<void> {
+  for (let elapsed = 0; elapsed < AUTOSTART_STOP_TIMEOUT_MS; elapsed += 100) {
+    if (!await listening()) return;
+    await pause(100);
+  }
+  if (await listening()) {
+    throw new Error("Previous test browser still listening");
+  }
+}
+
 async function main(batch?: string[]): Promise<number> {
   const startedAt = new Date();
   const logLines: string[] = [];
@@ -2561,6 +2576,7 @@ if (import.meta.main) {
       console.log(
         `Browser batch ${index + 1}/${batches.length}: ${batch.length} files`,
       );
+      if (index > 0) await waitForBatchShutdown(hasRunningTestBrowser, sleep);
       if (await main(batch) !== 0) failed = true;
     }
     if (failed) Deno.exit(1);
