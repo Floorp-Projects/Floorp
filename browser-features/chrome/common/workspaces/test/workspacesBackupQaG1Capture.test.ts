@@ -767,6 +767,41 @@ async function testDisposedCapture(workspaces: boolean): Promise<void> {
 // Keep both windows alive to isolate lifetime.abort() from owner unload.
 // G4 testFlushOwnerClosed covers retry from a surviving window after unload.
 async function testDisposeDuringFlush(): Promise<void> {
+  const { HttpServer } = ChromeUtils.importESModule(
+    "chrome://remote/content/server/httpd.sys.mjs",
+  ) as {
+    HttpServer: new () => {
+      identity: { primaryPort: number };
+      start(port: number): void;
+      stop(): Promise<void>;
+      registerPathHandler(
+        path: string,
+        handler: (
+          request: unknown,
+          response: {
+            write(text: string): void;
+            setHeader(name: string, value: string, merge: boolean): void;
+          },
+        ) => void,
+      ): void;
+    };
+  };
+  const server = new HttpServer();
+  server.registerPathHandler("/dispose", (_, response) => {
+    response.setHeader("Content-Type", "text/html; charset=utf-8", false);
+    response.write("<!doctype html><title>Dispose fixture</title>");
+  });
+  server.start(-1);
+  try {
+    await checkDisposeDuringFlush(
+      `http://127.0.0.1:${server.identity.primaryPort}/dispose`,
+    );
+  } finally {
+    await server.stop();
+  }
+}
+
+async function checkDisposeDuringFlush(url: string): Promise<void> {
   await withWorkspaceWindow(async (win) => {
     const directory = PathUtils.join(
       PathUtils.profileDir,
@@ -785,11 +820,29 @@ async function testDisposeDuringFlush(): Promise<void> {
     ) as { TabStateFlusher: { flush(browser: unknown): Promise<unknown> } };
     const tabs = win.gBrowser as unknown as {
       selectedTab: XULElement;
-      getBrowserForTab(tab: XULElement): unknown;
+      getBrowserForTab(
+        tab: XULElement,
+      ): { currentURI: { spec: string }; contentTitle: string };
       addTabsProgressListener(listener: unknown): void;
       removeTabsProgressListener(listener: unknown): void;
     };
-    const held = tabs.getBrowserForTab(tabs.selectedTab);
+    const active = win.gBrowser.addTab(url, {
+      triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+      userContextId: 0,
+    }) as XULElement;
+    tabs.selectedTab = active;
+    const held = tabs.getBrowserForTab(active);
+    await waitFor(
+      () =>
+        held.currentURI.spec === url && held.contentTitle === "Dispose fixture",
+      "nonempty loopback fixture is live",
+    );
+    assert(
+      !active.hasAttribute("pending") &&
+        !active.hasAttribute("floorp-disablehistory") &&
+        Number(active.getAttribute("usercontextid")) === 0,
+      "ordinary tab is eligible for history capture",
+    );
     const hold = Promise.withResolvers<boolean>();
     const flush = TabStateFlusher.flush;
     const add = tabs.addTabsProgressListener;
@@ -822,6 +875,7 @@ async function testDisposeDuringFlush(): Promise<void> {
         observed = registered;
         return hold.promise;
       };
+      const startedAt = Date.now();
       const capture = service.backupNow("manual").then(
         () => outcomes.push("published"),
         (error: Error) => outcomes.push(error.message),
@@ -835,6 +889,12 @@ async function testDisposeDuringFlush(): Promise<void> {
       // The scheduler reserves lastRun before flushing. Disposal and the
       // late completion must not advance that timestamp a second time.
       const reserved = lastRun();
+      const timestamp = Number(reserved);
+      assert(
+        Number.isSafeInteger(timestamp) && timestamp >= startedAt &&
+          timestamp <= Date.now(),
+        "lastRun is a valid timestamp for this capture",
+      );
       service.dispose();
       assertEquals(
         detachCount,
