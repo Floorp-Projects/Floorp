@@ -123,6 +123,38 @@ class Address(unittest.TestCase):
         self.assertEqual([c.args[0][1:] for c in run.call_args_list],
                          [["mousemove", "20", "40"], ["mousedown", "3"], ["mouseup", "3"]])
 
+    def test_driver_step_keeps_only_fixed_operation_and_category(self):
+        for reason, suffix in (("javascript error", "-javascript-error"),
+                               ("no such window", "-no-such-window"), ("private", "")):
+            with self.assertRaisesRegex(ControlUnavailable, "^activate-address-copy" + suffix + "$"):
+                with address.driver_step("activate-address-copy"):
+                    raise RuntimeError("WebDriver:ExecuteScript: " + str(dict(error=reason, message="private")))
+        for error in (ControlUnavailable("offline"), Mismatch("wrong-copy")):
+            with self.assertRaises(type(error)) as raised:
+                with address.driver_step("verify-address-paste"):
+                    raise error
+            self.assertIs(raised.exception, error)
+
+    def test_copy_activation_error_stops_before_paste(self):
+        client = Mock()
+        def script(source, *args):
+            if "const overlay" in source:
+                return [True] * 7
+            if "window.screenX" in source:
+                return [60, 60]
+            if "address-not-copied" in source:
+                return True
+            if "popup.activateItem" in source:
+                raise RuntimeError("WebDriver:ExecuteScript: {'error': 'javascript error', 'message': 'private'}")
+            self.fail("unexpected browser operation")
+        client.script.side_effect = script
+        with patch.object(address, "selection", side_effect=[3, 12]), patch.object(address, "pointer"), \
+                patch.object(address.time, "sleep"), self.assertRaisesRegex(
+                    ControlUnavailable, "^activate-address-copy-javascript-error$"):
+            address.exercise(Mock(), client, "http://127.0.0.1/sample/address", "initial")
+        client.context.assert_not_called()
+        client.command.assert_not_called()
+
     def test_waits_for_completed_stable_selection(self):
         read = Mock(side_effect=[None, None, [1, 2], [1, 5], [1, 5]])
         with patch.object(address, "pointer"), patch.object(address.time, "sleep"):
