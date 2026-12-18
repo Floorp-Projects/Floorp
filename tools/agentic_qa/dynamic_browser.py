@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Execute only audited, closed-vocabulary scenarios against the packaged browser."""
+from contextlib import ExitStack
+import time
+
+from dynamic_schema import SCHEMA
+from settings_ui import Mismatch
+
+
+def matches(value, choices):
+    return any(type(value) is type(choice) and value == choice for choice in choices)
+
+
+def validate(steps):
+    if type(steps) is not list or not 2 <= len(steps) <= 12:
+        raise ValueError("Expected 2 to 12 browser steps")
+    operations = []
+    for step in steps:
+        if type(step) is not dict or set(step) != {"op", "expect"}:
+            raise ValueError("Invalid browser step")
+        op, expect = step["op"], step["expect"]
+        if type(op) is not str or op not in SCHEMA or type(expect) is not dict:
+            raise ValueError("Unknown browser operation")
+        schema = SCHEMA[op]
+        if expect.keys() != schema.keys() or not all(matches(expect[k], choices) for k, choices in schema.items()):
+            raise ValueError("Invalid expected browser observations")
+        operations.append(op)
+    if operations.count("restart") > 2:
+        raise ValueError("Too many browser restarts")
+    return operations
+
+
+def wait(probe, label):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        result = probe()
+        if result:
+            return result
+        time.sleep(.1)
+    raise Mismatch(label)
+
+
+CHROME = """
+const w = window.wrappedJSObject, g = w.gBrowser, d = w.document;
+const windows = Array.from(Services.wm.getEnumerator("navigator:browser"));
+const id = win => String(win.browsingContext.id);
+const visible = el => !!el?.checkVisibility({visibilityProperty:true,opacityProperty:true}) &&
+    el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
+const {PrivateBrowsingUtils:pbu} = ChromeUtils.importESModule(
+    "resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+"""
+
+OBSERVE = CHROME + """
+const t = g.selectedTab, b = g.selectedBrowser, strip = g.tabContainer;
+if (!w.gBrowserInit.delayedStartupFinished || !t || t.hidden || !t.linkedPanel ||
+    t.hasAttribute("pending") || b.webProgress.isLoadingDocument || !b.browsingContext.currentWindowGlobal ||
+    Array.from(g.tabs).some(tab => tab.closing) || !windows.includes(w)) return null;
+const url = b.currentURI.spec;
+const page = url === arguments[0] ? "first" : url === arguments[1] ? "last" :
+    ["about:blank", "about:newtab", "about:home", "about:privatebrowsing"].includes(url) ? "blank" : "other";
+const title = b.contentTitle;
+if ((page === "first" || page === "last") &&
+    (title !== (page === "first" ? "First" : "Last") || t.label !== title)) return null;
+const item = key => d.getElementById(key);
+const menu = item("PanelUI-menu-button");
+const rail = item("panel-sidebar-select-box");
+const vertical = !!strip.verticalMode;
+const sidebar = w.SidebarController;
+if (vertical !== Services.prefs.getBoolPref("sidebar.verticalTabs", false) ||
+    (vertical && !item("vertical-tabs")?.contains(strip)) ||
+    !!rail !== Services.prefs.getBoolPref("floorp.panelSidebar.enabled", false)) return null;
+return {
+    id:id(w), windows:windows.length, private:pbu.isWindowPrivate(w),
+    tabs:g.tabs.length, selected:Array.from(g.tabs).indexOf(t)+1, page,
+    vertical, panel:visible(rail) && !!item("panel-sidebar-box"),
+    sidebar:sidebar.isOpen && sidebar.currentID === "viewBookmarksSidebar" && visible(item("sidebar-box")),
+    tablist:visible(strip) && strip.getAttribute("aria-multiselectable") === "true",
+    named:visible(t) && t.hasAttribute("selected") &&
+        !!(t.getAttribute("aria-label") || t.getAttribute("label"))?.trim() &&
+        !!(menu?.getAttribute("aria-label") || menu?.getAttribute("label"))?.trim()
+};
+"""
+
+# The first launch may have several onboarding tabs. Isolate the scenario
+# before its first operation, without touching the restored state later.
+INITIAL = CHROME + """
+if (windows.length !== 1 || pbu.isWindowPrivate(w)) return false;
+Services.prefs.setIntPref("browser.startup.page", 3);
+const original = Array.from(g.tabs);
+g.selectedTab = g.addTrustedTab("about:blank", {skipAnimation:true});
+for (const t of original) g.removeTab(t, {animate:false});
+return true;
+"""
+
+ACT = CHROME + """
+const op = arguments[0];
+const tabs = Array.from(g.tabs), index = tabs.indexOf(g.selectedTab);
+switch (op) {
+  case "tab_new":
+    if (tabs.length >= 8) return false;
+    g.selectedTab = g.addTrustedTab("about:blank", {index:tabs.length, skipAnimation:true});
+    break;
+  case "tab_close":
+    if (tabs.length <= 1) return false;
+    w.BrowserCommands.closeTabOrWindow();
+    break;
+  case "tab_next":
+  case "tab_previous":
+    g.tabContainer.advanceSelectedTab(op === "tab_next" ? 1 : -1, true);
+    break;
+  case "tab_first":
+  case "tab_last":
+    g.selectedTab = tabs[op === "tab_first" ? 0 : tabs.length-1];
+    break;
+  case "sidebar_open": w.SidebarController.show("viewBookmarksSidebar"); break;
+  case "sidebar_close": w.SidebarController.hide(); break;
+  case "vertical_on":
+  case "vertical_off":
+    Services.prefs.setBoolPref("sidebar.verticalTabs", op === "vertical_on"); break;
+  case "panel_on":
+  case "panel_off":
+    Services.prefs.setBoolPref("floorp.panelSidebar.enabled", op === "panel_on"); break;
+  default: return false;
+}
+return true;
+"""
+
+
+def state(ctx, client):
+    return client.script(OBSERVE, ctx.pages.first, ctx.pages.last)
+
+
+def navigate(ctx, client, op):
+    from browser import _bind_start_tab
+
+    url = ctx.pages.first if op == "navigate_first" else ctx.pages.last
+    start = len(ctx.pages.visits)
+    try:
+        _bind_start_tab(client)
+        client.navigate(url)
+        if url not in ctx.pages.visits[start:]:
+            raise Mismatch("missing-loopback-request")
+        if not client.script("""return location.href === arguments[0] &&
+            document.querySelector("h1")?.innerText === document.title &&
+            document.visibilityState === "visible";""", url):
+            raise Mismatch("missing-loopback-document")
+    finally:
+        client.context("chrome")
+
+
+def switch_window(client, op, previous, history):
+    current = previous["id"]
+    if op in ("window_new", "window_private"):
+        existing = client.script(CHROME + "return windows.map(id);")
+        if len(existing) >= 4:
+            raise Mismatch("window-limit")
+        client.script(CHROME + "w.OpenBrowserWindow({private:arguments[0]});", op == "window_private")
+        target = None
+    else:
+        if len(history) < 2 or history[-1] != current:
+            raise Mismatch("missing-prior-window")
+        target = history[-2]
+        existing = []
+
+    def binding():
+        return client.script(CHROME + """
+            const [target, previous] = arguments;
+            const matches = windows.filter(win => target ? id(win) === target : !previous.includes(id(win)));
+            if (matches.length !== 1 || !matches[0].gBrowserInit?.delayedStartupFinished) return null;
+            const {NavigableManager} = ChromeUtils.importESModule(
+              "chrome://remote/content/shared/NavigableManager.sys.mjs");
+            const win = matches[0];
+            return [id(win), NavigableManager.getIdForBrowser(win.gBrowser.selectedBrowser)];
+        """, target, existing)
+
+    ident, handle = wait(binding, "missing-target-window")
+    client.context("content")
+    client.switch(handle)
+    client.context("chrome")
+    if client.script(CHROME + "return id(w);") != ident:
+        raise Mismatch("wrong-window-selected")
+    if op == "window_close":
+        if not client.script(CHROME + """
+            const source = windows.find(win => id(win) === arguments[0]);
+            if (!source || source === w || !windows.some(win => win !== source && !pbu.isWindowPrivate(win)))
+                return false;
+            source.BrowserCommands.tryToCloseWindow();
+            return true;
+        """, current):
+            raise Mismatch("cannot-close-last-normal-window")
+        history.remove(current)
+    if ident in history:
+        history.remove(ident)
+    history.append(ident)
+
+
+def settled(ctx, client, op, prior):
+    def read():
+        now = state(ctx, client)
+        if not now:
+            return None
+        if op in ("sidebar_open", "sidebar_close") and now["sidebar"] != (op == "sidebar_open"):
+            return None
+        if op in ("panel_on", "panel_off") and now["panel"] != (op == "panel_on"):
+            return None
+        if op in ("vertical_on", "vertical_off") and now["vertical"] != (op == "vertical_on"):
+            return None
+        if op in ("window_new", "window_private", "window_close"):
+            if now["windows"] != prior["windows"] + (-1 if op == "window_close" else 1):
+                return None
+        if op in ("tab_new", "tab_close") and now["tabs"] != prior["tabs"] + (1 if op == "tab_new" else -1):
+            return None
+        if not now["tablist"] or not now["named"]:
+            return None
+        return now
+    return wait(read, "unstable-browser-" + op)
+
+
+def run(ctx, steps):
+    operations = validate(steps)
+    trace = []
+    with ExitStack() as stack:
+        client = stack.enter_context(ctx.launch())
+        client.context("chrome")
+        if client.script(INITIAL) is not True:
+            raise Mismatch("invalid-initial-window")
+        prior = wait(lambda: state(ctx, client), "missing-initial-tab")
+        if prior["tabs"] != 1 or prior["page"] != "blank":
+            raise Mismatch("unexpected-initial-tabs")
+        history = [prior["id"]]
+        for index, op in enumerate(operations):
+            if op == "restart":
+                stack.close()
+                client = stack.enter_context(ctx.launch())
+                client.context("chrome")
+            elif op.startswith("navigate_"):
+                navigate(ctx, client, op)
+            elif op.startswith("window_"):
+                switch_window(client, op, prior, history)
+            elif client.script(ACT, op) is not True:
+                raise Mismatch("unavailable-browser-" + op)
+            observed = settled(ctx, client, op, prior)
+            if op == "restart":
+                history = [observed["id"]]
+            ctx.capture(f"s{index}")
+            trace.append(dict(op=op, actual={k: observed[k] for k in SCHEMA[op]}))
+            prior = observed
+    return dict(trace=trace)
