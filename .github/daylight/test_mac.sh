@@ -4,6 +4,7 @@
 set -euo pipefail
 RUNNER_TEMP="$(mktemp -d)"
 export RUNNER_TEMP
+export RUNNER_ENVIRONMENT=github-hosted
 trap 'rm -rf -- "$RUNNER_TEMP"' EXIT
 mkdir -p "$RUNNER_TEMP/unsigned/Floorp Daylight.app/Contents"
 log="$RUNNER_TEMP/log"
@@ -17,6 +18,8 @@ base64() { cat; }
 security() {
   record security "$@"
   case "$1" in
+    import)
+      grep -Fxq "security list-keychains -d user -s $RUNNER_TEMP/daylight.keychain-db" "$log" || return 42 ;;
     find-identity) printf '  1) %040d "Developer ID Application: Test (DV2U35YBHT)"
 ' 1 ;;
   esac
@@ -37,6 +40,12 @@ hdiutil() {
   if [[ "$1" == attach ]]; then mkdir -p "$RUNNER_TEMP/daylight-volume/Floorp Daylight.app/Contents/MacOS"; fi
 }
 mode() ( set -- "$1"; source .github/daylight/mac.sh )
+set +e
+RUNNER_ENVIRONMENT=self-hosted P12=fixture PASSWORD=test mode sign
+status=$?
+set -e
+test "$status" -ne 0
+test ! -s "$log"
 set +e
 reject=unsigned P12=fixture PASSWORD=test mode sign
 status=$?
