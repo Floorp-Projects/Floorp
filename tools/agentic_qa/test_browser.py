@@ -21,6 +21,16 @@ CASE = {"key": "fixture.owned", "steps": ["startup", "tabs"], "fixture": "fresh"
 
 
 class BrowserTest(unittest.TestCase):
+    def test_only_windows_drive_letter_reaches_product(self):
+        with patch.object(browser.platform, "system", return_value="Windows"):
+            for drive in ("C:", "z:", "", "C:/path", "X: extra", "X:\n"):
+                with patch.dict(browser.os.environ, {"SYSTEMDRIVE": drive, "WINDSURF_API_KEY": "fixture",
+                                                     "GITHUB_TOKEN": "fixture", "GITHUB_ENV": "file"}, clear=True):
+                    self.assertEqual(browser._env(), {"SYSTEMDRIVE": drive} if drive in ("C:", "z:") else {})
+        with patch.object(browser.platform, "system", return_value="Darwin"), \
+                patch.dict(browser.os.environ, SYSTEMDRIVE="C:"):
+            self.assertNotIn("SYSTEMDRIVE", browser._env())
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

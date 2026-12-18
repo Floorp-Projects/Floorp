@@ -558,6 +558,40 @@ class Controller(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ci.adapt(plan, measurements)
 
+    def test_metadata_only_prepare_binds_original_package_and_current_design(self):
+        build = dict(self.pr.run, workflow_id=123, display_title="QA candidate for PR 9")
+        event = dict(build, id=45, display_title="Metadata only", referenced_workflows=[])
+        latest = deepcopy(build)
+
+        def get(path):
+            if path == "actions/runs/45":
+                return event
+            if path == "actions/runs/42":
+                return latest
+            if path == f"actions/workflows/123/runs?head_sha={HEAD}&event=pull_request&per_page=100":
+                return dict(workflow_runs=[event, build])
+            return self.get(path)
+
+        self.github.side_effect = get
+        self.pr.pr.update(title="Edited", body="Exercise restoration after closing a window")
+        data = ci.prepare(RUN, ATTEMPT, MAIN, 45, None)
+        self.assertEqual((data["source_run"], data["pr"], data["head"]), (42, 9, HEAD))
+        self.assertEqual({item["run"] for item in data["candidates"].values()}, {42})
+        self.assertEqual(data["context"]["description"], "Edited\nExercise restoration after closing a window")
+        self.matches.assert_called_once_with({}, self.pr.pr)
+        for field, value in (("head_sha", "e"*40), ("head_repository", {"id": 77}),
+                             ("head_branch", "another"), ("workflow_id", 999),
+                             ("pull_requests", [dict(self.pr.pr, number=10)]), ("pull_requests", [])):
+            latest = deepcopy(build)
+            latest[field] = value
+            with self.subTest(field=field), patch.object(ci.pr_build, "associated_pr") as associate, \
+                    patch.object(ci.pr_build, "resolve_for_base") as resolve:
+                with self.assertRaisesRegex(ValueError, "Different metadata association"):
+                    ci.prepare(RUN, ATTEMPT, MAIN, 45, None)
+                associate.assert_not_called()
+                resolve.assert_not_called()
+        self.matches.assert_called_once()
+
     def test_description_update_never_selects_an_older_green_package(self):
         build = dict(id=42, path=ci.pr_build.WORKFLOW, head_sha=HEAD, head_repository=dict(id=1),
                      head_branch="topic", repository=dict(full_name=ci.pr_build.REPOSITORY),

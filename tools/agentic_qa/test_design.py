@@ -84,6 +84,16 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                     current=AsyncMock(return_value=True))
         return await design.generate(peer, "fixture", **dict(args, **overrides))
 
+    async def test_inconclusive_is_terminal_without_redesign(self):
+        def uncertain(role, answer):
+            if role == "review":
+                answer["verdict"] = "Inconclusive"
+            return answer
+        peer = Peer(edit=uncertain)
+        with self.assertRaisesRegex(ValueError, "^design-audit-inconclusive$"):
+            await self.run_plan(peer)
+        self.assertEqual([role for role, _ in peer.calls], ["design", "review"])
+
     async def test_first_round_and_separation(self):
         peer = Peer()
         result = await self.run_plan(peer)

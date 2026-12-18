@@ -174,7 +174,9 @@ def prepare(run, attempt, sha, source_run, bundle):
             event = source
             source_run = existing_build(event)
             source = github_api(f"actions/runs/{source_run}")
-            require(event["head_sha"] == source["head_sha"] and
+            require(source["id"] == source_run and event["workflow_id"] == source["workflow_id"]
+                    and event["head_branch"] == source["head_branch"]
+                    and event["head_sha"] == source["head_sha"] and
                     event["head_repository"]["id"] == source["head_repository"]["id"]
                     and event["pull_requests"] == source["pull_requests"], "Different metadata association")
         number = pr_build.associated_pr(source)

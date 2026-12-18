@@ -50,7 +50,13 @@ def _env():
         "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "COMSPEC", "PATHEXT",
         "TEMP", "TMP", "TMPDIR", "USER", "USERNAME", "XDG_RUNTIME_DIR",
     }
-    return {k: v for k, v in os.environ.items() if k.upper() in allowed}
+    env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+    # SHGetKnownFolderPath needs the drive to resolve ProgramData for
+    # Gecko's UpdRootD and the Start Menu shortcut log. No path or arguments.
+    drive = os.environ.get("SYSTEMDRIVE", "")
+    if platform.system() == "Windows" and re.fullmatch("[A-Za-z]:", drive):
+        env["SYSTEMDRIVE"] = drive
+    return env
 
 
 def _target():

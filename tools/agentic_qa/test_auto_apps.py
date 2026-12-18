@@ -18,6 +18,17 @@ def validate(key, stages):
 
 
 class TwoWindows(unittest.TestCase):
+    def test_compact_mac_window_keeps_width_and_right_aligns_menu(self):
+        client = Mock()
+        with patch.object(apps.platform, "system", return_value="Darwin"):
+            client.script.return_value = [0, 1440]
+            apps.viewport(client, 880)
+            client.command.assert_called_once_with("WebDriver:SetWindowRect", {"width": 880, "height": 940, "x": 560})
+            client.script.return_value = [0, 720]
+            with self.assertRaisesRegex(apps.Mismatch, "unexpected-guest-screen"):
+                apps.viewport(client, 880)
+            client.command.assert_called_once()
+
     def test_verify_selection_in_both_geometries_before_capture(self):
         pages = SimpleNamespace(first="http://localhost/first", last="http://localhost/last")
         for stage, width in [("before", 920), ("after", 1140)]:

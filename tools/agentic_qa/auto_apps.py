@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Packaged two-window restoration and guest-only Web Apps edit checks."""
 import json
+import platform
 import time
 from urllib.parse import urljoin
 
@@ -421,7 +422,15 @@ def uninstall(client):
 
 def viewport(client, width):
     # Exercise both the sidebar and compact Settings layouts on actual reloads.
-    client.command("WebDriver:SetWindowRect", {"width": width, "height": 940})
+    rect = {"width": width, "height": 940}
+    if width == 880 and platform.system() == "Darwin":
+        # Keep the compact window's menu near the right edge of the guest
+        # display. Never interact with a system prompt covering the center.
+        area = client.script("return [window.screen.availLeft, window.screen.availWidth];")
+        require(type(area) is list and len(area) == 2 and all(type(n) is int for n in area)
+                and area[0] == 0 and width <= area[1] <= 8192, "unexpected-guest-screen")
+        rect["x"] = area[1] - width
+    client.command("WebDriver:SetWindowRect", rect)
 
 
 def confirm(ctx, store, stages):

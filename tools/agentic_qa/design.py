@@ -63,7 +63,7 @@ bug. Cite a proposed case ID and an exact assigned path in report. For a partial
 assignment evaluate only its implications and flag dependencies for synthesis.
 Use Passed only for supported coverage of this assignment with no unresolved
 defect. Return Revise with concrete corrections for insufficient scenarios.
-Use Inconclusive for missing evidence or uncertainty. Never rely on another
+Use Inconclusive for missing evidence or uncertainty. It stops design without a retry or pass. Never rely on another
 agent's verdict. No execution or release verdict."""
 
 
@@ -205,7 +205,7 @@ async def _turn(factory, config, current, role, task, data, ids):
         paths = [entry["filename"] for entry in data.get("inputs", data["manifest"])]
         _check(any(path in report for path in paths), "missing-reference")
         if role == "review":
-            _check(answer["verdict"] in ("Passed", "Revise"), "inconclusive")
+            _check(answer["verdict"] in ("Passed", "Revise", "Inconclusive"), "verdict")
             _check(any(re.search(r"(?<![\w-])" + re.escape(case["id"]) + r"(?![\w-])", report)
                        for case in data["proposal"]["cases"]), "missing-case")
     return answer
@@ -257,7 +257,12 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
                 data["line_choices"] = anchors
                 task += (" Copy path and a corresponding line exactly from line_choices, "
                          "including both leading signs in nested patches and every space.")
-        return await _turn(create_llm, cfg_llm, current, role, task, data, ids)
+        response = await _turn(create_llm, cfg_llm, current, role, task, data, ids)
+        # A valid but inconclusive review is terminal for either a portion
+        # or synthesis. It cannot authorize a revision or become a pass.
+        if role == "review" and response["verdict"] == "Inconclusive":
+            raise ValueError("design-audit-inconclusive")
+        return response
 
     async def plan():
         notes = []
