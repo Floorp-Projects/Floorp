@@ -45,6 +45,14 @@ class NativePlanTest(unittest.TestCase):
                     base = git("rev-parse", "HEAD^")
                     self.assertEqual(platform_lines_changed(base, directory), expected)
 
+    def test_mac_runs_all_layers(self):
+        workflow = Path(__file__).parents[1] / "workflows/colocated_runner_test.yml"
+        job = workflow.read_text().split("  macos-integration:", 1)[1].split("  macos-gate:", 1)[0]
+        step = job.split("- name: Run all colocated integration tests", 1)[1].split("- name:", 1)[0]
+        self.assertIn("deno task test --layer all", step)
+        for override in ("--near", "continue-on-error", "if:", "|| true"):
+            self.assertNotIn(override, step)
+
     def test_required_check(self):
         workflow = Path(__file__).parents[1] / "workflows/colocated_runner_test.yml"
         gate = workflow.read_text().split("  macos-gate:", 1)[1].split("\n\n", 1)[0]

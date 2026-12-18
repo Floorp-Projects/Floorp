@@ -640,24 +640,18 @@ jobs:
           done
           test -f "$resources/browser/chrome/browser/content/browser/browser-init.js"
           test -f "$resources/moz-src/browser/components/BrowserGlue.sys.mjs"
-      - name: Require browser integration for PWA and native app support
+      - name: Run all colocated integration tests in Floorp
         shell: bash
         run: |
-          set -euo pipefail
-          for scope in chrome/common/pwa modules/modules/pwa; do
-            deno task test --near "browser-features/$scope" --startup-timeout-ms 300000
-            # The developer command also succeeds when no files match.
-            grep -F "✓ browser-features/$scope/" logs/test/latest.log
-          done
-      - name: Run the full macOS browser suite nightly
-        if: github.event_name == 'schedule'
-        run: deno task test --layer all --timeout-ms 1800000 --startup-timeout-ms 300000
+          deno task test --layer all --timeout-ms 1800000 --startup-timeout-ms 300000
+          # Reject empty discovery or a partial run even if the launcher exits zero.
+          grep -E 'Browser test result: [1-9][0-9]* passed, 0 failed$' logs/test/latest.log
       - name: Preserve macOS integration logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: test-logs-macos-latest
-          path: logs/test/*.log
+          path: logs/test/latest.log
 
   # Preserve the existing branch protection context, even on Linux-only PRs.
   macos-gate:
