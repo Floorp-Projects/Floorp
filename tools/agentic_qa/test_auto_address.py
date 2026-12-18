@@ -10,7 +10,7 @@ from urllib.request import urlopen
 
 import auto_address as address
 import browser
-from cases import _check
+from cases import PR, STABLE, _check
 from contract import check_stages
 from local_pages import serve
 from settings_ui import ControlUnavailable
@@ -24,8 +24,14 @@ OBS = ("readonly", "styles", "double_click", "selection", "copied", "unchanged",
 class Address(unittest.TestCase):
     def test_dispatch_and_candidate_admission(self):
         self.assertIs(browser.scenario_module(KEY), address)
-        source = TRACKED["pwa.confirm-removal"]
-        candidate = dict(source, key=KEY)
+        candidate = dict(TRACKED[KEY])
+        self.assertEqual(candidate["automation"], "browser")
+        self.assertIs(candidate["required"], True)
+        self.assertEqual(candidate["fixture"], "fresh")
+        self.assertEqual(set(candidate["modes"]), {"pr", "stable"})
+        self.assertEqual(set(candidate["targets"]), STABLE)
+        self.assertEqual(set(candidate["targets"]) & PR, PR)
+        self.assertEqual(candidate["spec"], "browser-features/chrome/common/pwa/test/readonly-address.md")
         candidate.pop("source")
         _check(candidate, {candidate["spec"]})
         for invalid in (dict(required=False), dict(automation="manual"), dict(key=KEY+"-typo")):

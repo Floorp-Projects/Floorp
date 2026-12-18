@@ -167,6 +167,14 @@ class Controller(unittest.TestCase):
         def get(endpoint):
             return row if endpoint == "pulls/9/reviews/111" else self.get(endpoint)
         self.github.side_effect = get
+        def check_counts(items, previous):
+            address = [i for i in items if i["key"] == "pwa.readonly-address"]
+            self.assertEqual(len(address), 1)
+            self.assertEqual(address[0]["automation"], "browser")
+            self.assertIs(address[0]["required"], True)
+            self.assertEqual(count(address), 3)
+            self.assertEqual(count(items), previous + 3)
+
         def count(items):
             return sum(len(set(i["targets"]) & {"linux-x64", "windows-x64", "macos-arm64"})
                        for i in items if i["automation"] != "auto")
@@ -176,11 +184,11 @@ class Controller(unittest.TestCase):
             def receipt(text):
                 row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
             receipt("<pre>" + marker)
-            self.assertEqual(count(self.pr_input()["context"]["cases"]), 38)
+            check_counts(self.pr_input()["context"]["cases"], 38)
             receipt(marker + "<pre>")
             prepared = self.pr_input()
             items = prepared["context"]["cases"]
-            self.assertEqual(count(items), 24)
+            check_counts(items, 24)
             self.assertEqual(prepared["context"]["daylight_excluded"], sorted(ci.DAYLIGHT))
             self.ask.return_value = "operator", dict(order=[i["key"] for i in items] + ["generated.navigate"], explore=[])
             plan = ci.instructions(prepared)
@@ -194,7 +202,7 @@ class Controller(unittest.TestCase):
                 self.pr_input()
             signature.return_value = True
             self.changes[0]["filename"] = ".github/workflows/package.yml"
-            self.assertEqual(count(self.pr_input()["context"]["cases"]), 38)
+            check_counts(self.pr_input()["context"]["cases"], 38)
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
 

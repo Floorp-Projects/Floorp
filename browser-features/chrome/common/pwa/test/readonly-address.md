@@ -1,0 +1,74 @@
+# Read-only PWA address selection
+
+Use a fresh, disposable graphical VM for each target. Disable shared clipboard,
+shared folders and host integration. Allow loopback only. Use the candidate
+package with Web Apps enabled and its toolbar visible. Do not reuse the
+management-test profile or a real site.
+
+## Packaged automation
+
+The protected runner uses the same test journey with a seeded guest app.
+Serve the random loopback /address fixture and seed its exact URL as both
+scope and start URL for QA Blue App in the default container. No real site
+or host clipboard is allowed. Start at width 940 and restart at width 880.
+Use the browser menu to launch the same app each time. On Linux the
+isolated Xvfb guest needs Openbox for the window movement check.
+
+Capture contact, initial_selection, initial_paste, restarted_selection and
+restarted_paste as separate images. Record the following boolean checkpoints
+with both initial_ and restarted_ prefixes. Each must be true.
+
+- readonly and styles show both read-only flags, a selectable no-drag input
+  receiving pointer events and a transparent pointer target on the overlay.
+- double_click and selection require completed, trusted mouse actions with
+  stable, distinct nonempty selection ranges.
+- copied requires a fresh context-menu copy and a trusted paste into an empty
+  textarea matching the loopback URL. unchanged requires a trusted x keydown
+  on the field without an edit or navigation.
+- stationary and moved distinguish a stationary field drag from a horizontal
+  toolbar movement of at least 12 CSS pixels.
+
+The run requires two launches and two clean exits on the same profile.
+The following diagnostic procedure is supplemental and cannot replace
+the required packaged evidence.
+
+## Local app
+
+Create an empty directory containing these two UTF-8 files.
+
+`index.html`
+
+```html
+<!doctype html>
+<title>Selection Fixture</title>
+<link rel="manifest" href="/app.webmanifest">
+<p>Selection Fixture</p>
+<textarea aria-label="Paste check"></textarea>
+```
+
+`app.webmanifest`
+
+```json
+{"name":"Selection Fixture","short_name":"Selection","start_url":"/index.html","scope":"/","display":"standalone"}
+```
+
+Run `python3 -m http.server 8765 --bind 127.0.0.1` from that directory.
+Use the platform Python 3 launcher on Windows. In a new candidate profile
+visit `http://127.0.0.1:8765/index.html`, install it as a Web App and open
+the installed app. Use a non-maximized window. Confirm the app name, URL and
+PWA toolbar. Missing prerequisites or a normal browser tab are not a pass.
+
+## Evidence for both launches
+
+Inspect the app chrome with the Browser Toolbox inspector. Record the input's
+value, readOnly property and aria-readonly attribute. Capture the computed
+pointer-events for #urlbar::after and #urlbar-input, plus user-select and
+-moz-window-dragging for the input. Inspect the enclosing toolbar drag region.
+Close the toolbox before interaction. Double-click a word and drag across the
+URL text. Verify selection without moving the window. Select the full displayed
+text and use its context menu Copy. Paste into the fixture textarea and compare
+to the input value. Attempt to type into the address field. Check that its value
+and the loaded document have not changed. Drag empty toolbar space and check
+that the window moves. Repeat everything after a normal application quit and
+relaunch of the installed app using the same profile. A screenshot of a settings
+row or an HTML-only input cannot substitute for these checks.
