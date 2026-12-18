@@ -1,7 +1,7 @@
 ---
 title: "CI & Test Reference"
 sidebar_label: "CI & Tests"
-floorp_commit: "d63287a47fedee13db50dd4da56798400da392c6"
+floorp_commit: "32a614ef639c9cf6c3cf8bf1a294571a3b0c9ab3"
 generated: true
 ---
 # CI & Test Reference
@@ -26,8 +26,8 @@ deno task firefox-tests:collect --runtime-dir _dist/floorp-runtime --out _dist/f
 deno task firefox-tests:triage-browser
 deno task firefox-tests:prepare-browser
 deno task test --layer all --timeout-ms 1800000 --startup-timeout-ms 180000 --no-autostart > _dist/ci-combined-browser-test.log 2>&1 &
-deno test -A tools/src/colocated_test_runner.test.ts
 deno task test --layer all --timeout-ms 1800000 --startup-timeout-ms 300000
+deno test -A tools/src/colocated_test_runner.test.ts
 ```
 
 ## Docs Pipeline Workflow
