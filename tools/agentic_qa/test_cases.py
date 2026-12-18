@@ -36,6 +36,17 @@ def matrix(**edits):
 
 
 class MatrixTest(unittest.TestCase):
+    def test_packaged_smoke_is_independent_of_the_firefox_ci_cohort(self):
+        smoke = TRACKED["common.smoke"]
+        self.assertEqual(smoke["spec"], "tools/agentic_qa/packaged-smoke.md")
+        self.assertEqual(set(smoke["modes"]), {"pr", "stable"})
+        self.assertEqual(set(smoke["targets"]), STABLE)
+        self.assertIs(smoke["required"], True)
+        self.assertEqual(smoke["automation"], "auto")
+        self.assertEqual(smoke["fixture"], "fresh")
+        self.assertEqual(smoke["steps"], ["startup", "navigate", "tabs"])
+        self.assertEqual(smoke["expect"], {"ready": True, "loaded": True, "tab_roundtrip": True})
+
     def test_real_cases_and_stable_ids(self):
         cases = discover(FILES, PATHS)
         self.assertEqual({item["key"] for item in cases}, set(COMMON) | {"panel-sidebar.vertical-tabs"})
