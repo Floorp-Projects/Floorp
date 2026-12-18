@@ -23,7 +23,10 @@ with both initial_ and restarted_ prefixes. Each must be true.
 - double_click and selection require completed, trusted mouse actions with
   stable, distinct nonempty selection ranges.
 - copied requires a fresh context-menu copy and a trusted paste into an empty
-  textarea matching the loopback URL. unchanged requires a trusted x keydown
+  textarea matching the loopback URL. Select all on the first launch. After
+  restart, collapse the selection before opening the context menu and still
+  require the full URL. A pre-existing partial selection must be preserved
+  as covered by test/readonlyAddress.test.ts. unchanged requires a trusted x keydown
   on the field without an edit or navigation.
 - stationary and moved distinguish a stationary field drag from a horizontal
   toolbar movement of at least 12 CSS pixels.

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MPL-2.0
+// @colocated-env browser
+
+import { configurePwaAddress } from "../readonlyAddress.ts";
+import {
+  assert,
+  assertEquals,
+  runTests,
+} from "../../../test/utils/test_harness.ts";
+
+export async function runAllTests(): Promise<void> {
+  await runTests("readonlyAddress.test.ts", [{
+    name:
+      "PWA Copy selects a collapsed address before the menu and preserves a partial selection",
+    fn() {
+      const input = document.createElementNS(
+        "http://www.w3.org/1999/xhtml",
+        "input",
+      );
+      input.value = "https://example.invalid/app";
+      const menu = () =>
+        input.dispatchEvent(
+          new MouseEvent("contextmenu", { cancelable: true }),
+        );
+      const selected = () =>
+        input.value.slice(input.selectionStart ?? 0, input.selectionEnd ?? 0);
+      const oldFocus = document.activeElement;
+      document.documentElement.appendChild(input);
+      try {
+        let seen = "";
+        input.addEventListener("contextmenu", () => {
+          seen = selected();
+        });
+        configurePwaAddress(input);
+        configurePwaAddress(input);
+        assert(input.readOnly, "address is read-only");
+        assertEquals(
+          input.getAttribute("aria-readonly"),
+          "true",
+          "accessible read-only flag",
+        );
+        input.setSelectionRange(4, 4);
+        assert(menu(), "the native menu stays enabled");
+        assertEquals(seen, input.value, "full URL before menu handling");
+        input.setSelectionRange(8, 15);
+        menu();
+        assertEquals(seen, "example", "existing selection retained");
+        input.readOnly = false;
+        input.setSelectionRange(4, 4);
+        menu();
+        assertEquals(seen, "", "editable input is untouched");
+      } finally {
+        input.remove();
+        if (oldFocus instanceof HTMLElement) oldFocus.focus();
+      }
+    },
+  }]);
+}

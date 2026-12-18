@@ -168,9 +168,13 @@ def exercise(ctx, client, url, stage):
     prepared = read("""
         Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper)
           .copyString("address-not-copied");
+        if (arguments[1] === "restarted") {
+            field.setSelectionRange(0, 0);
+            return field.selectionStart === 0 && field.selectionEnd === 0;
+        }
         field.select();
         return field.selectionStart === 0 && field.selectionEnd === field.value.length;
-    """)
+    """, stage)
     require(prepared is True, "copy-not-prepared")
     pointer(client, url, "menu")
     def copy():
