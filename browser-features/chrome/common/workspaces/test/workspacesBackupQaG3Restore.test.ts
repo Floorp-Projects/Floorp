@@ -616,7 +616,7 @@ function lastTabCase(closeWithLastTab: boolean, exitWorkspace: boolean) {
           JSON.stringify(tabState(`${PREFIX}/last/only`)),
         );
         await waitFor(() =>
-          win.gBrowser.selectedBrowser.currentURI.spec ===
+          win.gBrowser.selectedBrowser.currentURI?.spec ===
             `${PREFIX}/last/only`, "last tab reaches its restored location");
         await waitForStableTabs(win);
         const saved = await backup.backupNow();

@@ -211,7 +211,7 @@ export async function runAllTests(): Promise<void> {
               );
               // Ask the owning menu to open its child. Opening a standalone
               // popup can dismiss the root and clear TabContextMenu.contextTab.
-              (menu as Element & { open: boolean }).open = true;
+              (menu as typeof menu & { open: boolean }).open = true;
               await waitFor(
                 () => popup.state === "open",
                 "workspace submenu opens through popupshowing",
