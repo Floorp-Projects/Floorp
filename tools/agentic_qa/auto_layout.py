@@ -42,6 +42,13 @@ const w=window.wrappedJSObject, d=w.document, g=w.gBrowser, tabs=[...g.tabs], ac
       visible=e=>!!e?.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
          e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0,
       show=q=>all(q).find(visible), strip=tabs.filter(t=>!t.hidden && visible(t)),
+      // macOS native context menus have no DOM box. activateItem checks
+      // membership and visibility against the actual open NSMenu.
+      mac=Services.appinfo.OS==="Darwin",
+      selectable=(popup,item)=>popup?.state==="open" && !!item && popup.contains(item) &&
+        !item.disabled && !item.hidden && !item.collapsed && (visible(item) || mac),
+      archivePopup=id("workspaces-toolbar-item-context-menu"),
+      archiveItem=q=>archivePopup && [...archivePopup.querySelectorAll(q)].find(item=>selectable(archivePopup,item)),
       saved=t=>JSON.parse(w.SessionStore.getTabState(t)),
       url=t=>{if(t.linkedPanel) return t.linkedBrowser.currentURI.spec;
               const s=saved(t);return s.entries?.[(s.index??s.entries.length)-1]?.url},
@@ -338,10 +345,14 @@ def _archive(ui):
         b.dispatchEvent(new w.MouseEvent("contextmenu",{bubbles:true,button:2,view:w}));
     """)
     selector = '[data-floorp-context-menu-key="floorp.workspaces.archive"]'
-    ui.wait("missing-archive-command", """visible(show(arguments[1])) && !show(arguments[1]).disabled &&
-            id('workspaces-toolbar-item-context-menu').state==='open'""", selector)
+    ui.wait("missing-archive-command", "!!archiveItem(arguments[1])", selector)
     ui.snap("contact")
-    ui.js("show(arguments[1]).doCommand(); id('workspaces-toolbar-item-context-menu').hidePopup()", selector)
+    ui.js("""
+        const item=archiveItem(arguments[1]);
+        if (!item) throw new Error("archive menu item disappeared");
+        if (mac) archivePopup.activateItem(item);
+        else { item.doCommand(); archivePopup.hidePopup(); }
+    """, selector)
     ui.wait("archive-workspace-not-removed", """!button('B') && button('A')?.id==='workspace-'+current() &&
         tabs.length===1 && active===tabs[0] && name(active)==='Other'""")
     ui.close_popup()
@@ -403,8 +414,8 @@ def _group_or_split(ui, index, title, command):
         d.popupNode=a;
         a.dispatchEvent(new w.MouseEvent("contextmenu",{bubbles:true,button:2,view:w}));
     """, index)
-    ui.wait("unavailable-layout-command", """id('tabContextMenu').state==='open' &&
-        visible(id(arguments[1])) && !id(arguments[1]).disabled && g.selectedTabs.length===2 &&
+    ui.wait("unavailable-layout-command", """selectable(id('tabContextMenu'),id(arguments[1])) &&
+        g.selectedTabs.length===2 &&
         g.selectedTabs.every((t,i)=>t===strip[i+arguments[2]])""", command, index)
     ui.js("id('tabContextMenu').activateItem(id(arguments[1]))", command)
     ui.wait("tab-context-not-dismissed", "id('tabContextMenu').state==='closed'")

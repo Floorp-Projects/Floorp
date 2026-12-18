@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 import json
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -13,6 +14,27 @@ from settings_ui import Mismatch
 
 
 class LayoutTest(unittest.TestCase):
+    def test_context_command_requires_open_menu_and_enabled_member(self):
+        helpers = layout._CHROME.split("mac=Services", 1)[1].split("archivePopup=", 1)[0]
+        js = """
+        const assert=require("node:assert/strict");
+        const visible=item=>item.visible;
+        function check(Services,popup,item) {
+            const mac=Services""" + helpers + """ result=selectable(popup,item);
+            return result;
+        }
+        for (const OS of ["Darwin","WINNT","Linux"]) {
+            const services={appinfo:{OS}}, popup={state:"open",contains:x=>x.member};
+            const good={visible:true,member:true};
+            assert.equal(check(services,popup,good),true);
+            assert.equal(check(services,popup,{...good, visible:false}),OS==="Darwin");
+            for (const flags of [{disabled:true},{hidden:true},{collapsed:true},{member:false}])
+                assert.equal(check(services,popup,{...good,...flags}),false);
+            assert.equal(check(services,{...popup,state:"closed"},good),false);
+        }
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
+
     def test_reject_unknown_before_startup(self):
         with self.assertRaisesRegex(Mismatch, "unknown-layout-case"):
             layout.run(SimpleNamespace(key="other"))
