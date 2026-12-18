@@ -295,8 +295,11 @@ class NavigationTest(unittest.TestCase):
         self.client.context.assert_called_with("chrome")
 
     def test_idle_timeout_reports_only_fixed_last_state_and_never_rebinds(self):
-        for state in ("unlinked", "hidden", "pending", "inactive", "no-document", "stale", "loading", "private URL", 1):
-            expected = "unknown" if state in ("private URL", 1) else state
+        for state in ("unlinked", "hidden", "pending", "inactive", "no-document", "stale", "loading",
+                      "no-document-detached", "no-document-crashed", "no-document-startup",
+                      "no-document-loading", "no-document-remote", "no-document-local",
+                      "private URL", "no-document-private", 1):
+            expected = "unknown" if state in ("private URL", "no-document-private", 1) else state
             self.client.script.side_effect = ["loading", state]
             with self.subTest(state=state), patch("browser.time.monotonic", side_effect=[0, 1, 14, 15]), \
                     patch("browser.time.sleep"), self.assertRaisesRegex(

@@ -39,11 +39,39 @@ const field = document.getElementById("urlbar-input");
 const bar = document.getElementById("nav-bar");
 const root = document.documentElement;
 const app = window.wrappedJSObject.gBrowser?.selectedBrowser;
-const ready = root.hasAttribute("taskbartab") &&
-    root.getAttribute("floorp-ssb-init-done") === "true" &&
-    app?.currentURI.spec === arguments[0] && !app.webProgress.isLoadingDocument &&
-    document.hasFocus() && field?.getBoundingClientRect().width > 180;
+const checks = [
+    root.hasAttribute("taskbartab"),
+    root.getAttribute("floorp-ssb-init-done") === "true",
+    !!app?.browsingContext?.currentWindowGlobal?.isCurrentGlobal,
+    app?.currentURI?.spec === arguments[0],
+    app?.webProgress?.isLoadingDocument === false,
+    document.hasFocus(),
+    field?.getBoundingClientRect().width > 180,
+];
+const ready = checks.every(Boolean);
 """
+
+
+def wait_for_app(client, url, first):
+    # Report only fixed labels from the final snapshot, never a URL or page text.
+    names = ("window", "init", "document", "navigation", "loading", "focus", "width", "address")
+    failures = ["unknown"]
+
+    def probe():
+        nonlocal failures
+        checks = client.script(FIELD + "return [...checks, field?.value === arguments[0]];", url)
+        require(isinstance(checks, list) and len(checks) == len(names)
+                and all(type(value) is bool for value in checks), "invalid-app-snapshot")
+        failures = [name for name, ok in zip(names, checks) if not ok]
+        return not failures
+
+    try:
+        until("wrong-app", probe)
+    except Mismatch as exc:
+        if str(exc) != "wrong-app":
+            raise
+        stage = "initial" if first else "restarted"
+        raise Mismatch("wrong-app-" + stage + "-" + "-".join(failures)) from None
 
 
 def launch_app(ctx, client, url, first):
@@ -61,7 +89,7 @@ def launch_app(ctx, client, url, first):
     client.command("WebDriver:SwitchToWindow", {"handle": opened.pop(), "focus": True})
     client.context("chrome")
     client.command("WebDriver:SetWindowRect", {"width": 940 if first else 880, "height": 650, "x": 60, "y": 60})
-    until("wrong-app", lambda: client.script(FIELD + "return ready && field.value.includes('/address');", url))
+    wait_for_app(client, url, first)
 
 
 def position(client):

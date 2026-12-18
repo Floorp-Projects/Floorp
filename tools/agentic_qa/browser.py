@@ -174,7 +174,17 @@ function check() {
   if (tab.hasAttribute("pending")) return "pending";
   const bc = gb.selectedBrowser?.browsingContext;
   if (!bc?.isActive) return "inactive";
-  if (!bc.currentWindowGlobal) return "no-document";
+  if (!bc.currentWindowGlobal) {
+    // Do not navigate, restore or replace the failed starter. Keep the last
+    // readiness state observable without exposing its URL or profile details.
+    const browser = gb.selectedBrowser;
+    if (!browser.isConnected) return "no-document-detached";
+    if (tab.hasAttribute("crashed")) return "no-document-crashed";
+    if (window.wrappedJSObject.gBrowserInit?.delayedStartupFinished === false)
+      return "no-document-startup";
+    if (browser.webProgress?.isLoadingDocument) return "no-document-loading";
+    return browser.isRemoteBrowser ? "no-document-remote" : "no-document-local";
+  }
   if (!bc.currentWindowGlobal?.isCurrentGlobal) return "stale";
   return gb.selectedBrowser.webProgress.isLoadingDocument ? "loading" : true;
 }
@@ -193,7 +203,11 @@ def _bind_start_tab(client):
             state = client.script(START_TAB + "return check();")
             if state is True:
                 break
-            reason = state if state in ("unlinked", "hidden", "pending", "inactive", "no-document", "stale", "loading") else "unknown"
+            reason = state if state in (
+                "unlinked", "hidden", "pending", "inactive", "no-document", "stale", "loading",
+                "no-document-detached", "no-document-crashed", "no-document-startup",
+                "no-document-loading", "no-document-remote", "no-document-local",
+            ) else "unknown"
             time.sleep(0.15)
         else:
             raise Mismatch("missing-idle-start-tab-" + reason)
