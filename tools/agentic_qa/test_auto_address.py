@@ -43,7 +43,8 @@ class Address(unittest.TestCase):
             with self.assertRaises(ControlUnavailable):
                 address.run(SimpleNamespace(key=key, isolated_guest=guest))
 
-    def test_fixture_and_two_separate_launches(self):
+    @patch("auto_address.preserve_windows_cursor", return_value=nullcontext())
+    def test_fixture_and_two_separate_launches(self, cursor):
         with tempfile.TemporaryDirectory() as tmp, serve() as pages:
             ctx = SimpleNamespace(key=KEY, isolated_guest=True, prefs={}, pages=pages,
                                   profile=Path(tmp), launch=Mock(side_effect=lambda: nullcontext(object())))
@@ -83,6 +84,29 @@ class Address(unittest.TestCase):
         client.script.side_effect = [[True] * 7 + ["private"]]
         with self.assertRaisesRegex(Mismatch, "^invalid-app-snapshot$"):
             address.wait_for_app(client, "private", True)
+
+    @patch("auto_address.platform.system", return_value="Windows")
+    @patch("ctypes.windll", create=True)
+    def test_restore_guest_cursor_without_click_on_success_and_failure(self, dll, system):
+        import ctypes
+        from ctypes import wintypes
+        mouse = dll.user32
+        def read(out):
+            point = ctypes.cast(out, ctypes.POINTER(wintypes.POINT)).contents
+            point.x, point.y = 333, 222
+            return 1
+        mouse.GetCursorPos.side_effect = read
+        with address.preserve_windows_cursor():
+            mouse.SetCursorPos.assert_not_called()
+        mouse.SetCursorPos.assert_called_once_with(333, 222)
+        mouse.SetCursorPos.reset_mock()
+        mouse.SetCursorPos.return_value = 0
+        with self.assertRaisesRegex(Mismatch, "^original$"), address.preserve_windows_cursor():
+            raise Mismatch("original")
+        mouse.SetCursorPos.assert_called_once_with(333, 222)
+        with self.assertRaisesRegex(ControlUnavailable, "^guest-cursor-not-restored$"), address.preserve_windows_cursor():
+            pass
+        mouse.mouse_event.assert_not_called()
 
     def test_measured_values_drive_the_native_window_regions(self):
         css = (Path(__file__).resolve().parents[2] / "browser-features/chrome/common/pwa"

@@ -89,6 +89,19 @@ class WebApps(unittest.TestCase):
             with patch.dict(apps.os.environ, {key: ""}):
                 self.assertFalse(apps.guest_pin_prompt())
 
+    def test_unknown_or_changing_prompt_never_clicks_or_exports_pixels(self):
+        desktop, mouse = Mock(), Mock()
+        desktop.monitors = [{}, dict(left=0, top=0, width=1024, height=768)]
+        with patch.object(apps.hashlib, "sha256") as sha:
+            for digests, expected in ((["private"], "unmatched"),
+                                      ([apps.OCEAN_PIN, "private"], "changed")):
+                sha.return_value.hexdigest.side_effect = digests
+                observed = set()
+                self.assertFalse(apps.decline_ocean_pin(desktop, mouse, observed))
+                self.assertEqual(observed, {expected})
+        mouse.SetCursorPos.assert_not_called()
+        mouse.mouse_event.assert_not_called()
+
     @patch("auto_apps.time.sleep")
     def test_guest_pin_releases_button_if_press_delivery_is_uncertain(self, sleep):
         desktop, mouse = Mock(), Mock()
