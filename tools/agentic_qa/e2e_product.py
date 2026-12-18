@@ -50,6 +50,20 @@ def assemble(source, changes, run, attempt, workflow_head):
     fixed = [c for c in cases.local() if "pr" in c["modes"]]
     batch = generated + [c for c in fixed if c["automation"] != "device"]
     require(len({c["key"] for c in batch}) == len(batch) <= 48, "Invalid case inventory")
+    # Additional isolated observation-driven experiment, no gate privileges.
+    extra = root / "extra.json"
+    subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", root / "validation.pub",
+                    "-rawin", "-in", extra, "-sigfile", root / "extra.sig"], check=True, timeout=10)
+    follow = read_json(extra)
+    require(follow["ok"] is True and follow["audit"] == {"approved": True, "findings": []}
+            and follow["input_sha256"] == "9ce9b7faf93a554bcf5a629c3b140b1b548309c3b957484d39f07688ce702a6d"
+            and [r["role"] for r in follow["turns"]] == ["design", "audit"], "Wrong follow-up")
+    decision = follow["decision"]
+    case = dict(design["cases"][0], id="panel-observed-followup", targets=["linux-x64"],
+                steps=decision["steps"], rationale=decision["reason"])
+    design_schema.validate([case], changes)
+    require(all(case["steps"] != prior["steps"] for prior in generated), "Repeated probe")
+    batch = [design_schema.compile_case(case)]
     return dict(source, mode="pr-trial", run=run, attempt=attempt, workflow_head=workflow_head,
                 cases=batch, device_not_run=[
                     dict(key=c["key"], targets=[t for t in c["targets"] if t in builds],
@@ -164,7 +178,7 @@ def generated_report(plan, roots, receipts):
 def main():
     require(os.environ["GITHUB_REPOSITORY"] == pr_build.REPOSITORY
             and os.environ["GITHUB_EVENT_NAME"] == "push"
-            and os.environ["GITHUB_REF"] == "refs/heads/qa/design-evidence", "Wrong experiment branch")
+            and os.environ["GITHUB_REF"] == "refs/heads/qa/verify-panel-followup", "Wrong experiment branch")
     plan = resolve()
     if sys.argv[1] == "prepare":
         product.WORK.mkdir(parents=True, exist_ok=True)
