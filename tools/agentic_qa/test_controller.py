@@ -61,6 +61,7 @@ class Controller(unittest.TestCase):
         self.enterContext(patch("visual.review", side_effect=lambda plan, root, target, rows:
                                 ("visual-" + target, [{"label": "bound"}])))
         self.github = self.enterContext(patch("controller.github_api", side_effect=self.get))
+        self.matches = self.enterContext(patch("mira_audit.description_matches", return_value=True))
         self.review = self.enterContext(patch("mira_audit.verify", side_effect=self.verify))
         self.changes = [dict(PROSE, filename="browser-features/chrome/common/panel-sidebar/index.ts")]
         self.comments = []
@@ -557,15 +558,36 @@ class Controller(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ci.adapt(plan, measurements)
 
+    def test_description_update_never_selects_an_older_green_package(self):
+        build = dict(id=42, path=ci.pr_build.WORKFLOW, head_sha=HEAD, head_repository=dict(id=1),
+                     head_branch="topic", repository=dict(full_name=ci.pr_build.REPOSITORY),
+                     workflow_id=123, status="completed", conclusion="success", event="pull_request",
+                     display_title="QA candidate for PR 9")
+        edit = dict(build, id=45, display_title="Metadata only")
+        rows = [edit, dict(edit, id=44, display_title="Unrelated edit"), build]
+        self.github.side_effect = lambda _: dict(workflow_runs=rows)
+        self.assertEqual(ci.existing_build(edit), 42)
+        rows.append(dict(build, id=43, conclusion="failure"))
+        with self.assertRaisesRegex(ValueError, "Latest package"):
+            ci.existing_build(edit)
+
+    def test_description_update_requires_fresh_design(self):
+        self.matches.side_effect = [False, True]
+        with patch("controller.time.sleep") as sleep, patch("controller.require_current_main"), \
+                patch("controller.github_api", return_value=self.pr.pr):
+            self.review.side_effect = [8, 9]
+            self.assertEqual(ci.await_design(9, MAIN, HEAD, [], self.pr.pr), 9)
+            sleep.assert_called_once()
+
     def test_audit_delivery_wait_only_for_an_absent_signature(self):
         with patch("controller.time.sleep") as sleep, patch("controller.require_current_main"), \
                 patch("controller.github_api", return_value=self.pr.pr):
             self.review.side_effect = [ci.mira_audit.PendingAudit(), 8]
-            self.assertEqual(ci.await_design(9, MAIN, HEAD, []), 8)
+            self.assertEqual(ci.await_design(9, MAIN, HEAD, [], self.pr.pr), 8)
             sleep.assert_called_once()
             self.review.side_effect = ValueError("Signed failure")
             with self.assertRaisesRegex(ValueError, "Signed failure"):
-                ci.await_design(9, MAIN, HEAD, [])
+                ci.await_design(9, MAIN, HEAD, [], self.pr.pr)
             sleep.assert_called_once()
 
     def test_generated_trace_binding_rejects_unobserved_step(self):

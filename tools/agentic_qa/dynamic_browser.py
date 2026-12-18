@@ -89,6 +89,25 @@ if (arguments[2] === "inspect_tab_style") {
     inspection.vertical = prefs.getBoolPref("sidebar.verticalTabs");
     inspection.revamp = prefs.getBoolPref("sidebar.revamp");
 }
+if (arguments[2] === "inspect_accessibility") {
+    if (!["first", "last"].includes(page)) return {unsupported:true};
+    const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
+    const tab = service.getAccessibleFor(t);
+    if (!tab) return null;
+    const state = {};
+    tab.getState(state, {});
+    inspection.tabRole = tab.role === Ci.nsIAccessibleRole.ROLE_PAGETAB;
+    inspection.selectedState = !!(state.value & Ci.nsIAccessibleStates.STATE_SELECTED);
+    inspection.accessibleName = tab.name;
+    let ancestor = tab.parent;
+    inspection.listRole = false;
+    for (let depth = 0; ancestor && depth < 8; depth++, ancestor = ancestor.parent) {
+        if (ancestor.role === Ci.nsIAccessibleRole.ROLE_PAGETABLIST) {
+            inspection.listRole = true;
+            break;
+        }
+    }
+}
 if (arguments[2] === "inspect_active") {
     if (!["first", "last"].includes(page)) return {unsupported:true};
     const bc = b.browsingContext;
@@ -192,7 +211,7 @@ if (!pending.has(target) || restored.has(target)) finish(true);
 
 def state(ctx, client, op=None):
     result = client.script(OBSERVE, ctx.pages.first, ctx.pages.last, op)
-    if result and op in ("inspect_tab_style", "inspect_active", "inspect_sidebar"):
+    if result and op in ("inspect_tab_style", "inspect_active", "inspect_sidebar", "inspect_accessibility"):
         # Missing browser APIs are not evidence of a false/disabled setting.
         if result.get("unsupported"):
             raise Mismatch("unsupported-" + op)
@@ -314,7 +333,7 @@ def run(ctx, steps):
                 result = client.command("WebDriver:ExecuteAsyncScript", {"script": SELECT, "args": [op]})
                 if result["value"] is not True:
                     raise Mismatch("tab-restore-incomplete")
-            elif op not in ("inspect_tab_style", "inspect_active", "inspect_sidebar") and client.script(ACT, op) is not True:
+            elif op not in ("inspect_tab_style", "inspect_active", "inspect_sidebar", "inspect_accessibility") and client.script(ACT, op) is not True:
                 raise Mismatch("unavailable-browser-" + op)
             observed = settled(ctx, client, op, prior)
             if op == "restart":

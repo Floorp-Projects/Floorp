@@ -115,6 +115,7 @@ class WebApps(unittest.TestCase):
         with patch.object(apps, "listed", side_effect=apps.Mismatch(alert)):
             for state in ("no-directory", "no-icon", "no-shortcut", "shortcut-present",
                           "access-denied", "not-found", "invalid-argument", "create-shortcut", "write-icon",
+                          "native-error", "save-data", "type-error", "pref-disabled",
                           None, "private path", {"unknown": True}, RuntimeError("private text")):
                 client = Mock()
                 if isinstance(state, Exception):

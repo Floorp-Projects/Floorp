@@ -513,16 +513,39 @@ def observe_rename(client):
                 if (dir.isSymlink() || !dir.isDirectory()) return null;
                 dir.append("icon.ico");
                 if (!dir.exists() || !dir.isFile() || !dir.fileSize) return "no-icon";
-                const messages = Services.console.getMessageArray?.() || [];
-                const failure = messages.map(m => m.message || "").reverse().find(
-                    text => text.includes("[SiteSpecificBrowserManager] Rename failed:"));
+                // console.error receives the exception separately from the label.
+                // Reduce it in the browser. No argument, stack or path is exported.
+                const label = "[SiteSpecificBrowserManager] Rename failed:";
+                let failure = "";
+                try {
+                    const storage = Cc["@mozilla.org/consoleAPI-storage;1"].getService(Ci.nsIConsoleAPIStorage);
+                    const event = storage.getEvents().reverse().find(
+                        e => e.level === "error" && e.arguments?.[0] === label);
+                    const error = event?.arguments?.[1];
+                    if (error != null) {
+                        const code = typeof error === "number" ? error : error.result;
+                        if (typeof code === "number") {
+                            for (const name of ["NS_ERROR_FILE_ACCESS_DENIED", "NS_ERROR_FILE_NOT_FOUND",
+                                                "NS_ERROR_INVALID_ARG", "NS_ERROR_FAILURE"]) {
+                                if ((Cr[name] >>> 0) === (code >>> 0)) failure = name;
+                            }
+                        }
+                        failure += " " + String(error) + " " + (error.stack || "");
+                    }
+                } catch {}
+                if (!failure) failure = (Services.console.getMessageArray?.() || [])
+                    .map(m => m.message || "").reverse().find(text => text.includes(label));
                 if (failure) {
                     if (failure.includes("NS_ERROR_FILE_ACCESS_DENIED")) return "access-denied";
                     if (failure.includes("NS_ERROR_FILE_NOT_FOUND")) return "not-found";
                     if (failure.includes("NS_ERROR_INVALID_ARG")) return "invalid-argument";
                     if (failure.includes("createShortcut")) return "create-shortcut";
                     if (failure.includes("writeShortcutIcon")) return "write-icon";
+                    if (failure.includes("NS_ERROR_FAILURE")) return "native-error";
+                    if (failure.includes("saveSsbData")) return "save-data";
+                    if (failure.includes("TypeError")) return "type-error";
                 }
+                if (!Services.prefs.getBoolPref("browser.shell.shortcut.test", false)) return "pref-disabled";
                 const shortcut = Services.dirsvc.get("Home", Ci.nsIFile);
                 for (const part of ["AppData", "Roaming", "Microsoft", "Windows",
                                     "Start Menu", "Programs", "QA Ocean.lnk"]) shortcut.append(part);
@@ -533,7 +556,8 @@ def observe_rename(client):
             # Diagnostics must never downgrade a product failure to blocked.
             state = None
         if state in ("no-directory", "no-icon", "no-shortcut", "shortcut-present",
-                     "access-denied", "not-found", "invalid-argument", "create-shortcut", "write-icon"):
+                     "access-denied", "not-found", "invalid-argument", "create-shortcut", "write-icon",
+                     "native-error", "save-data", "type-error", "pref-disabled"):
             raise Mismatch("web-app-alert-rename-win-" + state) from None
         raise
 

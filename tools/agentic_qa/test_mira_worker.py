@@ -31,6 +31,14 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(worker.event(headers, raw, b"test"), (9, HEAD))
         self.assertIsNone(worker.event(headers, raw + b" ", b"test"))
 
+        for changes, wanted in (({"title": {"from": "old"}}, True), ({"body": {"from": None}}, True),
+                                ({"base": {}}, False), ({}, False), (None, False)):
+            raw = json.dumps(dict(data, action="edited", changes=changes)).encode()
+            headers[b"x-hub-signature-256"] = b"sha256=" + hmac.digest(b"test", raw, "sha256").hex().encode()
+            with self.subTest(changes=changes):
+                self.assertEqual(worker.event(headers, raw, b"test"), (9, HEAD) if wanted else None)
+                self.assertIsNone(worker.event(headers, raw, b"wrong"))
+
     async def test_missing_inputs_and_gaps(self):
         llm = AsyncMock()
         matrix = {"_qa/cases.yaml": "example"}
@@ -317,9 +325,11 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             data = dict(id=len(self.rows)+1, user=dict(login="floorp-review[bot]", type="Bot", id=369911452),
                         state="COMMENTED", commit_id=HEAD, body=payload["body"])
             self.rows.append(data)
+        elif endpoint.startswith("pulls/9/reviews?per_page=100&page="):
+            page = int(endpoint.rsplit("=", 1)[1])
+            data = self.rows[(page - 1) * 100:page * 100]
         else:
-            data = {"pulls/9": self.pr, "pulls/9/files?per_page=100&page=1": self.files,
-                    "pulls/9/reviews?per_page=100&page=1": self.rows}[endpoint]
+            data = {"pulls/9": self.pr, "pulls/9/files?per_page=100&page=1": self.files}[endpoint]
         response = Mock()
         response.raise_for_status.return_value.json.return_value = data
         return response
@@ -342,6 +352,45 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             verify(dict(self.pr, body="altered"))
         with self.assertRaises(ValueError):
             verify(self.pr, dict(row, body=row["body"].replace("QA_DESIGN_V1=", "QA_DESIGN_V1=x")))
+
+    async def test_description_refresh_is_signed_deduplicated_and_bounded_per_policy(self):
+        import test_design
+        plan = dict(test_design.proposal(), rounds=1, findings=[])
+        plan["cases"][0].update(path="ui.ts", line="+new")
+        self.pr["title"] = "Initial"
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})), \
+                patch("design.generate", AsyncMock(return_value=plan)) as generate, \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))):
+            with patch.object(audit, "POLICY", "earlier policy"):
+                await worker.review(*self.args)
+            for edit in ({}, {"body": "new body"}, {"title": "new title"}):
+                self.pr.update(edit)
+                await worker.review(*self.args)
+                await worker.review(*self.args)
+                self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
+                if not edit:
+                    self.rows.extend(dict(self.rows[0], id=i, body="Ordinary review") for i in range(3, 101))
+            self.pr["body"] = "fourth design request"
+            await worker.review(*self.args)
+            self.assertFalse(audit.description_matches(self.rows[-1], self.pr))
+            self.assertEqual(generate.await_count, 4)
+            self.assertEqual([call.args[6] for call in generate.await_args_list],
+                             ["Initial\n", "Initial\n", "Initial\nnew body", "new title\nnew body"])
+        self.assertEqual(len(self.rows), 102)
+        for row in [self.rows[1], *self.rows[100:]]:
+            self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, CHANGES), "Passed")
+
+    async def test_edits_do_not_retry_negative_receipts(self):
+        for verdict in ("Failed", "Inconclusive"):
+            self.rows.clear()
+            self.pr["title"] = "before"
+            with patch.object(worker, "assess", AsyncMock(return_value=(verdict, "missing coverage"))) as assess:
+                await worker.review(*self.args)
+                self.pr["title"] = "after"
+                await worker.review(*self.args)
+                assess.assert_awaited_once()
+            self.assertEqual(len(self.rows), 1)
 
     async def test_reported_ancestor_needs_verified_current_merge(self):
         current, merge = "c"*40, "d"*40
@@ -621,6 +670,30 @@ class Intake(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(job.with_suffix(".claimed").exists())
                 self.assertFalse(job.exists())
             review.assert_awaited_once_with(9, HEAD, retry_id=17)
+
+    async def test_edit_arriving_during_design_is_not_lost(self):
+        import os
+        companion = object.__new__(worker.Companion)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        companion.queue, companion.args = root, ()
+        companion.wake = asyncio.Event()
+        job = root / f"9-{HEAD}"
+        job.touch()
+        os.utime(job, (1, 1))
+
+        async def edited(*args):
+            job.touch()
+
+        with patch.object(companion.wake, "wait", AsyncMock(side_effect=asyncio.CancelledError)):
+            with patch.object(worker, "review", AsyncMock(side_effect=edited)):
+                with self.assertRaises(asyncio.CancelledError):
+                    await companion.drain()
+            self.assertTrue(job.exists())
+            with patch.object(worker, "review", AsyncMock()) as review:
+                with self.assertRaises(asyncio.CancelledError):
+                    await companion.drain()
+                review.assert_awaited_once_with(9, HEAD)
+            self.assertFalse(job.exists())
 
     async def test_queue_persists_failures_across_restarts_and_holds_after_three(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

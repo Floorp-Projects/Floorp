@@ -2,6 +2,9 @@
 """Closed vocabulary shared by the planner, independent auditor and packaged runner."""
 
 SCHEMA = {
+    "inspect_accessibility": {"named": [True], "tablist": [True], "page": ["first", "last"],
+                              "accessibleName": ["First", "Last"], "selectedState": [True],
+                              "tabRole": [True], "listRole": [True]},
     "inspect_sidebar": {"named": [True], "tablist": [True], "private": [False, True],
                         "vertical": [False, True], "panel": [False, True],
                         "panelEnabled": [False, True], "sidebar": [False, True],

@@ -37,7 +37,12 @@ class Workflows(unittest.TestCase):
         self.assertLess(wrapper.index("github-hosted"), wrapper.index("/usr/bin/dscl"))
         self.assertIn("out quick on ! lo0 proto { tcp udp } from any to any group", wrapper)
         self.assertLess(wrapper.index("Status: Enabled"), wrapper.index("product.py run"))
-        self.assertIn('sudo -n -u "$account" -g "$group" /usr/bin/env -i', wrapper)
+        self.assertNotIn("sudo -n -u", wrapper)
+        guards = ["GroupMembership", "checkmembership", "Status: Enabled",
+                  "exec /usr/bin/newgrp", 'id -g)" = 49123 ] || exit 70',
+                  'id -u)" != 0 ] || exit 70', "exec /usr/bin/env -i", "product.py run"]
+        offsets = [wrapper.index(guard) for guard in guards]
+        self.assertEqual(offsets, sorted(offsets))
         self.assertNotIn("sandbox-exec", wrapper)
 
     def test_products_cannot_use_controller_environment_or_mutate_status(self):
@@ -191,21 +196,24 @@ class Workflows(unittest.TestCase):
         const assert = require("node:assert/strict");
         const main = "a".repeat(40), head = "b".repeat(40), old = "c".repeat(40), merge = "d".repeat(40);
         const proof = [main, old, merge].join(":");
-        async function check(expected, base, binding, revision = merge, verified = "true", result = "success", rollout = "shadow") {
+        async function check(expected, base, binding, revision = merge, verified = "true", result = "success", rollout = "shadow", title = "Original") {
           const source = {event:"pull_request", pull_requests:[{number:9}], head_sha:head,
                           head_repository:{id:1}, path:".github/workflows/pr_qa_candidate.yml", conclusion:result};
-          const context = {sha:main, repo:{}, payload:{workflow_run:source}};
-          const env = {VERIFIED:verified, MERGE_BINDING:binding, ROLLOUT:rollout};
-          const data = {state:"open", head:{sha:head, repo:{id:1}}, base:{ref:"main", sha:base},
+          const context = {sha:main, repo:{}, payload:{workflow_run:source, action:expected === "pending" ? "requested" : "completed"}};
+          const env = {DESCRIPTION_SHA:require("node:crypto").createHash("sha256").update("Original\\n").digest("hex"),
+                       VERIFIED:verified, MERGE_BINDING:binding, ROLLOUT:rollout};
+          const data = {title,state:"open", head:{sha:head, repo:{id:1}}, base:{ref:"main", sha:base},
                         merge_commit_sha:revision};
           const writes = [], errors = [];
           const rest = {pulls:{get:async () => ({data})}, repos:{createCommitStatus:async x => writes.push(x)}};
           await report(context, {rest}, {setFailed:e => errors.push(e)}, {env});
           assert.deepEqual(writes.map(w => [w.sha, w.state]), [[head, expected]]);
           assert.equal(writes[0].context, rollout === "shadow" ? "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA");
-          assert.equal(errors.length, expected === "success" ? 0 : 1);
+          assert.equal(errors.length, expected === "failure" ? 1 : 0);
         }
         (async () => {
+          await check("pending", main, "");
+          await check("failure", main, "", merge, "true", "success", "shadow", "Edited");
           await check("success", main, "");
           await check("success", main, "", merge, "true", "success", "enforce");
           await check("success", old, proof);

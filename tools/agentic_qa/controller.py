@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Protected-main intake, independent ACP roles, and final GitHub revalidation."""
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -120,21 +121,47 @@ def pr_cases(items, number, base, head, changes, review):
     return [item for item in applicable if item["key"] not in DAYLIGHT], sorted(DAYLIGHT)
 
 
-def await_design(number, base, head, changes):
-    # Mira and the build are triggered in parallel. Only an absent receipt
+def await_design(number, base, head, changes, pr):
+    # Mira and the build are triggered in parallel. Only an absent or superseded design
     # can still arrive. Never retry a signed failure on the same revision.
     deadline = time.monotonic() + 1500
     for tick in range(51):
         try:
-            return mira_audit.verify(number, base, head, changes, github_api)
+            receipt = mira_audit.verify(number, base, head, changes, github_api)
+            row = github_api(f"pulls/{number}/reviews/{receipt}")
+            if not mira_audit.description_matches(row, pr):
+                raise mira_audit.PendingAudit("Awaiting design for current description")
+            return receipt
         except mira_audit.PendingAudit:
             if tick == 50 or time.monotonic() >= deadline:
                 raise
             time.sleep(min(30, max(0, deadline - time.monotonic())))
             fresh = github_api(f"pulls/{number}")
-            require(fresh["state"] == "open" and fresh["head"]["sha"] == head,
+            require(fresh["state"] == "open" and fresh["head"]["sha"] == head
+                    and mira_audit.description(fresh) == mira_audit.description(pr),
                     "Superseded while awaiting design")
             require_current_main(base)
+
+
+def existing_build(event):
+    """Metadata-only runs have no package. Never search backwards for green."""
+    head = event["head_sha"]
+    require(event["path"] == pr_build.WORKFLOW and event["event"] == "pull_request"
+            and event["repository"]["full_name"] == pr_build.REPOSITORY
+            and re.fullmatch("[a-f0-9]{40}", head) and positive(event["workflow_id"])
+            and event["status"] == "completed" and event["conclusion"] == "success",
+            "Invalid description update")
+    page = github_api(f"actions/workflows/{event['workflow_id']}/runs?head_sha={head}&event=pull_request&per_page=100")
+    builds = [row for row in page["workflow_runs"] if row["display_title"] not in {"Metadata only", "Unrelated edit"}
+              and row["head_repository"]["id"] == event["head_repository"]["id"]
+              and row["head_branch"] == event["head_branch"] and row["head_sha"] == head]
+    require(builds, "No matching package run")
+    latest = max(builds, key=lambda row: row["id"])
+    require(positive(latest["id"]) and latest["id"] < event["id"]
+            and latest["status"] == "completed" and latest["conclusion"] == "success",
+            "Latest package run is incomplete, failed or superseded")
+    # resolve_for_base revalidates the package workflow, merge parents and artifacts.
+    return latest["id"]
 
 
 def prepare(run, attempt, sha, source_run, bundle):
@@ -143,6 +170,13 @@ def prepare(run, attempt, sha, source_run, bundle):
     if source_run:
         require(positive(source_run), "Invalid PR build run")
         source = github_api(f"actions/runs/{source_run}")
+        if source.get("display_title") == "Metadata only":
+            event = source
+            source_run = existing_build(event)
+            source = github_api(f"actions/runs/{source_run}")
+            require(event["head_sha"] == source["head_sha"] and
+                    event["head_repository"]["id"] == source["head_repository"]["id"]
+                    and event["pull_requests"] == source["pull_requests"], "Different metadata association")
         number = pr_build.associated_pr(source)
         require_current_main(sha)
         candidates, pr, merge = pr_build.resolve_for_base(number, source_run, sha)
@@ -157,7 +191,7 @@ def prepare(run, attempt, sha, source_run, bundle):
         require_current_main(sha)
         if not needed:
             return dict(mode="exempt", reason=reason, head=head, pr=number, base=sha, merge_binding=merge)
-        review = await_design(number, sha, head, changes)
+        review = await_design(number, sha, head, changes, pr)
         base, mode = sha, "pr"
         items, omitted = pr_cases(items, number, base, head, changes, review)
     else:
@@ -469,7 +503,9 @@ def main():
             (ARTIFACT / "exempt.json").write_bytes(canonical(data))
         else:
             (WORK / "input.json").write_bytes(canonical(data))
-        emit(mode=data["mode"], pr=data["pr"] or "", merge_binding=data.get("merge_binding", ""))
+        emit(mode=data["mode"], pr=data["pr"] or "", merge_binding=data.get("merge_binding", ""),
+             description_sha=hashlib.sha256(data["context"]["description"].encode()).hexdigest()
+             if data["mode"] == "pr" else "")
     elif command == "plan":
         plan = instructions(read_json(WORK / "input.json", 2 * 1024**2))
         write_plan(ARTIFACT / "plan.json", plan)

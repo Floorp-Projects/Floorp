@@ -3,20 +3,21 @@ name: PR Agentic QA
 on:
   workflow_run:
     workflows: [PR QA candidate]
-    types: [completed]
+    types: [requested, completed]
 
 permissions: {}
 concurrency:
   group: >-
-    qa-pr-${{ github.event.workflow_run.display_title == 'Metadata only' && github.run_id ||
+    qa-pr-${{ (github.event.action == 'requested' || github.event.workflow_run.display_title == 'Unrelated edit') && github.run_id ||
               github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 
 jobs:
   qa:
     if: >-
+      github.event.action == 'completed' &&
       github.repository == 'Floorp-Projects/Floorp' &&
-      github.event.workflow_run.display_title != 'Metadata only' &&
+      github.event.workflow_run.display_title != 'Unrelated edit' &&
       (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce')
     permissions:
       contents: read
@@ -35,7 +36,7 @@ jobs:
     if: >-
       always() && github.repository == 'Floorp-Projects/Floorp' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
-      github.event.workflow_run.display_title != 'Metadata only' &&
+      github.event.workflow_run.display_title != 'Unrelated edit' &&
       (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce')
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -54,6 +55,7 @@ jobs:
                  needs.qa.outputs.plan_sha != '' && needs.qa.outputs.verified_binding ==
                  format('{0}:{1}:{2}', needs.qa.outputs.verdict_id, needs.qa.outputs.plan_sha,
                         github.event.workflow_run.head_sha))) }}
+          DESCRIPTION_SHA: ${{ needs.qa.outputs.description_sha }}
           PR_NUMBER: ${{ needs.qa.outputs.pr }}
           MERGE_BINDING: ${{ needs.qa.outputs.merge_binding }}
           ROLLOUT: ${{ vars.AGENTIC_QA_PR }}
@@ -78,7 +80,11 @@ jobs:
               return;
             }
             // A reported common ancestor needs the exact merge proven by intake.
-            const verified = process.env.VERIFIED === "true" && source.conclusion === "success";
+            const pending = context.payload.action === "requested";
+            const description = (pr.title || "") + "\n" + (pr.body || "");
+            const sameDesign = process.env.VERDICT === "exempt" ||
+              require("node:crypto").createHash("sha256").update(description).digest("hex") === process.env.DESCRIPTION_SHA;
+            const verified = sameDesign && process.env.VERIFIED === "true" && source.conclusion === "success";
             const ok = pr.base.sha === context.sha
               ? verified && !process.env.MERGE_BINDING
               : verified && /^[0-9a-f]{40}$/.test(pr.merge_commit_sha) &&
@@ -86,9 +92,9 @@ jobs:
             await github.rest.repos.createCommitStatus({
               ...context.repo, sha: source.head_sha, context: process.env.ROLLOUT === "shadow" ?
                 "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA",
-              state: ok ? "success" : "failure",
+              state: pending ? "pending" : ok ? "success" : "failure",
               target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-              description: ok ? (process.env.VERDICT === "exempt" ? "Verified prose-only change" :
+              description: pending ? "Evaluating current PR and test design" : ok ? (process.env.VERDICT === "exempt" ? "Verified prose-only change" :
                 "All required observations verified") : "Blocked or failed. Inspect the QA run."
             });
-            if (!ok) core.setFailed("No verified verdict");
+            if (!pending && !ok) core.setFailed("No verified verdict");

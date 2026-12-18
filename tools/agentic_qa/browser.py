@@ -117,7 +117,10 @@ def _browser(binary, profile, port, expected, events):
     client = None
     try:
         def connect():
-            if host.poll() is not None:
+            code = host.poll()
+            if code is not None:
+                if type(code) is int and -128 <= code <= 4294967295:
+                    raise Regression(f"early-exit-{code}")
                 raise Regression("early-exit")
             try:
                 return native.Marionette(port, max_frame=8 * 1024 * 1024)

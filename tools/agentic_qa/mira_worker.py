@@ -94,7 +94,10 @@ def event(headers, raw, secret):
         return None
     data = json.loads(raw)
     repo = data["repository"]
-    if (data["action"] in {"opened", "reopened", "synchronize"}
+    changes = data.get("changes")
+    edited = (data["action"] == "edited" and isinstance(changes, dict)
+              and ("title" in changes or "body" in changes))
+    if ((data["action"] in {"opened", "reopened", "synchronize"} or edited)
             and repo["id"] == 437505831 and repo["full_name"] == audit.REPO
             and repo["private"] is False and data["installation"]["id"] == INSTALLATION):
         number, head = data["number"], data["pull_request"]["head"]["sha"]
@@ -571,16 +574,17 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                     and audit.description(pr) == audit.description(fresh)
                     and await effective_base(fresh, get) == base)
 
-        latest = None
+        reviews = {}
         for page in range(1, 101):
             rows = await get(f"{path}/reviews?per_page=100&page={page}")
             for row in rows:
-                if audit.dedicated(row, head) and (latest is None or row["id"] > latest["id"]):
-                    latest = row
+                if audit.dedicated(row, head):
+                    reviews[row["id"]] = row
             if len(rows) < 100:
                 break
         else:
             raise ValueError("Incomplete reviews")
+        latest = reviews[max(reviews)] if reviews else None
         changes = []
         head_blobs = {}
         design_block = ""
@@ -609,9 +613,29 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                     LOG.warning("QA #%d rejected recovery review=%d", number, retry_id)
                     return
                 LOG.info("QA #%d operator recovery review=%d", number, retry_id)
-            elif latest and audit.receipt_verdict(latest, number, base, head, changes):
-                LOG.info("QA #%d deduplicated review=%d", number, latest["id"])
-                return
+            else:
+                # Count distinct signed deliveries for this exact comparison and
+                # policy across all pages. An edit cannot reopen a failed audit.
+                issued = 0
+                for rid in sorted(reviews, reverse=True):
+                    row = reviews[rid]
+                    verdict = audit.receipt_verdict(row, number, base, head, changes)
+                    if not verdict:
+                        continue
+                    issued += 1
+                    if issued >= 3:
+                        LOG.info("QA #%d automatic review limit reached", number)
+                        return
+                    if issued != 1:
+                        continue
+                    # Legacy static-only matrices have no description binding.
+                    if verdict != "Passed":
+                        LOG.info("QA #%d keeping signed %s review=%d", number, verdict, rid)
+                        return
+                    if row is latest and ("\nQA_DESIGN_V1=" not in row["body"]
+                                          or audit.description_matches(row, pr)):
+                        LOG.info("QA #%d deduplicated review=%d", number, rid)
+                        return
             if count > 300 or pr["additions"] + pr["deletions"] > 30000:
                 raise AuditError("partition", "diff-limit")
             stage = "patch"
@@ -738,9 +762,13 @@ class Companion:
                 if not re.fullmatch(r"[1-9][0-9]*-[a-f0-9]{40}", path.name):
                     continue
                 number, head = path.name.split("-")
+                stamp = path.stat().st_mtime_ns
                 try:
                     await review(int(number), head, *self.args)
-                    path.unlink(missing_ok=True)
+                    # A title/body edit can touch this same HEAD while the old
+                    # request is awaiting its model. Leave that work queued.
+                    if path.stat().st_mtime_ns == stamp:
+                        path.unlink(missing_ok=True)
                 except Exception as exc:
                     # Persist bounded retries even across service restarts.
                     count = int(path.read_text() or "0") + 1

@@ -34,6 +34,8 @@ sidebar is Bookmarks, panel is the Floorp rail. Restart restores normal sessions
 never private windows. Prefer one normal window at restart. Immediate quit after window_close can restore recently closed windows on non-macOS. Every step uses just
 op and expect. Require every listed field for that op with one exact typed value
 after the action. No parameters. Max two restarts, at least one other operation.
+Use inspect_accessibility after loopback navigation to read the actual Gecko
+accessible tab name (First or Last), selected state and tab and tablist roles.
 Use inspect_active only after navigating to a loopback page, including when
 switching back to that tab. It measures the active document and shell, not forced
 cache eviction. inspect_tab_style reads persisted Floorp design config and native

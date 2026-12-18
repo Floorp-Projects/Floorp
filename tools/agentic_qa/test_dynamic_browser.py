@@ -41,7 +41,7 @@ class BrowserScenarios(unittest.TestCase):
         ctx = SimpleNamespace(pages=SimpleNamespace(first="first", last="last"))
         style = step("inspect_tab_style", tabbarStyle="multirow", vertical=False, revamp=True)
         active = step("inspect_active", page="last", label="Last")
-        for probe in (style, active, step("inspect_sidebar")):
+        for probe in (style, active, step("inspect_sidebar"), step("inspect_accessibility")):
             op, expected = probe["op"], probe["expect"]
             client.script.return_value = expected
             self.assertEqual(browser.state(ctx, client, op), expected)
@@ -56,6 +56,7 @@ class BrowserScenarios(unittest.TestCase):
         # An actual inconsistency remains in the trace for the verifier.
         for op, observed in [
             ("inspect_tab_style", style["expect"] | {"vertical": True, "revamp": False}),
+            ("inspect_accessibility", step("inspect_accessibility")["expect"] | {"selectedState": False}),
             ("inspect_active", active["expect"] | {"active": False, "linkedPanel": False}),
         ]:
             client.script.return_value = observed

@@ -52,6 +52,14 @@ integration, signing, bundle verification and release approvals enabled.
    validates the proposal against the comparison and
    compiles the cases under `generated.*`. A generic review cannot substitute.
 
+On a PR title or body edit, mark the status pending and compare the exact
+description digest again at publication. For a metadata-only run, revalidate
+the newest matching package against the same head, live base and merge.
+Never select an older passing package. A signed pass for an earlier description
+requires a new design. A signed rejection cannot be retried by editing text.
+Mira caps automatic issuance at three receipts per head, base and policy.
+Missing signatures or exhausted budgets block publication of a pass.
+
 Treat descriptions, paths, patches, specifications, model answers and pixels
 as untrusted data. A scenario contains 2–12 operations with at most two
 restarts. The [operation schema](dynamic_schema.py) allows loopback navigation,
@@ -87,7 +95,10 @@ operations from applicable affected cases, beginning with startup.
   DOM visibility, selected tabs, labels and ARIA attributes, browser state
   and preferences. The read-only `inspect_sidebar` distinguishes actual
   sidebar geometry from controller state and the Floorp panel preference
-  before any mutating action after restart. Those checks cover only specific accessibility signals.
+  before any mutating action after restart. The read-only
+  `inspect_accessibility` queries Gecko's accessibility tree for the selected
+  tab's name, selected state, tab role and enclosing tab list after local
+  navigation. DOM attributes cannot substitute for these measurements.
 - **Verify.** [The contract](contract.py) checks the returned target set,
   case bindings, action logs, package identity, shutdown, observations and
   PNGs. [Visual review](visual.py) removes ancillary PNG metadata and requires
