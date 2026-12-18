@@ -74,6 +74,25 @@ class Candidate(unittest.TestCase):
                 self.assertEqual(extract.call_count, 5)
 
         collect()
+        import hashlib
+        pin_hash = hashlib.sha256(Path(__file__).with_name("candidate.json").read_bytes()).hexdigest()
+        receipts = {"candidate_sha256": pin_hash}
+        for platform, rid in (("windows", 2), ("mac", 3)):
+            receipts[platform] = dict(id=rid, head_sha=sha, installer=dict(
+                id=rid, digest=responses[f"artifacts/{rid}"]["digest"]))
+        tree = dict(id=42, digest="sha256:" + "e" * 64)
+        responses["artifacts/42"].update(tree)
+        receipts["mac"]["companion"] = tree
+        with patch.object(full_mar, "signed_receipts", return_value=receipts), patch.object(
+            full_mar, "signing_blobs", return_value={"helper": ("100644", "c" * 40)}
+        ):
+            collect()
+            for platform, role in (("windows", "installer"), ("mac", "installer"), ("mac", "companion")):
+                record = receipts[platform]
+                for obj, change in ((record, dict(id=77)), (record[role], dict(id=78)),
+                                    (record[role], dict(digest="sha256:" + "a" * 64))):
+                    with self.subTest(platform=platform, role=role, change=change), patch.dict(obj, change):
+                        self.assertRaises(ValueError, collect)
         for key, field in ((f"artifacts/{inputs['linux_tools']['id']}", "digest"),
                            ("runs/2", "head_sha"), ("runs/3", "head_sha")):
             with patch.dict(responses[key], {field: "0" * 40}):
@@ -90,8 +109,10 @@ class Candidate(unittest.TestCase):
         with patch.object(full_mar, "signed_receipts", return_value=record), patch.dict(
             os.environ, GITHUB_SHA="b" * 40
         ), patch.object(full_mar, "signing_blobs", return_value={"file": "same"}):
-            with patch.object(full_mar, "signing_blobs", side_effect=[{"file": "old"}, {"file": "new"}]):
-                self.assertRaises(ValueError, full_mar.source_revision, "mac")
+            for mode, blob in (("100755", "a" * 40), ("100644", "b" * 40)):
+                pair = [{"file": ("100644", "a" * 40)}, {"file": (mode, blob)}]
+                with patch.object(full_mar, "signing_blobs", side_effect=pair):
+                    self.assertRaises(ValueError, full_mar.source_revision, "mac")
             self.assertRaises(ValueError, full_mar.source_revision, "windows")
             self.assertEqual(full_mar.source_revision("mac"), run["head_sha"])
             full_mar.verify_signed("mac", run, file, "installer")
@@ -112,7 +133,9 @@ class Candidate(unittest.TestCase):
                 if index < 2:
                     self.assertRaises(ValueError, full_mar.signing_blobs, sha)
                 else:
-                    self.assertEqual(set(full_mar.signing_blobs(sha)), full_mar.SIGNING_FILES)
+                    self.assertEqual(full_mar.signing_blobs(sha), {
+                        name: ("100644", "c" * 40) for name in full_mar.SIGNING_FILES
+                    })
         full_mar.signing_blobs.cache_clear()
 
     def test_partial_receipts_never_fall_back(self):
