@@ -119,6 +119,8 @@ class Workflows(unittest.TestCase):
             turns = [s for s in job["steps"] if "secrets." in str(s)]
             self.assertEqual(len(turns), 1)
             self.assertEqual(set(turns[0]["env"]), {"WINDSURF_API_KEY"})
+            self.assertEqual(turns[0]["env"]["WINDSURF_API_KEY"], "${{ secrets.WINDSURF_API_KEY }}")
+            self.assertEqual(turns[0]["run"], "python3 -B tools/agentic_qa/controller.py " + command)
             self.assertTrue(turns[0]["run"].endswith("controller.py " + command))
             self.assertEqual(job["steps"][0]["with"]["ref"], "${{ github.sha }}")
         self.assertEqual(jobs["gate"]["steps"][-2]["id"], "final")

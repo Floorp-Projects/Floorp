@@ -427,6 +427,39 @@ class GateTest(unittest.TestCase):
                 write_plan(path, {"note": plan["note"] + "x"})
             self.assertEqual(read_json(path), plan)
 
+    def test_tracked_daylight_inventory_and_linux_only_controls(self):
+        from contract import DAYLIGHT, daylight_checks
+
+        expected = {
+            "update-route": PR, "signed-full-update": PR, "full-mar-package": PR,
+            "product-isolation": PR, "elevated-channel": {"windows-x64"},
+            "macos-channel": {"macos-arm64"},
+        }
+        self.assertEqual(set(DAYLIGHT), {"daylight." + name for name in expected})
+        for name, targets in expected.items():
+            case = TRACKED["daylight." + name]  # cases.local() reads the tracked YAML
+            self.assertEqual(case["source"], ".github/daylight/_qa/cases.yaml")
+            self.assertEqual(case["modes"], ["pr"])
+            self.assertEqual(set(case["targets"]), targets)
+            self.assertTrue(case["required"])
+            self.assertEqual(case["automation"], "manual")
+        self.assertEqual(sum(map(len, expected.values())), 14)
+
+        key = "daylight.signed-full-update"
+        common = {"valid", "retry", "same", "older", "mismatch", "stable_mar",
+                  "starlight_mar", "modified_mar", "stable_receives_daylight"}
+        # Evaluate Linux first to expose accidental mutation of the shared inventory.
+        for target in ("linux-x64", "windows-x64", "macos-arm64"):
+            cpus = ["x86_64", "aarch64"] if target == "macos-arm64" else ["x86_64"]
+            stages = {f"{cpu}.{stage}" for cpu in cpus for stage in common}
+            actual = daylight_checks(key, target)
+            if target == "linux-x64":
+                for stage in ("x86_64.channel_missing", "x86_64.channel_foreign"):
+                    stages.add(stage)
+                    self.assertEqual(actual[stage], "UPDATE_SETTINGS_FILE_CHANNEL")
+            self.assertEqual(set(actual), stages)
+            self.assertEqual(set(DAYLIGHT[key]), common)
+
     def test_daylight_manual_proof_requires_all_platform_records(self):
         from contract import DAYLIGHT, daylight_checks
 

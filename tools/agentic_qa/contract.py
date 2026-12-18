@@ -412,6 +412,8 @@ DAYLIGHT = {
         "empty_feed": "no-offer", "invalid_abi": "no-request",
         "foreign_channel": "no-request", "stable": "unchanged",
     },
+    # Nine common stages per CPU. Linux channel controls are added only
+    # to the per-target copy in daylight_checks, never to this mapping.
     "daylight.signed-full-update": {
         "valid": "updated-once", "retry": "updated-once", "same": "suppressed",
         "older": "suppressed", "mismatch": "no-updater", "stable_mar": "verification-failed",
@@ -445,8 +447,8 @@ DAYLIGHT = {
 def daylight_checks(key, target):
     checks = DAYLIGHT[key].copy()
     if key == "daylight.signed-full-update" and target == "linux-x64":
-        checks.update(channel_missing="UPDATE_SETTINGS_FILE_CHANNEL",
-                      channel_foreign="UPDATE_SETTINGS_FILE_CHANNEL")
+        for stage in ("channel_missing", "channel_foreign"):
+            checks[stage] = "UPDATE_SETTINGS_FILE_CHANNEL"
     if key == "daylight.product-isolation" and target == "windows-x64":
         checks.update(unsigned_dll="no-repack", replaced_dll="no-repack", extra_file="no-repack",
                       authenticode="verified", browser_hash="matched", updater_hash="matched")
