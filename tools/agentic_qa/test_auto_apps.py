@@ -89,6 +89,31 @@ class WebApps(unittest.TestCase):
             with patch.dict(apps.os.environ, {key: ""}):
                 self.assertFalse(apps.guest_pin_prompt())
 
+    @patch("auto_apps.time.sleep")
+    def test_guest_pin_releases_button_if_press_delivery_is_uncertain(self, sleep):
+        desktop, mouse = Mock(), Mock()
+        desktop.monitors = [{}, dict(left=0, top=0, width=1024, height=768)]
+        with patch.object(apps.hashlib, "sha256") as sha:
+            sha.return_value.hexdigest.return_value = apps.OCEAN_PIN
+            mouse.mouse_event.side_effect = [OSError(), None]
+            with self.assertRaises(OSError):
+                apps.decline_ocean_pin(desktop, mouse)
+            self.assertEqual([c.args[0] for c in mouse.mouse_event.call_args_list], [2, 4])
+
+    @patch("auto_apps.platform.system", return_value="Windows")
+    @patch("auto_apps.time.sleep")
+    def test_stalled_rename_reports_pin_delivery_and_never_clicks_twice(self, sleep, system):
+        for sent, label in ((True, "sent"), (False, "unconfirmed")):
+            client = Mock()
+            client.script.side_effect = [None, True, None] + ([] if sent else [True]) + ["open", "shortcut-present"]
+            with patch.object(apps, "guest_pin_prompt", return_value=sent) as prompt, \
+                    patch.object(apps.time, "monotonic", side_effect=[0, 1, 19, 20]), \
+                    self.assertRaisesRegex(apps.Mismatch,
+                        f"^web-app-list-after-rename-dialog-open-pin-{label}-win-shortcut-present$"):
+                apps.observe_rename(client)
+            self.assertEqual(prompt.call_count, 1 if sent else 2)
+            client.command.assert_not_called()
+
     def test_block_before_fixture_creation_without_isolated_guest(self):
         for key in ("pwa.confirm-removal", "pwa.reset-deleted-container"):
             for guest in (False, None, 1, "yes"):
