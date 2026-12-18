@@ -4,6 +4,9 @@
 name: Agentic QA
 on:
   workflow_call:
+    secrets:
+      WINDSURF_API_KEY:
+        required: false
     inputs:
       source_run:
         type: string
@@ -67,6 +70,7 @@ jobs:
       - name: Seal audited action batches
         id: controller
         if: steps.intake.outputs.mode != 'exempt'
+        # Scope controller authentication to planning. The product job gets no secrets.
         env:
           WINDSURF_API_KEY: ${{ secrets.WINDSURF_API_KEY }}
         run: python3 -B tools/agentic_qa/controller.py plan
@@ -121,6 +125,7 @@ jobs:
         run: python3 -B tools/agentic_qa/controller.py collect
       - run: python3 -B tools/agentic_qa/devin.py install
       - name: Inspect verified observations
+        # The final deterministic gate and artifact uploads do not need this key.
         env:
           WINDSURF_API_KEY: ${{ secrets.WINDSURF_API_KEY }}
         run: python3 -B tools/agentic_qa/controller.py observe

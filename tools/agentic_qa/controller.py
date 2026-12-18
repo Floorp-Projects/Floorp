@@ -14,6 +14,8 @@ from cases import require
 from contract import (RUNNERS, MissingConfirmation, binding, canonical, check_plan, digest, write_plan,
                       inspect_results, manual_confirmations, manual_obligation, positive, read_json)
 import devin
+import daylight_scope
+from contract import DAYLIGHT
 import mira_audit
 from evidence_summary import write_summary
 import pr_build
@@ -21,6 +23,7 @@ from pr_build import github_api
 import scope
 import stable
 import stable_diff
+import stable_turns
 from transport import fetch_results, receipts, result_artifacts
 
 WORK = Path("_dist/agentic-qa")
@@ -94,6 +97,26 @@ def require_current_main(expected):
             "Cannot confirm the current main branch for this PR candidate")
 
 
+def pr_cases(items, number, base, head, changes, review):
+    """Apply a signed scope decision only to the known Daylight manual cases."""
+    applicable = [item for item in items if "pr" in item["modes"]]
+    daylight = [item for item in applicable if item["key"] in DAYLIGHT]
+    if (len(daylight) != len(DAYLIGHT)
+            or not all(item["source"] == ".github/daylight/_qa/cases.yaml"
+                       and item["required"] is True and item["automation"] == "manual"
+                       for item in daylight)
+            or not daylight_scope.isolated_from_daylight(changes)):
+        return applicable, []
+    receipt = github_api(f"pulls/{number}/reviews/{review}")
+    require(receipt["id"] == review
+            and mira_audit.receipt_verdict(receipt, number, base, head, changes) == "Passed",
+            "Invalid scope receipt")
+    prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE=UNAFFECTED\n<pre>"
+    if not receipt["body"].replace("\r\n", "\n").startswith(prefix):
+        return applicable, []
+    return [item for item in applicable if item["key"] not in DAYLIGHT], sorted(DAYLIGHT)
+
+
 def prepare(run, attempt, sha, source_run, bundle):
     require(bool(source_run) != bool(bundle), "Select exactly one source")
     merge = ""
@@ -116,6 +139,7 @@ def prepare(run, attempt, sha, source_run, bundle):
             return dict(mode="exempt", reason=reason, head=head, pr=number, base=sha, merge_binding=merge)
         review = mira_audit.verify(number, sha, head, changes, github_api)
         base, mode = sha, "pr"
+        items, omitted = pr_cases(items, number, base, head, changes, review)
     else:
         candidates = stable.resolve(bundle, sha, run, attempt)
         head, base = sha, candidates["linux-x64"]["previous"]["head"]
@@ -125,6 +149,8 @@ def prepare(run, attempt, sha, source_run, bundle):
                 and 0 < len(changes) <= stable_diff.API_LIMIT, "Incomplete Stable diff or wrong lineage")
         number, review, items, mode = None, None, cases.local(), "stable"
     context = brief(changes, [item for item in items if mode in item["modes"]])
+    if mode == "pr" and omitted:
+        context["daylight_excluded"] = omitted
     if mode == "stable":
         context.update(base=base, head=head)
         if len(changes) == stable_diff.API_LIMIT:
@@ -162,7 +188,13 @@ def instructions(plan):
         else:
             require(all(row["patch"] and not row["incomplete"] for row in context["diff"]),
                     "Incomplete Stable patch")
-        author, proposal = role("create", cases.GENERATION_RULES +
+        full = "comparison" not in context and stable_turns.needed(context)
+        review_role = role
+        if full:
+            def review_role(name, contract, data):
+                guidance = (SKILLS / f"floorp-qa-{name}/SKILL.md").read_text(encoding="utf-8")
+                return stable_turns.review(name, guidance, contract, data, audit)
+        author, proposal = review_role("create", cases.GENERATION_RULES +
             ' Return {"impact":"analysis", "additions":[...]}. Include migration risks.', context)
         require(isinstance(proposal["impact"], str) and 0 < len(proposal["impact"]) <= 4000,
                 "No change analysis")
@@ -174,7 +206,7 @@ def instructions(plan):
             extra = (' For this large change, check the complete path list and the excerpt limits. '
                      'If sufficient, also return "reviewed_diff" equal to comparison.digest. '
                      'Otherwise reject with the missing context in findings.')
-        reviewer, result = role("audit",
+        reviewer, result = review_role("audit",
             'Return {"approved":boolean,"findings":[blocking finding strings]}. '
             'Require differential coverage. Reject insufficient change or spec context.' + extra, context)
         require(author != reviewer and result["approved"] is True and result["findings"] == [],
@@ -188,6 +220,8 @@ def instructions(plan):
     else:
         require(positive(plan["review_id"]), "Missing dedicated PR audit")
         audit.update(review_id=plan["review_id"])
+        if context.get("daylight_excluded"):
+            audit["daylight_excluded"] = context["daylight_excluded"]
     audit.update(approved=True, findings=[], digest=digest(items))
 
     # Let ACP schedule the sealed batches and select one bounded exploration.
@@ -232,13 +266,18 @@ If no impacted case supports an interaction, leave it empty.
 def recheck(plan):
     if plan["mode"] == "pr":
         current, pr, merge = pr_build.resolve_for_base(plan["pr"], plan["source_run"], plan["base"])
+        changes = pr_changes(plan["pr"], pr)
         require(current == plan["candidates"] and
                 mira_audit.verify(plan["pr"], plan["base"], plan["head"],
-                                  pr_changes(plan["pr"], pr), github_api) == plan["audit"]["review_id"],
+                                  changes, github_api) == plan["audit"]["review_id"],
                 "The PR candidate or review changed")
         require(pr["state"] == "open" and pr["head"]["sha"] == plan["head"]
                 and pr["user"]["id"] == plan["pr_author"]
                 and merge == plan["merge_binding"], "PR head or base changed")
+        expected, omitted = pr_cases(inventory(plan["head"]), plan["pr"], plan["base"],
+                                     plan["head"], changes, plan["audit"]["review_id"])
+        require(omitted == plan["audit"].get("daylight_excluded", [])
+                and digest(expected) == digest(plan["cases"]), "PR scope or cases changed")
         require_current_main(plan["base"])
     else:
         stable.verify_artifacts(plan["bundle"], plan["head"], plan["run"], plan["attempt"], plan["candidates"])
@@ -246,8 +285,12 @@ def recheck(plan):
                 "Previous Stable changed")
 
 
+# Repository configuration can disable personal approval, never delegate it.
+QA_OWNER = 73892113  # Ryosuke-Asano
+
+
 def maintainers():
-    return {int(v) for v in os.environ.get("QA_MAINTAINERS", "").split(",") if re.fullmatch("[1-9][0-9]*", v)}
+    return {QA_OWNER} if str(QA_OWNER) in os.environ.get("QA_MAINTAINERS", "").split(",") else set()
 
 
 def confirmations(plan):
@@ -284,7 +327,7 @@ def check_results(plan):
             manual = manual_confirmations(plan, pending, comments, ids)
             if time.monotonic() >= deadline:
                 raise MissingConfirmation("Manual validation exceeded deadline")
-            approval = independent_stable_review(plan, manual, comments, ids)
+            approval = stable_image_review(plan, manual, comments)
             if approval:
                 summary["image_review"] = approval
             return dict(receipts=collected, manual=manual, **summary)
@@ -293,28 +336,29 @@ def check_results(plan):
                 raise
 
 
-def independent_stable_review(plan, manual, comments, ids):
+def stable_image_review(plan, manual, comments):
     if plan["mode"] != "stable" or not manual:
         return None
     fingerprint = digest({"plan": digest(plan), "manual": manual})
-    participants = {entry["user"] for entry in manual}
+    ids = maintainers()
+    require(all(entry["user"] in ids for entry in manual), "Personal manual confirmation required")
     approvals = []
     for comment in comments:
         user = comment.get("user") or {}
         if (comment.get("body") == "floorp-qa-reviewed-v1 " + fingerprint
                 and comment.get("commit_id") == plan["head"] and user.get("type") == "User"
-                and positive(user.get("id")) and user["id"] in ids - participants
+                and positive(user.get("id")) and user["id"] in ids
                 and positive(comment.get("id")) and comment["created_at"] == comment["updated_at"]):
             approvals.append(dict(user=user["id"], comment=comment["id"], fingerprint=fingerprint))
     if not approvals:
-        print("Awaiting independent Stable manual image review", fingerprint, flush=True)
-        raise MissingConfirmation("Independent Stable image review missing")
+        print("Awaiting personal Stable manual image review", fingerprint, flush=True)
+        raise MissingConfirmation("Personal Stable image review missing")
     require(len(approvals) == 1, "Ambiguous Stable image review")
     return approvals[0]
 
 
 def recheck_evidence(plan, summary):
-    # The ACP turn and the independent environment review may both take time.
+    # The ACP turn and the personal environment review may both take time.
     # Require the original immutable archives and the same live confirmations.
     require(receipts(result_artifacts(plan)) == summary["receipts"], "Evidence artifacts changed")
     items = {item["key"]: item for item in plan["cases"] if item["required"]}
@@ -323,7 +367,7 @@ def recheck_evidence(plan, summary):
     comments = confirmations(plan) if missing else []
     current = manual_confirmations(plan, missing, comments, maintainers())
     require(current == summary["manual"], "Manual evidence changed")
-    require(independent_stable_review(plan, current, comments, maintainers()) == summary.get("image_review"),
+    require(stable_image_review(plan, current, comments) == summary.get("image_review"),
             "Stable image review changed")
     recheck(plan)
 
@@ -360,27 +404,28 @@ def finalize(plan, summary, observation):
     (ARTIFACT / "verdict.json").write_bytes(canonical(verdict))
     fingerprint = digest(verdict)
     if plan["mode"] == "pr":
-        print("Independent PR evidence review fingerprint", fingerprint)
+        print("Personal PR evidence review fingerprint", fingerprint)
         if "GITHUB_STEP_SUMMARY" in os.environ:
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-                print(f"Independent PR evidence review fingerprint `{fingerprint}`", file=out)
+                print(f"Personal PR evidence review fingerprint `{fingerprint}`", file=out)
     emit(verdict="pass", fingerprint=fingerprint)
 
 
 def confirm_pr(plan, verdict, fingerprint, approvals, actor_id):
     # A PR binary and its local recorder share a runner account. Enforcing
-    # the check therefore needs independent review outside that machine.
+    # the check therefore needs personal review outside that machine.
     require(plan["mode"] == "pr" and verdict["plan"] == digest(plan) and verdict["verdict"] == "pass"
             and digest(verdict) == fingerprint and positive(actor_id), "Invalid PR proof")
     relevant = [review for review in approvals if any(
         e["name"] == "agentic-qa-pr-evidence" for e in review["environments"]
     ) and review["comment"] == fingerprint]
     require(len(relevant) == 1 and relevant[0]["state"] == "approved",
-            "Missing independent review for this attempt and evidence set")
+            "Missing personal review for this attempt and evidence set")
     reviewer = relevant[0]["user"]
-    participants = {actor_id, plan["pr_author"], *(entry["user"] for entry in verdict["manual"])}
+    ids = maintainers()
+    require(all(entry["user"] in ids for entry in verdict["manual"]), "Personal manual confirmation required")
     require(reviewer["type"] == "User" and positive(reviewer["id"])
-            and reviewer["id"] in maintainers() - participants, "Independent maintainer required")
+            and reviewer["id"] in ids, "Personal QA approval required")
     recheck_evidence(plan, verdict)
 
 

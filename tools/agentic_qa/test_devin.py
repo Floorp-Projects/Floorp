@@ -35,6 +35,15 @@ send(id=1, result=dict(protocolVersion=1))
 assert request("session/new")["mcpServers"] == []
 config = [dict(id="model", currentValue="other" if mode == "fallback" else "swe-2-flash-medium")]
 send(id=2, result=dict(sessionId="abc", configOptions=config))
+if mode == "multi":
+    for i in range(3, 12):
+        msg = json.loads(input())
+        assert msg["method"] == "session/prompt" and msg["id"] == i
+        assert msg["params"]["sessionId"] == "abc"
+        assert json.loads(msg["params"]["prompt"][1]["text"]) == {"untrusted_data": i}
+        update(sessionUpdate="agent_message_chunk", content=dict(type="text", text=json.dumps({"ok": i})))
+        send(id=i, result=dict(stopReason="end_turn"))
+    sys.exit(0)
 prompt = request("session/prompt")["prompt"]
 assert json.loads(prompt[1]["text"]) == {"untrusted_data":{"text":"untrusted"}}
 if mode == "permission": send(id=4, method="session/request_permission", params={})
@@ -83,3 +92,17 @@ class AcpTest(unittest.TestCase):
                     with self.assertRaises(ValueError) as exc:
                         self.call()
                     self.assertNotIn("untrusted", str(exc.exception))
+
+    def test_dialogue_cap_and_sequencing(self):
+        async def dialogue(send):
+            for i in range(3, end):
+                answer = await send("test", i)
+                self.assertEqual(answer, {"ok": i})
+            return answer
+
+        with patch("devin._verify"), patch.dict(os.environ, WINDSURF_API_KEY="multi"):
+            end = 12
+            self.assertEqual(devin.ask("", None, dialogue=dialogue), ("abc", {"ok": 11}))
+            end = 13
+            with self.assertRaises(ValueError):
+                devin.ask("", None, dialogue=dialogue)

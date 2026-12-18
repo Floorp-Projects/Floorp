@@ -130,7 +130,7 @@ using the synthetic bridge.
 | PR intake | [Protected workflow](../../.github/workflows/agentic_qa_pr.yml) checks GitHub association, workflow revision, run, attempt, head, current base and installer metadata. Merge revisions require the current base and head as the two parents in order. For a missing fork association, also require GitHub's PR merge ref and live fork identity. Check main directly at intake and every evidence recheck. If the PR and run both report the common ancestor, require a linked same-repository run, the exact current PR merge ref and SHA, a verified GitHub comparison and the current parents. Bind all three revisions through the final status. Preserve an outdated run and build a fresh candidate against current main. |
 | Stable | Revalidate the production v2 bundle after all five native verifications. Match original installer IDs, bytes and identities. Compare with the previous published Stable. Separate Devin sessions add differential cases and audit the complete set. Alpha and validation-only runs are excluded. |
 | Execution | The [Ubuntu controller](../../.github/workflows/agentic_qa.yml) fixes all applicable cases, including the common minimum. ACP orders the batch and may add one exploratory sequence of up to four operations from affected automated cases on that target. Each [product runner](../../.github/workflows/agentic_qa_product.yml) checks plan and ZIP digests before launch. The [execution Skill](../../.agents/skills/floorp-qa-run/SKILL.md) cannot change expectations or issue arbitrary operations. |
-| Decision | CI reconstructs mandatory coverage and operation sequences, checks screenshots, shutdown and identity, then sends verified structured observations to ACP for cross-platform findings. Findings stop promotion. CI rechecks GitHub provenance, latest status and head. The enforcing PR status additionally requires independent evidence review. Only the separate status writer gets statuses write access. |
+| Decision | CI reconstructs mandatory coverage and operation sequences, checks screenshots, shutdown and identity, then sends verified structured observations to ACP for cross-platform findings. Findings stop promotion. CI rechecks GitHub provenance, latest status and head. The enforcing PR status additionally requires personal evidence review. Only the separate status writer gets statuses write access. |
 
 The draft [#3278](https://github.com/Floorp-Projects/Floorp/pull/3278)
 preflight supplied the metadata and ZIP checks. The protected checkout at
@@ -169,27 +169,47 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    To rotate, provision a replacement, update the environment secret,
    verify a new shadow session, then revoke the previous key. On suspected
    exposure revoke immediately, stop shadow runs and inspect access history.
-3. Deploy the [static QA policy](mira_policy.md), mira_worker.py and
+3. Deploy the [static QA policy](mira_policy.md), mira_worker.py, daylight_scope.py and
    mira_audit.py together from a reviewed revision on the trusted Mira host.
    Keep the Ed25519 key in the Mira service credential qa-signing.pem.
    Pin its public key on protected main. The isolated ACP worker never
    receives signing credentials. Rotate keys and policy together with CI.
    The worker assigns IDs to patches and specifications in each portion.
    The final synthesis checks the portion manifest against the reports.
-   Missing, repeated or foreign IDs block a pass. The manifest records input
-   distribution. It cannot establish that the model understood a change.
+   Each portion reports dotted assignment IDs such as `"1.1"`. Synthesis
+   reports string portion numbers such as `"1"` and `"2"`, never dotted IDs.
+   The ACP schema constrains passes and the worker independently checks
+   exact membership. Missing, repeated or foreign IDs block a pass.
+   The manifest records input distribution. It cannot establish that
+   the model understood a change.
    After a reviewed policy update, redeliver the original synchronize
    event on the trusted host for the current HEAD. The latest valid receipt
    with this policy, base, HEAD and file inventory suppresses duplicate work,
    including Failed or Inconclusive outcomes. A stale policy cannot suppress
    a new audit. Do not replay to obtain a preferred verdict.
+   In the single-process deployment, only after confirming the ACP
+   incident is resolved and the queue is idle, a trusted host operator
+   may create one empty file in the private service working directory
+   at `qa-pending/retry-<PR>-<40-lowercase-head>-<review-id>`. Use the
+   latest signed receipt for this exact comparison. Only a worker-generated
+   timeout, unexpected EOF, transport failure or worker exit during a
+   portion or synthesis with the no-prior-failure marker qualifies. Legacy
+   receipts lack that guarantee. Record the incident and the review ID.
+   The worker consumes the request as a persistent `.claimed` file. Keep it
+   even if publication is ambiguous and inspect GitHub before intervening.
+   Recovery adds a signed review citing the original and cannot be chained.
+   Never remove audit history. A substantive failure requires a corrected PR.
+   Each turn targets 97,000 serialized input characters plus shared context.
+   A larger individual file still has to pass the original size checks.
+   Up to 12 portions and one synthesis run serially. No input is truncated
+   for admission. Trust the signed inventory for counts.
    On startup check the worker, verifier and policy SHA-256 values in
    the Mira journal against the LF Git blobs. Use a single process per
    persistent queue. Inspect stage, head, portion, size, duration and
    verdict without recording raw model output or authorization data.
-   Transient reads get up to three attempts and malformed or transient
-   model exchanges get two. Completed verdicts are never retried for
-   quality. An ambiguous POST requires a new receipt lookup before
+   Transient reads get up to three attempts and model transport failures
+   get up to two. Never retry malformed answers or completed verdicts.
+   An ambiguous POST requires a new receipt lookup before
    delivery. After three queue failures the job moves to a .held file.
    Resolve the logged cause and check the latest receipt before replay.
    The webhook runs the audit separately from ordinary review. Only a
@@ -198,7 +218,10 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    qualifies. Linux controllers need OpenSSL 3. Re-run the PR build if
    the audit arrived late. Update the branch for a stale base or head.
    A static audit does not approve execution evidence or a release.
-4. Set `AGENTIC_QA_MAINTAINERS` to comma-separated numeric GitHub user IDs.
+4. Set `AGENTIC_QA_MAINTAINERS` to `73892113` (Ryosuke-Asano).
+   The comma-separated numeric ID format is unchanged. Only that pinned
+   user may submit manual proof or approve QA evidence, even if other IDs
+   are listed. Removing the pinned ID disables those confirmations.
    Set repository variables `AGENTIC_QA_PR` and `AGENTIC_QA_STABLE`
    independently to `shadow` when ready. Leave unset or `off` to disable.
    Shadow posts `Floorp / Agentic QA (shadow)` and preserves the existing
@@ -208,18 +231,20 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
 5. The unsigned PR process shares an account with its local recorder. Hashes
    establish byte consistency and provenance, but cannot establish that the
    process reported reality. Before enforcement, create a separate main-only
-   Environment `agentic-qa-pr-evidence` with required maintainers, no
-   self-review and no credentials. Independently verify the exact packages
+   Environment `agentic-qa-pr-evidence` with Ryosuke-Asano as the sole
+   required reviewer, Prevent self-review off and no credentials. Verify the exact packages
    and evidence, reproducing the critical observations away from the PR
    runner. If confirmed, approve the deployment with only the 64-character
    fingerprint from the verification job summary in the approval comment.
    Verify it locally with `sha256sum verdict.json` from the same attempt's
    `qa-verdict-*` artifact. It covers the plan digest, result archive IDs
-   and hashes, observations, manual proof and observer session. The approver
-   must be an allowlisted user distinct from the PR author, workflow actor
-   and manual testers. CI rechecks archive availability, unchanged manual
+   and hashes, observations, manual proof and observer session. Ryosuke-Asano
+   may also author the PR, run the workflow and test the package. These
+   actions never substitute for explicit approval. The independent Mira
+   audit and existing release approval requirements remain unchanged.
+   CI rechecks archive availability, unchanged manual
    confirmations, audit, current base and head after the wait. Reject or
-   leave blocked if independent verification is unavailable.
+   leave blocked if verification outside the runner is unavailable.
 6. Only after a permissions review and positive and negative live runs on
    all targets, obtain maintainer approval for `enforce`. For PRs verify the
    enforcing status on an actual head before adding `Floorp / Agentic QA`
@@ -250,7 +275,7 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
   rate. Promote reproducible exploratory defects to a required local case.
   Optional uncertainty is reported separately. A product failure always stops.
 - For a planned manual case or a Linux prelaunch display outage only, repeat the
-  case on the exact package and architecture. An allowlisted maintainer
+  case on the exact package and architecture. Ryosuke-Asano
   posts an unedited **commit comment on the target SHA** with first line
   `floorp-qa-v1` and the following JSON on the next line. Use the per-case
   binding in the plan job summary. Record the actual observation (12–2048
@@ -259,7 +284,7 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
   comments are public. If safe evidence cannot fit, keep the case blocked.
   Supply all measured fields from the case, with their original types. For a
   manual criterion quote the exact criterion under measured.criterion and
-  describe the actual observations separately. The independent approver must
+  describe the actual observations separately. The personal approver must
   inspect the screenshot and narrative. Matching keys cannot establish the
   truth of a visual claim.
   Never substitute a manual result for a failure or partial observation.
@@ -287,7 +312,18 @@ integer `created_container` and
 page names followed by the selected page. For the upgrade, `after_reset`
 lists remaining fixture pages. For uninstall the store arrays contain the
 single remaining key, ID and container. Block if any observation is unavailable.
-A second reviewer must compare the images, IDs, URLs and observations.
+Ryosuke-Asano must compare the images, IDs, URLs and observations.
+
+For `workspaces.reopen-layout`, keep the H-22/H-23 URL checks and verify
+the actual packaged UI separately. Record source `group`, `source_label`
+and `split` in strip order. Close all content tabs before reopening. In
+`restored_urls`, use the four local page names in strip order only after
+checking the exact URLs. Record all restored group labels and their
+members, the split pair, and the visible and hidden tabs on collapse.
+Record the expanded group label, members, strip and count before selecting
+Left. Check both panes together, left to right, outside the group. Capture
+a separate labeled PNG at each transition. Reject URL-only evidence,
+substituted groups, hidden unrelated tabs and unpaired or reversed panes.
 
 For `workspaces.container-history`, start the local fixture with
 `python3 -B tools/agentic_qa/local_pages.py --container-profile`. Launch
@@ -305,7 +341,7 @@ object in the same comment. Use an integer `click_ms` from 1 to 5000,
 after saving and again when selecting the record, and `back` and `forward`
 for distinct base64 PNGs of First and Last with the navigation controls.
 The two lowercase hex digests must match. Record the visible record time
-and URLs in `observed`. Independent review must verify the images and
+and URLs in `observed`. Personal review must verify the images and
 measurements against the selected record.
 
 For PR reopen, add top-level `stages` with one value per screenshot in
@@ -333,7 +369,7 @@ from the loopback server. See REOPEN_STAGES in contract.py for the schema.
 - Budgets are three concurrent builds of at most 90 minutes each, three
   concurrent product jobs of 25 minutes each, and two controller jobs of
   22 minutes each. ACP uses at most two isolated turns for a PR and four
-  for Stable, 135 seconds per turn, 256 KiB input and 2 MiB response stream.
+  for ordinary Stable runs, 135 seconds per turn, 256 KiB input and 2 MiB response stream.
   At most 48 planned cases and one optional exploration are dispatched per
   target. The Stable author may add twelve cases. Large or truncated diffs
   need explicit review.
@@ -397,19 +433,98 @@ same URL. Record both IDs and container keys, then follow `pwa.confirm-removal`.
 Keep the screen recording continuous across confirmation. A reload can hide
 a stale row. Inspect the saved store only with Floorp closed. Discard the VM.
 
-### Independent Stable image review
+### Personal Stable image review
 
-For a Stable plan with manual evidence, a second maintainer must review the
+For a Stable plan with manual evidence, Ryosuke-Asano must review the
 actual images, each intermediate state, version, package digest, timing and
 history. Reject evidence that omits a required step or obscures its outcome.
 The verifier prints a SHA-256 of the plan digest and ordered confirmations.
 Recompute it from the retained plan and comments. After matching the
 fingerprint, post an unedited commit comment on that revision containing
-`floorp-qa-reviewed-v1 <fingerprint>`. No manual tester can approve this
-set. CI checks the reviewer and comment again before emitting a pass.
+`floorp-qa-reviewed-v1 <fingerprint>`. The same tester must explicitly approve
+the evidence in a separate comment.
+CI checks the reviewer and comment again before emitting a pass.
 This does not replace release approval. For small Stable comparisons, any
 missing or shortened patches must be recovered from both pinned trees within
 the source budget before case authoring. A missing or oversized input blocks.
+
+
+### Prepare a manual comment offline
+
+Use a trusted checkout and a private working directory outside the repository.
+Copy the gate plan from the current workflow. Obtain its digest, run ID and
+attempt independently from the trusted plan job. Confirm the head and package
+against that job. Trials do not qualify. Example for one required case:
+
+```sh
+python3 -B tools/agentic_qa/manual_form.py plan.json "$PLAN_SHA" "$RUN" "$ATTEMPT" linux-x64 common.two-window-restart my-case
+python3 -B tools/agentic_qa/manual_form.py plan.json "$PLAN_SHA" "$RUN" "$ATTEMPT" linux-x64 common.two-window-restart my-case --prepare
+```
+
+Between commands, review the case in `instructions.json` as untrusted data.
+Compare the binding with the job summary. Perform the case and fill the nulls
+in `form.json` from actual measurements. Save redacted PNGs beside it using
+the listed filenames. Only enter `pass` after checking every criterion.
+Keep a failure or blocker for investigation. Never upload the directory.
+Before preparing the draft, run the second command with `--budget` in place
+of `--prepare` after filling the observations. This reports the safe equal
+share in **bytes per PNG** and the shared base64 allowance for this specific
+form. Include every named view, the contact sheet and any history images.
+The 65,535-character limit includes the prefix, LF and canonical ASCII JSON
+with all observations. Each PNG costs four characters per started three
+bytes. Unused space can go to another image. On overflow, the helper prints
+each file's actual bytes and maximum bytes with all other files unchanged.
+The maxima cannot be used simultaneously. Keep the original observations
+and all distinct, readable, redacted views. The helper never edits PNGs.
+If the required evidence cannot fit intact, keep the case blocked. Never
+split it into multiple comments or omit a view.
+
+The second command validates local fields and encodes images in a new
+`draft.txt`. Inspect the text and every image for accuracy and privacy.
+Only Ryosuke-Asano may post the two lines once on the exact commit.
+The helper cannot check live GitHub state, attest to observations, submit
+comments or grant personal approval.
+
+### Full Stable review for oversized uncapped comparisons
+
+For fewer than 300 files and more than 80,000 recovered patch bytes, the
+author and the independent reviewer each receive all complete patches in
+their own session. Both roles see the full case set, specs and path list
+with each batch. Require an explicit empty findings list, exact part digest
+and nonempty impact summary per batch. A final turn considers interactions
+across all batches and must acknowledge the digest of the ordered records.
+The reviewer sees the final case set including additions. Stop on any
+uncertainty, missing context or partial result. Never retry a rejection.
+
+There are up to eight batches per role and one final turn per role, up to
+20 total Stable turns across four sessions. Each multi-turn session has
+a 360 second wall clock deadline, including the individual 135 second
+limits. Per-turn input and stream limits are unchanged. A complete file
+record must fit in 116,000 canonical bytes, aggregate recovery in 1 MiB,
+and the controller input in 2 MiB. Never split a file, drop content or
+substitute excerpts for an oversized part. Check contract capacity and
+the model's context limits before enabling. A digest binds the submitted
+material but cannot prove the model retained it.
+
+### Daylight applicability on pull requests
+
+Audit the complete matrix before determining scope. All 38 manual target
+pairs remain required by default. Only a complete change to the explicitly
+listed test-only paths in [daylight_scope.py](daylight_scope.py) can qualify.
+The Daylight build includes Floorp source, so ordinary shipping changes,
+shared updater code, signing, packaging, branding, registration, authentication,
+CI, dependencies and unknown changes keep the full requirement.
+
+After a passing coverage audit, Mira separately evaluates every file and
+all nine impact areas. Only an affirmative no-impact assessment produces
+the signed DAYLIGHT_SCOPE=UNAFFECTED line immediately before the report.
+A missing or uncertain assessment keeps all cases. An invalid audit blocks QA.
+The controller checks the signed scope and complete file list again before
+accepting results. The plan and summary identify the review and omitted keys.
+This leaves 24 manual pairs for a qualifying PR. No skipped case is a pass.
+Stable coverage is unchanged. Run the full Daylight matrix before any
+Daylight publication, irrespective of the scope of earlier PRs.
+
 
 ### Daylight manual evidence
 
@@ -435,6 +550,14 @@ For each scenario record the actual `status`, numeric source `artifact` ID,
 scenario trace, and `before` and `after` SHA-256 hashes of the same monitored
 installation tree. For packaging and isolation controls monitor the baseline
 that must remain untouched. Successful updates must change the tree.
+On Linux x64, signed-full-update requires channel, profile_before,
+profile_after, replacement_launched and replacement_launches for the valid
+case, missing settings, foreign channel and retry. Use floorp-daylight,
+absent, foreign and floorp-daylight respectively. Record a boolean and the
+actual integer launch count. Compare the same profile marker on all copies.
+Keep the varied settings file out of the monitored binary tree on each copy.
+The channel diagnostic alone cannot establish that installation was blocked.
+
 Retry the valid MAR on the restored original and compare the exact artifact
 and tree hashes. For Mac record both CPUs. Only a documented earlier
 channel-specific rejection may use `early-channel-rejection` in place of
@@ -443,8 +566,8 @@ channel-specific rejection may use `early-channel-rejection` in place of
 Retain the complete per-case evidence specified in
 [the Daylight matrix](../../.github/daylight/_qa/cases.yaml), including
 native statuses, signing and process records, source IDs and BuildIDs,
-for independent inspection. CI checks consistency, not the contents of
-external logs. The independent reviewer must match the recorded digests
+for personal inspection. CI checks consistency, not the contents of
+external logs. Ryosuke-Asano must match the recorded digests
 to those records and the candidate. Leave blocked if any required signed
 input, platform, retention approval or trace is missing. Do not use the
 unsigned PR trial as a substitute for signed Daylight evidence.

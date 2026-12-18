@@ -427,6 +427,39 @@ class GateTest(unittest.TestCase):
                 write_plan(path, {"note": plan["note"] + "x"})
             self.assertEqual(read_json(path), plan)
 
+    def test_tracked_daylight_inventory_and_linux_only_controls(self):
+        from contract import DAYLIGHT, daylight_checks
+
+        expected = {
+            "update-route": PR, "signed-full-update": PR, "full-mar-package": PR,
+            "product-isolation": PR, "elevated-channel": {"windows-x64"},
+            "macos-channel": {"macos-arm64"},
+        }
+        self.assertEqual(set(DAYLIGHT), {"daylight." + name for name in expected})
+        for name, targets in expected.items():
+            case = TRACKED["daylight." + name]  # cases.local() reads the tracked YAML
+            self.assertEqual(case["source"], ".github/daylight/_qa/cases.yaml")
+            self.assertEqual(case["modes"], ["pr"])
+            self.assertEqual(set(case["targets"]), targets)
+            self.assertTrue(case["required"])
+            self.assertEqual(case["automation"], "manual")
+        self.assertEqual(sum(map(len, expected.values())), 14)
+
+        key = "daylight.signed-full-update"
+        common = {"valid", "retry", "same", "older", "mismatch", "stable_mar",
+                  "starlight_mar", "modified_mar", "stable_receives_daylight"}
+        # Evaluate Linux first to expose accidental mutation of the shared inventory.
+        for target in ("linux-x64", "windows-x64", "macos-arm64"):
+            cpus = ["x86_64", "aarch64"] if target == "macos-arm64" else ["x86_64"]
+            stages = {f"{cpu}.{stage}" for cpu in cpus for stage in common}
+            actual = daylight_checks(key, target)
+            if target == "linux-x64":
+                for stage in ("x86_64.channel_missing", "x86_64.channel_foreign"):
+                    stages.add(stage)
+                    self.assertEqual(actual[stage], "UPDATE_SETTINGS_FILE_CHANNEL")
+            self.assertEqual(set(actual), stages)
+            self.assertEqual(set(DAYLIGHT[key]), common)
+
     def test_daylight_manual_proof_requires_all_platform_records(self):
         from contract import DAYLIGHT, daylight_checks
 
@@ -446,6 +479,16 @@ class GateTest(unittest.TestCase):
                     stages[name] = dict(status=status, artifact=77, input_sha256=digest("input"),
                                         log_sha256=digest(name), before=digest("original"),
                                         after=digest("updated" if status == "updated-once" else "original"))
+                linux_update = key == "daylight.signed-full-update" and target == "linux-x64"
+                if linux_update:
+                    for suffix, channel in (("valid", "floorp-daylight"), ("channel_missing", "absent"),
+                                            ("channel_foreign", "foreign"), ("retry", "floorp-daylight")):
+                        launched = suffix in ("valid", "retry")
+                        stages["x86_64." + suffix].update(
+                            channel=channel, replacement_launched=launched, replacement_launches=int(launched),
+                            profile_before=digest("marker"), profile_after=digest("marker"))
+                else:
+                    self.assertFalse({"x86_64.channel_missing", "x86_64.channel_foreign"} & stages.keys())
                 views = {name: base64.b64encode(screenshot(i)).decode()
                          for i, name in enumerate(("baseline", "results"), 1)}
                 with self.subTest(key=key, target=target):
@@ -463,6 +506,45 @@ class GateTest(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             verify(stages={k: v for k, v in stages.items() if k != name}, views=views)
                     if key == "daylight.signed-full-update":
+                        if linux_update:
+                            from itertools import combinations
+                            controls = ("valid", "channel_missing", "channel_foreign", "retry")
+                            for left, right in combinations(controls, 2):
+                                reused = deepcopy(stages)
+                                reused["x86_64." + right]["log_sha256"] = stages["x86_64." + left]["log_sha256"]
+                                with self.subTest(reused=(left, right)), self.assertRaisesRegex(
+                                        ValueError, "Repeated Daylight log"):
+                                    verify(stages=reused, views=views)
+                            for suffix in controls:
+                                name = "x86_64." + suffix
+                                row = stages[name]
+                                other = "x86_64.valid" if suffix != "valid" else "x86_64.retry"
+                                edits = [
+                                    dict(channel="wrong"), dict(profile_after=digest("different")),
+                                    dict(profile_before=digest("new"), profile_after=digest("new")),
+                                    dict(input_sha256=digest("different")), dict(artifact=78),
+                                    dict(before=digest("different")), dict(after=digest("different")),
+                                    dict(status="early-channel-rejection"), dict(log_sha256="invalid"),
+                                    dict(log_sha256=stages[other]["log_sha256"]),
+                                    dict(replacement_launched=not row["replacement_launched"]),
+                                    dict(replacement_launched=row["replacement_launches"]),
+                                    dict(replacement_launches=row["replacement_launched"]),
+                                    dict(replacement_launches=2), dict(replacement_launches=-1),
+                                    dict(replacement_launches=1 - row["replacement_launches"]),
+                                ]
+                                for edit in edits:
+                                    with self.subTest(stage=name, field=list(edit)), self.assertRaises(ValueError):
+                                        verify(stages={**stages, name: row | edit}, views=views)
+                                for field in row:
+                                    partial = {k: v for k, v in row.items() if k != field}
+                                    with self.subTest(stage=name, missing=field), self.assertRaises(ValueError):
+                                        verify(stages={**stages, name: partial}, views=views)
+                            forged = deepcopy(stages)
+                            for row in forged.values():
+                                if "profile_before" in row:
+                                    row.update(profile_before="malformed", profile_after="malformed")
+                            with self.assertRaises(ValueError):
+                                verify(stages=forged, views=views)
                         stages["x86_64.retry"]["input_sha256"] = digest("unrelated")
                         with self.assertRaises(ValueError):
                             verify(stages=stages, views=views)

@@ -77,6 +77,9 @@ def check_plan(plan, expected, run, attempt):
     require(len(keys) == len(items) <= 48 and all(
         key in keys for key, (modes, _) in COMMON.items() if mode in modes
     ), "Missing or duplicate cases")
+    if "daylight_excluded" in audit:
+        require(mode == "pr" and audit["daylight_excluded"] == sorted(DAYLIGHT)
+                and not keys.intersection(DAYLIGHT), "Invalid Daylight exclusion")
     order = plan.get("order")
     require(isinstance(order, list) and len(order) == len(keys) and set(order) == keys,
             "Execution order must cover every audited case exactly once")
@@ -100,6 +103,26 @@ def check_plan(plan, expected, run, attempt):
     else:
         sessions = [audit["author"], audit["reviewer"], plan["executor"]]
         require(all(sessions) and len(set(sessions)) == len(sessions), "Independent sessions required")
+        if "full_review" in audit or "reviewed_full" in audit:
+            proof = audit["full_review"]
+            count = proof["create"]["count"]
+            require(positive(count) and count <= len(items) == proof["audit"]["count"]
+                    and proof["created"] == digest({k: proof[k] for k in ("base", "head", "parts", "create")})
+                    and "comparison" not in audit and "reviewed_diff" not in audit
+                    and proof["base"] == plan["base"] and proof["head"] == plan["head"]
+                    and proof["audit"]["cases"] == digest(items)
+                    and proof["create"]["cases"] == digest(items[:count])
+                    and proof["impact"] == digest(audit["impact"])
+                    and digest(proof) == audit.get("reviewed_full"), "Changed full review")
+            parts = proof["parts"]
+            require(1 <= len(parts) <= 8 and len(set(parts)) == len(parts)
+                    and all(re.fullmatch("[a-f0-9]{64}", v) for v in parts), "Invalid full review inventory")
+            for role in ("create", "audit"):
+                records = proof[role]["records"]
+                require([r["part"] for r in records] == parts and all(
+                    re.fullmatch("[a-f0-9]{64}", r["prompt"]) and isinstance(r["summary"], str)
+                    and 0 < len(r["summary"].strip())
+                    and len(r["summary"].encode()) <= 2048 for r in records), "Missing full review records")
         if "comparison" in audit or "reviewed_diff" in audit:
             info = audit.get("comparison", {})
             require(info.get("base") == plan["base"] and info.get("head") == plan["head"]
@@ -358,7 +381,12 @@ CHECKPOINTS = {
     "workspaces.upgrade-workspace-backup": dict(visible="First", hidden="Other", after_reset=[],
         settings_open=True, last_count=1, other_count=1, sequence=["Last", "First", "Last"]),
     "workspaces.reopen-layout": dict(group=["One", "Two"], split=["Left", "Right"],
-        cleared=["Settings"], collapsed=["Settings", "Left", "Right"], expanded_count=5),
+        source_label="QA Pair", restored_labels=["QA Pair"], restored_members=["One", "Two"],
+        restored_split=["Left", "Right"], restored_urls=["One", "Two", "Left", "Right"],
+        cleared=["Settings"], collapsed=["Settings", "Left", "Right"], hidden=["One", "Two"],
+        expanded_count=5, expanded_label="QA Pair", expanded_members=["One", "Two"],
+        expanded_tabs=["Settings", "One", "Two", "Left", "Right"],
+        selected="Left", visible_panes=["Left", "Right"], panes_outside_group=True),
     "common.two-window-restart": dict(before=[["First", "Last", "Last"], ["One", "Two", "One"]],
         after=[["First", "Last", "Last"], ["One", "Two", "One"]], windows=2),
 }
@@ -372,7 +400,7 @@ CHECKPOINT_VIEWS = {
     "pwa.reset-deleted-container": "renamed deleted_warning reset restarted",
     "workspaces.restored-sidebar-workspaces": "initial first last other returned",
     "workspaces.upgrade-workspace-backup": "initial reset reopened",
-    "workspaces.reopen-layout": "initial cleared collapsed expanded",
+    "workspaces.reopen-layout": "initial cleared reopened collapsed expanded panes",
     "common.two-window-restart": "before after",
 }
 
@@ -384,6 +412,8 @@ DAYLIGHT = {
         "empty_feed": "no-offer", "invalid_abi": "no-request",
         "foreign_channel": "no-request", "stable": "unchanged",
     },
+    # Nine common stages per CPU. Linux channel controls are added only
+    # to the per-target copy in daylight_checks, never to this mapping.
     "daylight.signed-full-update": {
         "valid": "updated-once", "retry": "updated-once", "same": "suppressed",
         "older": "suppressed", "mismatch": "no-updater", "stable_mar": "verification-failed",
@@ -416,6 +446,9 @@ DAYLIGHT = {
 
 def daylight_checks(key, target):
     checks = DAYLIGHT[key].copy()
+    if key == "daylight.signed-full-update" and target == "linux-x64":
+        for stage in ("channel_missing", "channel_foreign"):
+            checks[stage] = "UPDATE_SETTINGS_FILE_CHANNEL"
     if key == "daylight.product-isolation" and target == "windows-x64":
         checks.update(unsigned_dll="no-repack", replaced_dll="no-repack", extra_file="no-repack",
                       authenticode="verified", browser_hash="matched", updater_hash="matched")
@@ -436,22 +469,56 @@ def daylight_checks(key, target):
     return expected
 
 
+# Bind both negative controls and the final retry to the original signed
+# input. Independent inspection of the native logs remains mandatory.
+LINUX_UPDATE_CHANNELS = {
+    "x86_64.valid": "floorp-daylight",
+    "x86_64.channel_missing": "absent",
+    "x86_64.channel_foreign": "foreign",
+    "x86_64.retry": "floorp-daylight",
+}
+
+
+def daylight_fields(key, target, name):
+    fields = set("status artifact input_sha256 before after log_sha256".split())
+    if (key == "daylight.signed-full-update" and target == "linux-x64"
+            and name in LINUX_UPDATE_CHANNELS):
+        fields.update(("channel", "profile_before", "profile_after",
+                       "replacement_launched", "replacement_launches"))
+    return fields
+
+
+def check_linux_update(records):
+    original = records["x86_64.valid"]
+    marker = original["profile_before"]
+    require(isinstance(marker, str) and re.fullmatch("[0-9a-f]{64}", marker),
+            "Invalid Linux Daylight profile marker")
+    for name, channel in LINUX_UPDATE_CHANNELS.items():
+        row = records[name]
+        launched = channel == "floorp-daylight"
+        require(all(row[k] == original[k] for k in ("artifact", "input_sha256", "before")),
+                "Linux Daylight control differs from signed input")
+        require(row["channel"] == channel and row["replacement_launched"] is launched
+                and type(row["replacement_launches"]) is int
+                and row["replacement_launches"] == int(launched)
+                and row["profile_before"] == row["profile_after"] == marker,
+                "Incorrect Linux Daylight channel control")
+
+
 def daylight_proof(key, data):
     expected = daylight_checks(key, data["target"])
     require(isinstance(data.get("stages"), tuple), "Missing Daylight records")
     stages = unique(data["stages"])
     require(stages.keys() == expected.keys(), "Incomplete Daylight coverage")
-    records, logs = {}, set()
+    records = {}
     for name, status in expected.items():
         require(isinstance(stages[name], tuple), "Missing Daylight checkpoint")
         row = unique(stages[name])
-        require(set(row) == {"status", "artifact", "input_sha256", "before", "after", "log_sha256"}
+        require(set(row) == daylight_fields(key, data["target"], name)
                 and positive(row["artifact"]) and all(
                     isinstance(row[k], str) and re.fullmatch("[0-9a-f]{64}", row[k])
                     for k in ("input_sha256", "before", "after", "log_sha256")),
                 "Missing Daylight artifact or hashes")
-        require(row["log_sha256"] not in logs, "Repeated Daylight log")
-        logs.add(row["log_sha256"])
         # Only the Mac harness may demonstrate a channel-specific earlier rejection.
         early = (key == "daylight.macos-channel" and status == "UPDATE_SETTINGS_FILE_CHANNEL"
                  and row["status"] == "early-channel-rejection")
@@ -459,7 +526,13 @@ def daylight_proof(key, data):
         require((row["before"] != row["after"]) == (status == "updated-once"),
                 "Unexpected Daylight installation change")
         records[name] = row
+    # Across the entire target, including all pairs of Linux valid,
+    # channel_missing, channel_foreign and retry, require independent logs.
+    require(len({row["log_sha256"] for row in records.values()}) == len(expected),
+            "Repeated Daylight log")
     if key == "daylight.signed-full-update":
+        if data["target"] == "linux-x64":
+            check_linux_update(records)
         for name, row in records.items():
             if name.endswith(".retry"):
                 original = records[name.removesuffix(".retry") + ".valid"]
