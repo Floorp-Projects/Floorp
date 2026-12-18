@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """Packaged two-window restoration and guest-only Web Apps edit checks."""
-from contextlib import contextmanager
+import hashlib
 import json
 import os
-from pathlib import Path
-import subprocess
 import platform
 import time
 from urllib.parse import urljoin
@@ -249,12 +247,49 @@ def open_apps(client):
     controls(client)[3]("webapps")
 
 
+# Windows Server 2025, hosted guest, 100% scaling. Hash of the exact
+# 350 x 158 RGB toast interior including the app name, pin question and
+# both buttons, verified in independent runs 50262864727 and 50263488272.
+# A different locale, theme, position or fixture must never receive input.
+OCEAN_PIN = "9e5114d089200898f1d18c12cef3557b524f9165d6415e4263ba2eb7edc0f822"
+
+
+def decline_ocean_pin(desktop, mouse):
+    primary = desktop.monitors[1]
+    if any(primary[k] != v for k, v in dict(left=0, top=0, width=1024, height=768).items()):
+        return False
+    for _ in range(2):
+        shot = desktop.grab(dict(left=650, top=540, width=350, height=158))
+        if hashlib.sha256(shot.rgb).hexdigest() != OCEAN_PIN:
+            return False
+    # Centre of "No, thanks" in the verified toast. No keyboard fallback.
+    if not mouse.SetCursorPos(910, 675):
+        return False
+    mouse.mouse_event(2, 0, 0, 0, 0)
+    mouse.mouse_event(4, 0, 0, 0, 0)
+    mouse.SetCursorPos(512, 320)
+    return True
+
+
+def guest_pin_prompt():
+    if not (os.environ.get("QA_OFFLINE") == "Windows" and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and platform.system() == "Windows"):
+        return False
+    import ctypes
+    import mss
+    with mss.mss() as desktop:
+        return decline_ocean_pin(desktop, ctypes.windll.user32)
+
+
 def listed(client, blue, red_url, red_container, badge=None):
     # Inspect the rendered list before asking the read-only bridge for its
     # independently persisted identities. Neither step reloads or focuses it.
     names = ([blue] if blue else []) + [RED]
 
+    declined = False
+
     def read():
+        nonlocal declined
         rows = client.script("""
             const visible = """ + VISIBLE + """;
             const alert = document.querySelector('[role=alert]');
@@ -286,6 +321,10 @@ def listed(client, blue, red_url, red_container, badge=None):
             # Never export arbitrary alert text from the product.
             code = rows if rows in {"rename", "container", "native", "uninstall"} else "unknown"
             raise Mismatch("web-app-alert-" + code)
+        if not rows and blue == OCEAN and red_container == 1 and not declined and platform.system() == "Windows":
+            if client.script("""return document.querySelector(
+                '[role=dialog] input[aria-label="Enter new name"]')?.value === "QA Ocean";""") is True:
+                declined = guest_pin_prompt()
         if not rows or sorted(row["name"] for row in rows) != sorted(names):
             return None
         for row in rows:
@@ -614,29 +653,6 @@ def observe_rename(client):
         raise Mismatch(label) from None
 
 
-@contextmanager
-def decline_fixture_pin(ctx, fixture):
-    # A Windows shell prompt can keep the browser's rename promise pending.
-    # Observe the real Shell UI in parallel, within the existing DOM deadline.
-    if platform.system() != "Windows":
-        yield
-        return
-    require(ctx.isolated_guest is True and os.environ.get("QA_OFFLINE") == "Windows"
-            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-            and os.environ.get("GITHUB_ACTIONS") == "true"
-            and fixture in (OCEAN, RED), "unsafe-pin-request")
-    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    helper = Path(__file__).resolve().with_name("decline_fixture_pin.ps1")
-    with subprocess.Popen([str(shell), "-NoProfile", "-NonInteractive", "-File", str(helper), fixture],
-                          stdin=subprocess.DEVNULL, creationflags=0x08000000) as process:
-        try:
-            yield
-        finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait(timeout=3)
-
-
 def reset(ctx, store, initial, stages):
     with ctx.launch() as client:
         start_settings(client)
@@ -655,9 +671,8 @@ def reset(ctx, store, initial, stages):
         client.command("WebDriver:ElementSendKeys", {"id": element, "text": OCEAN})
         _, wait, click, _ = controls(client)
         wait("name-not-typed", """document.querySelector('[role=dialog] input')?.value === "QA Ocean" """)
-        with decline_fixture_pin(ctx, OCEAN):
-            click("rename-app", DIALOG + '//button[normalize-space(.)="Rename"]')
-            rows, _ = observe_rename(client)
+        click("rename-app", DIALOG + '//button[normalize-space(.)="Rename"]')
+        rows, _ = observe_rename(client)
         stages["renamed"] = [row[2] for row in sorted(rows, key=lambda item: item[1])]
         ctx.capture("renamed")
         client.context("chrome")
@@ -674,9 +689,8 @@ def reset(ctx, store, initial, stages):
               f' and normalize-space(.)="{TEMP_CONTAINER}"]')
         require(client.script("return document.querySelector('[role=dialog] select').value;") == str(created),
                 "wrong-container-selected")
-        with decline_fixture_pin(ctx, RED):
-            click("save-container", DIALOG + '//button[normalize-space(.)="Save"]')
-            listed(client, OCEAN, RED_URL, created, TEMP_CONTAINER)
+        click("save-container", DIALOG + '//button[normalize-space(.)="Save"]')
+        listed(client, OCEAN, RED_URL, created, TEMP_CONTAINER)
         open_apps(client)
         rows, _ = listed(client, OCEAN, RED_URL, created, TEMP_CONTAINER)
         stages["saved_container"] = next(row[3] for row in rows if row[2] == RED)
@@ -684,9 +698,8 @@ def reset(ctx, store, initial, stages):
         open_apps(client)
         _, stages["deleted_warning"] = listed(client, OCEAN, RED_URL, created, "Container deleted")
         ctx.capture("deleted_warning")
-        with decline_fixture_pin(ctx, RED):
-            click("reset-deleted-container", ROW.format(RED) + '//button[normalize-space(.)="Reset"]')
-            _, stages["reset_warning"] = listed(client, OCEAN, RED_URL, 0)
+        click("reset-deleted-container", ROW.format(RED) + '//button[normalize-space(.)="Reset"]')
+        _, stages["reset_warning"] = listed(client, OCEAN, RED_URL, 0)
         ctx.capture("reset")
         client.context("chrome")
     stored(store, OCEAN, RED_URL, 0)
