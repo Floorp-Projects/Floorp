@@ -45,6 +45,7 @@ const TEST_RUN_ID_PREF = "nora.tests.run_id";
 const TEST_CONTROL_FILE = "nora-tests-control.json";
 const TEST_CONTROL_SCHEMA_VERSION = 1;
 const MAX_TEST_EXECUTION_TIMEOUT_MS = 1_800_000;
+const MAX_COLLECTION_TIMEOUT_MS = 3_600_000;
 const DEFAULT_TEST_COLLECTION_TIMEOUT_MS = MAX_TEST_EXECUTION_TIMEOUT_MS;
 const DEFAULT_AUTOSTART_READY_TIMEOUT_MS = MAX_TEST_EXECUTION_TIMEOUT_MS;
 const AUTOSTART_POLL_INTERVAL_MS = 1_000;
@@ -68,7 +69,7 @@ Options:
   --near, -n <path>              Run tests near a directory or source file
   --list, -l                     List resolved targets without executing
   --layer <all|chrome|esm|pages> Filter by test layer (default: all)
-  --timeout-ms <ms>              Browser result collection timeout (default/max: 1800000)
+  --timeout-ms <ms>              Browser result collection timeout (default: 1800000, max: 3600000)
   --startup-timeout-ms <ms>      Auto-start browser ready timeout (default/max: 1800000)
   --no-autostart                 Do not auto-start browser when unavailable
   --env browser                  Accepted for compatibility; host mode is not supported
@@ -365,7 +366,7 @@ export function parseOptions(args: string[]): RunnerOptions {
       parsed["timeout-ms"],
       "timeout-ms",
       DEFAULT_TEST_COLLECTION_TIMEOUT_MS,
-      MAX_TEST_EXECUTION_TIMEOUT_MS,
+      MAX_COLLECTION_TIMEOUT_MS,
     ),
     startupTimeoutMs: parsePositiveIntegerMs(
       parsed["startup-timeout-ms"],
@@ -1499,11 +1500,13 @@ export async function stopWindowsAutoStartedBrowser(
 
 function startTestBrowserProcess(): Deno.ChildProcess {
   const denoPath = Deno.execPath();
+  // Keep startup diagnostics when the hosted browser exits before connecting.
+  const output = Deno.env.get("GITHUB_ACTIONS") === "true" ? "inherit" : "null";
   return new Deno.Command(denoPath, {
     args: ["task", "feles-build", "test"],
     cwd: PROJECT_ROOT,
-    stdout: "null",
-    stderr: "null",
+    stdout: output,
+    stderr: output,
   }).spawn();
 }
 
@@ -2083,7 +2086,37 @@ export function clearBrowserTestControlPrefs(
   }
 }
 
-async function main(): Promise<number> {
+// Start a fresh browser between window-heavy backup suites on hosted Macs.
+// Every discovered file belongs to exactly one batch, including new suites.
+export function browserBatches(files: string[]): string[][] {
+  const batches = new Map<string, string[]>();
+  for (const file of files) {
+    const group = file.match(/\/workspaces\/test\/(workspacesBackupQaG\d+)/)
+      ?.[1];
+    const key = group ?? "other";
+    const batch = batches.get(key) ?? [];
+    batch.push(file);
+    batches.set(key, batch);
+  }
+  return [...batches.values()];
+}
+
+// The launcher can exit before the browser releases its Marionette port.
+// Never attach the next batch to a previous browser or kill a new listener.
+export async function waitForBatchShutdown(
+  listening: () => Promise<boolean>,
+  pause: (ms: number) => Promise<void>,
+): Promise<void> {
+  for (let elapsed = 0; elapsed < AUTOSTART_STOP_TIMEOUT_MS; elapsed += 100) {
+    if (!await listening()) return;
+    await pause(100);
+  }
+  if (await listening()) {
+    throw new Error("Previous test browser still listening");
+  }
+}
+
+async function main(batch?: string[]): Promise<number> {
   const startedAt = new Date();
   const logLines: string[] = [];
   const logFilePath = path.join(
@@ -2131,7 +2164,11 @@ async function main(): Promise<number> {
       return exitCode;
     }
 
-    const runDeadlineMs = Date.now() + MAX_TEST_EXECUTION_TIMEOUT_MS;
+    const overallTimeoutMs = Math.max(
+      MAX_TEST_EXECUTION_TIMEOUT_MS,
+      options.timeoutMs,
+    );
+    const runDeadlineMs = Date.now() + overallTimeoutMs;
     const resolveStageTimeoutMs = (
       requestedMs: number,
       stageName: string,
@@ -2139,7 +2176,7 @@ async function main(): Promise<number> {
       const remainingMs = runDeadlineMs - Date.now();
       if (remainingMs <= 0) {
         throw new Error(
-          `Overall test execution exceeded ${MAX_TEST_EXECUTION_TIMEOUT_MS}ms before ${stageName}.`,
+          `Overall test execution exceeded ${overallTimeoutMs}ms before ${stageName}.`,
         );
       }
       return Math.min(requestedMs, remainingMs);
@@ -2153,11 +2190,11 @@ async function main(): Promise<number> {
     );
     writeLine(
       "INFO",
-      `Configured timeouts: collection=${options.timeoutMs}ms, startup=${options.startupTimeoutMs}ms, overall-cap=${MAX_TEST_EXECUTION_TIMEOUT_MS}ms`,
+      `Configured timeouts: collection=${options.timeoutMs}ms, startup=${options.startupTimeoutMs}ms, overall-cap=${overallTimeoutMs}ms`,
     );
     writeSection("Discovered Test Targets");
 
-    let testFiles = discoverBrowserTests();
+    let testFiles = batch ?? discoverBrowserTests();
     testFiles = filterByLayer(testFiles, options.layer);
     if (options.near) {
       testFiles = filterNear(testFiles, options.near);
@@ -2184,7 +2221,8 @@ async function main(): Promise<number> {
     writeLine("INFO", "Waiting for browser test results via prefs file...");
 
     const runningBeforeConnect = await hasRunningTestBrowser();
-    const scopedRun = options.near !== undefined || options.layer !== "all";
+    const scopedRun = batch !== undefined || options.near !== undefined ||
+      options.layer !== "all";
     if (runningBeforeConnect && scopedRun) {
       writeLine(
         "ERROR",
@@ -2428,6 +2466,13 @@ async function main(): Promise<number> {
           `Downloaded Firefox coverage: ${downloadedResults.length} file(s), ${downloadedTasks.length} task(s), ${passedDownloadedTasks} passed`,
         );
       }
+      if (batch && passed !== batch.length) {
+        writeLine(
+          "ERROR",
+          `Expected ${batch.length} passing files, got ${passed}`,
+        );
+        exitCode = 1;
+      }
       if (failed > 0) {
         exitCode = 1;
       }
@@ -2449,7 +2494,10 @@ async function main(): Promise<number> {
     try {
       await stopPageTestServers?.();
     } catch (error) {
-      writeLine("ERROR", `Failed to stop UI test servers: ${errorToMessage(error)}`);
+      writeLine(
+        "ERROR",
+        `Failed to stop UI test servers: ${errorToMessage(error)}`,
+      );
       exitCode = 1;
     }
     if (autoStartedBrowser) {
@@ -2512,6 +2560,46 @@ async function main(): Promise<number> {
 }
 
 if (import.meta.main) {
-  const exitCode = await main();
-  Deno.exit(exitCode);
+  if (Deno.env.get("FLOORP_ISOLATE_WINDOW_TESTS") === "1") {
+    const options = parseOptions(Deno.args);
+    if (
+      !options.autoStart || options.near || options.layer !== "all" ||
+      options.listOnly || options.help
+    ) {
+      throw new Error("Window isolation requires a full auto-started run");
+    }
+    const files = discoverBrowserTests();
+    if (!files.length) throw new Error("Empty browser test discovery");
+    // Each hosted batch owns a fresh profile. Refuse to move an existing
+    // developer profile, even when isolation is requested locally.
+    const profileRoot = path.dirname(PATHS.profile_test);
+    await Deno.mkdir(profileRoot, { recursive: true });
+    await Deno.mkdir(PATHS.profile_test);
+    const archive = await Deno.makeTempDir({
+      dir: profileRoot,
+      prefix: "batches-",
+    });
+    const batches = browserBatches(files);
+    let failed = false;
+    for (const [index, batch] of batches.entries()) {
+      console.log(
+        `Browser batch ${index + 1}/${batches.length}: ${batch.length} files`,
+      );
+      if (index > 0) {
+        await waitForBatchShutdown(hasRunningTestBrowser, sleep);
+        await Deno.rename(
+          PATHS.profile_test,
+          path.join(archive, String(index)),
+        );
+        await Deno.mkdir(PATHS.profile_test);
+      }
+      if (await main(batch) !== 0) failed = true;
+    }
+    if (failed) Deno.exit(1);
+    console.log(
+      `All ${files.length} browser files passed across ${batches.length} batches`,
+    );
+  } else {
+    Deno.exit(await main());
+  }
 }
