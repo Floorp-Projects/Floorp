@@ -7,6 +7,7 @@ import { createRoot } from "solid-js";
 import {
   assert,
   assertEquals,
+  assertStringArrayEqual,
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import {
@@ -763,6 +764,121 @@ async function testDisposedCapture(workspaces: boolean): Promise<void> {
   }, workspaces);
 }
 
+// Keep both windows alive to isolate lifetime.abort() from owner unload.
+// G4 testFlushOwnerClosed covers retry from a surviving window after unload.
+async function testDisposeDuringFlush(): Promise<void> {
+  await withWorkspaceWindow(async (win) => {
+    const directory = PathUtils.join(
+      PathUtils.profileDir,
+      "workspaces",
+      "backup",
+    );
+    const files = async () =>
+      (await IOUtils.exists(directory))
+        ? (await IOUtils.getChildren(directory)).sort()
+        : [];
+    const before = await files();
+    const lastRun = () =>
+      Services.prefs.getStringPref(WORKSPACE_BACKUP_LAST_RUN_PREF_NAME, "");
+    const { TabStateFlusher } = ChromeUtils.importESModule(
+      "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
+    ) as { TabStateFlusher: { flush(browser: unknown): Promise<unknown> } };
+    const tabs = win.gBrowser as unknown as {
+      selectedTab: XULElement;
+      getBrowserForTab(tab: XULElement): unknown;
+      addTabsProgressListener(listener: unknown): void;
+      removeTabsProgressListener(listener: unknown): void;
+    };
+    const held = tabs.getBrowserForTab(tabs.selectedTab);
+    const hold = Promise.withResolvers<boolean>();
+    const flush = TabStateFlusher.flush;
+    const add = tabs.addTabsProgressListener;
+    const remove = tabs.removeTabsProgressListener;
+    const host: WorkspacesBackupHost = {
+      supportsWorkspaceRestore: false,
+      isWorkspaceID: (id: string): id is TWorkspaceID => false && id !== "",
+      getRawWorkspace: () => undefined,
+      restoreWorkspaceState: () => Promise.reject(new Error("unused")),
+    };
+    const { service, disposeRoot } = createRoot((disposeRoot) => ({
+      service: new WorkspacesBackupService(host),
+      disposeRoot,
+    }));
+    let registered: unknown;
+    let observed: unknown;
+    let detachCount = 0;
+    const outcomes: string[] = [];
+    try {
+      tabs.addTabsProgressListener = function (listener) {
+        add.call(this, listener);
+        registered = listener;
+      };
+      tabs.removeTabsProgressListener = function (listener) {
+        remove.call(this, listener);
+        if (listener === observed) detachCount++;
+      };
+      TabStateFlusher.flush = (browser) => {
+        if (browser !== held) return flush.call(TabStateFlusher, browser);
+        observed = registered;
+        return hold.promise;
+      };
+      const capture = service.backupNow("manual").then(
+        () => outcomes.push("published"),
+        (error: Error) => outcomes.push(error.message),
+      );
+      await waitFor(
+        () => !!observed,
+        "flush started with a registered listener",
+      );
+      assertEquals(detachCount, 0, "listener attached while held");
+      assertEquals(outcomes.length, 0, "public capture still pending");
+      // The scheduler reserves lastRun before flushing. Disposal and the
+      // late completion must not advance that timestamp a second time.
+      const reserved = lastRun();
+      service.dispose();
+      assertEquals(
+        detachCount,
+        1,
+        "dispose synchronously detached the listener",
+      );
+      await waitFor(
+        () => outcomes.length > 0,
+        "dispose rejects while held",
+        5000,
+      );
+      await capture;
+      const checkAborted = async () => {
+        assertStringArrayEqual(
+          outcomes,
+          ["tab-history-flush-interrupted"],
+          "public rejection exactly once",
+        );
+        assertEquals(detachCount, 1, "listener removed exactly once");
+        assertEquals(
+          lastRun(),
+          reserved,
+          "dispose preserved the reserved lastRun",
+        );
+        assertStringArrayEqual(
+          await files(),
+          before,
+          "no backup or temporary file published",
+        );
+      };
+      await checkAborted();
+      hold.resolve(true);
+      await settle();
+      await checkAborted();
+    } finally {
+      hold.resolve(true);
+      TabStateFlusher.flush = flush;
+      tabs.addTabsProgressListener = add;
+      tabs.removeTabsProgressListener = remove;
+      disposeRoot();
+    }
+  }, false);
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("workspacesBackupQaG1Capture.test.ts", [
     { name: "A-03/A-05 workspace attribution", fn: testWorkspaceAttribution },
@@ -786,6 +902,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "disposed tabs-mode capture rejects before publication",
       fn: () => testDisposedCapture(false),
+    },
+    {
+      name: "dispose during pending history flush aborts without publication",
+      fn: testDisposeDuringFlush,
     },
   ]);
 }
