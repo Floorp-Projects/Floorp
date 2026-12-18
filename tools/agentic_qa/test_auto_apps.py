@@ -79,6 +79,8 @@ class WebApps(unittest.TestCase):
         with patch.object(apps, "reset") as reset:
             apps.run(ctx)
         reset.assert_called_once()
+        self.assertIs(ctx.prefs["browser.shell.shortcut.test"], True)
+        self.assertNotIn("browser.shell.shortcut.test", apps.pwa.PREFS)
         records = json.loads(self.store.read_bytes())
         manual = json.loads(pwa.reset_fixture())
         self.assertEqual(records.keys(), manual.keys())
@@ -112,6 +114,7 @@ class WebApps(unittest.TestCase):
         alert = "web-app-alert-rename"
         with patch.object(apps, "listed", side_effect=apps.Mismatch(alert)):
             for state in ("no-directory", "no-icon", "no-shortcut", "shortcut-present",
+                          "access-denied", "not-found", "invalid-argument", "create-shortcut", "write-icon",
                           None, "private path", {"unknown": True}, RuntimeError("private text")):
                 client = Mock()
                 if isinstance(state, Exception):

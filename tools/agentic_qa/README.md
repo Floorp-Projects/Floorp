@@ -122,11 +122,11 @@ It uses temporary synthetic profiles, fixed local pages and packaged binaries.
   The runner stays outside it and the Python process drops privileges.
   A prelaunch display outage records an unavailable display. The wrapper
   never starts a second browser command after the first one begins.
-- [macOS](offline-macos.sh) uses a disposable unprivileged guest identity,
-  headless native windows, and a PF anchor blocking outbound TCP and UDP
-  outside loopback for that identity. Gecko retains its native content
-  sandbox. The Actions agent and artifact transfer stay outside the account.
-  Missing filters or an existing account prevent execution.
+- [macOS](offline-macos.sh) retains the guest GUI session and creates a
+  dedicated primary group for the product command. A PF anchor blocks TCP
+  and UDP outside loopback for that group. Gecko retains its native content
+  sandbox. Missing filter rules or a group mismatch prevent execution.
+  This controls sockets of the group, not arbitrary OS services.
 - Windows [firewall rules](offline.ps1) cover enumerated installed executables,
   including the previous package when present. This is a per-program control.
   It does not prove whole-guest network isolation or cover arbitrary helpers.

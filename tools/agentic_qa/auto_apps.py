@@ -513,6 +513,16 @@ def observe_rename(client):
                 if (dir.isSymlink() || !dir.isDirectory()) return null;
                 dir.append("icon.ico");
                 if (!dir.exists() || !dir.isFile() || !dir.fileSize) return "no-icon";
+                const messages = Services.console.getMessageArray?.() || [];
+                const failure = messages.map(m => m.message || "").reverse().find(
+                    text => text.includes("[SiteSpecificBrowserManager] Rename failed:"));
+                if (failure) {
+                    if (failure.includes("NS_ERROR_FILE_ACCESS_DENIED")) return "access-denied";
+                    if (failure.includes("NS_ERROR_FILE_NOT_FOUND")) return "not-found";
+                    if (failure.includes("NS_ERROR_INVALID_ARG")) return "invalid-argument";
+                    if (failure.includes("createShortcut")) return "create-shortcut";
+                    if (failure.includes("writeShortcutIcon")) return "write-icon";
+                }
                 const shortcut = Services.dirsvc.get("Home", Ci.nsIFile);
                 for (const part of ["AppData", "Roaming", "Microsoft", "Windows",
                                     "Start Menu", "Programs", "QA Ocean.lnk"]) shortcut.append(part);
@@ -522,7 +532,8 @@ def observe_rename(client):
         except Exception:
             # Diagnostics must never downgrade a product failure to blocked.
             state = None
-        if state in ("no-directory", "no-icon", "no-shortcut", "shortcut-present"):
+        if state in ("no-directory", "no-icon", "no-shortcut", "shortcut-present",
+                     "access-denied", "not-found", "invalid-argument", "create-shortcut", "write-icon"):
             raise Mismatch("web-app-alert-rename-win-" + state) from None
         raise
 
@@ -597,6 +608,10 @@ def run(ctx):
         raise ControlUnavailable("disposable-offline-guest-required")
     uninstall = ctx.key == "pwa.confirm-removal"
     ctx.prefs.update(pwa.edit_preferences())
+    if not uninstall:
+        # Gecko otherwise permits shortcut writes to report success without
+        # doing file I/O under automation. Only enable them in the guest.
+        ctx.prefs["browser.shell.shortcut.test"] = True
     ctx.prefs.update({"privacy.userContext.enabled": True, "privacy.userContext.ui.enabled": True})
     store = ctx.profile / "ssb" / "ssb.json"
     store.parent.mkdir(mode=0o700)

@@ -166,6 +166,19 @@ class BrowserTest(unittest.TestCase):
         self.host.returncode = 1
         self.assertEqual(self.run_case()["status"], "fail")
 
+    def test_start_menu_registration_only_for_guest_edit_installation(self):
+        package = self.root / "package.exe"
+        package.touch()
+        for i, (host, actions, requested, value) in enumerate([
+                ("github-hosted", "true", True, "true"), ("github-hosted", "true", False, "false"),
+                ("github-hosted", "false", True, "false"), ("self-hosted", "true", True, "false")]):
+            with patch.dict(browser.os.environ, RUNNER_ENVIRONMENT=host, GITHUB_ACTIONS=actions), patch.object(
+                    browser.platform, "system", return_value="Windows"), patch.object(
+                    browser.subprocess, "run", side_effect=RuntimeError("stop before installation")) as launch:
+                with self.assertRaisesRegex(RuntimeError, "stop before installation"):
+                    browser._install(package, self.root / str(i), PACKAGE, native_shortcuts=requested)
+                self.assertIn("/StartMenuShortcut=" + value + " ", launch.call_args.args[0])
+
     def test_wrong_platform_and_candidate_mismatch_stop_before_install(self):
         archive = self.root / "package.tar.xz"
         archive.write_bytes(b"other package")
@@ -175,7 +188,7 @@ class BrowserTest(unittest.TestCase):
             browser.execute(archive, None, dict(PACKAGE, target="macos-arm64"), [CASE], self.root, {})
         self.launch.assert_not_called()
 
-    def test_only_prelaunch_display_failure_is_manual_eligible(self):
+    def test_prelaunch_display_failure_is_blocked(self):
         with patch.dict(browser.os.environ, {}, clear=True), patch.object(browser.platform, "system", return_value="Linux"):
             row = self.run_case()
         self.assertEqual((row["status"], row["reason"], row["observed"]), ("blocked", "environment", {}))

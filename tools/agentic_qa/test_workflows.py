@@ -35,9 +35,9 @@ class Workflows(unittest.TestCase):
             self.assertIn("vars.AGENTIC_QA_DEVICE_PUBLIC_KEY", str(workflow("agentic_qa")["jobs"][job]))
         wrapper = (ROOT / "tools/agentic_qa/offline-macos.sh").read_text(encoding="utf8")
         self.assertLess(wrapper.index("github-hosted"), wrapper.index("/usr/bin/dscl"))
-        self.assertIn("out quick on ! lo0 proto { tcp udp } from any to any user", wrapper)
+        self.assertIn("out quick on ! lo0 proto { tcp udp } from any to any group", wrapper)
         self.assertLess(wrapper.index("Status: Enabled"), wrapper.index("product.py run"))
-        self.assertIn('sudo -n -u "$account" /usr/bin/env -i', wrapper)
+        self.assertIn('sudo -n -u "$account" -g "$group" /usr/bin/env -i', wrapper)
         self.assertNotIn("sandbox-exec", wrapper)
 
     def test_products_cannot_use_controller_environment_or_mutate_status(self):

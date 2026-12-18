@@ -59,7 +59,7 @@ def _target():
     return os_name + "-" + arch[platform.machine().lower()]
 
 
-def _install(package, root, expected):
+def _install(package, root, expected, *, native_shortcuts=False):
     package = package.resolve(strict=True)
     if "sha256" in expected:
         with package.open("rb") as stream:
@@ -90,8 +90,12 @@ def _install(package, root, expected):
     else:
         # The SFX passes switches to NSIS, which expects quotes around the value only.
         install = root / "app"
+        # Use the normal Start Menu registration in disposable Windows guests
+        # for the native shortcut log. Never register a shortcut on local hosts.
+        start = "true" if (native_shortcuts and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                           and os.environ.get("GITHUB_ACTIONS") == "true") else "false"
         run(f'"{package}" -y /S /InstallDirectoryPath="{install}" /DesktopShortcut=false '
-            '/DesktopLauncher=false /StartMenuShortcut=false /PrivateBrowsingShortcut=false '
+            f'/DesktopLauncher=false /StartMenuShortcut={start} /PrivateBrowsingShortcut=false '
             '/TaskbarShortcut=false /MaintenanceService=false /RegisterDefaultAgent=false')
         binary = install / "floorp.exe"
     binary = binary.resolve(strict=True)
@@ -572,7 +576,8 @@ def execute(package: Path, previous: Path | None, candidate: dict, cases: list[d
     output.mkdir(exist_ok=True, parents=True)
     with _temporary_directory() as directory:
         root = Path(directory).resolve()
-        binary = _install(package, root / "candidate", candidate)
+        binary = _install(package, root / "candidate", candidate, native_shortcuts=any(
+            item["key"] == "pwa.reset-deleted-container" for item in cases))
         prior = _install(previous, root / "previous", candidate["previous"]) if previous else None
         if platform.system() == "Windows" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
             subprocess.run(["pwsh", "-NoProfile", "-File", HERE / "offline.ps1", root], check=True, timeout=180)
