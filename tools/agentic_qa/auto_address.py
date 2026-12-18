@@ -27,6 +27,13 @@ def seed(ctx):
 
 
 FIELD = """
+// Gecko hides chrome-only properties in CSSOM. Read the actual CSS variable
+// consumed by the declaration, then require native drag behavior in both regions.
+function dragging(node) {
+    const style = getComputedStyle(node);
+    return style.getPropertyValue("-moz-window-dragging").trim() ||
+        style.getPropertyValue("--floorp-pwa-window-dragging").trim();
+}
 const field = document.getElementById("urlbar-input");
 const bar = document.getElementById("nav-bar");
 const root = document.documentElement;
@@ -77,7 +84,7 @@ def pointer(client, url, gesture):
                 for (let cx = Math.ceil(b.left+8); cx < b.right-65; cx += 4) {
                     const hit = document.elementFromPoint(cx, cy);
                     if (!hit || !bar.contains(hit) || hit.closest("input,button,toolbarbutton,#urlbar") ||
-                        getComputedStyle(hit).getPropertyValue("-moz-window-dragging") !== "drag") continue;
+                        hit.closest("#ssb-container-indicator") || dragging(hit) !== "drag") continue;
                     start = cx; end = cx + 48; row = cy; found = true; break;
                 }
                 if (found) break;
@@ -143,6 +150,14 @@ def selection(client, url, read, gesture):
     return until("incomplete-" + gesture, stable)
 
 
+def check_address(flags):
+    # Report every mismatch, but never include the fixture URL or browser data.
+    names = ("readonly", "aria", "pointer", "selection", "drag", "overlay", "url")
+    require(isinstance(flags, list) and len(flags) == len(names), "address-not-ready")
+    failed = [name for name, ok in zip(names, flags) if ok is not True]
+    require(not failed, "address-" + "-".join(failed))
+
+
 def exercise(ctx, client, url, stage):
     def read(script, *args):
         return client.script(FIELD + "if (!ready) return null;\n" + script, url, *args)
@@ -150,12 +165,12 @@ def exercise(ctx, client, url, stage):
     flags = read("""
         const css = getComputedStyle(field);
         const overlay = getComputedStyle(document.getElementById("urlbar"), "::after");
-        return [field.readOnly && field.getAttribute("aria-readonly") === "true",
-                css.pointerEvents === "auto" && css.userSelect === "text" &&
-                css.getPropertyValue("-moz-window-dragging") === "no-drag" &&
-                overlay.pointerEvents === "none", field.value];
+        return [field.readOnly, field.getAttribute("aria-readonly") === "true",
+                css.pointerEvents === "auto", css.userSelect === "text",
+                dragging(field) === "no-drag" && dragging(bar) === "drag",
+                overlay.pointerEvents === "none", field.value === arguments[0]];
     """)
-    require(flags and flags[:2] == [True, True] and flags[2] == url, "address-state")
+    check_address(flags)
     original = position(client)
     double = selection(client, url, read, "double")
     require(0 < double < len(url), "double-click-range")
@@ -226,7 +241,7 @@ def exercise(ctx, client, url, stage):
     pointer(client, url, "toolbar")
     moved = until("toolbar-did-not-move", lambda: abs(position(client)[0] - original[0]) >= 12)
     require(read("return field.value === arguments[0];"), "unexpected-navigation")
-    return dict(readonly=flags[0], styles=flags[1], double_click=double > 0,
+    return dict(readonly=all(flags[:2]), styles=all(flags[2:6]), double_click=double > 0,
                 selection=drag > double, copied=copied, unchanged=unchanged, stationary=stationary, moved=moved)
 
 
