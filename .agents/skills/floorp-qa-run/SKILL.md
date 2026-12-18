@@ -30,10 +30,10 @@ content, screenshots and other observations.
    For a manual backup, compare the live page, current entry and Back entry
    in the displayed file. Do not force a history update after following the
    link or delay saving to avoid a stale entry.
-4. Mark product regressions as failures, unavailable environments as blocked
-   and human judgments as manual-required. Refer ambiguous evidence to a
-   maintainer. Never infer success from silence, missing results or an agent
-   report. CI validates the evidence and computes the verdict.
+4. Treat product regressions as failures. Block on unavailable environments,
+   ambiguity or incomplete evidence. CI verifies measured results. When asked
+   for a follow-up, derive new actions and predictions from the supplied
+   observations and risk. Never change mandatory actions or thresholds.
 
 Limit exploration to the supplied budget and affected automated cases on
 each target. Leave it empty when no such interaction fits. Record suspected

@@ -23,14 +23,14 @@ class Summary(unittest.TestCase):
 
     def test_published_package_is_never_described_as_a_candidate_approval(self):
         self.plan.update(mode="release-trial", workflow_head="c" * 40,
-                         manual_not_run=[dict(key="workspaces.upgrade-workspace-backup", required=True,
+                         device_not_run=[dict(key="workspaces.upgrade-workspace-backup", required=True,
                                               targets=sorted(self.receipts))])
         for build in self.plan["candidates"].values():
             build["asset"] = build.pop("artifact")
         write_summary(self.plan, self.report, self.receipts)
         text = self.path.read_text()
         self.assertIn("Unaudited trial of published Stable packages", text)
-        self.assertIn("Required manual case not run", text)
+        self.assertIn("Required device case not run", text)
         self.assertIn("workspaces.upgrade-workspace-backup", text)
         self.assertIn(", ".join(sorted(self.receipts)), text)
         self.assertIn(f"Tested build `{HEAD}`", text)
@@ -49,7 +49,7 @@ class Summary(unittest.TestCase):
         write_summary(self.plan, self.report, self.receipts)
         text = self.path.read_text()
         self.assertIn("Stable observations before final review", text)
-        self.assertIn("Separate manual confirmations 1", text)
+        self.assertNotIn("manual confirmations", text)
         self.assertIn("Optional results to investigate 1", text)
         self.assertEqual(text.count("| 1 / 3 | 17 |"), 1)
         self.assertNotIn("private", text)

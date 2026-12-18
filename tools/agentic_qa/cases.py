@@ -50,9 +50,7 @@ confirm removal or exercise native registration. Use recent-backup only
 as startup, recent-backup in a fresh profile to verify the current history
 and Back entry in a manual backup with Workspaces disabled. Use the fixture
 "previous-stable" only with startup, prefs, update, restore. Set expect to
-the union of the operation fields, each true. For effects outside this
-vocabulary use automation "manual", plain language steps and a single
-expect.criterion string with a measurable threshold and required evidence.
+the union of the operation fields, each true. Flag unsupported effects as gaps in your impact analysis. Never invent operations.
 """
 
 
@@ -132,10 +130,19 @@ def _check(item: dict, paths: set[str]) -> None:
     require(fixture == "fresh" or (fixture == "previous-stable" and modes == {"stable"}),
             "Unsupported profile fixture")
     require(isinstance(expect, dict), "Missing observation criteria")
-    if item["automation"] == "manual":
+    if item["automation"] in {"browser", "device"}:
+        from contract import CHECKPOINTS, DAYLIGHT
+        key = item["key"]
+        if item["automation"] == "device":
+            require(key in DAYLIGHT and modes == {"pr"} and fixture == "fresh", "Unknown device case")
+        else:
+            require(key in CHECKPOINTS or key == "workspaces.reopen-recent-backup", "Unknown browser case")
+            require((fixture == "previous-stable") == (key == "workspaces.upgrade-workspace-backup"),
+                    "Incorrect browser fixture")
+        require(item["required"], "Cannot demote a scenario")
         require(isinstance(steps, list) and 0 < len(steps) <= 12 and all(map(_text, steps))
                 and set(expect) == {"criterion"} and _text(expect["criterion"]),
-                "Manual cases need instructions and an explicit evidence criterion")
+                "Scenarios need instructions and an explicit evidence criterion")
         return
     require(item["automation"] == "auto", "Unknown automation mode")
     operations = _names(steps, set(OPERATIONS))

@@ -36,7 +36,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: fresh
     steps:
       - Run python3 -B tools/agentic_qa/local_pages.py on the target. In a disposable packaged PR profile with Workspaces off open Settings > Backup and the printed First URL in separate tabs. Keep the server running.
@@ -48,13 +48,13 @@ items:
     observation: Record the candidate, target, click interval, record time, both SHA-256 values, URLs and control states per tools/agentic_qa/README.md. Capture distinct PNGs for restored Last, Back to First and Forward to Last showing the tab strip and history at each step. A saved file alone cannot prove restoration.
     cleanup: Quit, discard the disposable profile and stop the loopback server.
   - id: reopen-layout
-    spec: tools/agentic_qa/test_manual_form.py
+    spec: tools/agentic_qa/test_auto_layout.py
     purpose: Reopening a backup preserves group and split membership independently of page history.
     modes: [pr, stable]
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: fresh
     steps:
       - Run python3 -B tools/agentic_qa/local_pages.py. In a fresh profile with Workspaces off open Settings > Backup plus One, Two, Left and Right from the local server.
@@ -74,7 +74,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: previous-stable
     steps:
       - Run python3 -B tools/agentic_qa/local_pages.py. On the previous Stable, create a temporary profile with session restore on. In separate workspaces visit local pages First and Other. First links to Last. Return to the first workspace and quit normally.
@@ -93,7 +93,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: fresh
     steps:
       - Run python3 -B tools/agentic_qa/local_pages.py. Enable session restore, Workspaces, vertical tabs and panel sidebar. In workspace A open local pages First, Last and Closed. Close Closed and select Last.
@@ -111,7 +111,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: fresh
     steps:
       - Run python3 -B tools/agentic_qa/local_pages.py --container-profile in a temporary directory using an absolute script path. Keep the server running. Record the printed file SHA-256. Start the packaged build with the printed new profile path and no other profiles.
@@ -128,7 +128,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: fresh
     steps:
       - Start python3 -B tools/agentic_qa/local_pages.py and launch the exact package with an isolated profile. Enable Workspaces and Containers. Keep workspace A with only Other and create B. Block if the two default containers 1 and 2 cannot be identified.

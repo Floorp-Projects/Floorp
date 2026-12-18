@@ -15,18 +15,20 @@ on:
     outputs:
       pr:
         value: ${{ jobs.plan.outputs.pr }}
+      description_sha:
+        value: ${{ jobs.plan.outputs.description_sha }}
       merge_binding:
         value: ${{ jobs.plan.outputs.merge_binding }}
       plan_id:
-        value: ${{ jobs.plan.outputs.plan_id }}
+        value: ${{ jobs.adapt.outputs.plan_id }}
       plan_sha:
-        value: ${{ jobs.plan.outputs.plan_sha }}
-      fingerprint:
-        value: ${{ jobs.gate.outputs.fingerprint }}
+        value: ${{ jobs.adapt.outputs.plan_sha }}
+      verified_binding:
+        value: ${{ jobs.verify.outputs.verified_binding }}
       verdict_id:
         value: ${{ jobs.gate.outputs.verdict_id }}
       verdict:
-        value: ${{ jobs.gate.outputs.verdict || jobs.plan.outputs.exempt }}
+        value: ${{ jobs.verify.outputs.verdict || jobs.plan.outputs.exempt }}
 
 jobs:
   plan:
@@ -35,15 +37,17 @@ jobs:
       ((github.event_name == 'workflow_run' && inputs.source_run != '' && inputs.bundle == '') ||
        (github.event_name == 'workflow_dispatch' && inputs.source_run == '' && inputs.bundle != ''))
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 49
     environment: agentic-qa-controller
     outputs:
       mode: ${{ steps.intake.outputs.mode }}
       pr: ${{ steps.intake.outputs.pr }}
+      description_sha: ${{ steps.intake.outputs.description_sha }}
       merge_binding: ${{ steps.intake.outputs.merge_binding }}
       exempt: ${{ steps.intake.outputs.mode == 'exempt' && 'exempt' || '' }}
       plan_id: ${{ steps.upload.outputs.artifact-id }}
       plan_sha: ${{ steps.controller.outputs.plan_sha }}
+      diagnostic: ${{ steps.controller.outputs.diagnostic }}
       matrix: ${{ steps.controller.outputs.matrix }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -82,7 +86,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  execute:
+  probe:
     needs: plan
     if: needs.plan.outputs.mode == 'pr' || needs.plan.outputs.mode == 'stable'
     permissions:
@@ -90,23 +94,22 @@ jobs:
       actions: read
     uses: ./.github/workflows/agentic_qa_product.yml
     with:
-      kind: gate
-      matrix: ${{ needs.plan.outputs.matrix }}
+      kind: probe
+      matrix: ${{ needs.plan.outputs.diagnostic }}
       plan_id: ${{ needs.plan.outputs.plan_id }}
       plan_sha: ${{ needs.plan.outputs.plan_sha }}
 
-  gate:
-    name: Verify every required observation
-    needs: [plan, execute]
+  adapt:
+    name: Inspect diagnostic and audit follow-up
+    needs: [plan, probe]
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     environment: agentic-qa-controller
     env:
       QA_PLAN_SHA: ${{ needs.plan.outputs.plan_sha }}
     outputs:
-      verdict: ${{ steps.final.outputs.verdict }}
-      fingerprint: ${{ steps.final.outputs.fingerprint }}
-      verdict_id: ${{ steps.upload.outputs.artifact-id }}
+      plan_sha: ${{ steps.adapt.outputs.plan_sha }}
+      plan_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -121,7 +124,60 @@ jobs:
       - name: Verify result matrix and evidence
         env:
           GH_TOKEN: ${{ github.token }}
-          QA_MAINTAINERS: ${{ vars.AGENTIC_QA_MAINTAINERS }}
+        run: python3 -B tools/agentic_qa/controller.py screen
+      - run: python3 -B tools/agentic_qa/devin.py install
+      - id: adapt
+        # The final deterministic gate and artifact uploads do not need this key.
+        env:
+          WINDSURF_API_KEY: ${{ secrets.WINDSURF_API_KEY }}
+        run: python3 -B tools/agentic_qa/controller.py adapt
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-adapt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _dist/agentic-qa/report
+          retention-days: 7
+          if-no-files-found: error
+
+  execute:
+    needs: [plan, adapt]
+    if: needs.plan.outputs.mode == 'pr' || needs.plan.outputs.mode == 'stable'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/agentic_qa_product.yml
+    with:
+      kind: gate
+      matrix: ${{ needs.plan.outputs.matrix }}
+      plan_id: ${{ needs.adapt.outputs.plan_id }}
+      plan_sha: ${{ needs.adapt.outputs.plan_sha }}
+
+  gate:
+    name: Verify every required observation
+    needs: [plan, adapt, execute]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 37
+    environment: agentic-qa-controller
+    env:
+      QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
+      QA_PLAN_SHA: ${{ needs.adapt.outputs.plan_sha }}
+    outputs:
+      verdict_sha: ${{ steps.final.outputs.verdict_sha }}
+      verdict_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.adapt.outputs.plan_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa/report
+      - name: Verify result matrix and evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 -B tools/agentic_qa/controller.py collect
       - run: python3 -B tools/agentic_qa/devin.py install
       - name: Inspect verified observations
@@ -132,7 +188,6 @@ jobs:
       - id: final
         env:
           GH_TOKEN: ${{ github.token }}
-          QA_MAINTAINERS: ${{ vars.AGENTIC_QA_MAINTAINERS }}
         run: python3 -B tools/agentic_qa/controller.py final
       - if: always()
         id: upload
@@ -142,3 +197,31 @@ jobs:
           path: _dist/agentic-qa/report
           retention-days: 7
           if-no-files-found: error
+
+  verify:
+    name: Revalidate uploaded verdict and current candidate
+    needs: [adapt, gate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      verdict: ${{ steps.publish.outputs.verdict }}
+      verified_binding: ${{ steps.publish.outputs.verified_binding }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.gate.outputs.verdict_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa/report
+      - id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_PLAN_SHA: ${{ needs.adapt.outputs.plan_sha }}
+          QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
+          QA_VERDICT_ID: ${{ needs.gate.outputs.verdict_id }}
+          QA_VERDICT_SHA: ${{ needs.gate.outputs.verdict_sha }}
+        run: python3 -B tools/agentic_qa/controller.py publish

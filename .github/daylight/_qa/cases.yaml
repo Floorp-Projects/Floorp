@@ -8,7 +8,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: device
     fixture: fresh
     steps:
       - Use a disposable OS snapshot, isolated home and fresh product profiles. Test both Intel and Apple Silicon for the universal app, and Linux ARM64 when shipping that target.
@@ -25,7 +25,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: device
     fixture: fresh
     steps:
       - In a disposable snapshot install signed Daylight N with verified updates enabled and a separate Stable baseline. Use both Intel and Apple Silicon for Mac. Record the install hashes, registrations, product versions and a profile marker for each.
@@ -48,7 +48,7 @@ items:
       linux-x64: No Windows elevation path.
       macos-arm64: Uses the Mac helper and embedded channel framework.
     required: true
-    automation: manual
+    automation: device
     fixture: fresh
     steps:
       - In a disposable Windows VM install the verified Daylight N package under Program Files. With valid settings confirm a signed N+1 update can complete through the elevation path. Restore the VM.
@@ -65,7 +65,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: device
     fixture: fresh
     steps:
       - Use an isolated qualification run without publishing credentials. Record one protected commit, sequence, the Linux build, the verified Windows installer and the notarized universal DMG. Require successful first attempts. Check the Windows signer fingerprint and timestamp, and Gatekeeper, team and stapling on both Mac CPUs.
@@ -87,7 +87,7 @@ items:
       windows-x64: Uses update-settings.ini and the Windows elevation case.
       linux-x64: Does not use UpdateSettings.framework or the Mac pending-channel path.
     required: true
-    automation: manual
+    automation: device
     fixture: fresh
     steps:
       - Use disposable Apple Silicon and Intel machines. Verify the universal product signatures, helper identifiers and both updater trust anchors. Record the channel from each UpdateSettings.framework slice and the updater diagnostic on the unmodified app.
@@ -105,7 +105,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: device
     fixture: fresh
     steps:
       - Confirm default check mode skips both signers and retention. In a credential-free harness replay an invalid actor, unprotected ref, rerun, queued Stable release, foreign artifact, wrong ZIP hash and an embedded Apple profile Confirm no signing submission.

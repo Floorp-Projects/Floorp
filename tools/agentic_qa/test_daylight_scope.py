@@ -26,14 +26,21 @@ class DaylightScope(unittest.TestCase):
             "floorp-runtime.lock.json", "native/installer/setup.cpp", "libs/shared/register.ts",
             "static/branding/icon.svg", "bridge/loader-features/loader/test/index.ts",
             "tools/agentic_qa/daylight_scope.py", "tools/agentic_qa/test_scope.py", "_qa/cases.yaml",
-            ROOT + "workspaces/utils/backup-layout.ts", ROOT + "workspaces/_qa/cases.yaml",
-            ROOT + "split-view/index.ts", ROOT + "split-view/test/unknown.test.ts",
+            ROOT + "workspaces/_qa/cases.yaml",
+            ROOT + "split-view/test/unknown.test.ts",
             ROOT + "split-view/test/passkey.test.ts", "other", EDIT["filename"].upper(),
             "../" + EDIT["filename"], EDIT["filename"] + "/../index.ts", EDIT["filename"] + ".js",
             EDIT["filename"].replace("/", "\\"), EDIT["filename"] + "\n", None, [],
         ):
             with self.subTest(path=path):
                 self.assertFalse(isolated_from_daylight([EDIT, dict(EDIT, filename=path)]))
+
+    def test_ordinary_ui_requires_complete_non_sensitive_diff(self):
+        for name in ("workspaces/utils/backup-layout.ts", "split-view/index.ts", "panel-sidebar/layout.tsx"):
+            row = dict(EDIT, filename=ROOT + name)
+            self.assertTrue(isolated_from_daylight([row]))
+            for term in ("WebAuthn", "signing", "daylight", "passkey", "USB", "updater"):
+                self.assertFalse(isolated_from_daylight([dict(row, patch=row["patch"] + term)]))
 
     def test_incomplete_or_ambiguous_rows(self):
         for rows in (None, [], {}, [None], [EDIT, EDIT], [EDIT] * 300):
@@ -56,3 +63,12 @@ class DaylightScope(unittest.TestCase):
                 self.assertFalse(isolated_from_daylight([dict(EDIT, patch=EDIT["patch"] + " " + word)]))
                 deletion = dict(EDIT, patch="@@ -1 +0,0 @@\n-" + word, additions=0, deletions=1)
                 self.assertFalse(isolated_from_daylight([deletion]))
+
+    def test_second_hunk_sensitive_content_blocks_whole_ui_change(self):
+        ui = ROOT + "panel-sidebar/data/data.ts"
+        for before, after, safe in [("false", "true", True), ("USB", "true", False),
+                                    ("false", "WebAuthn", False), ("daylight", "signing", False)]:
+            with self.subTest(before=before, after=after):
+                change = dict(filename=ui, status="modified", changes=4, additions=2, deletions=2,
+                              patch="@@ -2 +2 @@\n-old\n+new\n@@ -9 +9 @@\n-" + before + "\n+" + after)
+                self.assertIs(isolated_from_daylight([EDIT, change]), safe)

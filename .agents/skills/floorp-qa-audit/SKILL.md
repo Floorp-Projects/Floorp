@@ -31,7 +31,7 @@ contract when invoked over ACP.
   Check that the actual adapter can make that observation. A generic smoke
   test, an operation returning successfully or a model's claim cannot prove
   the feature works. Require a measurable criterion and captured evidence for
-  any manual check.
+  each generated check.
 - Treat missing change context, incomplete coverage, absent fixtures, weak or
   impossible observations and unresolved important findings as blockers. For
   each one, identify the affected path or case, user impact, reproduction
