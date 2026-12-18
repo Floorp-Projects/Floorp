@@ -9,9 +9,9 @@ AXES = ("normal", "boundary", "regression", "interaction", "persistence", "platf
 TARGETS = {"linux-x64", "macos-arm64", "windows-x64"}
 
 
-def require(ok):
+def require(ok, reason='shape'):
     if not ok:
-        raise ValueError("Invalid generated test design")
+        raise ValueError("design-invalid-" + reason)
 
 
 def validate_steps(steps):
@@ -21,9 +21,9 @@ def validate_steps(steps):
         require(type(step) is dict and set(step) == {"op", "expect"})
         op, expected = step["op"], step["expect"]
         require(type(op) is str and op in SCHEMA and type(expected) is dict
-                and expected and set(expected) == set(SCHEMA[op]))
+                and expected and set(expected) == set(SCHEMA[op]), "observations")
         for name, value in expected.items():
-            require(any(type(value) is type(choice) and value == choice for choice in SCHEMA[op][name]))
+            require(any(type(value) is type(choice) and value == choice for choice in SCHEMA[op][name]), "value")
         restarts += op == "restart"
     require(restarts <= 2 and restarts < len(steps))
 
@@ -41,7 +41,7 @@ def validate(cases, changes):
                 and len(set(targets)) == len(targets) and set(targets) <= TARGETS)
         line, path = case["line"], case["path"]
         require(type(path) is str and type(line) is str and line.startswith(("+", "-"))
-                and line[1:].strip() and len(line) <= 512 and line in patches.get(path, []))
+                and line[1:].strip() and len(line) <= 512 and line in patches.get(path, []), "diff-anchor")
         reason = case["rationale"]
         require(type(reason) is str and reason.strip() and len(reason) <= 500)
         validate_steps(case["steps"])

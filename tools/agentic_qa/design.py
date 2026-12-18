@@ -171,7 +171,7 @@ async def _turn(factory, config, current, role, task, data, ids):
          "design": 'For each case quote one exact changed line (with +/- and indentation). '
                    'Use concise impact strings of 20-120 characters. Use 1-3 focused cases. '
                    'Example step {"op":"tab_new","expect":{"named":true,"tablist":true,"tabs":2,'
-                   '"selected":2,"page":"blank"}}. Every step includes named:true and tablist:true. '
+                   '"selected":2,"page":"blank"}}. Every step includes named:true and tablist:true. No fields from other operations. '
                    'Use only ALL exact fields for that operation, from this lookup: ' + _dump(SCHEMA)}[role])
     system = RULES + task + "\n" + BROWSER + _dump(SCHEMA)
     messages = [dict(role="system", content=system), dict(role="user", content=_dump(data))]
@@ -241,6 +241,16 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
             if combined and not any(item["kind"] == "patch" for item in part) and (
                     _size(changes) + _size(data) <= 115000):
                 data["reference_changes"] = changes
+        if role == "design":
+            # Nested patches include two independent diff markers. Supply
+            # complete literal choices so a designer can cite the outer diff.
+            anchors = {r["filename"]: [line for line in r["patch"].split("\n")
+                       if line.startswith(("+", "-")) and line[1:].strip() and len(line) <= 512]
+                       for r in changes}
+            if _size(anchors) <= 12000 and _size(data) <= 110000:
+                data["line_choices"] = anchors
+                task += (" Copy path and a corresponding line exactly from line_choices, "
+                         "including both leading signs in nested patches and every space.")
         return await _turn(create_llm, cfg_llm, current, role, task, data, ids)
 
     async def plan():
@@ -259,6 +269,8 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
         for round_number in (1, 2):
             proposal = await ask("design", DESIGN, None if combined else parts[0], notes=notes,
                                  previous=previous, findings=findings)
+            if not proposal["cases"]:
+                raise ValueError("design-unexpressible")
             validate(proposal["cases"], changes)
             if previous:
                 _check(_execution(previous["cases"]) != _execution(proposal["cases"]), "unchanged")
