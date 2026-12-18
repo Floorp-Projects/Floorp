@@ -326,7 +326,7 @@ def close_menu(client):
 
 def contact(ctx, client):
     open_menu(client)
-    ctx.capture("contact")
+    ctx.capture("contact", popup=True)
     close_menu(client)
 
 
@@ -356,7 +356,7 @@ def menu(ctx, client, expected, capture=False):
 
     ids = until("missing-menu-apps", read)
     if capture:
-        ctx.capture("menu")
+        ctx.capture("menu", popup=True)
     close_menu(client)
     return ids
 
@@ -535,20 +535,27 @@ def observe_rename(client):
                 } catch {}
                 if (!failure) failure = (Services.console.getMessageArray?.() || [])
                     .map(m => m.message || "").reverse().find(text => text.includes(label));
+                // Gecko resolves the update root for the shortcut log before
+                // writing the link. Probe only after the rename has failed.
+                try {
+                    Services.dirsvc.get("UpdRootD", Ci.nsIFile);
+                } catch {
+                    return "update-root-unavailable";
+                }
                 if (failure) {
                     if (failure.includes("NS_ERROR_FILE_ACCESS_DENIED")) return "access-denied";
                     if (failure.includes("NS_ERROR_FILE_NOT_FOUND")) return "not-found";
                     if (failure.includes("NS_ERROR_INVALID_ARG")) return "invalid-argument";
-                    if (failure.includes("createShortcut")) return "create-shortcut";
-                    if (failure.includes("writeShortcutIcon")) return "write-icon";
                     if (failure.includes("NS_ERROR_FAILURE")) return "native-error";
-                    if (failure.includes("saveSsbData")) return "save-data";
                     if (failure.includes("TypeError")) return "type-error";
+                    if (failure.includes("writeShortcutIcon")) return "write-icon";
+                    if (failure.includes("saveSsbData")) return "save-data";
+                    if (failure.includes("nsIWindowsShellService.createShortcut")) return "create-shortcut";
+                    if (failure.includes("createShortcutForSsb")) return "shortcut-wrapper";
                 }
                 if (!Services.prefs.getBoolPref("browser.shell.shortcut.test", false)) return "pref-disabled";
-                const shortcut = Services.dirsvc.get("Home", Ci.nsIFile);
-                for (const part of ["AppData", "Roaming", "Microsoft", "Windows",
-                                    "Start Menu", "Programs", "QA Ocean.lnk"]) shortcut.append(part);
+                const shortcut = Services.dirsvc.get("Progs", Ci.nsIFile);
+                shortcut.append("QA Ocean.lnk");
                 return shortcut.exists() && shortcut.isFile() && shortcut.fileSize ?
                     "shortcut-present" : "no-shortcut";
             """)
@@ -557,7 +564,8 @@ def observe_rename(client):
             state = None
         if state in ("no-directory", "no-icon", "no-shortcut", "shortcut-present",
                      "access-denied", "not-found", "invalid-argument", "create-shortcut", "write-icon",
-                     "native-error", "save-data", "type-error", "pref-disabled"):
+                     "native-error", "save-data", "type-error", "pref-disabled", "shortcut-wrapper",
+                     "update-root-unavailable"):
             raise Mismatch("web-app-alert-rename-win-" + state) from None
         raise
 

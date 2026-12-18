@@ -355,10 +355,15 @@ class Scenario:
                                and os.environ.get("GITHUB_ACTIONS") == "true"
                                and os.environ.get("QA_OFFLINE") == platform.system())
 
-    def capture(self, label):
+    def capture(self, label, *, popup=False):
         if label in self.captures or not re.fullmatch(r"[a-z0-9_]{1,48}", label):
             raise ValueError("Invalid capture label")
-        self.captures[label] = self._capture(label)
+        if popup:
+            if not self.isolated_guest or label not in ("contact", "menu"):
+                raise ValueError("Untrusted popup capture")
+            self.captures[label] = self._capture(label, popup=True)
+        else:
+            self.captures[label] = self._capture(label)
         return self.captures[label]
 
 
@@ -385,10 +390,14 @@ def _case(index, case, candidate, binary, previous, output, proof):
     row = {"key": case["key"], "status": "blocked", "observed": observed,
            "version": "", "build_id": "", "evidence": evidence}
 
-    def capture(stage):
+    def capture(stage, *, popup=False):
         name = f"{index}-{stage}.png"
-        screen = client.command("WebDriver:TakeScreenshot", {"full": False})["value"]
-        png = base64.b64decode(screen, validate=True)
+        if popup:
+            from popup import snapshot
+            png = snapshot(client, stage)
+        else:
+            screen = client.command("WebDriver:TakeScreenshot", {"full": False})["value"]
+            png = base64.b64decode(screen, validate=True)
         if not png.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("Missing screen")
         with (output / name).open("xb") as target:

@@ -91,7 +91,11 @@ operations from applicable affected cases, beginning with startup.
   cannot replace a matrix result. [The driver](dynamic_browser.py) starts
   each generated scenario with a fresh profile and one blank tab. It uses
   Marionette to act, waits for UI state to settle, saves a screenshot per
-  step and compares actual fields with the ordered predictions. It checks
+  step and compares actual fields with the ordered predictions. For menu
+  evidence the offline GitHub guest captures only the focused, stable panel
+  view within its native widget. The regular chrome screenshot omits those
+  pixels. Missing geometry, capture failures or repeated checkpoint images
+  prevent a pass. Native panel capture is disabled on local desktops. It checks
   DOM visibility, selected tabs, labels and ARIA attributes, browser state
   and preferences. The read-only `inspect_sidebar` distinguishes actual
   sidebar geometry from controller state and the Floorp panel preference

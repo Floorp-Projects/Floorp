@@ -71,6 +71,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Install guest-only popup capture
+        shell: bash
+        run: |
+          req=$(mktemp)
+          trap 'rm -f "$req"' EXIT
+          echo 'mss==10.1.0 --hash=sha256:9179c110cadfef5dc6dc4a041a0cd161c74c379218648e6640b48c6b5cfe8918' > "$req"
+          python -m pip install --only-binary=:all: --no-deps --require-hashes -r "$req"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ inputs.plan_id || needs.trial-plan.outputs.plan_id }}
