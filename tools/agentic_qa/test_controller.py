@@ -301,6 +301,30 @@ class Controller(unittest.TestCase):
                 ci.instructions(data)
             self.ask.assert_not_called()
 
+    def test_stable_plan_includes_native_address_on_both_linux_runners(self):
+        inventory = ci.cases.discover(FILES, PATHS) + [deepcopy(TRACKED["pwa.readonly-address"])]
+        with patch("cases.local", return_value=inventory):
+            data = self.stable_input()
+        order = [item["key"] for item in data["context"]["cases"]]
+        self.ask.side_effect = [
+            ("author", {"impact": "Verify native PWA dragging", "additions": []}),
+            ("reviewer", {"approved": True, "findings": []}),
+            ("operator", {"order": order, "explore": [], "probe": ["startup", "tabs"]}),
+        ]
+        path = ci.ARTIFACT / "plan.json"
+        plan = ci.instructions(data)
+        self.assertNotIn("pwa.readonly-address", [c["key"] for c in batch(plan, "linux-x64")])
+        # The gate consumes the adapted plan, after the separate diagnostic probe.
+        ci.write_plan(path, with_feedback(plan))
+        self.assertIn(b'"pwa.readonly-address"', path.read_bytes())
+        plan = read_json(path)
+        self.assertEqual(plan["mode"], "stable")
+        for target in ("linux-x64", "linux-arm64"):
+            self.assertIn(target, plan["candidates"])
+            case, = [c for c in batch(plan, target) if c["key"] == "pwa.readonly-address"]
+            self.assertIs(case["required"], True)
+            self.assertEqual(case["automation"], "browser")
+
     def test_stable_additions_are_reviewed_and_rechecked(self):
         data = self.stable_input()
         context = data["context"]

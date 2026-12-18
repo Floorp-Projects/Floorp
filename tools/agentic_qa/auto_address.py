@@ -70,9 +70,9 @@ def position(client):
 def pointer(client, url, gesture):
     # Native events exercise the window drag region, which DOM dispatch bypasses.
     # All points are computed inside the focused, loopback-only Web App.
-    ok = client.script(FIELD + """
+    points = client.script(FIELD + """
         if (!ready) return false;
-        const kind = arguments[1], utils = window.windowUtils;
+        const kind = arguments[1];
         const r = field.getBoundingClientRect(), x = Math.round(r.x + 16);
         const y = Math.round(r.y + r.height / 2);
         let start = x, end = x, row = y;
@@ -92,27 +92,92 @@ def pointer(client, url, gesture):
             if (!found) return false;
         } else if (document.elementFromPoint(x, y) !== field) return false;
         if (kind === "select") end += 105;
-        const scale = window.devicePixelRatio;
-        const origin = window.mozInnerScreenX;
-        const px = v => Math.round((origin + v) * scale);
-        const py = Math.round((window.mozInnerScreenY + row) * scale);
-        const button = kind === "menu" ? 2 : 0;
-        const send = (v, msg) => utils.sendNativeMouseEvent(px(v), py, msg, button, 0, bar);
-        const tap = () => {
-            send(start, utils.NATIVE_MOUSE_MESSAGE_BUTTON_DOWN);
-            try {
-                for (let i = 1; i <= 6 && end !== start; i++)
-                    send(start+(end-start)*i/6, utils.NATIVE_MOUSE_MESSAGE_MOVE);
-            } finally {
-                send(end, utils.NATIVE_MOUSE_MESSAGE_BUTTON_UP);
-            }
-        };
-        send(start, utils.NATIVE_MOUSE_MESSAGE_MOVE);
-        tap();
-        if (kind === "double") tap();
-        return true;
-    """, url, gesture)
-    require(ok, "missing-pointer-target-" + gesture)
+        if (kind === "select" && document.elementFromPoint(end, y) !== field) return false;
+        // Quartz uses screen points, X11 and Win32 use device pixels.
+        const scale = arguments[2] ? 1 : window.devicePixelRatio;
+        const px = v => Math.round((window.mozInnerScreenX + v) * scale);
+        return [px(start), px(end), Math.round((window.mozInnerScreenY + row) * scale)];
+    """, url, gesture, platform.system() == "Darwin")
+    require(points and len(points) == 3 and all(type(p) is int and p >= 0 for p in points),
+            "missing-pointer-target-" + gesture)
+    native_gesture(*points, gesture)
+
+
+def native_gesture(start, end, y, gesture):
+    # GTK's synthesized button events do not hold the X pointer down during
+    # warps. Use the guest desktop's own input queue on every platform.
+    system = platform.system()
+    if system == "Linux":
+        button = "3" if gesture == "menu" else "1"
+
+        def send(action, x, count):
+            args = ["mousemove", str(x), str(y)] if action in ("move", "drag") else ["mouse" + action, button]
+            subprocess.run(["/usr/bin/xdotool", *args], check=True, timeout=3)
+    elif system == "Windows":
+        import ctypes
+        mouse = ctypes.windll.user32
+        down, up = (8, 16) if gesture == "menu" else (2, 4)
+
+        def send(action, x, count):
+            if action in ("move", "drag"):
+                require(mouse.SetCursorPos(x, y), "mouse-position")
+            else:
+                mouse.mouse_event(down if action == "down" else up, 0, 0, 0, 0)
+    elif system == "Darwin":
+        send = quartz_pointer(y, gesture == "menu")
+    else:
+        raise ControlUnavailable("unsupported-pointer")
+    perform_gesture(send, start, end, gesture)
+
+
+def perform_gesture(send, start, end, gesture):
+    send("move", start, 0)
+    time.sleep(.08)
+    for count in range(1, 3 if gesture == "double" else 2):
+        last = start
+        try:
+            # A timed-out driver may already have delivered the press.
+            send("down", start, count)
+            time.sleep(.04)
+            if start != end:
+                for i in range(1, 9):
+                    last = start + round((end - start) * i / 8)
+                    send("drag", last, count)
+                    time.sleep(.03)
+        finally:
+            send("up", last, count)
+        time.sleep(.05)
+
+
+def quartz_pointer(y, right):
+    import ctypes as c
+
+    class Point(c.Structure):
+        _fields_ = [("x", c.c_double), ("y", c.c_double)]
+
+    cg = c.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cf = c.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cg.CGEventCreateMouseEvent.argtypes = [c.c_void_p, c.c_uint32, Point, c.c_uint32]
+    cg.CGEventCreateMouseEvent.restype = c.c_void_p
+    cg.CGEventSetIntegerValueField.argtypes = [c.c_void_p, c.c_uint32, c.c_int64]
+    cg.CGEventSetIntegerValueField.restype = None
+    cg.CGEventPost.argtypes = [c.c_uint32, c.c_void_p]
+    cg.CGEventPost.restype = None
+    cf.CFRelease.argtypes = [c.c_void_p]
+    cf.CFRelease.restype = None
+    kinds = dict(move=5, down=3 if right else 1, up=4 if right else 2, drag=6)
+
+    def send(action, x, count):
+        event = cg.CGEventCreateMouseEvent(None, kinds[action], Point(x, y), int(right))
+        if not event:
+            raise ControlUnavailable("quartz-pointer")
+        try:
+            cg.CGEventSetIntegerValueField(event, 1, count)  # kCGMouseEventClickState
+            cg.CGEventPost(0, event)
+        finally:
+            cf.CFRelease(event)
+
+    return send
 
 
 def key(client, value):
