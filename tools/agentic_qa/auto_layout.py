@@ -91,9 +91,14 @@ class UI:
     def snap(self, label):
         self.ctx.capture(label)
 
-    def selected(self, title):
-        self.wait("selected-page-" + title, "ready(active) && name(active)===arguments[1] && active.label===arguments[1]", title)
-        return self.js("return name(active)")
+    def selected(self, title, stage=None):
+        # Do not sample the title again after readiness. Require all properties
+        # on the same selected tab, including a live, fully loaded document.
+        label = "selected-page-" + title + ("-" + stage if stage else "")
+        return self.wait(label, """
+            ready(active) && active.linkedBrowser.browsingContext?.currentWindowGlobal?.isCurrentGlobal &&
+            name(active)===arguments[1] && active.label===arguments[1] && name(active)
+        """, title)
 
     def add(self, title, container=0):
         self.js("""
@@ -101,7 +106,7 @@ class UI:
               triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
             g.selectedTab=t;
         """, self.urls[title], container)
-        self.selected(title)
+        self.selected(title, "added")
 
     def replace_start(self, title):
         self.wait("expected-empty-workspace", "strip.length===1 && !name(active) && url(active).startsWith('about:')")
@@ -275,13 +280,30 @@ def _flush(ui):
         const done=arguments[0], w=window.wrappedJSObject;
         const {TabStateFlusher}=ChromeUtils.importESModule(
             "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
-        TabStateFlusher.flush(w.gBrowser.selectedBrowser).then(()=>done(true),()=>done(false));
+        const gb=w.gBrowser, tab=gb.selectedTab, browser=gb.selectedBrowser;
+        const loader=browser?.frameLoader;
+        if (!loader || !tab?.linkedPanel || tab.linkedBrowser!==browser) {
+            done(false);
+            return;
+        }
+        let switched=false;
+        const changed=()=>{switched=true;};
+        gb.tabContainer.addEventListener("TabSelect", changed);
+        (async () => {
+            try {
+                const ok=await TabStateFlusher.flush(browser);
+                return ok!==false && !switched && gb.selectedTab===tab &&
+                    gb.selectedBrowser===browser && browser.frameLoader===loader;
+            } finally {
+                gb.tabContainer.removeEventListener("TabSelect", changed);
+            }
+        })().then(done,()=>done(false));
     """, "args":[]})["value"]
     _require(ok is True, "container-flush")
 
 
-def _history(ui, expected):
-    ui.wait("history-not-persisted", """strip.length===arguments[1] && strip.every((t,i)=>{
+def _history(ui, expected, stage):
+    ui.wait("history-not-persisted-" + stage, """strip.length===arguments[1] && strip.every((t,i)=>{
         const s=saved(t);
         const indicator=t.querySelector('.tab-context-line');
         return visible(indicator) && w.getComputedStyle(indicator).backgroundColor!=='rgba(0, 0, 0, 0)' &&
@@ -305,7 +327,7 @@ def _archive_width(ui, *, wide):
     ui.client.command("WebDriver:SetWindowRect", {"width": 1200 if wide else 960, "height": 840})
     ui.wait("archive-window-width", "(w.innerWidth >= 1100) === arguments[1] && w.innerWidth > 0", wide)
     _require(ui.js("return strip.length===2 && strip[0]===active"), "archive-selection-changed")
-    _history(ui, 2)
+    _history(ui, 2, "wide" if wide else "compact")
 
 
 def _archive(ui):
@@ -331,9 +353,9 @@ def _archive(ui):
             client.context("chrome")
         ui.selected("Last")
         _flush(ui)
-        _history(ui, container)
+        _history(ui, container, f"seed-{container}")
     ui.select(0, "Last")
-    _history(ui, 2)
+    _history(ui, 2, "selected")
     _require(ui.js("return strip[0]===active"), "first-container-not-selected")
     _archive_width(ui, wide=False)
     ui.snap("before")
@@ -362,7 +384,7 @@ def _archive(ui):
     ui.click(".workspaceRestoreItemButton")
     ui.wait("workspace-not-restored", "button('B')?.id==='workspace-'+current() && tabs.length===3")
     ui.close_popup()
-    _history(ui, 2)
+    _history(ui, 2, "restored")
     stages = ui.js("""return {restored:all('.workspaceButton').filter(b=>b.label==='B').map(b=>b.label),
         tabs:strip.length,selected:strip.indexOf(active)+1}""")
     _require(stages["selected"] == 1, "wrong-restored-container")
@@ -398,7 +420,7 @@ def _archive(ui):
     # Close the archive list via its toolbar toggle, never an item action.
     ui.click("#workspacesRestoreWorkspaceButton")
     ui.switch("A")
-    ui.selected("Other")
+    ui.selected("Other", "return-to-a")
     stages["other"] = ui.js("return strip.map(name)")
     ui.snap("other")
     return stages
