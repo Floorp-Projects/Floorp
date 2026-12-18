@@ -78,7 +78,8 @@ export async function withWindows(
       await waitFor(
         () => Boolean(win.gBrowserInit?.delayedStartupFinished),
         "test window finishes native startup",
-        30_000,
+        // C-03 keeps 21 real browser windows alive on the hosted Mac.
+        Services.appinfo.OS === "Darwin" ? 90_000 : 30_000,
       );
       if (workspaceEnabled) {
         await waitFor(

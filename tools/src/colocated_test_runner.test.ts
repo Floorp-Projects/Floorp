@@ -234,8 +234,9 @@ Deno.test("parseOptions rejects invalid timeout values", () => {
     "Invalid --startup-timeout-ms value",
   );
 
+  assertEquals(parseOptions(["--timeout-ms", "3600000"]).timeoutMs, 3_600_000);
   assertThrows(
-    () => parseOptions(["--timeout-ms", "1800001"]),
+    () => parseOptions(["--timeout-ms", "3600001"]),
     Error,
     "Invalid --timeout-ms value",
   );

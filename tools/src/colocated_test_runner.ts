@@ -45,6 +45,7 @@ const TEST_RUN_ID_PREF = "nora.tests.run_id";
 const TEST_CONTROL_FILE = "nora-tests-control.json";
 const TEST_CONTROL_SCHEMA_VERSION = 1;
 const MAX_TEST_EXECUTION_TIMEOUT_MS = 1_800_000;
+const MAX_COLLECTION_TIMEOUT_MS = 3_600_000;
 const DEFAULT_TEST_COLLECTION_TIMEOUT_MS = MAX_TEST_EXECUTION_TIMEOUT_MS;
 const DEFAULT_AUTOSTART_READY_TIMEOUT_MS = MAX_TEST_EXECUTION_TIMEOUT_MS;
 const AUTOSTART_POLL_INTERVAL_MS = 1_000;
@@ -68,7 +69,7 @@ Options:
   --near, -n <path>              Run tests near a directory or source file
   --list, -l                     List resolved targets without executing
   --layer <all|chrome|esm|pages> Filter by test layer (default: all)
-  --timeout-ms <ms>              Browser result collection timeout (default/max: 1800000)
+  --timeout-ms <ms>              Browser result collection timeout (default: 1800000, max: 3600000)
   --startup-timeout-ms <ms>      Auto-start browser ready timeout (default/max: 1800000)
   --no-autostart                 Do not auto-start browser when unavailable
   --env browser                  Accepted for compatibility; host mode is not supported
@@ -365,7 +366,7 @@ export function parseOptions(args: string[]): RunnerOptions {
       parsed["timeout-ms"],
       "timeout-ms",
       DEFAULT_TEST_COLLECTION_TIMEOUT_MS,
-      MAX_TEST_EXECUTION_TIMEOUT_MS,
+      MAX_COLLECTION_TIMEOUT_MS,
     ),
     startupTimeoutMs: parsePositiveIntegerMs(
       parsed["startup-timeout-ms"],
@@ -2133,7 +2134,11 @@ async function main(): Promise<number> {
       return exitCode;
     }
 
-    const runDeadlineMs = Date.now() + MAX_TEST_EXECUTION_TIMEOUT_MS;
+    const overallTimeoutMs = Math.max(
+      MAX_TEST_EXECUTION_TIMEOUT_MS,
+      options.timeoutMs,
+    );
+    const runDeadlineMs = Date.now() + overallTimeoutMs;
     const resolveStageTimeoutMs = (
       requestedMs: number,
       stageName: string,
@@ -2141,7 +2146,7 @@ async function main(): Promise<number> {
       const remainingMs = runDeadlineMs - Date.now();
       if (remainingMs <= 0) {
         throw new Error(
-          `Overall test execution exceeded ${MAX_TEST_EXECUTION_TIMEOUT_MS}ms before ${stageName}.`,
+          `Overall test execution exceeded ${overallTimeoutMs}ms before ${stageName}.`,
         );
       }
       return Math.min(requestedMs, remainingMs);
@@ -2155,7 +2160,7 @@ async function main(): Promise<number> {
     );
     writeLine(
       "INFO",
-      `Configured timeouts: collection=${options.timeoutMs}ms, startup=${options.startupTimeoutMs}ms, overall-cap=${MAX_TEST_EXECUTION_TIMEOUT_MS}ms`,
+      `Configured timeouts: collection=${options.timeoutMs}ms, startup=${options.startupTimeoutMs}ms, overall-cap=${overallTimeoutMs}ms`,
     );
     writeSection("Discovered Test Targets");
 
@@ -2451,7 +2456,10 @@ async function main(): Promise<number> {
     try {
       await stopPageTestServers?.();
     } catch (error) {
-      writeLine("ERROR", `Failed to stop UI test servers: ${errorToMessage(error)}`);
+      writeLine(
+        "ERROR",
+        `Failed to stop UI test servers: ${errorToMessage(error)}`,
+      );
       exitCode = 1;
     }
     if (autoStartedBrowser) {

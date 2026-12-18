@@ -124,6 +124,14 @@ async function checkDetachedBookmark(
         1,
         "consume the native command once across both listeners",
       );
+      // TabOpen precedes the first location change in a new content process.
+      const navigationDeadline = Date.now() + 15_000;
+      while (
+        opened[0].linkedBrowser.currentURI.spec === "about:blank" &&
+        Date.now() < navigationDeadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
       assertEquals(
         opened[0].linkedBrowser.currentURI.spec,
         "https://example.invalid/kan100-folder-0",
