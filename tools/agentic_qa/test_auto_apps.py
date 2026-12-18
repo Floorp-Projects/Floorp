@@ -108,6 +108,27 @@ class WebApps(unittest.TestCase):
             self.assertEqual(str(exc.exception), "web-app-alert-" + expected)
             client.command.assert_not_called()
 
+    def test_windows_rename_diagnostics_preserve_failure_and_only_report_known_states(self):
+        alert = "web-app-alert-rename"
+        with patch.object(apps, "listed", side_effect=apps.Mismatch(alert)):
+            for state in ("no-directory", "no-icon", "no-shortcut", "shortcut-present",
+                          None, "private path", {"unknown": True}, RuntimeError("private text")):
+                client = Mock()
+                if isinstance(state, Exception):
+                    client.script.side_effect = state
+                else:
+                    client.script.return_value = state
+                with self.subTest(state=state), self.assertRaises(apps.Mismatch) as exc:
+                    apps.observe_rename(client)
+                expected = alert if not isinstance(state, str) or state == "private path" else alert + "-win-" + state
+                self.assertEqual(str(exc.exception), expected)
+                client.context.assert_called_once_with("chrome")
+        client = Mock()
+        with patch.object(apps, "listed", side_effect=apps.Mismatch("missing-web-app")):
+            with self.assertRaisesRegex(apps.Mismatch, "^missing-web-app$"):
+                apps.observe_rename(client)
+        client.context.assert_not_called()
+
     def test_store_requires_exact_url_id_name_and_key(self):
         url = pwa.URL
         red = json.loads(pwa.STORE)[url + ":1"]

@@ -493,6 +493,40 @@ def remove_disposable(client, ident):
         CONTAINERS + "return !svc.getPublicIdentityFromId(arguments[0]);", ident))
 
 
+def observe_rename(client):
+    try:
+        return listed(client, OCEAN, RED_URL, 1, "existing")
+    except Mismatch as error:
+        if str(error) != "web-app-alert-rename":
+            raise
+        # WindowsSupport recreates the app directory, icon and shortcut in
+        # that order before saving the name. Inspect only the known guest
+        # fixture paths. Never create launchers or return paths or console text.
+        try:
+            client.context("chrome")
+            state = client.script("""
+                if (Services.appinfo.OS !== "WINNT") return null;
+                const dir = Services.dirsvc.get("ProfD", Ci.nsIFile);
+                dir.append("ssb");
+                dir.append("qa-sample-0");
+                if (!dir.exists()) return "no-directory";
+                if (dir.isSymlink() || !dir.isDirectory()) return null;
+                dir.append("icon.ico");
+                if (!dir.exists() || !dir.isFile() || !dir.fileSize) return "no-icon";
+                const shortcut = Services.dirsvc.get("Home", Ci.nsIFile);
+                for (const part of ["AppData", "Roaming", "Microsoft", "Windows",
+                                    "Start Menu", "Programs", "QA Ocean.lnk"]) shortcut.append(part);
+                return shortcut.exists() && shortcut.isFile() && shortcut.fileSize ?
+                    "shortcut-present" : "no-shortcut";
+            """)
+        except Exception:
+            # Diagnostics must never downgrade a product failure to blocked.
+            state = None
+        if state in ("no-directory", "no-icon", "no-shortcut", "shortcut-present"):
+            raise Mismatch("web-app-alert-rename-win-" + state) from None
+        raise
+
+
 def reset(ctx, store, initial, stages):
     with ctx.launch() as client:
         start_settings(client)
@@ -512,7 +546,7 @@ def reset(ctx, store, initial, stages):
         _, wait, click, _ = controls(client)
         wait("name-not-typed", """document.querySelector('[role=dialog] input')?.value === "QA Ocean" """)
         click("rename-app", DIALOG + '//button[normalize-space(.)="Rename"]')
-        rows, _ = listed(client, OCEAN, RED_URL, 1, "existing")
+        rows, _ = observe_rename(client)
         stages["renamed"] = [row[2] for row in sorted(rows, key=lambda item: item[1])]
         ctx.capture("renamed")
         client.context("chrome")
