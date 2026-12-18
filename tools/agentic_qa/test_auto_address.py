@@ -13,7 +13,7 @@ import browser
 from cases import PR, STABLE, _check
 from contract import check_stages
 from local_pages import serve
-from settings_ui import ControlUnavailable
+from settings_ui import ControlUnavailable, Mismatch
 from test_cases import TRACKED
 
 
@@ -63,6 +63,20 @@ class Address(unittest.TestCase):
             self.assertEqual(list(store), [url + ":0"])
             self.assertEqual(store[url + ":0"]["start_url"], url)
             check_stages(KEY, tuple(measured["stages"].items()))
+
+    def test_address_reports_each_mismatch_without_values(self):
+        address.check_address([True] * 7)
+        for invalid in (None, [], [True] * 6, [True] * 8, "private"):
+            with self.assertRaisesRegex(Mismatch, "^address-not-ready$"):
+                address.check_address(invalid)
+        for i, name in enumerate(("readonly", "aria", "pointer", "selection", "drag", "overlay", "url")):
+            for invalid in (False, 1, None, "private"):
+                flags = [True] * 7
+                flags[i] = invalid
+                with self.assertRaisesRegex(Mismatch, "^address-" + name + "$"):
+                    address.check_address(flags)
+        with self.assertRaisesRegex(Mismatch, "^address-drag-overlay$"):
+            address.check_address([True] * 4 + [False, False, True])
 
     def test_waits_for_completed_stable_selection(self):
         read = Mock(side_effect=[None, None, [1, 2], [1, 5], [1, 5]])
