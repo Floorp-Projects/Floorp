@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Isolated state checks and synthetic bridge responses only. No native edits."""
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import auto_apps as apps
+import contract
+import pwa
+
+
+def validate(key, stages):
+    return contract.check_stages(key, json.loads(contract.canonical(stages), object_pairs_hook=tuple))
+
+
+class TwoWindows(unittest.TestCase):
+    def test_quit_state_requires_exact_selected_entries_and_window_membership(self):
+        key = "common.two-window-restart"
+        pages = SimpleNamespace(first="http://127.0.0.1:9090/token/first")
+
+        def tab(name):
+            return dict(entries=[dict(url=pages.first[:-5] + name.lower(), title=name)], index=1)
+
+        a = dict(tabs=[tab("First"), tab("Last")], selected=2)
+        b = dict(tabs=[tab("One"), tab("Two")], selected=1)
+        rows = apps.saved_windows(dict(windows=[b, a]), pages)
+        validate(key, dict(before=rows, after=rows, windows=len(rows)))
+        for windows in ([a], [a, b, b], [dict(a, selected=1), b], [a, a],
+                        [dict(a, tabs=a["tabs"][::-1]), b], [dict(a, tabs=[tab("Other"), tab("Last")]), b],
+                        [dict(a, tabs=[tab("First"), tab("Last"), tab("One")]), b],
+                        [dict(a, tabs=[tab("First"), tab("Two")]), dict(b, tabs=[tab("One"), tab("Last")])]):
+            with self.subTest(windows=windows), self.assertRaises(ValueError):
+                validate(key, dict(before=rows, after=apps.saved_windows(dict(windows=windows), pages),
+                                   windows=len(windows)))
+        for broken in (dict(a, selected=True), dict(a, selected=0), dict(a, isPrivate=True),
+                       dict(a, isPopup=True), dict(a, tabs=[dict(tab("First"), hidden=True), tab("Last")])):
+            with self.assertRaises(apps.Mismatch):
+                apps.saved_windows(dict(windows=[broken, b]), pages)
+        b["tabs"][0]["entries"][0]["url"] += "?foreign"
+        self.assertIsNone(apps.saved_windows(dict(windows=[a, b]), pages))
+
+
+class WebApps(unittest.TestCase):
+    def setUp(self):
+        self.profile = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = self.profile / "ssb" / "ssb.json"
+
+    def test_block_before_fixture_creation_without_isolated_guest(self):
+        for key in ("pwa.confirm-removal", "pwa.reset-deleted-container"):
+            for guest in (False, None, 1, "yes"):
+                ctx = SimpleNamespace(key=key, profile=self.profile, isolated_guest=guest, prefs={}, launch=Mock())
+                with self.assertRaises(apps.ControlUnavailable):
+                    apps.run(ctx)
+                self.assertFalse(self.store.parent.exists())
+                self.assertEqual(ctx.prefs, {})
+                ctx.launch.assert_not_called()
+
+    def test_store_requires_exact_url_id_name_and_key(self):
+        url = pwa.URL
+        red = json.loads(pwa.STORE)[url + ":1"]
+        for patch_ in ({"name": apps.BLUE}, {"userContextId": True}, {"id": "qa-sample-0"},
+                       {"start_url": url + "-red"}, {"userContextId": 0}):
+            with self.assertRaises(apps.Mismatch):
+                apps.identities(json.dumps({url + ":1": red | patch_}), None, url, 1)
+        with self.assertRaises(apps.Mismatch):
+            apps.identities(pwa.STORE, None, url, 1)
+        with self.assertRaises(apps.Mismatch):
+            apps.identities('{"dup":1,"dup":1}', None, url, 1)
+
+    def test_reject_missing_bridge_and_stale_or_error_ui(self):
+        client = Mock()
+        client.script.return_value = [dict(name=apps.RED, visible=True, container=True,
+            badge="Personal", reset=False, url=pwa.URL)]
+        client.command.return_value = {"value": None}
+        with self.assertRaisesRegex(apps.Mismatch, "missing-app-bridge"):
+            apps.listed(client, None, pwa.URL, 1, "existing")
+        client.script.return_value = "error"
+        with self.assertRaisesRegex(apps.Mismatch, "web-app-alert"):
+            apps.listed(client, None, pwa.URL, 1, "existing")
+        for value in (None, [], [dict(open=True, names=[apps.BLUE, apps.RED]),
+                                 dict(open=False, names=[apps.BLUE, apps.RED])]):
+            client.command.return_value = {"value": value}
+            with self.assertRaisesRegex(apps.Mismatch, "unverified-uninstall"):
+                apps.uninstall(client)
+
+    def simulate(self, key):
+        self.labels = []
+        client = Mock()
+        client.command.return_value = {"value": {"element-6066-11e4-a52e-4f735466cecf": "field"}}
+        client.script.side_effect = lambda script, *args: (
+            9 if "svc.create" in script else "9" if " select" in script else apps.BLUE)
+        self.launched = 0
+
+        @contextmanager
+        def launch():
+            self.launched += 1
+            yield client
+
+        ctx = SimpleNamespace(key=key, prefs={}, profile=self.profile, isolated_guest=True,
+                              launch=launch, capture=self.labels.append)
+        for func in ("start_settings", "dialog", "open_apps", "remove_disposable", "viewport", "uninstall"):
+            self.enterContext(patch.object(apps, func))
+        self.enterContext(patch.object(apps, "controls", return_value=(Mock(), Mock(), Mock(), Mock())))
+        self.enterContext(patch.object(apps, "contact", side_effect=lambda ctx, _: ctx.capture("contact")))
+
+        def observe(client, blue, red_url, red_container, badge=None):
+            data = json.loads(pwa.STORE if red_url == pwa.URL else pwa.reset_fixture())
+            blue_data = data.pop(pwa.URL + ":0")
+            red = data.pop(red_url + ":1")
+            if blue:
+                data[pwa.URL + ":0"] = blue_data | {"name": blue}
+            data[f"{red_url}:{red_container}"] = red | {"userContextId": red_container}
+            self.store.write_text(json.dumps(data), encoding="utf8")
+            records = apps.stored(self.store, blue, red_url, red_container)
+            return list(records.values()), badge == "Container deleted"
+
+        def menu(ctx, client, records, capture=False):
+            if capture:
+                ctx.capture("menu")
+            return list(records)
+
+        self.enterContext(patch.object(apps, "listed", side_effect=observe))
+        self.enterContext(patch.object(apps, "menu", side_effect=menu))
+        result = apps.run(ctx)
+        self.assertEqual(self.launched, 2)
+        self.assertCountEqual(self.labels, ["contact", *contract.CHECKPOINT_VIEWS[key].split()])
+        validate(key, result["stages"])
+        return result["stages"]
+
+    def test_confirm_transition_labels_and_two_store_reads(self):
+        stages = self.simulate("pwa.confirm-removal")
+        self.assertEqual(self.labels[:4], ["initial", "dialog", "immediate", "reloaded"])
+        self.assertEqual(stages["after_restart"], [pwa.URL + ":1", "qa-sample-1", 1])
+
+    def test_reset_retains_both_identities_and_measures_new_context(self):
+        stages = self.simulate("pwa.reset-deleted-container")
+        self.assertEqual(stages["created_container"], 9)
+        self.assertEqual(stages["saved_container"], 9)
+        for invalid in (dict(saved_container=1), dict(restarted_warning=True),
+                        dict(deleted_warning=False), dict(reset_warning=True)):
+            with self.assertRaises(ValueError):
+                validate("pwa.reset-deleted-container", stages | invalid)

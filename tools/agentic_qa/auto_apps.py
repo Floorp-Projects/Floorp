@@ -1,0 +1,534 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Packaged two-window restoration and guest-only Web Apps edit checks."""
+import json
+import time
+from urllib.parse import urljoin
+
+import pwa
+from settings_ui import ControlUnavailable, Mismatch, controls
+
+
+def require(ok, label):
+    if not ok:
+        raise Mismatch(label)
+
+
+def until(label, probe, seconds=20):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        value = probe()
+        if value:
+            return value
+        time.sleep(.15)
+    raise Mismatch(label)
+
+
+WINDOWS = """
+const wins = Array.from(Services.wm.getEnumerator("navigator:browser"));
+const {PrivateBrowsingUtils} = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+if (wins.length !== 2 || Services.prefs.getBoolPref("floorp.workspaces.enabled") ||
+    Services.prefs.getIntPref("browser.startup.page") !== 3) return null;
+const rows = [];
+for (const w of wins) {
+  const g = w.gBrowser;
+  if (!w.gBrowserInit?.delayedStartupFinished || PrivateBrowsingUtils.isWindowPrivate(w) ||
+      w.toolbar.visible === false || g.tabs.length !== 2 || g.visibleTabs.length !== 2 ||
+      g.selectedBrowser.webProgress.isLoadingDocument) return null;
+  const tabs = [];
+  for (const t of g.tabs) {
+    if (t.hidden || t.closing || t.hasAttribute("busy")) return null;
+    const state = JSON.parse(w.SessionStore.getTabState(t));
+    const entry = state.entries?.[(state.index ?? state.entries.length) - 1];
+    if (!entry || !t.label || (t.linkedPanel && !t.hasAttribute("pending") &&
+        t.linkedBrowser.currentURI.spec !== entry.url)) return null;
+    tabs.push([entry.url, t.label]);
+  }
+  rows.push([tabs, g.selectedBrowser.currentURI.spec]);
+}
+return rows;
+"""
+
+
+def window_rows(rows, pages):
+    if not rows or len(rows) != 2:
+        return None
+    names = {urljoin(pages.first, name.lower()): name for name in ("First", "Last", "One", "Two")}
+    values = []
+    for tabs, selected in rows:
+        if (len(tabs) != 2 or any(url not in names or names[url] != title for url, title in tabs)
+                or selected not in [url for url, title in tabs]):
+            return None
+        values.append([*(title for url, title in tabs), names[selected]])
+    # Window enumeration order can follow OS focus. Never reorder tabs inside a window.
+    return sorted(values)
+
+
+def saved_windows(state, pages):
+    rows = []
+    for win in state["windows"]:
+        selected = win["selected"]
+        require(not win.get("isPrivate") and not win.get("isPopup") and type(selected) is int
+                and 1 <= selected <= len(win["tabs"]), "wrong-saved-window")
+        tabs = []
+        for tab in win["tabs"]:
+            index = tab.get("index", len(tab["entries"]))
+            require(not tab.get("hidden") and type(index) is int and 1 <= index <= len(tab["entries"]),
+                    "wrong-saved-tab")
+            entry = tab["entries"][index-1]
+            tabs.append([entry["url"], entry["title"]])
+        rows.append([tabs, tabs[selected-1][0]])
+    return window_rows(rows, pages)
+
+
+def capture_windows(ctx, client, label, pages):
+    # Bind the already selected tab in each window without focusing it or
+    # selecting an inactive tab. Record both native windows individually.
+    for suffix, url in (("", pages.last), ("_b", urljoin(pages.first, "one"))):
+        handle = client.script("""
+            const {NavigableManager} = ChromeUtils.importESModule(
+              "chrome://remote/content/shared/NavigableManager.sys.mjs");
+            const selected = Array.from(Services.wm.getEnumerator("navigator:browser"),
+                w => w.gBrowser.selectedBrowser).filter(b => b.currentURI.spec === arguments[0]);
+            return selected.length === 1 ? NavigableManager.getIdForBrowser(selected[0]) : null;
+        """, url)
+        require(isinstance(handle, str) and handle, "missing-window-handle")
+        client.context("content")
+        client.switch(handle)
+        client.context("chrome")
+        require(client.script("return window.wrappedJSObject.gBrowser.selectedBrowser.currentURI.spec") == url,
+                "wrong-screenshot-window")
+        ctx.capture(label + suffix)
+
+
+def two_windows(ctx):
+    from browser import _session_bytes, session
+
+    ctx.prefs.update({"floorp.workspaces.enabled": False, "browser.startup.page": 3,
+                      "browser.tabs.warnOnCloseOtherTabs": False, "floorp.browser.ssb.enabled": False})
+    urls = [ctx.pages.first, ctx.pages.last, urljoin(ctx.pages.first, "one"), urljoin(ctx.pages.first, "two")]
+    stages = {}
+    for label in ("before", "after"):
+        with ctx.launch() as client:
+            client.context("chrome")
+            if label == "before":
+                result = client.command("WebDriver:ExecuteAsyncScript", {"args": [urls], "script": """
+                    const [urls, done] = arguments;
+                    const w = window.wrappedJSObject;
+                    const wait = async check => {
+                        for (let i=0; i<100; i++) {
+                            if (check()) return;
+                            await new Promise(r => w.setTimeout(r,100));
+                        }
+                        throw new Error();
+                    };
+                    async function seed(win, pair, active) {
+                        await wait(() => win.gBrowserInit?.delayedStartupFinished && win.gBrowser);
+                        const g = win.gBrowser;
+                        const old = Array.from(g.tabs);
+                        const tabs = pair.map(url => g.addTab(url, {
+                            triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+                            skipAnimation: true
+                        }));
+                        g.selectedTab = tabs[active];
+                        await wait(() => tabs.every((t,i) => t.linkedBrowser.currentURI.spec === pair[i] &&
+                            !t.linkedBrowser.webProgress.isLoadingDocument));
+                        for (const t of old) g.removeTab(t, {animate:false});
+                    }
+                    (async () => {
+                        await seed(w, urls.slice(0,2), 1);
+                        await seed(w.OpenBrowserWindow(), urls.slice(2), 0);
+                    })().then(() => done(true), () => done(false));
+                """})["value"]
+                require(result is True and set(ctx.pages.visits) >= set(urls), "two-window-seed")
+            observed = until("two-window-state", lambda: window_rows(client.script(WINDOWS), ctx.pages))
+            stages[label] = observed
+            require(observed == [["First", "Last", "Last"], ["One", "Two", "One"]], "wrong-window-state")
+            capture_windows(ctx, client, label, ctx.pages)
+            require(window_rows(client.script(WINDOWS), ctx.pages) == observed, "capture-changed-selection")
+            if label == "after":
+                stages["windows"] = len(observed)
+                contact(ctx, client)
+        state = session.decode(_session_bytes(ctx.profile / "sessionstore.jsonlz4"))
+        require(saved_windows(state, ctx.pages) == observed, "two-window-saved-state")
+    return stages
+
+
+BLUE, RED = pwa.NAMES
+OCEAN = "QA Ocean"
+RED_URL = pwa.URL + "-red"
+TEMP_CONTAINER = "QA Temporary"
+VISIBLE = """el => !!el?.checkVisibility({visibilityProperty:true, opacityProperty:true}) &&
+    el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0"""
+ROW = '//p[normalize-space(.)="{}"]/ancestor::div[.//button[normalize-space(.)="Uninstall App"]][1]'
+DIALOG = '//*[@role="dialog"]'
+CONTAINERS = """const {ContextualIdentityService: svc} = ChromeUtils.importESModule(
+    "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs");"""
+
+
+def unique(pairs):
+    require(len(dict(pairs)) == len(pairs), "duplicate-app-field")
+    return dict(pairs)
+
+
+def identities(raw, blue, red_url, red_container):
+    """Match store key, ID, display name, start URL and effective context together."""
+    data = json.loads(raw, object_pairs_hook=unique)
+    expected = {"qa-sample-1": (RED, red_url, red_container)}
+    if blue:
+        expected["qa-sample-0"] = (blue, pwa.URL, 0)
+    records = {}
+    for key, app in data.items():
+        ident, name, url = app["id"], app["name"], app["start_url"]
+        # The native store omits userContextId when resetting to default.
+        container = app.get("userContextId", 0)
+        require(type(container) is int and key == f"{url}:{container}" and ident not in records
+                and expected.get(ident) == (name, url, container), "unexpected-app-identity")
+        records[ident] = [key, ident, name, container]
+    require(records.keys() == expected.keys(), "missing-web-app")
+    return records
+
+
+def stored(path, *expected):
+    require(path.is_file() and not path.is_symlink() and not path.parent.is_symlink()
+            and 0 < path.stat().st_size <= 65536, "invalid-app-store")
+    return identities(path.read_bytes(), *expected)
+
+
+def start_settings(client):
+    from browser import _bind_settings_tab
+
+    client.context("chrome")
+    _bind_settings_tab(client)
+    require(client.script("""
+        const {PwaContainerExperiment} = ChromeUtils.importESModule(
+            "resource://noraneko/modules/pwa/PwaContainerExperiment.sys.mjs");
+        return Services.prefs.getBoolPref("floorp.browser.ssb.enabled") &&
+            PwaContainerExperiment.isEnabled();
+    """) is True, "missing-web-app-experiment")
+
+
+def open_apps(client):
+    client.context("content")
+    controls(client)[3]("webapps")
+
+
+def listed(client, blue, red_url, red_container, badge=None):
+    # Inspect the rendered list before asking the read-only bridge for its
+    # independently persisted identities. Neither step reloads or focuses it.
+    names = ([blue] if blue else []) + [RED]
+
+    def read():
+        rows = client.script("""
+            const visible = """ + VISIBLE + """;
+            if (document.querySelector('[role=alert]')) return "error";
+            if (location.hash !== '#/features/webapps' ||
+                document.querySelector('[role=dialog], dialog[open]')) return null;
+            const apps = Array.from(document.querySelectorAll('button'))
+                .filter(b => b.innerText.trim() === 'Uninstall App')
+                .map(b => b.parentElement.parentElement);
+            return apps.map(row => {
+                const [name, url] = row.querySelectorAll("p");
+                const badge = name?.parentElement.querySelector('span');
+                const buttons = Array.from(row.querySelectorAll("button")).filter(visible);
+                return {name:name?.innerText.trim(), url:url?.innerText.trim(),
+                    visible:visible(name) && visible(url),
+                    container:buttons.some(b => b.innerText.trim()==="Container"),
+                    badge:visible(badge) ? badge.firstChild.textContent.trim() : null,
+                    reset:buttons.some(b => b.innerText.trim()==="Reset")};
+            });
+        """)
+        require(rows != "error", "web-app-alert")
+        if not rows or sorted(row["name"] for row in rows) != sorted(names):
+            return None
+        for row in rows:
+            if not row["visible"] or not row["container"]:
+                return None
+            is_red = row["name"] == RED
+            require(row["url"] == (red_url if is_red else pwa.URL), "wrong-app-url")
+            expected_badge = badge if is_red else None
+            if expected_badge == "existing":
+                if not row["badge"] or row["badge"] == "Container deleted":
+                    return None
+            elif row["badge"] != expected_badge:
+                return None
+            if row["reset"] != (expected_badge == "Container deleted"):
+                return None
+        return rows
+
+    rows = until("web-app-list", read)
+    raw = client.command("WebDriver:ExecuteAsyncScript", {"args": [], "script": """
+        const done = arguments[0];
+        const w = window.wrappedJSObject;
+        w.NRGetInstalledApps(value => done(value));
+    """})["value"]
+    require(isinstance(raw, str) and 0 < len(raw) <= 65536, "missing-app-bridge")
+    records = identities(raw, blue, red_url, red_container)
+    by_name = {row[2]: row for row in records.values()}
+    return [by_name[row["name"]] for row in rows], next(
+        row["reset"] for row in rows if row["name"] == RED)
+
+
+def open_menu(client):
+    client.context("chrome")
+    _, wait, click, _ = controls(client)
+    click("open-browser-menu", '//*[@id="PanelUI-menu-button"]')
+    wait("browser-menu-not-open", """document.getElementById("appMenu-popup")?.state === "open" &&
+        document.getElementById("appMenu-mainView")?.getBoundingClientRect().height > 0""")
+
+
+def close_menu(client):
+    client.script("window.wrappedJSObject.PanelUI.hide();")
+    controls(client)[1]("menu-still-open", 'document.getElementById("appMenu-popup")?.state === "closed"')
+
+
+def contact(ctx, client):
+    open_menu(client)
+    ctx.capture("contact")
+    close_menu(client)
+
+
+def menu(ctx, client, expected, capture=False):
+    open_menu(client)
+    _, wait, click, _ = controls(client)
+    wait("missing-web-app-menu", """document.getElementById("appMenu-ssb-button")?.getClientRects().length""")
+    click("open-web-app-menu", '//*[@id="appMenu-ssb-button"]')
+
+    def read():
+        items = client.script("""
+            const visible = """ + VISIBLE + """;
+            const list = document.getElementById("panelMenu_installedSsbMenu");
+            if (!visible(list)) return null;
+            return [...list.querySelectorAll("toolbarbutton")].map(b =>
+                [b.id, b.getAttribute("label"), visible(b)]);
+        """)
+        if not items or len(items) != len(expected) or not all(item[2] for item in items):
+            return None
+        ids = [button.removeprefix("ssb-") for button, label, visible in items]
+        if set(ids) != expected.keys():
+            return None
+        for ident, (_, label, _) in zip(ids, items, strict=True):
+            name = expected[ident][2]
+            require(label == name or label.startswith(name + " ("), "wrong-menu-app")
+        return ids
+
+    ids = until("missing-menu-apps", read)
+    if capture:
+        ctx.capture("menu")
+    close_menu(client)
+    return ids
+
+
+def dialog(client, name, action):
+    _, wait, click, _ = controls(client)
+    click("open-" + action, ROW.format(name) + f'//button[normalize-space(.)="{action}"]')
+    wait("missing-edit-dialog", """(() => {
+        const node = document.querySelector('[role=dialog]');
+        return node && getComputedStyle(node).opacity === "1" &&
+          !node.getAnimations().some(a => a.playState === "running");
+    })()""")
+
+
+def uninstall(client):
+    """Observe every rendered transition in the original document, without a focus refresh."""
+    trace = client.command("WebDriver:ExecuteAsyncScript", {"args": [BLUE, RED], "script": """
+        const [blue, red, done] = arguments;
+        const dialog = document.querySelector('[role=dialog]');
+        const buttons = [...dialog.querySelectorAll('button')].filter(
+            b => b.innerText.trim()==='Uninstall' && !b.disabled);
+        const trace = [];
+        let ended = false, timer, settled;
+        function finish(value) {
+            if (ended) return;
+            ended = true;
+            observer.disconnect();
+            clearTimeout(timer);
+            clearTimeout(settled);
+            window.removeEventListener("blur", lost);
+            window.removeEventListener("pagehide", lost);
+            document.removeEventListener("visibilitychange", lost);
+            done(value);
+        }
+        const lost = () => finish(null);
+        function sample() {
+            if (ended) return;
+            const names = [...document.querySelectorAll("p")].map(p => p.innerText.trim())
+                .filter(name => name===blue || name===red);
+            const open = !!document.querySelector('[role=dialog]');
+            if (document.querySelector('[role=alert]') || document.hidden ||
+                names.filter(n => n===red).length !== 1 || names.length > 2 ||
+                (trace.some(s => !s.names.includes(blue)) && names.includes(blue))) return lost();
+            const row = {open, names};
+            if (JSON.stringify(trace.at(-1)) !== JSON.stringify(row)) trace.push(row);
+            if (!open && !names.includes(blue) && !settled) settled = setTimeout(() => finish(trace), 200);
+        }
+        const observer = new MutationObserver(sample);
+        observer.observe(document.body, {attributes:true, childList:true, characterData:true, subtree:true});
+        window.addEventListener("blur", lost);
+        window.addEventListener("pagehide", lost);
+        document.addEventListener("visibilitychange", lost);
+        timer = setTimeout(lost, 15000);
+        sample();
+        if (!ended && buttons.length === 1 && buttons[0].getClientRects().length) buttons[0].click();
+        else lost();
+    """})["value"]
+    require(isinstance(trace, list) and len(trace) >= 2
+            and trace[0] == dict(open=True, names=[BLUE, RED])
+            and trace[-1] == dict(open=False, names=[RED]), "unverified-uninstall-transition")
+
+
+def viewport(client, width):
+    # Exercise both the sidebar and compact Settings layouts on actual reloads.
+    client.command("WebDriver:SetWindowRect", {"width": width, "height": 940})
+
+
+def confirm(ctx, store, stages):
+    with ctx.launch() as client:
+        start_settings(client)
+        viewport(client, 1480)
+        open_apps(client)
+        rows, _ = listed(client, BLUE, pwa.URL, 1, "existing")
+        stages["initial"] = [row[1] for row in rows]
+        ctx.capture("initial")
+        dialog(client, BLUE, "Uninstall App")
+        text = client.script("return document.querySelector('[role=dialog]').innerText;")
+        require(text.count(BLUE) == 1 and RED not in text, "wrong-uninstall-target")
+        stages["dialog"] = text[text.index(BLUE):text.index(BLUE)+len(BLUE)]
+        ctx.capture("dialog")
+        uninstall(client)
+        for label in ("immediate", "reloaded"):
+            if label == "reloaded":
+                viewport(client, 1180)
+                client.command("WebDriver:Refresh")
+            rows, _ = listed(client, None, pwa.URL, 1, "existing")
+            stages[label] = [row[1] for row in rows]
+            ctx.capture(label)
+        client.context("chrome")
+    for label in ("before_restart", "after_restart"):
+        records = stored(store, None, pwa.URL, 1)
+        key, ident, _, container = records["qa-sample-1"]
+        stages[label] = [key, ident, container]
+        if label == "before_restart":
+            with ctx.launch() as client:
+                start_settings(client)
+                viewport(client, 880)
+                open_apps(client)
+                rows, _ = listed(client, None, pwa.URL, 1, "existing")
+                stages["restarted"] = [row[1] for row in rows]
+                ctx.capture("restarted")
+                contact(ctx, client)
+                stages["menu"] = menu(ctx, client, records, True)
+
+
+def remove_disposable(client, ident):
+    # Delete through the actual container settings control. Never remove a
+    # default/container tab or fall back to mutating the store directly.
+    client.context("chrome")
+    require(client.script(CONTAINERS + """
+        const [id,name] = arguments;
+        return svc.getPublicIdentityFromId(id)?.name === name && !svc.countContainerTabs(id);
+    """, ident, TEMP_CONTAINER) is True, "wrong-removal-container")
+    client.context("content")
+    client.navigate("about:preferences#containers")
+    until("missing-container-settings-control", lambda: client.script("""
+        if (location.hash !== "#containers") return false;
+        const roots = [document], buttons = [];
+        for (const root of roots) {
+            for (const node of root.querySelectorAll("*")) {
+                if (node.shadowRoot) roots.push(node.shadowRoot);
+                if (node.matches('moz-button[action="remove"]') &&
+                    node.getAttribute("value") === String(arguments[0]) &&
+                    node.getBoundingClientRect().width > 0) buttons.push(node);
+            }
+        }
+        if (buttons.length !== 1 || buttons[0].disabled) return false;
+        buttons[0].scrollIntoView({block:"center",behavior:"instant"});
+        buttons[0].click();
+        return true;
+    """, ident))
+    client.context("chrome")
+    until("container-not-deleted", lambda: client.script(
+        CONTAINERS + "return !svc.getPublicIdentityFromId(arguments[0]);", ident))
+
+
+def reset(ctx, store, initial, stages):
+    with ctx.launch() as client:
+        start_settings(client)
+        viewport(client, 1480)
+        contact(ctx, client)
+        menu(ctx, client, initial)
+        open_apps(client)
+        listed(client, BLUE, RED_URL, 1, "existing")
+        dialog(client, BLUE, "Rename App")
+        field = client.command("WebDriver:FindElement", {"using": "xpath",
+            "value": DIALOG + '//input[@aria-label="Enter new name"]'})["value"]
+        element = field["element-6066-11e4-a52e-4f735466cecf"]
+        require(client.script("return document.querySelector('[role=dialog] input').value;") == BLUE,
+                "wrong-rename-target")
+        client.command("WebDriver:ElementClear", {"id": element})
+        client.command("WebDriver:ElementSendKeys", {"id": element, "text": OCEAN})
+        _, wait, click, _ = controls(client)
+        wait("name-not-typed", """document.querySelector('[role=dialog] input')?.value === "QA Ocean" """)
+        click("rename-app", DIALOG + '//button[normalize-space(.)="Rename"]')
+        rows, _ = listed(client, OCEAN, RED_URL, 1, "existing")
+        stages["renamed"] = [row[2] for row in sorted(rows, key=lambda item: item[1])]
+        ctx.capture("renamed")
+        client.context("chrome")
+        created = client.script(CONTAINERS + """
+            if (svc.getPublicIdentities().some(c => c.name === arguments[0])) return null;
+            return svc.create(arguments[0], "fingerprint", "blue").userContextId;
+        """, TEMP_CONTAINER)
+        require(type(created) is int and created > 1, "missing-new-container")
+        stages["created_container"] = created
+        open_apps(client)
+        listed(client, OCEAN, RED_URL, 1, "existing")
+        dialog(client, RED, "Container")
+        click("pick-container", DIALOG + f'//select[@aria-label="Container"]/option[@value="{created}"'
+              f' and normalize-space(.)="{TEMP_CONTAINER}"]')
+        require(client.script("return document.querySelector('[role=dialog] select').value;") == str(created),
+                "wrong-container-selected")
+        click("save-container", DIALOG + '//button[normalize-space(.)="Save"]')
+        listed(client, OCEAN, RED_URL, created, TEMP_CONTAINER)
+        open_apps(client)
+        rows, _ = listed(client, OCEAN, RED_URL, created, TEMP_CONTAINER)
+        stages["saved_container"] = next(row[3] for row in rows if row[2] == RED)
+        remove_disposable(client, created)
+        open_apps(client)
+        _, stages["deleted_warning"] = listed(client, OCEAN, RED_URL, created, "Container deleted")
+        ctx.capture("deleted_warning")
+        click("reset-deleted-container", ROW.format(RED) + '//button[normalize-space(.)="Reset"]')
+        _, stages["reset_warning"] = listed(client, OCEAN, RED_URL, 0)
+        ctx.capture("reset")
+        client.context("chrome")
+    stored(store, OCEAN, RED_URL, 0)
+    with ctx.launch() as client:
+        start_settings(client)
+        viewport(client, 880)
+        open_apps(client)
+        rows, stages["restarted_warning"] = listed(client, OCEAN, RED_URL, 0)
+        stages["restarted"] = [v for row in sorted(rows, key=lambda item: item[1]) for v in row[1:]]
+        ctx.capture("restarted")
+        client.context("chrome")
+    stored(store, OCEAN, RED_URL, 0)
+
+
+def run(ctx):
+    if ctx.key == "common.two-window-restart":
+        return dict(stages=two_windows(ctx))
+    if ctx.key not in ("pwa.confirm-removal", "pwa.reset-deleted-container"):
+        raise ValueError("Unsupported app case")
+    if getattr(ctx, "isolated_guest", False) is not True:
+        raise ControlUnavailable("disposable-offline-guest-required")
+    uninstall = ctx.key == "pwa.confirm-removal"
+    ctx.prefs.update(pwa.edit_preferences())
+    ctx.prefs.update({"privacy.userContext.enabled": True, "privacy.userContext.ui.enabled": True})
+    store = ctx.profile / "ssb" / "ssb.json"
+    store.parent.mkdir(mode=0o700)
+    with store.open("xb") as f:
+        f.write(pwa.STORE if uninstall else pwa.reset_fixture().encode())
+    initial = stored(store, BLUE, pwa.URL if uninstall else RED_URL, 1)
+    stages = {}
+    if uninstall:
+        confirm(ctx, store, stages)
+    else:
+        reset(ctx, store, initial, stages)
+    return dict(stages=stages)
