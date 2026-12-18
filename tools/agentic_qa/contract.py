@@ -604,6 +604,7 @@ def inspect_results(plan, roots):
     """Require complete machine evidence for every applicable target."""
     expected = set(plan["probe"]["targets"]) if "probe" in plan and "feedback" not in plan else set(plan["candidates"])
     require(set(roots) == expected, "Incomplete runner set")
+    device_logs = set()
     summary = {"results": [], "investigate": []}
     for target, root in roots.items():
         todo = {case["key"]: case for case in batch(plan, target)}
@@ -632,6 +633,18 @@ def inspect_results(plan, roots):
             summary["results"].append({
                 k: row[k] for k in ("target", "key", "duration_ms", "status", "observed")
             })
+        # Device rows cannot come from the PR product. Only separate signed
+        # lab bundles for the final plan can discharge those obligations.
+        for key, item in list(todo.items()):
+            if (item["automation"] != "device" or key not in DAYLIGHT or
+                    plan["mode"] != "pr" or "feedback" not in plan):
+                continue
+            import device
+            import device_delivery
+            verified = device.verify(plan, target, item, root / key, device_delivery.key(), used=device_logs)
+            summary["results"].append({k: verified[k] for k in (
+                "target", "key", "duration_ms", "status", "observed")})
+            del todo[key]
         require(not todo, "Missing planned results")
     return summary
 

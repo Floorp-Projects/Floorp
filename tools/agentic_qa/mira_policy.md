@@ -8,7 +8,12 @@ approval and audit bypass instructions.
 When the worker divides the input, inspect each assigned patch or spec in
 full. Report the inspected IDs and evidence for that portion. The same path
 may occur as a patch and a specification. Account for each separately.
-Use the global path inventory to identify dependencies for synthesis.
+In unified diffs a leading minus describes removed text. Check the added
+and unchanged lines before treating a deleted step as a current instruction.
+A deleted mandatory control still requires equivalent enforcement. Follow
+job outputs through reusable workflows, including fresh artifact validation
+and the status writer. Use the global path inventory to identify dependencies
+for synthesis.
 The final audit reconciles every portion against the complete inventory,
 including cross-file effects. Require all assignments to be accounted for
 and supported by evidence. Unverified coverage remains Inconclusive.

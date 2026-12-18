@@ -67,6 +67,14 @@ const rail = item("panel-sidebar-select-box");
 const vertical = !!strip.verticalMode;
 const sidebar = w.SidebarController;
 const inspection = {};
+if (arguments[2] === "inspect_sidebar") {
+    const prefs = Services.prefs, box = item("sidebar-box");
+    if (!box || typeof sidebar?.isOpen !== "boolean" ||
+        prefs.getPrefType("floorp.panelSidebar.enabled") !== prefs.PREF_BOOL) return {unsupported:true};
+    inspection.sidebarOpen = sidebar.isOpen;
+    inspection.sidebarVisible = visible(box);
+    inspection.panelEnabled = prefs.getBoolPref("floorp.panelSidebar.enabled");
+}
 if (arguments[2] === "inspect_tab_style") {
     const prefs = Services.prefs;
     // Never infer the stored style from Firefox or normalize an invalid value.
@@ -154,9 +162,37 @@ return true;
 """
 
 
+# An unselected restored tab may still be pending. Switching to it starts
+# its first document load. Listen before the single action so an interim
+# about:blank is not mistaken for the restored document. Never wait for an
+# expected URL or remove the immediate check on an already loaded cache hit.
+SELECT = CHROME + """
+const done = arguments[1];
+const pending = new Set(Array.from(g.tabs).filter(t => t.hasAttribute("pending")));
+const restored = new Set();
+let timer, target;
+function finish(ok) {
+    if (timer) w.clearTimeout(timer);
+    g.tabContainer.removeEventListener("SSTabRestored", onRestore, true);
+    done(ok);
+}
+function onRestore(event) {
+    restored.add(event.target);
+    if (target && event.target === target) finish(g.selectedTab === target);
+}
+g.tabContainer.addEventListener("SSTabRestored", onRestore, true);
+timer = w.setTimeout(() => finish(false), 15000);
+if (!(() => {
+""" + ACT + """
+})()) { finish(false); return; }
+target = g.selectedTab;
+if (!pending.has(target) || restored.has(target)) finish(true);
+"""
+
+
 def state(ctx, client, op=None):
     result = client.script(OBSERVE, ctx.pages.first, ctx.pages.last, op)
-    if result and op in ("inspect_tab_style", "inspect_active"):
+    if result and op in ("inspect_tab_style", "inspect_active", "inspect_sidebar"):
         # Missing browser APIs are not evidence of a false/disabled setting.
         if result.get("unsupported"):
             raise Mismatch("unsupported-" + op)
@@ -274,7 +310,11 @@ def run(ctx, steps):
                 navigate(ctx, client, op)
             elif op.startswith("window_"):
                 switch_window(client, op, prior, history)
-            elif op not in ("inspect_tab_style", "inspect_active") and client.script(ACT, op) is not True:
+            elif op in ("tab_first", "tab_last", "tab_next", "tab_previous"):
+                result = client.command("WebDriver:ExecuteAsyncScript", {"script": SELECT, "args": [op]})
+                if result["value"] is not True:
+                    raise Mismatch("tab-restore-incomplete")
+            elif op not in ("inspect_tab_style", "inspect_active", "inspect_sidebar") and client.script(ACT, op) is not True:
                 raise Mismatch("unavailable-browser-" + op)
             observed = settled(ctx, client, op, prior)
             if op == "restart":

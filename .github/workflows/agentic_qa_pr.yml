@@ -46,9 +46,14 @@ jobs:
       # workflow_run itself is attached to main. Report only to the exact PR SHA.
       - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
         env:
+          # Only the fresh verify job can bind this uploaded artifact to
+          # the audited plan and live head after recomputing all evidence.
           VERIFIED: >-
             ${{ needs.qa.result == 'success' && (needs.qa.outputs.verdict == 'exempt' ||
-                (needs.qa.outputs.verdict == 'pass' && needs.qa.outputs.verdict_id != '')) }}
+                (needs.qa.outputs.verdict == 'pass' && needs.qa.outputs.verdict_id != '' &&
+                 needs.qa.outputs.plan_sha != '' && needs.qa.outputs.verified_binding ==
+                 format('{0}:{1}:{2}', needs.qa.outputs.verdict_id, needs.qa.outputs.plan_sha,
+                        github.event.workflow_run.head_sha))) }}
           PR_NUMBER: ${{ needs.qa.outputs.pr }}
           MERGE_BINDING: ${{ needs.qa.outputs.merge_binding }}
           ROLLOUT: ${{ vars.AGENTIC_QA_PR }}

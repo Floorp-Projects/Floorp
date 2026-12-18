@@ -79,6 +79,31 @@ class Device(unittest.TestCase):
     def verify(self, **kwargs):
         return device.verify(self.plan, self.target, self.item, self.root, self.pin, **kwargs)
 
+    def test_gate_requires_separate_signature_and_reads_only_the_verified_frames(self):
+        import visual
+        self.plan.update(candidates={self.target:self.plan["candidates"][self.target]},
+                         cases=[self.item], order=[self.item["key"]],
+                         feedback=dict(action=dict(key="explore.follow-up", targets=[])))
+        self.manifest["binding"] = contract.binding(self.plan, self.target, self.item)
+        self.sign()
+        folder = Path(self.temp.name)
+        (folder/"results.json").write_text("[]", encoding="ascii")
+        self.root.rename(folder/self.item["key"])
+        roots = {self.target:folder}
+        with patch.dict(os.environ, QA_DEVICE_PUBLIC_KEY=""), self.assertRaisesRegex(ValueError, "hardware"):
+            contract.inspect_results(self.plan, roots)
+        with patch.dict(os.environ, QA_DEVICE_PUBLIC_KEY=self.pin):
+            verified = contract.inspect_results(self.plan, roots)
+            self.assertEqual([r["key"] for r in verified["results"]], [self.item["key"]])
+            records = list(visual.frames(self.plan, folder, self.target))
+            self.assertEqual([name for name, _ in records],
+                             [self.item["key"]+"/"+name for name in device.CAPTURES.values()])
+            (folder/self.item["key"]/"results.png").write_bytes(screenshot(19))
+            with self.assertRaises(ValueError):
+                contract.inspect_results(self.plan, roots)
+            with self.assertRaises(ValueError):
+                list(visual.frames(self.plan, folder, self.target))
+
     def test_all_tracked_platforms_and_rows(self):
         used = set()
         count = 0

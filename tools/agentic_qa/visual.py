@@ -16,17 +16,29 @@ def frames(plan, root, target):
         for name in row["evidence"]:
             if name not in images:
                 continue
-            data = (root / name).read_bytes()
-            # png() already checked bounds, decompression and every CRC. Retain
-            # only pixels and their geometry, excluding text and color profiles.
-            clean = bytearray(data[:8])
-            offset = 8
-            while offset < len(data):
-                end = offset + 12 + int.from_bytes(data[offset:offset + 4], "big")
-                if data[offset + 4:offset + 8] in (b"IHDR", b"IDAT", b"IEND"):
-                    clean.extend(data[offset:end])
-                offset = end
-            yield (item["key"] + "/" + name, bytes(clean))
+            yield (item["key"] + "/" + name, pixels((root / name).read_bytes()))
+    if plan["mode"] == "pr" and "feedback" in plan:
+        import device_delivery
+        for platform, case in device_delivery.requested(plan):
+            if platform == target:
+                import device
+                folder = root / case["key"]
+                verified = device.verify(plan, target, case, folder, device_delivery.key())
+                for name in verified["observed"]["captures"].values():
+                    yield (case["key"] + "/" + name, pixels((folder / name).read_bytes()))
+
+
+def pixels(data):
+    # png() already checked bounds, decompression and every CRC. Retain
+    # only pixels and their geometry, excluding text and color profiles.
+    clean = bytearray(data[:8])
+    offset = 8
+    while offset < len(data):
+        end = offset + 12 + int.from_bytes(data[offset:offset + 4], "big")
+        if data[offset + 4:offset + 8] in (b"IHDR", b"IDAT", b"IEND"):
+            clean.extend(data[offset:end])
+        offset = end
+    return bytes(clean)
 
 
 def review(plan, root, target, observations, *, adapt=False):

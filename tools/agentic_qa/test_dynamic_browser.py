@@ -41,7 +41,7 @@ class BrowserScenarios(unittest.TestCase):
         ctx = SimpleNamespace(pages=SimpleNamespace(first="first", last="last"))
         style = step("inspect_tab_style", tabbarStyle="multirow", vertical=False, revamp=True)
         active = step("inspect_active", page="last", label="Last")
-        for probe in (style, active):
+        for probe in (style, active, step("inspect_sidebar")):
             op, expected = probe["op"], probe["expect"]
             client.script.return_value = expected
             self.assertEqual(browser.state(ctx, client, op), expected)
@@ -72,12 +72,31 @@ class BrowserScenarios(unittest.TestCase):
             yield client
 
         ctx = SimpleNamespace(launch=launch, capture=Mock())
-        steps = [step("inspect_tab_style"), step("inspect_tab_style")]
+        steps = [step("inspect_sidebar"), step("inspect_sidebar")]
         with patch.object(browser, "state", return_value=dict(id="A", tabs=1, page="blank")), \
                 patch.object(browser, "settled", return_value=steps[0]["expect"]):
             browser.run(ctx, steps)
         client.script.assert_called_once_with(browser.INITIAL)
         self.assertEqual(ctx.capture.call_args_list, [call("s0"), call("s1")])
+
+    def test_lazy_tab_must_finish_restore_without_a_second_selection(self):
+        client = Mock()
+        client.script.return_value = True
+        client.command.return_value = {"value": False}
+
+        @contextmanager
+        def launch():
+            yield client
+
+        ctx = SimpleNamespace(launch=launch, capture=Mock())
+        with patch.object(browser, "state", return_value=dict(id="A", tabs=1, page="blank")), self.assertRaisesRegex(
+                Mismatch, "tab-restore-incomplete"):
+            browser.run(ctx, [step("tab_first"), step("inspect_active")])
+        client.command.assert_called_once_with("WebDriver:ExecuteAsyncScript",
+                                               {"script": browser.SELECT, "args": ["tab_first"]})
+        self.assertLess(browser.SELECT.index("addEventListener"), browser.SELECT.index("advanceSelectedTab"))
+        self.assertIn("!pending.has(target)", browser.SELECT)
+        ctx.capture.assert_not_called()
 
     def test_generated_vocabulary(self):
         for op, fields in SCHEMA.items():

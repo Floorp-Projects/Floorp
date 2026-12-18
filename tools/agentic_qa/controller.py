@@ -17,6 +17,7 @@ import devin
 import design_schema
 import visual
 import daylight_scope
+import device_delivery
 from contract import DAYLIGHT
 import mira_audit
 from evidence_summary import write_summary
@@ -342,10 +343,15 @@ def recheck(plan):
 
 def check_results(plan):
     roots, collected = fetch_results(plan, WORK / "results")
-    return dict(receipts=collected, **inspect_results(plan, roots))
+    devices = device_delivery.collect(plan, roots)
+    summary = dict(receipts=collected, **inspect_results(plan, roots))
+    if devices:
+        summary["devices"] = devices
+    return summary
 
 
 def recheck_evidence(plan, summary):
+    require(device_delivery.collect(plan) == summary.get("devices", {}), "Device evidence changed")
     require(receipts(result_artifacts(plan)) == summary["receipts"], "Evidence artifacts changed")
     if "feedback" in plan:
         initial = dict(plan)
@@ -487,7 +493,9 @@ def main():
         if command == "publish":
             verify_publication(plan, read_json(summary, REPORT_LIMIT), read_json(observation),
                                read_json(ARTIFACT / "verdict.json", REPORT_LIMIT), os.environ["QA_VERDICT_SHA"])
-            emit(verdict="pass")
+            artifact_id = os.environ["QA_VERDICT_ID"]
+            require(re.fullmatch("[1-9][0-9]*", artifact_id), "Missing verdict artifact identity")
+            emit(verdict="pass", verified_binding=f"{artifact_id}:{digest(plan)}:{plan['head']}")
         elif command == "screen":
             summary.write_bytes(canonical(check_results(plan)))
         elif command == "adapt":

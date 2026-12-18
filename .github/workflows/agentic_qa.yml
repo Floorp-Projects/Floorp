@@ -21,6 +21,8 @@ on:
         value: ${{ jobs.adapt.outputs.plan_id }}
       plan_sha:
         value: ${{ jobs.adapt.outputs.plan_sha }}
+      verified_binding:
+        value: ${{ jobs.verify.outputs.verified_binding }}
       verdict_id:
         value: ${{ jobs.gate.outputs.verdict_id }}
       verdict:
@@ -154,6 +156,7 @@ jobs:
     timeout-minutes: 37
     environment: agentic-qa-controller
     env:
+      QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
       QA_PLAN_SHA: ${{ needs.adapt.outputs.plan_sha }}
     outputs:
       verdict_sha: ${{ steps.final.outputs.verdict_sha }}
@@ -199,6 +202,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       verdict: ${{ steps.publish.outputs.verdict }}
+      verified_binding: ${{ steps.publish.outputs.verified_binding }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -214,5 +218,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           QA_PLAN_SHA: ${{ needs.adapt.outputs.plan_sha }}
+          QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
+          QA_VERDICT_ID: ${{ needs.gate.outputs.verdict_id }}
           QA_VERDICT_SHA: ${{ needs.gate.outputs.verdict_sha }}
         run: python3 -B tools/agentic_qa/controller.py publish

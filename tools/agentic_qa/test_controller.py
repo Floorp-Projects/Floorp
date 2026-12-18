@@ -529,6 +529,13 @@ class Controller(unittest.TestCase):
         command("final")
         path = ci.ARTIFACT / "verdict.json"
         self.assertEqual(read_json(path)["plan"], digest(plan))
+        with patch.dict(os.environ, QA_VERDICT_SHA=digest(read_json(path)), QA_VERDICT_ID="987"), patch.object(
+                ci, "check_results", return_value=read_json(ci.ARTIFACT / "verified.json", ci.REPORT_LIMIT)):
+            command("publish")
+            self.assertIn(f"verified_binding=987:{digest(plan)}:{plan['head']}", (self.work / "outputs").read_text())
+            os.environ["QA_VERDICT_ID"] = ""
+            with self.assertRaisesRegex(ValueError, "artifact identity"):
+                command("publish")
         with self.assertRaises(ValueError):
             command("confirm")
 

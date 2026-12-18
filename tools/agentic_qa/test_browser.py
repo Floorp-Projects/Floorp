@@ -45,15 +45,6 @@ class BrowserTest(unittest.TestCase):
     def run_case(self):
         return browser._case(0, CASE, PACKAGE, self.root / "floorp", None, self.root, "a" * 64)
 
-    def test_macos_sandboxes_product_without_disabling_process_identity_checks(self):
-        with patch.object(browser.platform, "system", return_value="Darwin"):
-            self.assertEqual(self.run_case()["status"], "pass")
-        prefix = self.launch.call_args.kwargs["exec_prefix"]
-        self.assertEqual(prefix[:2], ("/usr/bin/sandbox-exec", "-p"))
-        self.assertIn("(deny network-outbound)", prefix[2])
-        self.assertIn('(remote ip "localhost:*")', prefix[2])
-        self.host.verify_session.assert_called_once_with(self.client.session)
-
     def test_product_does_not_inject_a_startup_url(self):
         self.assertEqual(self.run_case()["status"], "pass")
         self.assertIs(self.launch.call_args.kwargs["open_blank"], False)

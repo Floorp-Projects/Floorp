@@ -27,6 +27,19 @@ class Workflows(unittest.TestCase):
         self.assertEqual(checkout["persist-credentials"], "false")
         self.assertNotIn("fetch-depth", jobs["gate"]["steps"][0]["with"])
 
+    def test_macos_native_sandbox_and_lab_key_boundaries(self):
+        product = workflow("agentic_qa_product")
+        self.assertIn("bash tools/agentic_qa/offline-macos.sh", str(product))
+        self.assertNotIn("QA_DEVICE_PUBLIC_KEY", str(product))
+        for job in ("gate", "verify"):
+            self.assertIn("vars.AGENTIC_QA_DEVICE_PUBLIC_KEY", str(workflow("agentic_qa")["jobs"][job]))
+        wrapper = (ROOT / "tools/agentic_qa/offline-macos.sh").read_text(encoding="utf8")
+        self.assertLess(wrapper.index("github-hosted"), wrapper.index("/usr/bin/dscl"))
+        self.assertIn("out quick on ! lo0 proto { tcp udp } from any to any user", wrapper)
+        self.assertLess(wrapper.index("Status: Enabled"), wrapper.index("product.py run"))
+        self.assertIn('sudo -n -u "$account" /usr/bin/env -i', wrapper)
+        self.assertNotIn("sandbox-exec", wrapper)
+
     def test_products_cannot_use_controller_environment_or_mutate_status(self):
         product = workflow("agentic_qa_product")
         self.assertEqual(product["permissions"], {"actions": "read", "contents": "read"})
@@ -149,6 +162,15 @@ class Workflows(unittest.TestCase):
         self.assertEqual(writer["permissions"], {"statuses": "write", "pull-requests": "read"})
         self.assertEqual(len(writer["steps"]), 1)
         self.assertIn("needs.qa.outputs.verdict_id != ''", writer["steps"][0]["env"]["VERIFIED"])
+        binding = writer["steps"][0]["env"]["VERIFIED"]
+        self.assertIn("needs.qa.outputs.verified_binding ==", binding)
+        self.assertIn("needs.qa.outputs.verdict_id, needs.qa.outputs.plan_sha,", binding)
+        self.assertIn("github.event.workflow_run.head_sha", binding)
+        qa = workflow("agentic_qa")
+        self.assertEqual(qa["on"]["workflow_call"]["outputs"]["verified_binding"]["value"],
+                         "${{ jobs.verify.outputs.verified_binding }}")
+        self.assertEqual(qa["jobs"]["verify"]["outputs"]["verified_binding"],
+                         "${{ steps.publish.outputs.verified_binding }}")
         script = writer["steps"][0]["with"]["script"]
         self.assertIn("workflow_run.head_sha", trigger["concurrency"]["group"])
         self.assertIn("pr.head.sha !== source.head_sha", script)
@@ -197,6 +219,13 @@ class Workflows(unittest.TestCase):
         """
         script = "async function report(context, github, core, process) {\n" + step["with"]["script"] + "}"
         subprocess.run(["node", "-e", script + harness], check=True, timeout=15)
+
+    def test_no_obsolete_manual_helper_in_current_documentation(self):
+        docs = (ROOT / "tools/agentic_qa/README.md").read_text(encoding="utf8")
+        for obsolete in ("manual_form.py", "Prepare a manual comment offline", "QA_MAINTAINERS"):
+            self.assertNotIn(obsolete, docs)
+        self.assertIn("device_delivery.py", docs)
+        self.assertIn("AGENTIC_QA_DEVICE_PUBLIC_KEY", docs)
 
     def test_no_human_qa_path(self):
         for name in ("agentic_qa", "agentic_qa_pr", "agentic_qa_product"):

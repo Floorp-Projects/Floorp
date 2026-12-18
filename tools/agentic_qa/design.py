@@ -38,6 +38,10 @@ Use inspect_active only after navigating to a loopback page, including when
 switching back to that tab. It measures the active document and shell, not forced
 cache eviction. inspect_tab_style reads persisted Floorp design config and native
 vertical and revamped sidebar state. The fresh profile has revamp enabled.
+Use inspect_sidebar to measure a restored, new or private window without
+opening or closing anything first. sidebar means visible Bookmarks, sidebarOpen
+is the native controller state, sidebarVisible is the actual sidebar box, panel
+is visible Floorp rail, panelEnabled is the independent preference.
 Allowed operations and outcomes (trusted): """
 DESIGN = """Design 1-3 new PR-specific executable scenarios. Explain concrete
 effects or evidence of non-impact for each axis. Cite exact changed filenames and

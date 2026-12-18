@@ -104,7 +104,7 @@ jobs:
               exit "$code"
             fi
           elif [[ "$RUNNER_OS" == macOS ]]; then
-            QA_OFFLINE=Darwin python -B tools/agentic_qa/product.py run
+            bash tools/agentic_qa/offline-macos.sh
           elif [[ "$RUNNER_OS" == Windows ]]; then
             python -B tools/agentic_qa/product.py run
           else

@@ -61,4 +61,7 @@ def write_summary(plan, report, receipts):
         print("\n<details>\n<summary>Evidence SHA-256</summary>\n", file=out)
         for target, receipt in sorted(receipts.items()):
             print(f"- {target} `{receipt['digest']}`", file=out)
+        for label, ref in sorted(report.get("devices", {}).items()):
+            print(f"- {label} [{ref['artifact']}]({runs}/{ref['run']}/artifacts/{ref['artifact']}) "
+                  f"`{ref['digest']}`", file=out)
         print("\n</details>", file=out)

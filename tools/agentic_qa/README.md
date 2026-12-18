@@ -85,7 +85,9 @@ operations from applicable affected cases, beginning with startup.
   Marionette to act, waits for UI state to settle, saves a screenshot per
   step and compares actual fields with the ordered predictions. It checks
   DOM visibility, selected tabs, labels and ARIA attributes, browser state
-  and preferences. Those checks cover only specific accessibility signals.
+  and preferences. The read-only `inspect_sidebar` distinguishes actual
+  sidebar geometry from controller state and the Floorp panel preference
+  before any mutating action after restart. Those checks cover only specific accessibility signals.
 - **Verify.** [The contract](contract.py) checks the returned target set,
   case bindings, action logs, package identity, shutdown, observations and
   PNGs. [Visual review](visual.py) removes ancillary PNG metadata and requires
@@ -120,7 +122,11 @@ It uses temporary synthetic profiles, fixed local pages and packaged binaries.
   The runner stays outside it and the Python process drops privileges.
   A prelaunch display outage records an unavailable display. The wrapper
   never starts a second browser command after the first one begins.
-- macOS applies a sandbox profile denying outbound connections except localhost.
+- [macOS](offline-macos.sh) uses a disposable unprivileged guest identity,
+  headless native windows, and a PF anchor blocking outbound TCP and UDP
+  outside loopback for that identity. Gecko retains its native content
+  sandbox. The Actions agent and artifact transfer stay outside the account.
+  Missing filters or an existing account prevent execution.
 - Windows [firewall rules](offline.ps1) cover enumerated installed executables,
   including the previous package when present. This is a per-program control.
   It does not prove whole-guest network isolation or cover arbitrary helpers.
@@ -365,8 +371,8 @@ material but cannot prove the model retained it.
 The hosted [product runner](product.py) dispatches browser cases only.
 It cannot produce the signed native device evidence. Trials identify
 `device_not_run` separately. Gate verification still requires complete
-coverage. Until a trusted device adapter and verifier support it, an applicable PR
-cannot go green through this runner. Never use unsigned packages, model
+coverage. An applicable PR needs a complete signed delivery from a trusted
+lab before it can pass. Never use unsigned packages, model
 statements, fabricated rows or an exemption to fill the gap.
 
 Only complete changes to the explicitly allowed UI and test paths in
@@ -379,6 +385,30 @@ assesses every file and all nine impact areas. Only a signed
 allows omission of the known Daylight device cases. Uncertainty keeps
 the matrix. The plan identifies omitted keys. Exclusion never counts as
 execution or changes Stable coverage.
+
+**Dedicated lab interface.** The production lab is a separate trust boundary.
+A designated lab must consume only the final `qa-adapt-<run>-<attempt>` plan
+of the protected workflow and validate the candidate and signed package
+origins before using an isolated guest. Never execute a PR workflow on a
+machine holding the lab signing key. No runner is registered by this code.
+The external lab owns the devices, independent signing service and delivery.
+The controller reads the pinned Ed25519 public key as 64 lowercase hex digits
+from the repository variable `AGENTIC_QA_DEVICE_PUBLIC_KEY`. An absent pin
+blocks a plan with applicable hardware cases.
+
+For each required pair a separate main run at the exact protected base
+must deliver one repository Actions artifact named `qa-device-` plus
+`digest(binding(plan, target, item))` before collection. The binding includes
+the run, attempt, plan hash, target, package identity and case hash.
+[Delivery](device_delivery.py) rejects a missing, duplicate, expired,
+same-run or stale artifact. [The bundle contract](device.py) requires a flat
+ZIP with signed canonical manifest, native logs per checkpoint and three
+distinct PNGs from disposable data. Only redacted synthetic observations may
+be published. The dedicated signer attests to the exact input bytes and
+physical observations. The controller checks the signature, hashes, native
+oracles and image coverage. The final verification job independently fetches
+and verifies the evidence again. Missing results block immediately. Synthetic
+fixtures in [test_device.py](test_device.py) do not qualify the lab.
 
 The [Daylight matrix](../../.github/daylight/_qa/cases.yaml) and
 `daylight_checks` in [contract.py](contract.py) define the required native
