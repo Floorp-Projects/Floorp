@@ -54,7 +54,7 @@ Do not require unrelated scenarios.
 
 Verify reproducible preconditions, disposable fixtures, ordered actions,
 observable expected values and cleanup. Check that the actual adapter can
-distinguish a regression from success. Require measurable manual criteria
+distinguish a regression from success. Require measurable automated criteria
 and a concrete evidence collection and verification procedure for each
 material checkpoint. Generic smoke coverage, operation return codes, silence
 and agent claims are insufficient.
@@ -68,8 +68,8 @@ Report a path or behavior you could not inspect explicitly. Historical
 results in PR prose are not evidence of the current code's behavior. Assess
 whether the proposed tests can detect the affected regressions and whether
 the verifier rejects missing, stale, mismatched, skipped, blocked or
-unconfirmed evidence. Execution, manual confirmations, signed candidate
-validation and final approval belong to downstream stages. Do not require
+inconclusive evidence. Execution, machine verification, signed candidate
+validation and final release approval belong to downstream stages. Do not require
 those stages to have run before this audit. Do not use the PR description's
 historical verdict, a previous failed run or this check's own completion as
 a precondition. Re-evaluate substantive QA findings against current files,

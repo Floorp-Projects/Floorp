@@ -19,7 +19,7 @@ def write_summary(plan, report, receipts):
     runs = f"https://github.com/{REPOSITORY}/actions/runs"
     run = plan["run"]
     # Only identifiers from the frozen plan and verified archive metadata
-    # belong here. Do not render browser output or manual evidence in Markdown.
+    # belong here. Do not render browser output or raw evidence in Markdown.
     with open(path, "a", encoding="utf-8") as out:
         print(f"## {heading}\n", file=out)
         if plan["mode"] == "pr" and plan["audit"].get("daylight_excluded"):
@@ -38,11 +38,10 @@ def write_summary(plan, report, receipts):
                   f"({comparison['paths']} paths, {comparison['excerpts']} patch excerpts)", file=out)
         print(f"- [Run {run}, attempt {plan['attempt']}]({runs}/{run}/attempts/{plan['attempt']})", file=out)
         print(f"- Plan SHA-256 `{digest(plan)}`", file=out)
-        unrun = plan.get("manual_not_run", []) if plan["mode"] in ("pr-trial", "release-trial") else []
+        unrun = plan.get("device_not_run", []) if plan["mode"] in ("pr-trial", "release-trial") else []
         for case in unrun:
             label = "Required" if case["required"] else "Optional"
-            print(f"- **{label} manual case not run** `{case['key']}` on {', '.join(case['targets'])}", file=out)
-        print(f"- Separate manual confirmations {len(report['manual'])}", file=out)
+            print(f"- **{label} device case not run** `{case['key']}` on {', '.join(case['targets'])}", file=out)
         print(f"- Optional results to investigate {len(report['investigate'])}\n", file=out)
         print("| Target | Package | BuildID | Automatic passes / all cases | Passed case time (ms) | Evidence ZIP |",
               file=out)

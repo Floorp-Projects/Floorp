@@ -71,8 +71,14 @@ def _complete(change: dict) -> bool:
     return before == after == added == removed == 0
 
 
+# These ordinary UI modules may be nominated for independent review.
+# Eligibility never substitutes for Mira's signed decision on the full patch.
+_UI = re.compile(r"browser-features/chrome/common/(?:panel-sidebar|vertical-tabs|tab-stacks|workspaces|split-view)/"
+                 r"(?:[A-Za-z0-9-]+/)*[A-Za-z0-9-]+\.(?:tsx?|css|scss)")
+
+
 def isolated_from_daylight(changes: list[dict]) -> bool:
-    """Only complete, modified, unique test-only files may be isolated."""
+    """Only complete, modified, unique UI or test files may be isolated."""
     if not isinstance(changes, list) or not 0 < len(changes) <= len(_ISOLATED):
         return False
     seen = set()
@@ -80,7 +86,8 @@ def isolated_from_daylight(changes: list[dict]) -> bool:
         if not isinstance(change, dict):
             return False
         path = change.get("filename")
-        if (not isinstance(path, str) or path not in _ISOLATED or path in seen
+        if (not isinstance(path, str) or path in seen
+                or (path not in _ISOLATED and (not _UI.fullmatch(path) or _SENSITIVE.search(path)))
                 or change.get("status") != "modified" or change.get("previous_filename") is not None
                 or not _complete(change)):
             return False

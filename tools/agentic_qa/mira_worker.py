@@ -520,6 +520,26 @@ def recoverable(review, number, base, head, changes, retry_id):
         body.removeprefix(prefix)))
 
 
+async def effective_base(pr, get):
+    reported = pr["base"]["sha"]
+    if pr["base"].get("ref") != "main":
+        return reported
+    main = (await get("branches/main"))["commit"]["sha"]
+    if main == reported:
+        return main
+    head, merge = pr["head"]["sha"], pr["merge_commit_sha"]
+    if not all(re.fullmatch("[0-9a-f]{40}", value or "") for value in (main, head, merge)):
+        raise AuditError("base", "missing-merge")
+    commit = await get(f"git/commits/{merge}")
+    comparison = await get(f"compare/{main}...{head}?per_page=1")
+    if (commit["sha"] != merge or [p["sha"] for p in commit["parents"]] != [main, head]
+            or comparison["status"] != "diverged" or comparison["behind_by"] <= 0
+            or comparison["ahead_by"] <= 0 or comparison["base_commit"]["sha"] != main
+            or comparison["merge_base_commit"]["sha"] != reported):
+        raise AuditError("base", "wrong-merge")
+    return main
+
+
 async def review(number, head, auth, cfg, key, retry_id=None):
     import httpx
     from mira.llm import create_llm
@@ -543,12 +563,13 @@ async def review(number, head, auth, cfg, key, retry_id=None):
         pr = await get(path)
         if pr["state"] != "open" or pr["head"]["sha"] != head:
             return
-        base = pr["base"]["sha"]
+        base = await effective_base(pr, get)
 
         async def current():
             fresh = await get(path)
             return (fresh["state"] == "open" and fresh["head"]["sha"] == head
-                    and fresh["base"]["sha"] == base)
+                    and audit.description(pr) == audit.description(fresh)
+                    and await effective_base(fresh, get) == base)
 
         latest = None
         for page in range(1, 101):
@@ -562,6 +583,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
             raise ValueError("Incomplete reviews")
         changes = []
         head_blobs = {}
+        design_block = ""
         stage = "inventory"
         try:
             count = pr["changed_files"]
@@ -598,6 +620,25 @@ async def review(number, head, auth, cfg, key, retry_id=None):
             files = await sources(get, head)
             LOG.info("QA #%d head=%s base=%s files=%d sources=%d missing=%d", number, head, base,
                      len(changes), len(files), sum(not complete(row) for row in changes))
+            # Old matrices remain static-only during rollout. The new controller
+            # will reject any receipt without a separately audited design.
+            if re.search(r"""(?m)^\s*automation\s*:\s*["']?browser\b""", files.get("_qa/cases.yaml", "")):
+                import design
+                import design_context
+                from design_schema import validate_design
+                stage = "design"
+                enriched = await design_context.enrich(get, changes, files, head)
+                description = audit.description(pr)
+                if len(description) > 12000:
+                    raise AuditError(stage, "description-limit")
+                proposal = await asyncio.wait_for(design.generate(
+                    create_llm, cfg.llm, changes, enriched, base, head, description, current), timeout=1200)
+                validate_design(proposal, changes)
+                payload = json.dumps(proposal, ensure_ascii=False, separators=(",", ":"))
+                files = {**files, "generated-plan.json": payload}
+                payload = json.dumps(dict(design=proposal, description=hashlib.sha256(description.encode()).hexdigest()),
+                                     ensure_ascii=False, separators=(",", ":"))
+                design_block = "\nQA_DESIGN_V1=" + base64.b64encode(payload.encode()).decode()
             stage = "partition"
             verdict, report = await assess(create_llm(cfg.llm), changes, files, base, head, current)
         except Exception as exc:
@@ -618,7 +659,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
             report = f"Recovery of review {retry_id}.\n\n" + report
 
         def escape(text):
-            return html.escape(text.replace("\r", "").replace("\x00", "")).replace("@", "&#64;")
+            return html.escape(text.replace("\r", "").replace("QA_DESIGN_V1=", "QA_DESIGN_V1:").replace("\x00", "")).replace("@", "&#64;")
 
         safe = escape(report)
         scope = ""
@@ -635,6 +676,8 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                 LOG.info("QA #%d superseded during Daylight assessment", number)
                 return
         LOG.info("QA head=%.12s daylight=%s", head, "unaffected" if scope else "full")
+        if verdict == "Passed" and design_block:
+            safe = safe[:57000 - len(design_block)] + design_block
         # The optional field is outside escaped model prose. Older workers
         # always wrote <pre> immediately after the signed header.
         body = audit.header(number, base, head, changes, verdict) + scope + "<pre>" + safe + "</pre>"

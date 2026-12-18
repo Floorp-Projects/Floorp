@@ -324,6 +324,39 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         response.raise_for_status.return_value.json.return_value = data
         return response
 
+    async def test_machine_plan_is_bound_to_signed_review_and_exact_diff(self):
+        import test_design
+        self.pr["title"] = "Tab selection"
+        plan = dict(test_design.proposal(), rounds=1, findings=[])
+        plan["cases"][0].update(path="ui.ts", line="+new")
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})), \
+                patch("design.generate", AsyncMock(return_value=plan)), \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))):
+            await worker.review(*self.args)
+        row, = self.rows
+        def verify(pr, receipt=row):
+            return audit.signed_design(receipt, 9, BASE, HEAD, CHANGES, pr, None)
+        self.assertEqual(await asyncio.to_thread(verify, self.pr), plan)
+        with self.assertRaises(ValueError):
+            verify(dict(self.pr, body="altered"))
+        with self.assertRaises(ValueError):
+            verify(self.pr, dict(row, body=row["body"].replace("QA_DESIGN_V1=", "QA_DESIGN_V1=x")))
+
+    async def test_reported_ancestor_needs_verified_current_merge(self):
+        current, merge = "c"*40, "d"*40
+        pr = dict(self.pr, merge_commit_sha=merge, base=dict(ref="main", sha=BASE))
+        parents = [dict(sha=current), dict(sha=HEAD)]
+        async def get(endpoint):
+            return {"branches/main": dict(commit=dict(sha=current)),
+                    "git/commits/" + merge: dict(sha=merge, parents=parents),
+                    f"compare/{current}...{HEAD}?per_page=1": dict(status="diverged", behind_by=1, ahead_by=1,
+                        base_commit=dict(sha=current), merge_base_commit=dict(sha=BASE))}[endpoint]
+        self.assertEqual(await worker.effective_base(pr, get), current)
+        parents.reverse()
+        with self.assertRaises(worker.AuditError):
+            await worker.effective_base(pr, get)
+
     def impact(self):
         return dict.fromkeys(worker.DAYLIGHT_AREAS, "unaffected") | {
             "reviewed": ["ui.ts"], "reason": "ui.ts only changes an isolated local test fixture."}

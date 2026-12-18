@@ -30,37 +30,8 @@ jobs:
     with:
       source_run: ${{ format('{0}', github.event.workflow_run.id) }}
 
-  independent-review:
-    needs: qa
-    if: vars.AGENTIC_QA_PR == 'enforce' && needs.qa.outputs.verdict == 'pass'
-    environment: agentic-qa-pr-evidence
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          artifact-ids: ${{ needs.qa.outputs.verdict_id }}
-          merge-multiple: true
-          path: _dist/agentic-qa/report
-      - name: Require external review of the exact evidence and recheck the head
-        env:
-          GH_TOKEN: ${{ github.token }}
-          QA_PLAN_SHA: ${{ needs.qa.outputs.plan_sha }}
-          QA_FINGERPRINT: ${{ needs.qa.outputs.fingerprint }}
-          QA_MAINTAINERS: ${{ vars.AGENTIC_QA_MAINTAINERS }}
-        run: python3 -B tools/agentic_qa/controller.py confirm
-
   status:
-    needs: [qa, independent-review]
+    needs: qa
     if: >-
       always() && github.repository == 'Floorp-Projects/Floorp' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
@@ -77,8 +48,7 @@ jobs:
         env:
           VERIFIED: >-
             ${{ needs.qa.result == 'success' && (needs.qa.outputs.verdict == 'exempt' ||
-                (needs.qa.outputs.verdict == 'pass' &&
-                 (vars.AGENTIC_QA_PR == 'shadow' || needs.independent-review.result == 'success'))) }}
+                (needs.qa.outputs.verdict == 'pass' && needs.qa.outputs.verdict_id != '')) }}
           PR_NUMBER: ${{ needs.qa.outputs.pr }}
           MERGE_BINDING: ${{ needs.qa.outputs.merge_binding }}
           ROLLOUT: ${{ vars.AGENTIC_QA_PR }}

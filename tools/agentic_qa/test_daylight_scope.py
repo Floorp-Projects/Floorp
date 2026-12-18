@@ -26,14 +26,21 @@ class DaylightScope(unittest.TestCase):
             "floorp-runtime.lock.json", "native/installer/setup.cpp", "libs/shared/register.ts",
             "static/branding/icon.svg", "bridge/loader-features/loader/test/index.ts",
             "tools/agentic_qa/daylight_scope.py", "tools/agentic_qa/test_scope.py", "_qa/cases.yaml",
-            ROOT + "workspaces/utils/backup-layout.ts", ROOT + "workspaces/_qa/cases.yaml",
-            ROOT + "split-view/index.ts", ROOT + "split-view/test/unknown.test.ts",
+            ROOT + "workspaces/_qa/cases.yaml",
+            ROOT + "split-view/test/unknown.test.ts",
             ROOT + "split-view/test/passkey.test.ts", "other", EDIT["filename"].upper(),
             "../" + EDIT["filename"], EDIT["filename"] + "/../index.ts", EDIT["filename"] + ".js",
             EDIT["filename"].replace("/", "\\"), EDIT["filename"] + "\n", None, [],
         ):
             with self.subTest(path=path):
                 self.assertFalse(isolated_from_daylight([EDIT, dict(EDIT, filename=path)]))
+
+    def test_ordinary_ui_requires_complete_non_sensitive_diff(self):
+        for name in ("workspaces/utils/backup-layout.ts", "split-view/index.ts", "panel-sidebar/layout.tsx"):
+            row = dict(EDIT, filename=ROOT + name)
+            self.assertTrue(isolated_from_daylight([row]))
+            for term in ("WebAuthn", "signing", "daylight", "passkey", "USB", "updater"):
+                self.assertFalse(isolated_from_daylight([dict(row, patch=row["patch"] + term)]))
 
     def test_incomplete_or_ambiguous_rows(self):
         for rows in (None, [], {}, [None], [EDIT, EDIT], [EDIT] * 300):

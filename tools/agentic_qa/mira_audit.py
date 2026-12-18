@@ -65,6 +65,10 @@ def receipt_verdict(review, number, base, head, changes):
     return None
 
 
+class PendingAudit(ValueError):
+    """Delivery has not completed for this revision."""
+
+
 def verify(number, base, head, changes, api):
     matches = []
     for page in range(1, 101):
@@ -77,8 +81,39 @@ def verify(number, base, head, changes, api):
     else:
         raise ValueError("Incomplete review listing")
     if not matches:
-        raise ValueError("Missing Mira QA audit")
+        raise PendingAudit("Missing Mira QA audit")
     review = max(matches, key=lambda row: row["id"])
     if receipt_verdict(review, number, base, head, changes) != "Passed":
         raise ValueError("Unsuccessful, stale or invalid Mira QA audit")
     return review["id"]
+
+
+def description(pr):
+    return pr.get("title", "") + "\n" + (pr.get("body") or "")
+
+
+def signed_design(review, number, base, head, changes, pr, api):
+    """Read only a final, signed machine record, never model prose."""
+    import base64
+    from design_schema import validate_design
+    if receipt_verdict(review, number, base, head, changes) != "Passed":
+        raise ValueError("Unsigned generated plan")
+    body = review["body"].replace("\r\n", "\n").rpartition(MARK)[0]
+    _, marker, encoded = body.rpartition("\nQA_DESIGN_V1=")
+    if not marker or not encoded.endswith("</pre>") or len(encoded) > 22000:
+        raise ValueError("Missing signed test design")
+    raw = base64.b64decode(encoded[:-6], validate=True)
+    data = json.loads(raw)
+    if json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode() != raw:
+        raise ValueError("Ambiguous signed test design")
+    if data["description"] != hashlib.sha256(description(pr).encode()).hexdigest():
+        raise ValueError("Design does not cover the current PR description")
+    import asyncio
+    import mira_worker
+    async def get(path):
+        return api(path)
+    restored = [dict(c) for c in changes]
+    asyncio.run(mira_worker.restore_patch(get, restored, base, head,
+                                         {c["filename"]: c.get("sha") for c in changes}))
+    validate_design(data["design"], restored)
+    return data["design"]

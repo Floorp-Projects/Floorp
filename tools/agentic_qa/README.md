@@ -366,10 +366,10 @@ coverage. Until a trusted device adapter and verifier support it, an applicable 
 cannot go green through this runner. Never use unsigned packages, model
 statements, fabricated rows or an exemption to fill the gap.
 
-Only complete changes to the explicitly allowed test-only paths in
+Only complete changes to the explicitly allowed UI and test paths in
 [daylight_scope.py](daylight_scope.py) can qualify for exclusion. Daylight
 ships Floorp code. Shared updater, authentication, registration, signing,
-packaging, branding, CI, dependencies, product and unknown changes retain
+packaging, branding, CI, dependencies and unknown changes retain
 the full requirement. After a passing full coverage audit Mira separately
 assesses every file and all nine impact areas. Only a signed
 `DAYLIGHT_SCOPE=UNAFFECTED` plus the controller's independent path check

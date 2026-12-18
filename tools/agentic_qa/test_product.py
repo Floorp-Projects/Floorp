@@ -22,12 +22,14 @@ class Product(unittest.TestCase):
         self.execute = self.enterContext(patch("browser.execute"))
 
     def invoke(self, phase, plan):
+        if plan["mode"] in ("pr", "stable"):
+            plan.update(probe=plan["cases"][0], feedback=dict(action=plan["cases"][0]))
         (self.root / "plan.json").write_bytes(product.canonical(plan))
         os.environ["QA_PLAN_SHA"] = product.digest(plan)
         with patch("sys.argv", ["product.py", phase]):
             product.main()
 
-    def test_trial_binds_head_attempt_and_separates_manual_work(self):
+    def test_trial_binds_head_attempt_and_separates_device_work(self):
         Path(os.environ["GITHUB_EVENT_PATH"]).write_bytes(product.canonical(
             {"pull_request": {"head": {"sha": HEAD}}}))
         builds = plan_for()["candidates"]
@@ -41,10 +43,10 @@ class Product(unittest.TestCase):
                     product.trial("pr-trial", RUN, ATTEMPT)
             candidates.assert_called_once()
         selected = [c for c in product.cases.local() if "pr" in c["modes"]]
-        self.assertEqual(plan["cases"], [c for c in selected if c["automation"] == "auto"])
-        self.assertEqual({c["key"] for c in plan["manual_not_run"]},
-                         {c["key"] for c in selected if c["automation"] == "manual"})
-        with self.assertRaisesRegex(ValueError, "Plan changed"):
+        self.assertEqual(plan["cases"], [c for c in selected if c["automation"] != "device"])
+        self.assertEqual({c["key"] for c in plan["device_not_run"]},
+                         {c["key"] for c in selected if c["automation"] == "device"})
+        with self.assertRaisesRegex(ValueError, "Wrong diagnostic phase"):
             self.invoke("fetch", plan)
         self.fetch.assert_not_called()
 

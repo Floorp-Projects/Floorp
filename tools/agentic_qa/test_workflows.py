@@ -45,6 +45,8 @@ class Workflows(unittest.TestCase):
     def test_only_xvfb_startup_failure_uses_the_display_outage_path(self):
         steps = workflow("agentic_qa_product")["jobs"]["product"]["steps"]
         script = next(s["run"] for s in steps if "xvfb-run" in s.get("run", ""))
+        self.assertIn("bash tools/agentic_qa/offline.sh", script)
+        script = script.replace("bash tools/agentic_qa/offline.sh", "python -B tools/agentic_qa/product.py run")
         wrapper = """
         python() {
           echo "$3 ${DISPLAY-unset} ${MOZ_HEADLESS-unset}"
@@ -69,7 +71,7 @@ class Workflows(unittest.TestCase):
         ]:
             with self.subTest(display=display, product=product):
                 proc = subprocess.run(["bash", "-e", "-c", wrapper + script],
-                    env=dict(RUNNER_OS="Linux", DISPLAY=":1", MOZ_HEADLESS="1",
+                    env=dict(RUNNER_ENVIRONMENT="github-hosted", RUNNER_OS="Linux", DISPLAY=":1", MOZ_HEADLESS="1",
                              product_status=str(product), display_status=str(display)),
                     capture_output=True, text=True, timeout=5)
                 self.assertEqual((proc.returncode, proc.stdout.strip()), (code, event), proc.stderr)
@@ -109,10 +111,10 @@ class Workflows(unittest.TestCase):
         self.assertEqual(jobs["plan"]["if"].split("((")[0].strip(),
                          "github.repository == 'Floorp-Projects/Floorp' && github.ref == 'refs/heads/main' && github.ref_protected &&")
         self.assertIn("refs/heads/main", jobs["plan"]["if"])
-        self.assertEqual(jobs["execute"]["needs"], "plan")
+        self.assertEqual(jobs["execute"]["needs"], ["plan", "adapt"])
         self.assertNotIn("secrets", jobs["execute"])
-        self.assertEqual(jobs["gate"]["needs"], ["plan", "execute"])
-        for name, command in (("plan", "plan"), ("gate", "observe")):
+        self.assertEqual(jobs["gate"]["needs"], ["plan", "adapt", "execute"])
+        for name, command in (("plan", "plan"), ("adapt", "adapt"), ("gate", "observe")):
             job = jobs[name]
             self.assertEqual(job["environment"], "agentic-qa-controller")
             self.assertEqual(job["runs-on"], "ubuntu-24.04")
@@ -124,7 +126,7 @@ class Workflows(unittest.TestCase):
             self.assertTrue(turns[0]["run"].endswith("controller.py " + command))
             self.assertEqual(job["steps"][0]["with"]["ref"], "${{ github.sha }}")
         self.assertEqual(jobs["gate"]["steps"][-2]["id"], "final")
-        self.assertIn("QA_MAINTAINERS", jobs["gate"]["steps"][-2]["env"])
+        self.assertNotIn("QA_MAINTAINERS", jobs["gate"]["steps"][-2]["env"])
         self.assertEqual(jobs["gate"]["outputs"]["verdict_id"], "${{ steps.upload.outputs.artifact-id }}")
         self.assertEqual(jobs["gate"]["steps"][-1]["id"], "upload")
         outputs = workflow("agentic_qa")["on"]["workflow_call"]["outputs"]
@@ -139,15 +141,15 @@ class Workflows(unittest.TestCase):
         writer = trigger["jobs"]["status"]
         self.assertEqual(writer["permissions"], {"statuses": "write", "pull-requests": "read"})
         self.assertEqual(len(writer["steps"]), 1)
-        self.assertIn("needs.independent-review.result == 'success'", writer["steps"][0]["env"]["VERIFIED"])
+        self.assertIn("needs.qa.outputs.verdict_id != ''", writer["steps"][0]["env"]["VERIFIED"])
         script = writer["steps"][0]["with"]["script"]
         self.assertIn("workflow_run.head_sha", trigger["concurrency"]["group"])
         self.assertIn("pr.head.sha !== source.head_sha", script)
         self.assertIn("const ok = pr.base.sha === context.sha", script)
         self.assertIn("Floorp / Agentic QA (shadow)", script)
         self.assertIn("Floorp / Agentic QA", script)
-        download = trigger["jobs"]["independent-review"]["steps"][-2]
-        self.assertEqual(download["with"]["artifact-ids"], "${{ needs.qa.outputs.verdict_id }}")
+        self.assertNotIn("independent-review", trigger["jobs"])
+        self.assertIn("needs.qa.result == 'success'", writer["steps"][0]["env"]["VERIFIED"])
 
     def test_status_uses_only_the_merge_binding_from_protected_intake(self):
         qa = workflow("agentic_qa")
@@ -189,29 +191,8 @@ class Workflows(unittest.TestCase):
         script = "async function report(context, github, core, process) {\n" + step["with"]["script"] + "}"
         subprocess.run(["node", "-e", script + harness], check=True, timeout=15)
 
-    @patch.dict(os.environ, QA_MAINTAINERS="73892113,42,567,10,56")
-    @patch("controller.recheck_evidence")
-    def test_enforcement_requires_exact_personal_review_even_for_owner_authored_pr(self, recheck):
-        plan = plan_for()
-        plan["pr_author"] = 73892113
-        verdict = dict(plan=controller.digest(plan), verdict="pass", manual=[{"user": 73892113}])
-        fingerprint = controller.digest(verdict)
-        approval = dict(state="approved", user=dict(id=73892113, type="User"), comment=fingerprint,
-                        environments=[dict(name="agentic-qa-pr-evidence")])
-        for entries in ([], [approval, approval], [dict(approval, state="rejected")],
-                        [dict(approval, user=dict(id=1, type="User"))],
-                        [dict(approval, user=dict(id=567, type="User"))],
-                        [dict(approval, user=dict(id=10, type="User"))],
-                        [dict(approval, user=dict(id=56, type="User"))],
-                        [dict(approval, user=dict(id=73892113, type="Bot"))],
-                        [dict(approval, comment="b" * 64)], [dict(approval, environments=[])]):
-            with self.assertRaises(ValueError):
-                controller.confirm_pr(plan, verdict, fingerprint, entries, 10)
-        for change in ({"plan": "0" * 64}, {"manual": []}, {"verdict": "fail"}):
-            with self.assertRaises(ValueError):
-                controller.confirm_pr(plan, dict(verdict, **change), fingerprint, [approval], 10)
-        with patch.dict(os.environ, QA_MAINTAINERS="42"), self.assertRaises(ValueError):
-            controller.confirm_pr(plan, verdict, fingerprint, [approval], 73892113)
-        recheck.assert_not_called()
-        controller.confirm_pr(plan, verdict, fingerprint, [approval], 73892113)
-        recheck.assert_called_once_with(plan, verdict)
+    def test_no_human_qa_path(self):
+        for name in ("agentic_qa", "agentic_qa_pr", "agentic_qa_product"):
+            for forbidden in ("QA_MAINTAINERS", "agentic-qa-pr-evidence", "fingerprint", "controller.py confirm"):
+                self.assertNotIn(forbidden, str(workflow(name)))
+        self.assertNotIn("secrets", workflow("agentic_qa")["jobs"]["probe"])

@@ -18,7 +18,7 @@ import controller as ci
 from contract import batch, binding, check_plan, digest, read_json, record
 from pr_build import ROOT
 from test_cases import COMMON, PATHS, TRACKED, sample
-from test_contract import HEAD, RUN, ATTEMPT, TARGET, manual_identity, plan_for, screenshot, simulated_case, simulated_outage
+from test_contract import HEAD, RUN, ATTEMPT, TARGET, plan_for, screenshot, simulated_case, simulated_outage
 import test_pr_build
 from test_scope import PROSE
 import test_stable
@@ -32,6 +32,20 @@ FILES = {
 }
 
 
+def generated():
+    return dict(id="navigate", targets=[TARGET], rationale="Observe two loopback pages", path="test.js",
+                line="+mock", steps=[dict(op="navigate_" + page, expect=dict(
+                    named=True, tablist=True, page=page, private=False)) for page in ("first", "last")])
+
+
+def with_feedback(plan):
+    action = ci.design_schema.compile_case(generated())
+    action["key"] = "explore.follow-up"
+    plan["feedback"] = dict(initial=digest(plan), action=action, sessions=["probe", "adaptive", "audit"],
+                            receipts={}, observations=[])
+    return plan
+
+
 class Controller(unittest.TestCase):
     def setUp(self):
         self.enterContext(chdir(ROOT))
@@ -41,9 +55,11 @@ class Controller(unittest.TestCase):
         self.enterContext(patch.object(ci, "WORK", self.work))
         self.enterContext(patch.object(ci, "ARTIFACT", self.work / "report"))
         ci.ARTIFACT.mkdir()
-        self.enterContext(patch.dict(os.environ, QA_MAINTAINERS="73892113,42", GITHUB_OUTPUT=str(self.work / "outputs")))
+        self.enterContext(patch.dict(os.environ, GITHUB_OUTPUT=str(self.work / "outputs")))
         self.ask = self.enterContext(patch("devin.ask"))
-        self.sleep = self.enterContext(patch("controller.time.sleep"))
+        self.enterContext(patch("mira_audit.signed_design", return_value={"cases": [generated()], "impact": {}}))
+        self.enterContext(patch("visual.review", side_effect=lambda plan, root, target, rows:
+                                ("visual-" + target, [{"label": "bound"}])))
         self.github = self.enterContext(patch("controller.github_api", side_effect=self.get))
         self.review = self.enterContext(patch("mira_audit.verify", side_effect=self.verify))
         self.changes = [dict(PROSE, filename="browser-features/chrome/common/panel-sidebar/index.ts")]
@@ -80,6 +96,8 @@ class Controller(unittest.TestCase):
             return {"sha": sha, "content": base64.b64encode(raw).decode()}
         if endpoint == "pulls/9/files?per_page=100&page=1":
             return self.changes
+        if endpoint == "pulls/9/reviews/111":
+            return {}
         if endpoint.startswith(f"commits/{HEAD}/comments?per_page=100&page="):
             page = int(endpoint.split("=")[-1])
             return self.comments[(page - 1) * 100:page * 100]
@@ -94,12 +112,15 @@ class Controller(unittest.TestCase):
         context = self.pr_input()
         order = [item["key"] for item in reversed(context["context"]["cases"])]
         self.ask.return_value = "operator", dict(order=order, explore=["startup", "tabs"])
-        plan = ci.instructions(context)
+        order.append("generated.navigate")
+        plan = with_feedback(ci.instructions(context))
         self.assertIn("floorp-qa-run", self.ask.call_args.args[0])
         self.assertEqual(plan["order"], order)
-        items = {item["key"]: item for item in [*plan["cases"], plan["exploration"]]}
+        items = {item["key"]: item for item in [*plan["cases"], plan["exploration"], plan["feedback"]["action"]]}
         for target in plan["candidates"]:
             expected = [key for key in [*order, "explore.interaction"] if target in items[key]["targets"]]
+            if target == TARGET:
+                expected.append("explore.follow-up")
             self.assertEqual([i["key"] for i in batch(plan, target)], expected)
         check_plan(plan, digest(plan), RUN, ATTEMPT)
         return plan
@@ -147,7 +168,7 @@ class Controller(unittest.TestCase):
         self.github.side_effect = get
         def count(items):
             return sum(len(set(i["targets"]) & {"linux-x64", "windows-x64", "macos-arm64"})
-                       for i in items if i["automation"] == "manual")
+                       for i in items if i["automation"] != "auto")
         with patch("controller.inventory", return_value=list(TRACKED.values())), \
                 patch("cases.local", return_value=list(TRACKED.values())), \
                 patch("mira_audit.valid_signature", return_value=True) as signature:
@@ -160,7 +181,7 @@ class Controller(unittest.TestCase):
             items = prepared["context"]["cases"]
             self.assertEqual(count(items), 24)
             self.assertEqual(prepared["context"]["daylight_excluded"], sorted(ci.DAYLIGHT))
-            self.ask.return_value = "operator", dict(order=[i["key"] for i in items], explore=[])
+            self.ask.return_value = "operator", dict(order=[i["key"] for i in items] + ["generated.navigate"], explore=[])
             plan = ci.instructions(prepared)
             ci.recheck(plan)
             receipt("<pre>")
@@ -235,7 +256,7 @@ class Controller(unittest.TestCase):
 
     def test_executor_cannot_drop_repeat_or_invent_work(self):
         data = self.pr_input()
-        order = [item["key"] for item in data["context"]["cases"]]
+        order = [item["key"] for item in data["context"]["cases"]] + ["generated.navigate"]
         for keys, explore in ((order[1:], []), (order * 2, []), (order, ["startup", "windows"]),
                               (order, ["startup", "exec"]), (order, ["startup", "tabs", "tabs"])):
             self.ask.return_value = "operator", dict(order=keys, explore=explore)
@@ -245,7 +266,7 @@ class Controller(unittest.TestCase):
     def test_exploration_cannot_target_an_unaffected_feature(self):
         data = self.pr_input()
         data["context"]["diff"][0]["path"] = "tools/agentic_qa/README.md"
-        order = [item["key"] for item in data["context"]["cases"]]
+        order = [item["key"] for item in data["context"]["cases"]] + ["generated.navigate"]
         self.ask.return_value = "operator", dict(order=order, explore=["startup", "sidebar"])
         with self.assertRaisesRegex(ValueError, "scope"):
             ci.instructions(deepcopy(data))
@@ -271,28 +292,6 @@ class Controller(unittest.TestCase):
                 ci.instructions(data)
             self.ask.assert_not_called()
 
-    def test_personal_stable_review_requires_a_separate_comment_on_the_frozen_proof(self):
-        plan = plan_for("stable")
-        manual = [dict(user=73892113, comment=123, screenshot="image")]
-        fingerprint = digest({"plan": digest(plan), "manual": manual})
-        comment = dict(id=999, body="floorp-qa-reviewed-v1 " + fingerprint,
-                       commit_id=HEAD, user=dict(id=73892113, type="User"), created_at="t", updated_at="t")
-        def verify(comments):
-            return ci.stable_image_review(plan, manual, comments)
-        self.assertEqual(verify([comment])["user"], 73892113)
-        for value in ("", "42", "073892113", "738921130"):
-            with patch.dict(os.environ, QA_MAINTAINERS=value), self.assertRaises(ValueError):
-                verify([comment])
-        with self.assertRaises(ValueError):
-            verify([dict(comment, user=dict(id=73892113, type="Bot"))])
-        for rows in ([], [dict(comment, user=dict(id=42, type="User"))], [dict(comment, updated_at="u")],
-                     [dict(comment, commit_id=MAIN)], [comment, comment]):
-            with self.assertRaises(ValueError):
-                verify(rows)
-        manual[0]["screenshot"] = "replacement"
-        with self.assertRaises(ValueError):
-            verify([comment])
-
     def test_stable_additions_are_reviewed_and_rechecked(self):
         data = self.stable_input()
         context = data["context"]
@@ -304,7 +303,7 @@ class Controller(unittest.TestCase):
         self.ask.side_effect = [
             ("author", {"impact": "Check tab layout after an update", "additions": [delta]}),
             ("reviewer", {"approved": True, "findings": []}),
-            ("operator", {"order": order, "explore": []}),
+            ("operator", {"order": order, "explore": [], "probe": ["startup", "tabs"]}),
             ("observer", {"findings": []}),
         ]
         plan = ci.instructions(data)
@@ -312,6 +311,7 @@ class Controller(unittest.TestCase):
                          [f"name: floorp-qa-{role}" for role in ("create", "audit", "run")])
         self.assertIn(delta, self.ask.call_args_list[1].args[1]["cases"])
         self.assertEqual(plan["audit"]["digest"], digest(plan["cases"]))
+        with_feedback(plan)
         self.evidence(plan)
         summary = ci.check_results(plan)
         ci.finalize(plan, summary, ci.observe(plan, summary))
@@ -343,7 +343,7 @@ class Controller(unittest.TestCase):
         self.ask.side_effect = [
             ("author", {"impact": "Sidebar changes", "additions": []}),
             ("auditor", {"approved": True, "findings": [], "reviewed_diff": comparison["digest"]}),
-            ("runner", {"order": [i["key"] for i in context["cases"]], "explore": []}),
+            ("runner", {"order": [i["key"] for i in context["cases"]], "explore": [], "probe": ["startup", "tabs"]}),
         ]
         plan = ci.instructions(data)
         self.assertEqual(plan["audit"]["comparison"], comparison)
@@ -408,7 +408,7 @@ class Controller(unittest.TestCase):
         for number, (target, build) in enumerate(plan["candidates"].items(), 200):
             root = self.work / target
             root.mkdir()
-            automated = [item for item in batch(plan, target) if item["automation"] == "auto"]
+            automated = [item for item in batch(plan, target) if item["automation"] in ("auto", "generated")]
             rows = [simulated_case(root, item, build, i, plan) for i, item in enumerate(automated)]
             if target == failure_target:
                 rows[0].update(status="fail", observed={}, evidence=[])
@@ -433,6 +433,9 @@ class Controller(unittest.TestCase):
             artifacts=artifacts, total_count=len(artifacts))))
         self.enterContext(patch("transport.download", side_effect=lambda endpoint, path, *_:
                                 path.write_bytes(archives[endpoint])))
+        original = ci.result_artifacts
+        self.enterContext(patch("controller.result_artifacts",
+                                side_effect=lambda p: original(p) if "feedback" in p else {}))
         return artifacts
 
     def test_agent_cannot_pass_a_failed_browser_case(self):
@@ -441,38 +444,6 @@ class Controller(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Product failure"):
             ci.check_results(plan)
         self.assertFalse((ci.ARTIFACT / "verdict.json").exists())
-        self.sleep.assert_not_called()
-
-    def test_manual_confirmation_is_finite_and_current(self):
-        plan = self.pr_plan()
-        self.evidence(plan, status="blocked")
-        item = next(i for i in batch(plan, TARGET) if i["key"] == "common.smoke")
-        data = dict(binding=digest(binding(plan, TARGET, item)), measured=item["expect"],
-                    **manual_identity(plan, item),
-                    observed="Navigation, tab and window round trips completed on this build",
-                    status="pass", screenshot=base64.b64encode(screenshot()).decode())
-        comment = dict(id=555, commit_id=HEAD, user={"id": 73892113, "type": "User"}, created_at="t", updated_at="t",
-                       body="floorp-qa-v1\n" + json.dumps(data))
-        self.sleep.side_effect = lambda _: self.comments.append(comment)
-        summary = ci.check_results(plan)
-        self.sleep.assert_called_once_with(30)
-        self.assertEqual(summary["manual"][0]["comment"], 555)
-        self.ask.return_value = "observer", {"findings": []}
-        ci.observe(plan, summary)
-        review = self.ask.call_args.args[1]
-        self.assertNotIn(data["observed"], json.dumps(review))
-        self.assertNotIn(data["screenshot"], json.dumps(review))
-        ci.recheck_evidence(plan, summary)
-        earlier = [dict(comment, id=i, body="Other comment") for i in range(1, 101)]
-        self.comments = earlier + [comment]
-        ci.recheck_evidence(plan, summary)
-        self.comments = [comment] + earlier + [dict(comment, id=556)]
-        with self.assertRaisesRegex(ValueError, "Ambiguous"):
-            ci.recheck_evidence(plan, summary)
-        for changed in ([], [dict(comment, user=dict(id=42, type="User"))], [comment, comment], [dict(comment, id=556)], [dict(comment, updated_at="edited")]):
-            self.comments = changed
-            with self.assertRaises(ValueError):
-                ci.recheck_evidence(plan, summary)
 
     def test_original_artifacts_must_exist_until_approval(self):
         plan = self.pr_plan()
@@ -486,89 +457,13 @@ class Controller(unittest.TestCase):
         with self.assertRaises(ValueError):
             ci.recheck_evidence(plan, summary)
 
-    def test_slow_comment_listing_cannot_extend_deadline(self):
+    def test_required_outage_fails_without_wait(self):
         plan = self.pr_plan()
         self.evidence(plan, status="blocked")
-        with patch("controller.time.monotonic", side_effect=[0, 1, 601]), self.assertRaisesRegex(
-                ValueError, "retrieval exceeded"):
-            ci.check_results(plan)
-        self.sleep.assert_not_called()
-
-    def test_manual_without_confirmation_expires(self):
-        plan = self.pr_plan()
-        self.evidence(plan, status="blocked")
-        with self.assertRaisesRegex(ValueError, "maintainer confirmation"):
-            ci.check_results(plan)
-        self.assertEqual(self.sleep.call_count, 20)
-        self.assertFalse((ci.ARTIFACT / "verdict.json").exists())
-
-    def test_later_product_failure_precedes_wait_for_an_earlier_display_outage(self):
-        plan = self.pr_plan()
-        self.assertEqual(next(iter(plan["candidates"])), TARGET)
-        self.evidence(plan, status="blocked", failure_target="windows-x64")
         self.github.reset_mock()
-        with self.assertRaisesRegex(ValueError, "Product failure"):
+        with self.assertRaisesRegex(ValueError, "Required case blocked"):
             ci.check_results(plan)
-        self.sleep.assert_not_called()
         self.github.assert_not_called()
-
-    def test_optional_manual_and_exploration_do_not_fetch_confirmations(self):
-        item = dict(TRACKED["common.smoke"], id="layout", required=False, automation="manual",
-                    modes=["pr"], targets=["windows-x64"],
-                    exclusions={"linux-x64": "Windows title bar", "macos-arm64": "Windows title bar"},
-                    steps=["Inspect the Windows title bar at 200% zoom"],
-                    expect={"criterion": "All window buttons remain readable"})
-        for field in ("source", "key"):
-            item.pop(field)
-        with patch.dict(FILES, {"fixture/_qa/layout.yaml": json.dumps({"area": "windows", "items": [item]})}):
-            plan = self.pr_plan()
-        scheduled = self.ask.call_args.args[1]
-        self.assertEqual(set(scheduled), {"cases", "impacted"})
-        self.assertEqual(scheduled["impacted"], ["panel-sidebar.vertical-tabs"])
-        self.assertIn(dict(key="windows.layout", targets=["windows-x64"], operations=[]), scheduled["cases"])
-        self.assertTrue(any(i["steps"] == item["steps"] for i in plan["cases"]))
-        self.evidence(plan, status="blocked", key="explore.interaction")
-        self.comments = [{}] * 100
-        self.github.reset_mock()
-        report = ci.check_results(plan)
-        self.github.assert_not_called()
-        self.assertIn(["windows-x64", "windows.layout", "manual-required"], report["investigate"])
-        self.assertIn([TARGET, "explore.interaction", "blocked"], report["investigate"])
-        self.ask.return_value = "observer", {"findings": []}
-        ci.observe(plan, report)
-        for payload in (scheduled, self.ask.call_args.args[1]):
-            for case in payload["cases"]:
-                self.assertEqual(set(case), {"key", "targets", "operations"})
-                self.assertTrue(set(case["targets"]) <= plan["candidates"].keys())
-            self.assertNotIn(item["steps"][0], json.dumps(payload))
-            self.assertNotIn(item["expect"]["criterion"], json.dumps(payload))
-
-    def test_required_confirmation_rejects_incomplete_listing(self):
-        plan = self.pr_plan()
-        self.evidence(plan, status="blocked")
-        for comments in ([{}] * 100, [{"id": i} for i in range(1, 501)],
-                         [{"id": i} for i in range(1, 101)] + [{"id": 100}]):
-            self.comments = comments
-            with self.assertRaisesRegex(ValueError, "Incomplete manual confirmation listing"):
-                ci.confirmations(plan)
-        self.comments = [{}] * 100
-        with self.assertRaisesRegex(ValueError, "Incomplete manual confirmation listing"):
-            ci.check_results(plan)
-        self.sleep.assert_not_called()
-
-    def test_confirmation_pages_cover_the_maximum_matrix(self):
-        plan = plan_for()
-        items = [dict(plan["cases"][0], key=f"windows.layout-{i}", expect={"restored": True}) for i in range(240)]
-        bindings = {digest(binding(plan, TARGET, item)): item for item in items}
-        for i, proof in enumerate(reversed(bindings), 1):
-            data = dict(binding=proof, **manual_identity(plan, bindings[proof]), measured={"restored": True}, observed="Selected tab returned after restart", status="pass",
-                        screenshot=base64.b64encode(screenshot(i)).decode())
-            self.comments.append(dict(id=i, commit_id=HEAD, user={"id": 42, "type": "User"},
-                                      created_at="t", updated_at="t", body="floorp-qa-v1\n" + json.dumps(data)))
-        self.github.reset_mock()
-        manual = ci.manual_confirmations(plan, bindings, ci.confirmations(plan), {42})
-        self.assertEqual([entry["binding"] for entry in manual], list(bindings))
-        self.assertEqual(self.github.call_count, 3)
 
     def test_pr_through_verdict_rechecks_after_observation(self):
         plan = self.pr_plan()
@@ -587,11 +482,11 @@ class Controller(unittest.TestCase):
         ci.finalize(plan, summary, observation)
         result = read_json(ci.ARTIFACT / "verdict.json")
         self.assertEqual(result["verdict"], "pass")
-        self.assertIn("fingerprint=" + digest(result), (self.work / "outputs").read_text())
+        self.assertIn("verdict=pass", (self.work / "outputs").read_text())
         self.assertEqual(result["plan"], digest(plan))
         self.assertEqual(set(result["receipts"]), set(plan["candidates"]))
         expected = [(target, item["key"]) for target in plan["candidates"]
-                    for item in [*plan["cases"], plan["exploration"]] if target in item["targets"]]
+                    for item in [*plan["cases"], plan["exploration"], plan["feedback"]["action"]] if target in item["targets"]]
         self.assertCountEqual([(row["target"], row["key"]) for row in result["results"]], expected)
 
     def test_pr_commands_bind_the_review_to_the_uploaded_verdict(self):
@@ -604,9 +499,11 @@ class Controller(unittest.TestCase):
                                      GITHUB_STEP_SUMMARY=str(self.work / "summary.md")))
         command("prepare")
         cases = read_json(self.work / "input.json")["context"]["cases"]
-        self.ask.return_value = "operator", dict(order=[c["key"] for c in cases], explore=[])
+        self.ask.return_value = "operator", dict(order=[c["key"] for c in cases]+["generated.navigate"], explore=[])
         command("plan")
         plan = read_json(ci.ARTIFACT / "plan.json")
+        with_feedback(plan)
+        (ci.ARTIFACT / "plan.json").write_bytes(ci.canonical(plan))
         os.environ["QA_PLAN_SHA"] = digest(plan)
         archives = self.evidence(plan)
         command("collect")
@@ -622,15 +519,52 @@ class Controller(unittest.TestCase):
         command("observe")
         command("final")
         path = ci.ARTIFACT / "verdict.json"
-        fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
-        self.assertIn(fingerprint, (self.work / "summary.md").read_text())
-        os.environ["QA_FINGERPRINT"] = fingerprint
-        approval = dict(state="approved", user=dict(id=73892113, type="User"), comment=fingerprint,
-                        environments=[dict(name="agentic-qa-pr-evidence")])
-        self.github.side_effect = lambda url: [approval] if url == f"actions/runs/{RUN}/approvals" else self.get(url)
-        command("confirm")
-        with patch.dict(self.status, id=222), self.assertRaises(ValueError):
+        self.assertEqual(read_json(path)["plan"], digest(plan))
+        with self.assertRaises(ValueError):
             command("confirm")
-        path.write_text(json.dumps(dict(read_json(path), observer="unrelated")))
-        with self.assertRaisesRegex(ValueError, "Invalid PR proof"):
-            command("confirm")
+
+    def test_adaptive_probe_never_replaces_the_required_matrix(self):
+        plan = self.pr_plan()
+        del plan["feedback"]
+        measurements = {"results": [], "receipts": {}}
+        steps = list(reversed(generated()["steps"]))
+        self.ask.side_effect = [("operator-2", dict(reason="Check reverse navigation", steps=steps)),
+                                ("audit-2", dict(approved=True, findings=[]))]
+        adapted = ci.adapt(plan, measurements)
+        self.assertEqual(adapted["cases"], plan["cases"])
+        self.assertEqual(adapted["feedback"]["initial"], digest(plan))
+        self.assertEqual(batch(adapted, TARGET)[-1]["steps"], steps)
+        self.assertTrue(batch(adapted, TARGET)[-1]["required"])
+        self.assertEqual(batch(plan, TARGET), [plan["probe"]])
+        for invalid in (generated()["steps"], [dict(op="exec", expect={})] * 2):
+            self.ask.side_effect = [("operator-2", dict(reason="Change expectations", steps=invalid))]
+            with self.assertRaises(ValueError):
+                ci.adapt(plan, measurements)
+
+    def test_audit_delivery_wait_only_for_an_absent_signature(self):
+        with patch("controller.time.sleep") as sleep, patch("controller.require_current_main"), \
+                patch("controller.github_api", return_value=self.pr.pr):
+            self.review.side_effect = [ci.mira_audit.PendingAudit(), 8]
+            self.assertEqual(ci.await_design(9, MAIN, HEAD, []), 8)
+            sleep.assert_called_once()
+            self.review.side_effect = ValueError("Signed failure")
+            with self.assertRaisesRegex(ValueError, "Signed failure"):
+                ci.await_design(9, MAIN, HEAD, [])
+            sleep.assert_called_once()
+
+    def test_generated_trace_binding_rejects_unobserved_step(self):
+        plan = self.pr_plan()
+        item = next(i for i in plan["cases"] if i["automation"] == "generated")
+        build = plan["candidates"][TARGET]
+        row = simulated_case(self.work, item, build, 1, plan)
+        record(plan, TARGET, [row], self.work)
+        from contract import check_proof, proof_file, canonical
+        identity = binding(plan, TARGET, item)
+        check_proof(row, item, self.work, set(), {}, identity)
+        log = read_json(self.work / "1.json")
+        row["observed"]["trace"][0]["actual"]["page"] = "other"
+        log["observed"] = row["observed"]
+        (self.work / "1.json").write_bytes(canonical(log))
+        row["evidence"]["1.json"] = proof_file(self.work, "1.json")
+        with self.assertRaisesRegex(ValueError, "Generated trace"):
+            check_proof(row, item, self.work, set(), {}, identity)

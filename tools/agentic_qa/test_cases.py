@@ -138,8 +138,8 @@ class MatrixTest(unittest.TestCase):
         manual = {"automation": "manual", "steps": ["Check both layouts at 200% zoom"]}
         with self.assertRaises(ValueError):
             discover(matrix(**manual), PATHS)
-        items = discover(matrix(**manual, expect={"criterion": "No overlapping tabs in either capture"}), PATHS)
-        self.assertEqual(items[-1]["automation"], "manual")
+        with self.assertRaises(ValueError):
+            discover(matrix(**manual, expect={"criterion": "No overlapping tabs in either capture"}), PATHS)
 
     def test_stable_agent_is_additive_and_bounded(self):
         generated = dict(discover(FILES, PATHS)[-1], key="delta.sidebar", modes=["stable"])

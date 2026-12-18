@@ -68,7 +68,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: fresh
     steps:
       - Run python3 -B tools/agentic_qa/local_pages.py. In a fresh candidate profile enable Open previous windows and tabs. Disable Workspaces. Use only loopback URLs from this server.

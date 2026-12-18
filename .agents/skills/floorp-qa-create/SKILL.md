@@ -36,9 +36,7 @@ contract only.
    outcome, explicit modes, targets and reasons for exclusions, mandatory
    status, disposable fixture, ordered steps, exact expected values, independent
    observation method and cleanup. Use the operations from
-   `tools/agentic_qa/cases.py`. If they cannot express an effect, specify a
-   manual case with concrete steps, a measurable criterion and required
-   evidence. Keep exploratory ideas separate from required checks.
+   `tools/agentic_qa/cases.py`. Flag unsupported effects as coverage gaps.
 6. For persistence changes, cover multiple tabs, a deliberately closed tab
    and the selected page after a clean restart. Combine vertical tabs with
    the Floorp panel sidebar where applicable. Keep the steps that exercise

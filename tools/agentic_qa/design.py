@@ -31,9 +31,13 @@ one-based. tab_previous/next wrap. Do not close the last tab. A new window becom
 current. window_back returns to the previous live window without closing.
 window_close returns to the prior window, never close the last normal window.
 sidebar is Bookmarks, panel is the Floorp rail. Restart restores normal sessions,
-never private windows. Prefer one normal window at restart. Every step uses just
+never private windows. Prefer one normal window at restart. Immediate quit after window_close can restore recently closed windows on non-macOS. Every step uses just
 op and expect. Require every listed field for that op with one exact typed value
 after the action. No parameters. Max two restarts, at least one other operation.
+Use inspect_active only after navigating to a loopback page, including when
+switching back to that tab. It measures the active document and shell, not forced
+cache eviction. inspect_tab_style reads persisted Floorp design config and native
+vertical and revamped sidebar state. The fresh profile has revamp enabled.
 Allowed operations and outcomes (trusted): """
 DESIGN = """Design 1-3 new PR-specific executable scenarios. Explain concrete
 effects or evidence of non-impact for each axis. Cite exact changed filenames and

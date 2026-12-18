@@ -338,6 +338,40 @@ def _temporary_directory():
                 time.sleep(delays[attempt])
 
 
+class Scenario:
+    """A fresh disposable profile shared only across a scenario's own launches."""
+
+    def __init__(self, key, profile, prefs, pages, launch, capture):
+        self.key, self.profile, self.prefs, self.pages = key, profile, prefs, pages
+        self.launch, self._capture, self.captures = launch, capture, {}
+        self.isolated_guest = (os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                               and os.environ.get("GITHUB_ACTIONS") == "true"
+                               and os.environ.get("QA_OFFLINE") == platform.system())
+
+    def capture(self, label):
+        if label in self.captures or not re.fullmatch(r"[a-z0-9_]{1,48}", label):
+            raise ValueError("Invalid capture label")
+        self.captures[label] = self._capture(label)
+        return self.captures[label]
+
+
+def scenario_module(key):
+    import auto_history
+    import auto_layout
+    import auto_apps
+    return {
+        "workspaces.reopen-recent-backup": auto_history,
+        "workspaces.upgrade-workspace-backup": auto_history,
+        "workspaces.container-history": auto_history,
+        "workspaces.archive-history": auto_layout,
+        "workspaces.reopen-layout": auto_layout,
+        "workspaces.restored-sidebar-workspaces": auto_layout,
+        "common.two-window-restart": auto_apps,
+        "pwa.confirm-removal": auto_apps,
+        "pwa.reset-deleted-container": auto_apps,
+    }[key]
+
+
 def _case(index, case, candidate, binary, previous, output, proof):
     start = time.monotonic()
     events, observed, evidence, screens = [], {}, [], {}
@@ -391,14 +425,53 @@ def _case(index, case, candidate, binary, previous, output, proof):
         ), encoding="utf-8")
         try:
             upgrading = case["fixture"] == "previous-stable"
-            if not steps or steps[0] != "startup" or upgrading != ("update" in steps):
+            scenario = case.get("automation") in {"browser", "generated"}
+            if not scenario and (not steps or steps[0] != "startup" or upgrading != ("update" in steps)):
                 raise ValueError("Invalid fixture")
             if platform.system() == "Linux" and not (os.environ.get("DISPLAY") or os.environ.get("MOZ_HEADLESS")):
-                # A known unavailable display, before any product observation,
-                # is eligible for independent, same-candidate manual verification.
                 row["reason"] = "environment"
                 raise OSError("No display")
-            offset = 0
+            if scenario:
+                candidate_binary, prior_binary = binary, previous
+
+                @contextmanager
+                def launch(previous=False):
+                    nonlocal client
+                    if previous != (upgrading and not events):
+                        raise ValueError("Unexpected upgrade order")
+                    expected = candidate["previous"] if previous else candidate
+                    executable = prior_binary if previous else candidate_binary
+                    (profile / "user.js").write_text("".join(
+                        f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
+                    ), encoding="utf-8")
+                    with _browser(executable, profile, port, expected, events) as (client, identity):
+                        if not previous:
+                            row.update(version=identity["version"], build_id=identity["build_id"])
+                        if not _act(client, "startup", marker).get("ready"):
+                            raise Regression("startup")
+                        yield client
+                        client.context("chrome")
+                    client = None
+
+                with local_pages.serve() as pages:
+                    ctx = Scenario(case["key"], profile, prefs, pages, launch, capture)
+                    if ctx.key.startswith("pwa.") and not ctx.isolated_guest:
+                        raise ValueError("Offline hosted guest required")
+                    if case["automation"] == "generated":
+                        import dynamic_browser
+                        from design_schema import validate_steps
+                        from contract import canonical
+                        validate_steps(steps)
+                        measured = dynamic_browser.run(ctx, steps)
+                        observed.update(measured, captures=ctx.captures)
+                        if canonical(measured) != canonical(case["expect"]):
+                            raise Regression("generated-expectation")
+                    else:
+                        measured = scenario_module(ctx.key).run(ctx)
+                        observed.update(measured, captures=ctx.captures)
+                        from contract import scenario_evidence
+                        scenario_evidence(ctx.key, observed, screens, output)
+            offset = len(steps) if scenario else 0
             saved_digest = None
             while offset < len(steps):
                 old = offset == 0 and upgrading
@@ -470,7 +543,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         if consumed != saved_digest:
                             raise Regression("different-session-consumed")
                         events.append({"consumed_sha256": consumed})
-            row["status"] = "pass" if observed == case["expect"] else "fail"
+            row["status"] = "pass" if scenario or observed == case["expect"] else "fail"
         except (Regression, Mismatch) as exc:
             events.append({"failure": str(exc)})
             row["status"] = "fail"
@@ -501,5 +574,8 @@ def execute(package: Path, previous: Path | None, candidate: dict, cases: list[d
         root = Path(directory).resolve()
         binary = _install(package, root / "candidate", candidate)
         prior = _install(previous, root / "previous", candidate["previous"]) if previous else None
+        if platform.system() == "Windows" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+            subprocess.run(["pwsh", "-NoProfile", "-File", HERE / "offline.ps1", root], check=True, timeout=180)
+            os.environ["QA_OFFLINE"] = "Windows"
         return [_case(i, case, candidate, binary, prior, output, bindings[case["key"]])
                 for i, case in enumerate(cases)]
