@@ -240,6 +240,41 @@ def navigate(ctx, client, op):
         client.context("chrome")
 
 
+def window_snapshot(ctx, client, observed):
+    # Compare local identities, never put handles, IDs or URLs in a trace.
+    # Two normal windows can have identical counts, labels and privacy.
+    snapshot = client.script(CHROME + """
+        const {NavigableManager} = ChromeUtils.importESModule(
+            "chrome://remote/content/shared/NavigableManager.sys.mjs");
+        const tabs = Array.from(g.tabs);
+        if (!tabs.length || tabs.length > 8 || tabs.some(t => t.closing)) return null;
+        const pages = tabs.map(t => {
+            const url = t.linkedBrowser.currentURI.spec;
+            if (url === arguments[0]) return "first";
+            if (url === arguments[1]) return "last";
+            if (["about:blank", "about:newtab", "about:home", "about:privatebrowsing"].includes(url))
+                return "blank";
+            return "other";
+        });
+        return {id:id(w), live:windows.map(id), private:pbu.isWindowPrivate(w), pages,
+                selected:tabs.indexOf(g.selectedTab)+1,
+                handles:tabs.map(t => NavigableManager.getIdForBrowser(t.linkedBrowser))};
+    """, ctx.pages.first, ctx.pages.last)
+    if not snapshot:
+        raise Mismatch("missing-window-snapshot")
+    live, handles, pages = snapshot["live"], snapshot["handles"], snapshot["pages"]
+    selected = snapshot["selected"]
+    if (snapshot["id"] != observed["id"] or snapshot["id"] not in live
+            or len(set(live)) != len(live) or len(live) != observed["windows"]
+            or snapshot["private"] is not observed["private"]
+            or not all(handles) or len(set(handles)) != len(handles)
+            or len(handles) != len(pages) or len(handles) != observed["tabs"]
+            or not 1 <= selected <= len(handles) or selected != observed["selected"]
+            or pages[selected-1] != observed["page"]):
+        raise Mismatch("window-state-changed")
+    return snapshot
+
+
 def switch_window(client, op, previous, history):
     current = previous["id"]
     if op in ("window_new", "window_private"):
@@ -284,6 +319,30 @@ def switch_window(client, op, previous, history):
     if ident in history:
         history.remove(ident)
     history.append(ident)
+    return ident, handle
+
+
+def check_window(op, before, after, binding, saved):
+    ident, handle = binding
+    if after["id"] != ident or after["handles"][after["selected"]-1] != handle:
+        raise Mismatch("wrong-window-content")
+    live = set(before["live"])
+    if op in ("window_new", "window_private"):
+        if ident in live or after["private"] is not (op == "window_private"):
+            raise Mismatch("wrong-new-window")
+        live.add(ident)
+    else:
+        expected = saved.get(ident)
+        if not expected or any(after[k] != expected[k] for k in ("private", "handles", "pages", "selected")):
+            raise Mismatch("prior-window-content-changed")
+        if op == "window_close":
+            live.remove(before["id"])
+    if set(after["live"]) != live:
+        raise Mismatch("unexpected-window-set")
+    if op == "window_close":
+        saved.pop(before["id"], None)
+    else:
+        saved[before["id"]] = before
 
 
 def settled(ctx, client, op, prior):
@@ -320,6 +379,7 @@ def run(ctx, steps):
         if prior["tabs"] != 1 or prior["page"] != "blank":
             raise Mismatch("unexpected-initial-tabs")
         history = [prior["id"]]
+        saved = {}
         for index, op in enumerate(operations):
             if op == "restart":
                 stack.close()
@@ -328,7 +388,8 @@ def run(ctx, steps):
             elif op.startswith("navigate_"):
                 navigate(ctx, client, op)
             elif op.startswith("window_"):
-                switch_window(client, op, prior, history)
+                before = window_snapshot(ctx, client, prior)
+                binding = switch_window(client, op, prior, history)
             elif op in ("tab_first", "tab_last", "tab_next", "tab_previous"):
                 result = client.command("WebDriver:ExecuteAsyncScript", {"script": SELECT, "args": [op]})
                 if result["value"] is not True:
@@ -338,6 +399,9 @@ def run(ctx, steps):
             observed = settled(ctx, client, op, prior)
             if op == "restart":
                 history = [observed["id"]]
+                saved.clear()
+            elif op.startswith("window_"):
+                check_window(op, before, window_snapshot(ctx, client, observed), binding, saved)
             ctx.capture(f"s{index}")
             trace.append(dict(op=op, actual={k: observed[k] for k in SCHEMA[op]}))
             prior = observed

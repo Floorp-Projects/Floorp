@@ -20,6 +20,23 @@ CHANGE = dict(filename="ui.ts", status="modified", additions=1, deletions=1,
 CHANGES = [CHANGE]
 
 
+class DesignSourcesTest(unittest.TestCase):
+    def test_scoped_context_preserves_referenced_tests_and_shared_contracts(self):
+        from mira_worker import design_sources
+        a, b = "browser-features/panel/", "browser-features/other/"
+        files = {"_qa/cases.yaml": " spec: global.md", "global.md": "restart",
+                 a+"_qa/cases.yaml": "  spec: external.ts", "external.ts": "spec",
+                 b+"_qa/cases.yaml": "spec: unrelated.ts", "unrelated.ts": "other"}
+        enriched = {**files, a+"source.ts": "source", a+"test.ts": "test"}
+        row = dict(filename=a+"source.ts")
+        focused = design_sources([row], files, enriched)
+        self.assertEqual(set(focused), set(enriched)-{b+"_qa/cases.yaml", "unrelated.ts"})
+        for change in (dict(row, previous_filename=b+"old.ts"), dict(filename="shared.ts"),
+                       dict(filename=a+"_qa/cases.yaml")):
+            self.assertEqual(design_sources([change], files, enriched), enriched)
+        self.assertIn("unrelated.ts", files)
+
+
 class StaticQA(unittest.IsolatedAsyncioTestCase):
     def test_webhook(self):
         data = dict(action="synchronize", number=9, installation=dict(id=worker.INSTALLATION),

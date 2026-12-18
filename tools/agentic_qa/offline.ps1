@@ -4,7 +4,9 @@ $ErrorActionPreference = "Stop"
 if ($env:RUNNER_ENVIRONMENT -ne "github-hosted" -or $env:GITHUB_ACTIONS -ne "true") {
     throw "Requires a disposable Actions guest"
 }
-if (Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { -not $_.Enabled }) {
+$profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+if (-not $profiles.Count) { throw "No active Windows firewall profiles" }
+if ($profiles | Where-Object { $_.Enabled -ne "True" }) {
     throw "Windows firewall is disabled"
 }
 $apps = @(Get-ChildItem -LiteralPath $Installation -Filter *.exe -File -Recurse)

@@ -543,6 +543,32 @@ async def effective_base(pr, get):
     return main
 
 
+def design_sources(changes, sources, enriched):
+    """For a local feature, design against its tests and the shared contracts.
+
+    Full inventory and every specification still go to assess(). Mixed or
+    unowned paths, renames across areas and QA edits keep full design context.
+    """
+    paths = {p for row in changes for p in (row["filename"], row.get("previous_filename")) if p}
+    if not paths or any("_qa" in p.split("/") for p in paths):
+        return enriched
+    matrices = [p for p in sources if p.startswith("browser-features/") and p.endswith("/_qa/cases.yaml")]
+    areas = {m[:-len("_qa/cases.yaml")] for m in matrices}
+    owners = {a for a in areas if any(p.startswith(a) for p in paths)}
+    if len(owners) != 1:
+        return enriched
+    area, = owners
+    if not all(p.startswith(area) for p in paths):
+        return enriched
+    keep = set(enriched) - set(sources)
+    for path, contents in sources.items():
+        if path.startswith((area, "_qa/")) or path in paths:
+            keep.add(path)
+            if "_qa" in path.split("/"):
+                keep.update(re.findall(r"(?m)^[ \t]*spec:[ \t]*([^\r\n]+)", contents))
+    return {p: v for p, v in enriched.items() if p in keep}
+
+
 async def review(number, head, auth, cfg, key, retry_id=None):
     import httpx
     from mira.llm import create_llm
@@ -656,7 +682,8 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                 if len(description) > 12000:
                     raise AuditError(stage, "description-limit")
                 proposal = await asyncio.wait_for(design.generate(
-                    create_llm, cfg.llm, changes, enriched, base, head, description, current), timeout=1200)
+                    create_llm, cfg.llm, changes, design_sources(changes, files, enriched),
+                    base, head, description, current), timeout=1200)
                 validate_design(proposal, changes)
                 payload = json.dumps(proposal, ensure_ascii=False, separators=(",", ":"))
                 files = {**files, "generated-plan.json": payload}

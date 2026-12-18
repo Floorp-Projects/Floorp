@@ -84,6 +84,21 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                     current=AsyncMock(return_value=True))
         return await design.generate(peer, "fixture", **dict(args, **overrides))
 
+    def test_model_schema_requires_exact_measurements_for_each_command(self):
+        schema = design._schema("design", ["1"])
+        union = schema["properties"]["cases"]["items"]["properties"]["steps"]["items"]["oneOf"]
+        seen = set()
+        for branch in union:
+            fields = branch["properties"]["expect"]
+            self.assertFalse(fields["additionalProperties"])
+            for op in branch["properties"]["op"]["enum"]:
+                self.assertNotIn(op, seen)
+                seen.add(op)
+                self.assertEqual(set(fields["required"]), set(design.SCHEMA[op]))
+                self.assertEqual({key: f["enum"] for key, f in fields["properties"].items()},
+                                 design.SCHEMA[op])
+        self.assertEqual(seen, set(design.SCHEMA))
+
     async def test_inconclusive_is_terminal_without_redesign(self):
         def uncertain(role, answer):
             if role == "review":

@@ -59,6 +59,71 @@ class Context(unittest.IsolatedAsyncioTestCase):
         self.nodes.reverse()
         self.assertEqual(list(first), list(await context.enrich(self.get, changes, {}, HEAD)))
 
+    async def test_unchanged_import_in_verified_changed_file_outranks_neighbours(self):
+        panel = "browser-features/chrome/common/panel-sidebar/"
+        data = panel + "data/data.ts"
+        defaults = panel + "utils/default-prerf.ts"
+        change = dict(filename=data, patch="@@ -27 +27 @@\n-return true;\n+return defaultEnabled;")
+        self.add(data, b'import {\n  defaultEnabled,\n} from "../utils/default-prerf.js";\nreturn defaultEnabled;')
+        self.add(defaults, b"export const defaultEnabled = true;")
+        self.add(panel + "test/data.test.ts", b"// keep tests")
+        self.add(panel + "README.md", b"keep docs")
+        for i in range(16):
+            self.add(panel + f"data/dataHelper{i}.ts", str(i).encode())
+        existing = {panel + "_qa/cases.yaml": "tracked", panel + "test/other.test.ts": "existing"}
+        result = await context.enrich(self.get, [change], existing, HEAD)
+        self.assertEqual(result[defaults], "export const defaultEnabled = true;")
+        self.assertEqual(result[panel + "test/data.test.ts"], "// keep tests")
+        self.assertEqual(result[panel + "README.md"], "keep docs")
+        self.assertTrue(existing.items() <= result.items())
+        self.assertEqual(len(result), len(existing) + context.MAX_FILES)
+        self.assertEqual(len(self.calls), context.MAX_FILES + 2)
+        self.nodes.reverse()
+        self.assertEqual(list(result), list(await context.enrich(self.get, [change], existing, HEAD)))
+
+    async def test_existing_changed_source_requires_head_hash_for_import_ranking(self):
+        source = 'import { implementation } from "../other/implementation";'
+        implementation = ROOT + "other/implementation.ts"
+        self.add(SOURCE, source.encode())
+        self.add(implementation, b"export const implementation = 1;")
+        for text, expected in ((source, True), (source.replace("{", "["), False)):
+            self.calls.clear()
+            result = await context.enrich(self.get, [dict(filename=SOURCE)], {SOURCE: text}, HEAD)
+            self.assertEqual(result[SOURCE], text)
+            self.assertEqual(implementation in result, expected)
+            self.assertEqual(len(self.calls), 2 + int(expected))
+
+    async def test_crlf_preserves_blob_bytes_but_lone_control_cannot_promote(self):
+        source = b'import "../other/library.js";\r\n'
+        library = ROOT + "other/library.ts"
+        self.add(SOURCE, source)
+        self.add(library, b"export const a = true;\r\n")
+        self.add(ROOT + "utils/blocked.ts", b'import "../other/hidden.js";\r')
+        self.add(ROOT + "other/hidden.ts", b"hidden")
+        changes = [dict(filename=SOURCE), dict(filename=ROOT + "utils/blocked.ts")]
+        result = await context.enrich(self.get, changes, {}, HEAD)
+        self.assertEqual(result, {SOURCE: source.decode(), library: "export const a = true;\r\n"})
+
+    async def test_imports_are_bounded_to_safe_direct_feature_blobs(self):
+        self.add(SOURCE, b"""
+            import "../other/helper.js";
+            import "../other/helper.js";
+            import "../other/secret.js";
+            import "../other/link.js";
+            import "../other/huge.js";
+            import "../../panel-sidebar/utils/external.js";
+        """)
+        helper = ROOT + "other/helper.ts"
+        self.add(helper, b'import "./transitive.js";')
+        self.add(ROOT + "other/transitive.ts", b"unrelated")
+        self.add(ROOT + "other/secret.ts", b"excluded")
+        self.add(ROOT + "other/link.ts", b"../helper", "120000")
+        self.add(ROOT + "other/huge.ts", b"x"*(context.MAX_FILE_BYTES + 1))
+        self.add("browser-features/chrome/common/panel-sidebar/utils/external.ts", b"excluded")
+        result = await context.enrich(self.get, [dict(filename=SOURCE)], {}, HEAD)
+        self.assertEqual(set(result), {SOURCE, helper})
+        self.assertEqual(len(self.calls), 4)
+
     async def test_no_links_private_material_or_controllable_api_targets(self):
         for path in ("private.ts", "secret.py", "credentials.json", "../leak.ts", "x?ref=main.ts",
                      "keys/token.ts", "vendor/other.js", "test/fixtures/credential.ts"):

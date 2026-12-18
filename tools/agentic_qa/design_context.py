@@ -7,6 +7,7 @@ No checkout, import resolution on disk, model-provided paths or execution.
 """
 import base64
 import hashlib
+import heapq
 import posixpath
 import re
 
@@ -21,6 +22,8 @@ _PRIVATE = re.compile(r"credential|secret|private|password|passwd|token|keychain
 _SENSITIVE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-)[\w-]{16,}|"
                         r"\b(?:password|api[_-]?key|secret|authorization|token)\b['\"]?\s*[:=]\s*['\"]\S+", re.I)
 _RELATIVE = re.compile(r"""(?:from\s+|import\s*\(?\s*)['"](\.{1,2}/[a-zA-Z0-9_./-]{1,180})['"]""")
+_ALIASES = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",),
+            ".cjs": (".cts",), "": (".ts", ".tsx", ".js", ".jsx")}
 
 
 def _oid(value):
@@ -58,7 +61,34 @@ def _eligible(path):
     return isinstance(path, str) and len(path) <= 260 and _PATH.fullmatch(path) and not _PRIVATE.search(path)
 
 
-def _inventory(changes, files, nodes):
+def _candidate(path, nodes):
+    item = nodes.get(path, {})
+    return (_eligible(path) and item.get("type") == "blob" and item.get("mode") == "100644"
+            and type(item.get("size")) is int and 0 < item["size"] <= MAX_FILE_BYTES)
+
+
+def _matches(raw, node):
+    return (len(raw) == node["size"]
+            and hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest() == node["sha"])
+
+
+def _binary(raw):
+    # Hash and account for the original bytes. Permit CR only as part of CRLF.
+    return re.search(rb"[\x00-\x08\x0b-\x1f\x7f]", raw.replace(b"\r\n", b"\n"))
+
+
+def _imports(path, text):
+    # TypeScript modules often spell the emitted .js name in the import.
+    # Resolve only literal candidates in this feature's pinned tree.
+    for rel in _RELATIVE.findall(text[:65536]):
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(path), rel))
+        stem, ext = posixpath.splitext(target)
+        for name in (target, *(stem + suffix for suffix in _ALIASES.get(ext, ()))):
+            if _eligible(name) and _area(name) == _area(path):
+                yield name
+
+
+def _inventory(changes, files, nodes, verified):
     # Rank direct relative imports, tests and their source counterparts ahead
     # of nearby files. Interleave roles so one layer cannot consume all slots.
     anchors = {}
@@ -67,14 +97,11 @@ def _inventory(changes, files, nodes):
             if not _eligible(path):
                 continue
             patch = row.get("patch") or ""
-            imports = {posixpath.normpath(posixpath.join(posixpath.dirname(path), rel))
-                       for rel in _RELATIVE.findall(patch[:65536])}
+            imports = set(_imports(path, patch))
             anchors.setdefault(_area(path), []).append((path, _kind(path), _words(path), imports))
     ranked = {"source": [], "test": [], "spec": []}
-    for path, item in nodes.items():
-        if (path in files or not _eligible(path) or _area(path) not in anchors or item.get("type") != "blob"
-                or item.get("mode") != "100644" or type(item.get("size")) is not int
-                or not 0 < item["size"] <= MAX_FILE_BYTES):
+    for path in nodes:
+        if path in files or not _candidate(path, nodes) or _area(path) not in anchors:
             continue
         kind, words = _kind(path), _words(path)
         weights = []
@@ -83,26 +110,55 @@ def _inventory(changes, files, nodes):
             common = len(tokens & words)
             if path == anchor:
                 priority = 0
-            elif path in imports or words and words == tokens:
+            elif path in imports:
                 priority = 1
-            elif common:
+            elif words and words == tokens:
                 priority = 2
+            elif common:
+                priority = 3
             elif kind == "spec" and posixpath.basename(path).lower() not in {
                     "readme.md", "design.md", "specification.md", "spec.md"}:
                 continue
             elif kind == "spec" or kind != role or same_folder:
-                priority = 3
+                priority = 4
             else:
                 continue
             weights.append((priority, -common, not same_folder, path))
         if weights:
             ranked[kind].append(min(weights))
+    # After a changed blob is verified, promote unchanged imports even when
+    # their folder was outside the original neighbourhood. Never recurse into
+    # dependencies or spend another read on a previously considered path.
+    changed = {row["filename"] for row in changes if _eligible(row.get("filename"))}
+    seen = set(files)
+
+    def promote(path):
+        text = verified.get(path)
+        if not text or not _candidate(path, nodes) or len(text) > MAX_FILE_BYTES or _SENSITIVE.search(text):
+            return
+        # An existing tracked spec may itself be the changed implementation.
+        # It can inform ranking only when its full bytes match the HEAD blob.
+        raw = text.encode()
+        if not _matches(raw, nodes[path]) or _binary(raw):
+            return
+        for name in set(_imports(path, text)):
+            if name not in seen and _candidate(name, nodes):
+                heapq.heappush(ranked[_kind(name)], (1, 0, True, name))
+
     for bucket in ranked.values():
-        bucket.sort()
-    for i in range(max(map(len, ranked.values()))):
+        heapq.heapify(bucket)
+    for path in changed.intersection(files):
+        promote(path)
+    while any(ranked.values()):
         for bucket in ranked.values():
-            if i < len(bucket):
-                yield bucket[i][-1]
+            while bucket:
+                path = heapq.heappop(bucket)[-1]
+                if path not in seen:
+                    seen.add(path)
+                    yield path
+                    if path in changed:
+                        promote(path)
+                    break
 
 
 async def enrich(get, changes, files, head):
@@ -121,7 +177,7 @@ async def enrich(get, changes, files, head):
         raise ValueError("Ambiguous design context tree")
     result = dict(files)
     available, reads = MAX_BYTES, 0
-    for path in _inventory(changes, files, nodes):
+    for path in _inventory(changes, files, nodes, result):
         node = nodes[path]
         if reads == MAX_FILES:
             break
@@ -135,9 +191,9 @@ async def enrich(get, changes, files, head):
                 or len(blob["content"]) > 2 * MAX_FILE_BYTES):
             raise ValueError("Invalid design context metadata")
         raw = base64.b64decode(blob["content"].replace("\n", ""), validate=True)
-        if len(raw) != node["size"] or hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest() != sha:
+        if not _matches(raw, node):
             raise ValueError("Changed design context blob")
-        if re.search(rb"[\x00-\x08\x0b-\x1f\x7f]", raw):
+        if _binary(raw):
             continue
         text = raw.decode("utf-8")
         if not _SENSITIVE.search(text):

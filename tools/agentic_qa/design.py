@@ -100,14 +100,17 @@ def _schema(role, ids):
     if role == "review":
         return _object(reviewed=reviewed, report=_string(24, 700),
                        verdict=dict(enum=["Passed", "Revise", "Inconclusive"]))
-    # Keep the transport schema compact. validate() below also requires every
-    # field, exact primitive type and per-operation domain before any audit.
-    fields = {}
-    for outcomes in SCHEMA.values():
-        for field, choices in outcomes.items():
-            fields.setdefault(field, set()).update(choices)
-    step = _object(op=dict(enum=list(SCHEMA)), expect=dict(type="object", additionalProperties=False,
-        required=["named", "tablist"], properties={k: dict(enum=sorted(v)) for k,v in fields.items()}))
+    # A union of all fields lets a syntactically valid proposal omit a
+    # measurement or attach one belonging to a different command. Require
+    # the exact per-operation shape at transport and again at intake.
+    groups = {}
+    for op, outcomes in SCHEMA.items():
+        groups.setdefault(_dump(outcomes), []).append(op)
+    step = {"oneOf": [
+        _object(op=dict(enum=ops), expect=_object(**{
+            key: dict(enum=values) for key, values in json.loads(encoded).items()
+        })) for encoded, ops in groups.items()
+    ]}
     case = _object(id=dict(type="string", pattern="^[a-z][a-z0-9-]{0,39}$"),
                    rationale=_string(1, 500), path=dict(type="string"), line=_string(2, 512),
                    targets=dict(type="array", uniqueItems=True, minItems=1, items=dict(enum=sorted(TARGETS))),
