@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
+import { withLocalHistoryPages } from "./workspace-history-pages.ts";
 import { createRoot } from "solid-js";
 import {
   assert,
@@ -9,6 +10,7 @@ import {
 import {
   settle,
   waitFor,
+  waitForStableTabs,
   withWindows,
 } from "./workspace-last-tab-test-utils.ts";
 import type { TestWindow } from "./workspace-last-tab-test-types.ts";
@@ -134,20 +136,26 @@ function backupPath(fileName: string): string {
 }
 
 // R-04
-async function testDisabledCaptureHasNoFakeWorkspace(): Promise<void> {
+async function testDisabledCaptureHasNoFakeWorkspace(
+  url: string,
+): Promise<void> {
   await withWindows(false, false, async (open) => {
     const win = (await open()) as ServiceTestWindow;
     const backup = win.workspacesBackupFuncs;
     assert(backup, "backup API exists while workspaces are disabled");
     assert(!win.workspacesFuncs, "workspaces are disabled");
     const storeBefore = Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME);
-    const tab = win.gBrowser.addTab(`${PREFIX}/r04`, {
+    const tab = win.gBrowser.addTab(url, {
       triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
       inBackground: true,
     }) as XULElement;
-    await settle();
     let fileName: string | null = null;
     try {
+      await waitFor(
+        () => win.gBrowser.getBrowserForTab(tab).currentURI?.spec === url,
+        "R-04 source page loaded",
+      );
+      await waitForStableTabs(win);
       const summary = await backup.backupNow();
       fileName = summary.fileName;
       assertEquals(summary.mode, "tabs", "disabled capture uses tabs mode");
@@ -167,7 +175,7 @@ async function testDisabledCaptureHasNoFakeWorkspace(): Promise<void> {
       assertEquals(file.mode, "tabs", "file mode is tabs");
       assertEquals(file.workspaceState, undefined, "no workspace state");
       const tabs = file.windows.flatMap((w) => w.tabs);
-      assert(tabs.length > 0, "tabs were captured");
+      assert(tabs.some((t) => t.url === url), "R-04 fixture tab was captured");
       assert(
         tabs.every((t) => t.workspaceId === undefined),
         "captured tabs carry no workspace id",
@@ -323,7 +331,7 @@ export async function runAllTests(): Promise<void> {
     },
     {
       name: "R-04 disabled capture writes no fake unassigned workspace",
-      fn: testDisabledCaptureHasNoFakeWorkspace,
+      fn: () => withLocalHistoryPages(testDisabledCaptureHasNoFakeWorkspace),
     },
     {
       name: "R-05 handover from detached service leaves one scheduler",
