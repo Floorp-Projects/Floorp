@@ -7,6 +7,7 @@ out="$RUNNER_TEMP/signed"
 dmg="$out/floorp-daylight-macOS-universal.dmg"
 case "$1" in
   sign)
+    [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
     : "${P12:?Developer ID certificate required}" "${PASSWORD:?P12 password required}"
     mkdir "$out"
     cert="$RUNNER_TEMP/daylight.p12"
@@ -17,6 +18,8 @@ case "$1" in
     pass="$(openssl rand -hex 32)"
     security create-keychain -p "$pass" "$keychain"
     security unlock-keychain -p "$pass" "$keychain"
+    # codesign also consults the user search list on the disposable macOS runner.
+    security list-keychains -d user -s "$keychain"
     security import "$cert" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
     unset PASSWORD
     security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain" >/dev/null
