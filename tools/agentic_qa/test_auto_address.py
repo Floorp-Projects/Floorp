@@ -64,6 +64,26 @@ class Address(unittest.TestCase):
             self.assertEqual(store[url + ":0"]["start_url"], url)
             check_stages(KEY, tuple(measured["stages"].items()))
 
+    @patch("auto_apps.time.sleep")
+    def test_app_readiness_keeps_all_checks_on_one_snapshot(self, sleep):
+        client = Mock()
+        client.script.side_effect = [[True] * 7 + [False], [False] + [True] * 7, [True] * 8]
+        address.wait_for_app(client, "url", True)
+        self.assertEqual(client.script.call_count, 3)
+        self.assertIn("field?.value === arguments[0]", client.script.call_args.args[0])
+
+    @patch("auto_apps.time.sleep")
+    def test_app_timeout_identifies_launch_and_final_conditions_without_browser_data(self, sleep):
+        client = Mock()
+        for first, stage in ((True, "initial"), (False, "restarted")):
+            client.script.side_effect = [[False] * 8, [True, True, False, False, True, False, True, True]]
+            with patch("auto_apps.time.monotonic", side_effect=[0, 1, 19, 20]), self.assertRaisesRegex(
+                    Mismatch, "^wrong-app-" + stage + "-document-navigation-focus$"):
+                address.wait_for_app(client, "private", first)
+        client.script.side_effect = [[True] * 7 + ["private"]]
+        with self.assertRaisesRegex(Mismatch, "^invalid-app-snapshot$"):
+            address.wait_for_app(client, "private", True)
+
     def test_measured_values_drive_the_native_window_regions(self):
         css = (Path(__file__).resolve().parents[2] / "browser-features/chrome/common/pwa"
                / "pwa-window-style.css").read_text(encoding="utf-8")
