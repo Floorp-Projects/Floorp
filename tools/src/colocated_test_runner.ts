@@ -2570,13 +2570,29 @@ if (import.meta.main) {
     }
     const files = discoverBrowserTests();
     if (!files.length) throw new Error("Empty browser test discovery");
+    // Each hosted batch owns a fresh profile. Refuse to move an existing
+    // developer profile, even when isolation is requested locally.
+    const profileRoot = path.dirname(PATHS.profile_test);
+    await Deno.mkdir(profileRoot, { recursive: true });
+    await Deno.mkdir(PATHS.profile_test);
+    const archive = await Deno.makeTempDir({
+      dir: profileRoot,
+      prefix: "batches-",
+    });
     const batches = browserBatches(files);
     let failed = false;
     for (const [index, batch] of batches.entries()) {
       console.log(
         `Browser batch ${index + 1}/${batches.length}: ${batch.length} files`,
       );
-      if (index > 0) await waitForBatchShutdown(hasRunningTestBrowser, sleep);
+      if (index > 0) {
+        await waitForBatchShutdown(hasRunningTestBrowser, sleep);
+        await Deno.rename(
+          PATHS.profile_test,
+          path.join(archive, String(index)),
+        );
+        await Deno.mkdir(PATHS.profile_test);
+      }
       if (await main(batch) !== 0) failed = true;
     }
     if (failed) Deno.exit(1);

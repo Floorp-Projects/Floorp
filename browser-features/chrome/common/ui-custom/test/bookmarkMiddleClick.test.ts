@@ -110,11 +110,18 @@ async function checkDetachedBookmark(
       button: 1,
       clickCount: 1,
     });
+    const expectedCount = folder && !popupChild ? 2 : 1;
+    const newTabs = () => gBrowser.tabs.filter((tab) => !previousTabs.has(tab));
+    const openDeadline = Date.now() + 10_000;
+    while (newTabs().length < expectedCount && Date.now() < openDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    // Retain the observation interval for duplicate opens after the first event.
     await new Promise((resolve) => setTimeout(resolve, 250));
-    const opened = gBrowser.tabs.filter((tab) => !previousTabs.has(tab));
+    const opened = newTabs();
     assertEquals(
       opened.length,
-      folder && !popupChild ? 2 : 1,
+      expectedCount,
       "open each bookmark once",
     );
     if (popupChild) {
