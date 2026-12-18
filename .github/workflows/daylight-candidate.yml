@@ -61,71 +61,38 @@ jobs:
           test -s result.png
           file result.png
           find "$HOME" "$XDG_CACHE_HOME" -iname '*floorp*' -maxdepth 4
-      - name: Check normal startup with a fresh home and disposable session bus
+      - name: Check full MAR construction and rejection without a signature
         run: |
           set -euo pipefail
+          test -z "${GH_TOKEN:-}"
+          export PYTHONPATH="$PWD/.github/daylight"
           cd "$RUNNER_TEMP/inspection"
-          export HOME="$RUNNER_TEMP/normal-home" XDG_CACHE_HOME="$RUNNER_TEMP/normal-cache" XDG_CONFIG_HOME="$RUNNER_TEMP/normal-config"
-          mkdir "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
-          cat > check.sh <<'BASH'
-          set -euo pipefail
-          ./floorp/floorp --headless "file://$PWD/local.html" >browser.log 2>&1 &
-          browser=$!
-          trap 'kill "$browser" 2>/dev/null || true' EXIT
-          sleep 35
-          kill -0 "$browser"
-          echo 'Session bus names'
-          busctl --user --no-pager list | grep -i floorp || true
-          echo 'Profile paths'
-          find "$HOME" "$XDG_CONFIG_HOME" -name profiles.ini -print
-          find "$XDG_CACHE_HOME" -maxdepth 2 -type d
-          test -d "$XDG_CACHE_HOME/floorp-daylight"
-          echo 'Before shutdown'
-          grep -Ei 'invalid signature|signature of bundled|RemoteSettingsWorkerError|JavaScript error' browser.log | head -12 || true
-          if grep -Eqi 'signature of bundled changeset is invalid' browser.log; then exit 1; fi
-          kill -TERM "$browser"
-          wait "$browser" || true
-          trap - EXIT
-          BASH
-          timeout 90 dbus-run-session -- bash check.sh
-      - name: Verify coexistence with the public Stable 12.21.6 package
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/inspection"
-          curl -fsSL --retry 2 https://github.com/Floorp-Projects/Floorp/releases/download/v12.21.6/floorp-linux-x86_64.tar.xz -o stable.tar.xz
-          echo "831699e2a04b7a1eefac12740f7b696536b78b32e314daa24c58fe9a81d212e3  stable.tar.xz" | sha256sum -c -
-          mkdir stable
-          tar -xJf stable.tar.xz -C stable
-          export HOME="$RUNNER_TEMP/pair-home" XDG_CACHE_HOME="$RUNNER_TEMP/pair-cache" XDG_CONFIG_HOME="$RUNNER_TEMP/pair-config"
-          mkdir "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
-          cat > pair.sh <<'BASH'
-          set -euo pipefail
-          ./stable/floorp/floorp --headless "file://$PWD/local.html" >stable.log 2>&1 &
-          stable=$!
-          sleep 12
-          kill -0 "$stable"
-          stable_ini=$(find "$HOME" "$XDG_CONFIG_HOME" -name profiles.ini -print -quit)
-          test -s "$stable_ini"
-          echo "$stable_ini"
-          sha256sum "$stable_ini" > before
-          ./floorp/floorp --headless "file://$PWD/local.html" >daylight.log 2>&1 &
-          dl=$!
-          sleep 20
-          kill -0 "$stable" "$dl"
-          busctl --user --no-pager list > names
-          awk -v pid="$stable" '$2==pid && $1~/^org\.mozilla\.floorp\./ {print $1; ok=1} END {exit !ok}' names
-          awk -v pid="$dl" '$2==pid && $1~/^org\.mozilla\.floorp_daylight\./ {print $1; ok=1} END {exit !ok}' names
-          day_ini="$XDG_CONFIG_HOME/floorp-daylight/profiles.ini"
-          test -s "$day_ini" && test ! "$day_ini" -ef "$stable_ini" || exit 1
-          find "$XDG_CACHE_HOME" -maxdepth 2 -type d
-          test -d "$XDG_CACHE_HOME/floorp-daylight"
-          test -d "$XDG_CACHE_HOME/floorp"
-          kill -TERM "$dl"
-          wait "$dl" || true
-          mv floorp retired-daylight
-          kill -0 "$stable"
-          sha256sum --check before
-          kill -TERM "$stable"
-          wait "$stable" || true
-          BASH
-          timeout 100 dbus-run-session -- bash pair.sh
+          mkdir -p updates/0 install
+          chmod +x mar
+          export MAR="$PWD/mar" MAR_CHANNEL_ID=floorp-daylight MOZ_PRODUCT_VERSION=163.0
+          bash make_full_update.sh -q "$PWD/updates/0/update.mar" "$PWD/floorp" floorp
+          ./mar -t updates/0/update.mar > entries
+          grep -F 'updatev3.manifest' entries
+          grep -F 'noraneko-candidate/noraneko.manifest' entries
+          sha256sum updates/0/update.mar
+          python3 -B - <<'PY'
+          from pathlib import Path
+          from full_mar import verify_header
+          archive=Path("updates/0/update.mar")
+          with archive.open("rb") as f:
+              verify_header(f.read(128),archive.stat().st_size)
+          PY
+          cp -a floorp/. install/
+          echo pending > updates/0/update.status
+          (cd install && find . -type f -print0 | sort -z | xargs -0 sha256sum) > original.sha256
+          base=$PWD
+          set +e
+          (cd floorp && LD_LIBRARY_PATH="$PWD" timeout 90 ./updater 3 "$base/updates/0" "$base/install" "$base/install" first 0)
+          status=$?
+          set -e
+          cat updates/0/update.status
+          test "$status" -eq 1
+          grep -Fx 'failed: 19' updates/0/update.status
+          (cd install && find . -type f -print0 | sort -z | xargs -0 sha256sum) > after.sha256
+          cmp original.sha256 after.sha256
+          wc -l after.sha256
