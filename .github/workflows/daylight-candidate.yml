@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: 18bac4e7fb9c151f422616cab4a5ea54b3970257
+          ref: 8266e461e0bd5e501848e36d279d9334c407a37e
           persist-credentials: false
       - name: Verify both pinned ZIPs against the protected Mac signing run
         env:
@@ -28,11 +28,11 @@ jobs:
           import full_mar as m
           base = Path(os.environ["RUNNER_TEMP"]) / "inspection"
           base.mkdir()
-          run = m.api("runs/50259318594")
-          m.validate_run(run,"mac","18bac4e7fb9c151f422616cab4a5ea54b3970257")
+          run = m.api("runs/50308110763")
+          m.validate_run(run,"mac","8266e461e0bd5e501848e36d279d9334c407a37e")
           for aid, digest, name, files in [
-              (17210018825,"2462d80b5522a28ca27d086fc376f2282cd205eeee3db592706a3d9600cd471e",m.FILES["mac"][0],{m.FILES["mac"][1]}),
-              (17209799314,"6df84aea69ee204092999011dac559ddca932b0fb787b647364db895d1adc7f4",*m.EXTRA["mac"])]:
+              (17231577594,"6a819b702dc97325a1dd237146657eec3d61de701c2bc9ddd8b11468b5aef5ec",m.FILES["mac"][0],{m.FILES["mac"][1]}),
+              (17230963671,"c211adcd43f6a22bfe0f9fa70474e68cc9dacc8169c05d8b03a67bc44ddf3495",*m.EXTRA["mac"])]:
               a=m.api(f"artifacts/{aid}")
               m.require(a["id"]==aid and a["digest"]=="sha256:"+digest and a["name"]==name,"Unexpected input")
               print(m.extract(a,run,files,base))
