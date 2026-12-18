@@ -39,4 +39,7 @@ jobs:
           for ext in (".exe", ".dll"):
               matched = [p for p in files if p.suffix.lower() == ext]
               print(ext, len(matched), "already signed", sum(windows_tree.has_certificate(root / p) for p in matched))
+              for p in sorted(matched):
+                  if not windows_tree.has_certificate(root / p):
+                      print("Requires signing", p, windows_tree.digest(root / p).hex())
           PY
