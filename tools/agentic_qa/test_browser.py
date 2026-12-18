@@ -266,6 +266,23 @@ class NavigationTest(unittest.TestCase):
         native.command.assert_called_once_with("WebDriver:SwitchToWindow",
                                                {"handle": "selected-handle", "focus": False})
 
+    @patch("browser.time.sleep")
+    def test_start_document_must_still_be_ready_at_binding(self, sleep):
+        self.client.script.side_effect = [True, {"notReady": "loading"}, True, self.tab, True]
+        self.assertEqual(browser._bind_start_tab(self.client), "start-panel")
+        self.client.switch.assert_called_once_with("selected-handle")
+        self.client.navigate.assert_not_called()
+        sleep.assert_called_once_with(.15)
+
+    @patch("browser.time.sleep")
+    def test_changing_start_document_exhausts_original_budget_without_input(self, sleep):
+        self.client.script.side_effect = [True, {"notReady": "stale"}] * 2
+        with patch("browser.time.monotonic", side_effect=[0, 1, 14, 15]), self.assertRaisesRegex(
+                browser.Mismatch, "^missing-idle-start-tab-stale$"):
+            browser._bind_start_tab(self.client)
+        self.client.switch.assert_not_called()
+        self.client.navigate.assert_not_called()
+
     def test_missing_handle_and_failed_switch_never_use_another_tab(self):
         for invalid in (["start-panel", None], ["start-panel", ""], [None, "handle"], "handle", ["a"]):
             self.client.script.side_effect = [True, invalid]

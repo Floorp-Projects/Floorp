@@ -9,7 +9,10 @@ management-test profile or a real site.
 
 The protected runner uses the same test journey with a seeded guest app.
 Serve the random loopback /address fixture and seed its exact URL as both
-scope and start URL for QA Blue App in the default container. No real site
+scope and start URL for QA Blue App in the default container. Give it its own
+ID (qa-address-0). On Windows seed the existing app with pinPromptShown set
+to true to avoid a one-time taskbar prompt during address gestures. Leave
+the separate management and rename tests unchanged. No real site
 or host clipboard is allowed. Start at width 940 and restart at width 880.
 Use the browser menu to launch the same app each time. On Linux the
 isolated Xvfb guest needs Openbox and xdotool for native pointer input.

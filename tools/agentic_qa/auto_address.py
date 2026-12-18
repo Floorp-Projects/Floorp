@@ -12,12 +12,20 @@ from pwa import URL, edit_preferences
 from settings_ui import ControlUnavailable, Mismatch, controls
 
 
+ADDRESS_ID = "qa-address-0"
+
+
 def seed(ctx):
     # Use the existing guest-only store format. Never register a host app.
     url = ctx.pages.first.rsplit("/", 1)[0] + "/address"
     apps = json.loads(reset_store())
     app = apps[URL + ":0"]
-    app.update(start_url=url, scope=url)
+    # Windows uses the app ID across profiles. Model an existing app that
+    # has already seen the one-time prompt so launching it cannot register
+    # the management fixture's shortcut or queue a competing taskbar toast.
+    app.update(id=ADDRESS_ID, start_url=url, scope=url)
+    if platform.system() == "Windows":
+        app["pinPromptShown"] = True
     ctx.prefs.update(edit_preferences())
     ctx.prefs.update({"browser.urlbar.trimURLs": False, "browser.startup.page": 1})
     folder = ctx.profile / "ssb"
@@ -82,8 +90,8 @@ def launch_app(ctx, client, url, first):
     open_menu(client)
     _, wait, click, _ = controls(client)
     click("open-web-apps", '//*[@id="appMenu-ssb-button"]')
-    wait("missing-app", 'document.getElementById("ssb-qa-sample-0")?.getClientRects().length')
-    click("launch-app", '//*[@id="ssb-qa-sample-0"]')
+    wait("missing-app", f'document.getElementById("ssb-{ADDRESS_ID}")?.getClientRects().length')
+    click("launch-app", f'//*[@id="ssb-{ADDRESS_ID}"]')
     opened = until("missing-web-app", lambda: set(client.handles()) - existing)
     require(len(opened) == 1, "ambiguous-web-app")
     client.command("WebDriver:SwitchToWindow", {"handle": opened.pop(), "focus": True})

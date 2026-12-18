@@ -43,6 +43,24 @@ class Address(unittest.TestCase):
             with self.assertRaises(ControlUnavailable):
                 address.run(SimpleNamespace(key=key, isolated_guest=guest))
 
+    def test_address_launch_cannot_share_the_management_taskbar_identity(self):
+        for system in ("Windows", "Linux", "Darwin"):
+            with self.subTest(system=system), tempfile.TemporaryDirectory() as tmp, patch.object(
+                    address.platform, "system", return_value=system):
+                ctx = SimpleNamespace(prefs={}, pages=SimpleNamespace(first="http://127.0.0.1/first"),
+                                      profile=Path(tmp))
+                url = address.seed(ctx)
+                app = json.loads((ctx.profile / "ssb/ssb.json").read_bytes())[url + ":0"]
+                management = json.loads(address.reset_store())[address.URL + ":0"]
+                self.assertNotEqual(app["id"], management["id"])
+                self.assertEqual(app["id"], address.ADDRESS_ID)
+                self.assertEqual(app["name"], "QA Blue App")
+                self.assertNotIn("pinPromptShown", management)
+                if system == "Windows":
+                    self.assertIs(app["pinPromptShown"], True)
+                else:
+                    self.assertNotIn("pinPromptShown", app)
+
     @patch("auto_address.preserve_windows_cursor", return_value=nullcontext())
     def test_fixture_and_two_separate_launches(self, cursor):
         with tempfile.TemporaryDirectory() as tmp, serve() as pages:
