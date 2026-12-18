@@ -346,11 +346,24 @@ class GateTest(unittest.TestCase):
 
     def test_restart_and_update_must_consume_the_saved_session(self):
         self.prepare("stable")
+        self.assertTrue({"common.session", "common.upgrade"} <= {r["key"] for r in self.rows})
         for row in self.rows:
             if row["key"] not in {"common.session", "common.upgrade"}:
                 continue
             name = next(n for n in row["evidence"] if n.endswith(".json"))
             original = read_json(self.folder / name)
+            sealed, = [e["session_sha256"] for e in original["events"] if "session_sha256" in e]
+            self.assertEqual(original["events"][-1], {"consumed_sha256": sealed})
+            # Retain every UI observation and the consumed file. Substitute
+            # only the previous shutdown's digest and recompute the log hash.
+            log = deepcopy(original)
+            saved = next(e for e in log["events"] if "session_sha256" in e)
+            saved["session_sha256"] = digest(["other session", sealed])
+            (self.folder / name).write_bytes(canonical(log))
+            row["evidence"][name] = proof_file(self.folder, name)
+            self.results.write_bytes(canonical(self.rows))
+            with self.assertRaisesRegex(ValueError, "session consumption evidence"):
+                aggregate(self.plan, self.roots)
             for tail in ([], [{"consumed_sha256": "1" * 64}]):
                 log = deepcopy(original)
                 log["events"][-1:] = tail

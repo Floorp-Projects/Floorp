@@ -463,6 +463,8 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         events.append({"session_sha256": saved_digest})
                     else:
                         # SessionWriter may move the clean file on the second quit.
+                        # Compare against the bytes sealed before launch, never
+                        # the candidate's newly written sessionstore.jsonlz4.
                         prior = _session_bytes(profile / "sessionstore-backups" / "previous.jsonlz4")
                         consumed = hashlib.sha256(prior).hexdigest()
                         if consumed != saved_digest:

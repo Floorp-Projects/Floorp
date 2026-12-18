@@ -290,6 +290,8 @@ def check_proof(row, item, root, used, builds, identity):
     if backup:
         tail.append({"persisted_backup_sha256": backup})
     if saved:
+        # Both restart and upgrade require the exact pre-launch digest,
+        # independently of the tab and preference observations.
         tail.append({"consumed_sha256": saved})
     require(len(pictures) == expected_screens and canonical(list(events)) == canonical(tail),
             "Incomplete shutdown or session consumption evidence")
