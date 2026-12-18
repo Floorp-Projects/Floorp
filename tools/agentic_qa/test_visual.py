@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Exercise the visual review boundary offline with synthetic browser frames."""
+import asyncio
+import base64
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+import zlib
+
+import contract
+from test_contract import TARGET, plan_for
+import visual
+
+
+def chunk(kind, body):
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+def frame(index, *, width=960, height=540, level=6, metadata=True):
+    # RGB viewport with a moving selected tab, address bar and two-tone page.
+    dark, light, accent = b"\x28\x30\x40", b"\xfa\xfa\xfb", bytes((index, 90, 200))
+    start = (index * 7) % (width - 160)
+    tabs = dark * start + accent * 160 + dark * (width - start - 160)
+    bar = dark * 60 + light * (width - 120) + dark * 60
+    page = accent * 180 + light * (width - 180)
+    data = zlib.compress((b"\0" + tabs) * 38 + (b"\0" + bar) * 32
+                         + (b"\0" + page) * (height - 70), level)
+    split = len(data) // 2
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0))
+            + (chunk(b"tEXt", b"Comment\0private marker") if metadata else b"")
+            + chunk(b"IDAT", data[:split]) + chunk(b"IDAT", data[split:]) + chunk(b"IEND", b""))
+
+
+class VisualTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.plan = plan_for()
+        self.item = contract.batch(self.plan, TARGET)[0]
+        self.turns = []
+
+    def bind(self, images):
+        build = self.plan["candidates"][TARGET]
+        screens = {}
+        for index, data in enumerate(images):
+            name = f"view-{index:03}.png"
+            (self.root / name).write_bytes(data)
+            screens[name] = contract.proof_file(self.root, name)
+        row = dict(key=self.item["key"], observed=self.item["expect"], duration_ms=1234, status="pass",
+                   evidence=[*screens, "action.json"], version=build["version"], build_id=build["build_id"])
+        identity = contract.binding(self.plan, TARGET, self.item)
+        log = dict(row, binding=contract.digest(identity), screens=screens, steps=self.item["steps"], events=[])
+        (self.root / "action.json").write_bytes(contract.canonical(log))
+        contract.record(self.plan, TARGET, [row], self.root)
+        return row
+
+    def review(self, mutate=None):
+        async def send(instructions, data, images):
+            prompt = visual.devin._prompt(instructions, data, images)
+            self.turns.append(prompt)
+            rows = [dict(label=label, seen="Blue selected tab above address bar", consistent=True)
+                    for label in data["labels"]]
+            if mutate:
+                mutate(rows)
+            return {"images": rows}
+
+        def ask(*args, dialogue):
+            return "offline", asyncio.run(dialogue(send))
+
+        with patch.object(visual.devin, "ask", ask):
+            return visual.review(self.plan, self.root, TARGET, self.item["expect"])[1]
+
+    def test_ordered_pixels_only_across_turns(self):
+        self.bind(frame(i) for i in range(13))
+        records = self.review()
+        labels = [self.item["key"] + f"/view-{i:03}.png" for i in range(13)]
+        self.assertEqual([r["label"] for r in records], labels)
+        self.assertEqual([len(turn[2:]) for turn in self.turns], [12, 1])
+        for offset, turn in zip((0, 12), self.turns):
+            self.assertEqual(json.loads(turn[1]["text"])["untrusted_data"],
+                             dict(target=TARGET, observations=self.item["expect"], labels=labels[offset:offset + 12]))
+            for i, block in enumerate(turn[2:], offset):
+                self.assertEqual((block["type"], block["mimeType"]), ("image", "image/png"))
+                self.assertEqual(base64.b64decode(block["data"], validate=True), frame(i, metadata=False))
+
+    def test_missing_swapped_or_reindexed_pixels(self):
+        row = self.bind([frame(0), frame(1)])
+        first, last = self.root / "view-000.png", self.root / "view-001.png"
+        first.unlink()
+        with self.assertRaisesRegex(ValueError, "Invalid evidence file"):
+            self.review()
+        first.write_bytes(frame(1))
+        last.write_bytes(frame(0))
+        with self.assertRaisesRegex(ValueError, "altered evidence"):
+            self.review()
+        # Refresh the manifest but leave the original action log intact.
+        contract.record(self.plan, TARGET, [row], self.root)
+        with self.assertRaisesRegex(ValueError, "Action log does not cover"):
+            self.review()
+        self.assertFalse(self.turns)
+
+    def test_stale_attempt_and_contradictory_measurements(self):
+        row = self.bind([frame(0)])
+        with patch.dict(self.plan, attempt=self.plan["attempt"] + 1):
+            with self.assertRaisesRegex(ValueError, "Action log does not cover"):
+                self.review()
+        row["observed"] = {"selected": "other tab"}
+        contract.record(self.plan, TARGET, [row], self.root)
+        with self.assertRaisesRegex(ValueError, "Action log is inconsistent"):
+            self.review()
+        self.assertFalse(self.turns)
+
+    def test_invalid_png_even_when_bound(self):
+        data = frame(0)
+        for width, depth, interlace, reason in ((63, 8, 0, "dimensions"), (961, 8, 0, "scanlines"),
+                                                (960, 16, 0, "format"), (960, 8, 1, "format")):
+            header = struct.pack(">2I5B", width, 540, depth, 2, 0, 0, interlace)
+            self.bind([data[:8] + chunk(b"IHDR", header) + data[33:]])
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, reason):
+                self.review()
+        self.bind([data.replace(b"private marker", b"altered marker")])
+        with self.assertRaisesRegex(ValueError, "Invalid screenshot chunk"):
+            self.review()
+        self.assertFalse(self.turns)
+
+    def test_missing_and_excessive_review(self):
+        self.bind([])
+        with self.assertRaisesRegex(ValueError, "Missing images"):
+            self.review()
+        self.bind(frame(i, width=320, height=180) for i in range(109))
+        with self.assertRaisesRegex(ValueError, "excessive visual review"):
+            self.review()
+        self.bind(frame(i, width=1600, height=900, level=0) for i in range(2))
+        with self.assertRaisesRegex(ValueError, "turn budget"):
+            self.review()
+        self.assertFalse(self.turns)
+
+    def test_reviewer_must_confirm_every_frame_in_order(self):
+        self.bind([frame(0), frame(1)])
+        for change in (
+            lambda rows: rows.pop(),
+            lambda rows: rows.reverse(),
+            lambda rows: rows[1].update(label=rows[0]["label"]),
+            lambda rows: rows[1].update(label="old/view-001.png"),
+            lambda rows: rows[1].update(consistent=False, seen="Wrong selected tab"),
+            lambda rows: rows[1].update(consistent=1),
+            lambda rows: rows[1].update(seen="  okay  "),
+            lambda rows: rows[1].update(seen="x" * 401),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "inconsistent visual evidence"):
+                self.review(change)
