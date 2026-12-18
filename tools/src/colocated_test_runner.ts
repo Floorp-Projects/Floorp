@@ -1499,11 +1499,13 @@ export async function stopWindowsAutoStartedBrowser(
 
 function startTestBrowserProcess(): Deno.ChildProcess {
   const denoPath = Deno.execPath();
+  // Keep startup diagnostics when the hosted browser exits before connecting.
+  const output = Deno.env.get("GITHUB_ACTIONS") === "true" ? "inherit" : "null";
   return new Deno.Command(denoPath, {
     args: ["task", "feles-build", "test"],
     cwd: PROJECT_ROOT,
-    stdout: "null",
-    stderr: "null",
+    stdout: output,
+    stderr: output,
   }).spawn();
 }
 
