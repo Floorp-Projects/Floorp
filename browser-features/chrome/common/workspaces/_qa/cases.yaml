@@ -5,8 +5,12 @@ items:
   # H-27 timeout/retry exact index and history, H-28/29 navigation and Back,
   # H-30 safety copy, H-31 new tab, H-34/35 identity change (manual/safety),
   # H-36 window close, H-37 pending tab activation, H-38 concurrent restore.
-  # These require the browser
-  # harness. A successful packaged trial alone does not certify these cases.
+  # Hold TabStateFlusher pending in the browser harness for two teardown paths:
+  # workspacesBackupQaG4TabContent.test.ts closes the flush owner and retries
+  # in a surviving window. workspacesBackupQaG1Capture.test.ts disposes the
+  # service with the window still open. Both must abort without publishing.
+  # These require deterministic control of an internal flush. A successful
+  # packaged trial alone does not certify these cases.
   - id: recent-backup
     spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
     purpose: A manual backup taken just after following a link keeps the new page and its Back entry together.
