@@ -502,11 +502,34 @@ def remove_disposable(client, ident):
         CONTAINERS + "return !svc.getPublicIdentityFromId(arguments[0]);", ident))
 
 
+def before_rename(client):
+    try:
+        return listed(client, BLUE, RED_URL, 1, "existing")
+    except Mismatch as error:
+        if str(error) == "web-app-list":
+            raise Mismatch("web-app-list-before-rename") from None
+        raise
+
+
 def observe_rename(client):
     try:
         return listed(client, OCEAN, RED_URL, 1, "existing")
     except Mismatch as error:
-        if str(error) != "web-app-alert-rename":
+        label = str(error)
+        if label == "web-app-list":
+            # Sample the dialog before switching away from the content context.
+            try:
+                dialog_state = client.script("""
+                    if (document.querySelector('[role=dialog] input[aria-label="Enter new name"]'))
+                        return "open";
+                    return document.querySelector('[role=dialog], dialog[open]') ? "other" : "closed";
+                """)
+            except Exception:
+                dialog_state = None
+            if dialog_state not in ("open", "closed", "other"):
+                dialog_state = "unknown"
+            label = "web-app-list-after-rename-dialog-" + dialog_state
+        elif label != "web-app-alert-rename":
             raise
         # WindowsSupport recreates the app directory, icon and shortcut in
         # that order before saving the name. Inspect only the known guest
@@ -575,8 +598,8 @@ def observe_rename(client):
                      "access-denied", "not-found", "invalid-argument", "create-shortcut", "write-icon",
                      "native-error", "save-data", "type-error", "pref-disabled", "shortcut-wrapper",
                      "update-root-unavailable"):
-            raise Mismatch("web-app-alert-rename-win-" + state) from None
-        raise
+            raise Mismatch(label + "-win-" + state) from None
+        raise Mismatch(label) from None
 
 
 def reset(ctx, store, initial, stages):
@@ -586,7 +609,7 @@ def reset(ctx, store, initial, stages):
         contact(ctx, client)
         menu(ctx, client, initial)
         open_apps(client)
-        listed(client, BLUE, RED_URL, 1, "existing")
+        before_rename(client)
         dialog(client, BLUE, "Rename App")
         field = client.command("WebDriver:FindElement", {"using": "xpath",
             "value": DIALOG + '//input[@aria-label="Enter new name"]'})["value"]

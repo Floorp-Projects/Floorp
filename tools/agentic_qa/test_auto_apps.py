@@ -121,6 +121,30 @@ class WebApps(unittest.TestCase):
             self.assertEqual(str(exc.exception), "web-app-alert-" + expected)
             client.command.assert_not_called()
 
+    def test_reset_list_timeouts_distinguish_before_and_after_rename(self):
+        with patch.object(apps.time, "monotonic", side_effect=[0, 21]):
+            client = Mock()
+            with self.assertRaisesRegex(apps.Mismatch, "^web-app-list-before-rename$"):
+                apps.before_rename(client)
+            client.script.assert_not_called()
+            client.context.assert_not_called()
+            client.command.assert_not_called()
+        for dialog, state, expected in (
+            ("open", "shortcut-present", "open-win-shortcut-present"),
+            ("closed", "no-shortcut", "closed-win-no-shortcut"),
+            ("other", None, "other"),
+            ("private text", {"unknown": True}, "unknown"),
+            (RuntimeError("private text"), RuntimeError("private path"), "unknown"),
+        ):
+            with self.subTest(expected=expected), patch.object(apps.time, "monotonic", side_effect=[0, 21]):
+                client = Mock()
+                client.script.side_effect = [dialog, state]
+                with self.assertRaises(apps.Mismatch) as exc:
+                    apps.observe_rename(client)
+                self.assertEqual(str(exc.exception), "web-app-list-after-rename-dialog-" + expected)
+                client.context.assert_called_once_with("chrome")
+                client.command.assert_not_called()
+
     def test_windows_rename_diagnostics_preserve_failure_and_only_report_known_states(self):
         alert = "web-app-alert-rename"
         with patch.object(apps, "listed", side_effect=apps.Mismatch(alert)):

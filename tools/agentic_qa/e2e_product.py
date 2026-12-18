@@ -32,6 +32,21 @@ def assemble(source, changes, run, attempt, workflow_head):
     # Run generated cases first so failures in unrelated regressions cannot
     # prevent capture. Preserve the designer's OS assignments exactly.
     generated = [design_schema.compile_case(item) for item in design["cases"]]
+    # Retain the exact scenario that exposed the bug, in addition to the
+    # independent redesign. Its origin belongs to the previous diff.
+    root = Path(__file__).parent
+    prior = root / "previous.json"
+    require(source["head"] == "ea157952b7d2f18b56c99f7c04c7a4bb939a5de2"
+            and hashlib.sha256(prior.read_bytes()).hexdigest() ==
+            "b7b729af96eb1141bf63b8cd6606c912c345161bb62e700881cdf1c2b14aa12b", "Wrong regression")
+    subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", root / "validation.pub",
+                    "-rawin", "-in", prior, "-sigfile", root / "previous.sig"], check=True, timeout=10)
+    old = read_json(prior)
+    require(old["ok"] is True and old["head"] == "dad889a7f56c98bc94a5c04791a64ad0c06225c5"
+            and old["turns"][-1]["verdict"] == "Passed", "Missing regression audit")
+    regression, = old["plan"]["cases"]
+    design_schema.validate_steps(regression["steps"])
+    generated.append(design_schema.compile_case(regression))
     fixed = [c for c in cases.local() if "pr" in c["modes"]]
     batch = generated + [c for c in fixed if c["automation"] != "device"]
     require(len({c["key"] for c in batch}) == len(batch) <= 48, "Invalid case inventory")
