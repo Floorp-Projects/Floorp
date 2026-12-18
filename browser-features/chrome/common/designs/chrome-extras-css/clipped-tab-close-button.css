@@ -1,0 +1,24 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+/* Floorp chrome-extras: clippedTabCloseButtonOnHover.
+ * Firefox hides background close buttons in clipped tabs with display:none.
+ * Restore the box, then use visibility so hover does not move the tab layout.
+ * hiddenTabCloseButton is concatenated later and remains authoritative. */
+#TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"]:not([orient="vertical"]):not([movingtab]):not([floorp-icon-only-tabs]) .tabbrowser-tab:not([pinned]) .tab-close-button {
+  display: inline-flex !important;
+  display: -moz-inline-box !important;
+}
+
+#TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"]:not([orient="vertical"]):not([movingtab]):not([floorp-icon-only-tabs]) .tabbrowser-tab:not([pinned]):not([visuallyselected]) .tab-close-button {
+  visibility: collapse !important;
+  opacity: 0;
+}
+
+#TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"]:not([orient="vertical"]):not([movingtab]):not([floorp-icon-only-tabs]) .tabbrowser-tab:not([pinned]):not([visuallyselected]):hover .tab-close-button,
+#TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"]:not([orient="vertical"]):not([movingtab]):not([floorp-icon-only-tabs]) .tabbrowser-tab:not([pinned]):not([visuallyselected]):focus-visible .tab-close-button,
+#TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"]:not([orient="vertical"]):not([movingtab]):not([floorp-icon-only-tabs]) .tabbrowser-tab:not([pinned]):not([visuallyselected]):focus-within .tab-close-button {
+  visibility: visible !important;
+  opacity: 1;
+}

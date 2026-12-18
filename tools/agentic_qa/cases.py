@@ -22,6 +22,11 @@ OPERATIONS = {
     "update": ["updated"],
     "restore": ["pref_saved", "session_restored", "tab_order", "tab_selected", "closed_tab_absent"],
     "restored-sidebar": ["layout_restored", "tab_switch"],
+    "narrow-tab-close": [
+        "narrow_tabs_clipped", "close_hidden_when_off", "close_collapsed_before_hover",
+        "close_visible_on_hover", "layout_stable_on_hover", "pinned_close_hidden",
+        "close_collapsed_after_hover",
+    ],
 }
 # Mandatory sequences are policy on the controller. A PR cannot remove or
 # demote the common cases by editing its own YAML.

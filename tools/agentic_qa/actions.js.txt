@@ -102,6 +102,76 @@ const [step, marker, done] = arguments;
       return { pref_changed: changed && prefs.getStringPref("browser.startup.homepage") === homepage,
         tabs_seeded: seeded };
     }
+    case "narrow-tab-close": {
+      const designPref = "floorp.design.configs";
+      const frame = () => new Promise(resolve =>
+        win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
+      const setClippedCloseHover = enabled => {
+        let data = {};
+        try {
+          data = JSON.parse(prefs.getStringPref(designPref, "{}"));
+        } catch {}
+        data.uiCustomization ||= {};
+        data.uiCustomization.chromeExtras ||= {};
+        data.uiCustomization.chromeExtras.clippedTabCloseButtonOnHover = enabled;
+        prefs.setStringPref(designPref, JSON.stringify(data));
+      };
+      const closeButton = tab => tab?.querySelector(".tab-close-button");
+      const style = node => win.getComputedStyle(node);
+      const tabContainer = gb.tabContainer;
+
+      setClippedCloseHover(false);
+      if (!gb.tabs[0]?.pinned) gb.pinTab(gb.tabs[0]);
+      for (let i = 0; i < 30 && tabContainer.getAttribute("closebuttons") !== "activetab"; i++) {
+        gb.addTrustedTab("about:blank", {index: gb.tabs.length, skipAnimation: true});
+        await frame();
+      }
+      const pinnedTab = Array.from(gb.tabs).find(tab => tab.pinned);
+      if (pinnedTab) gb.selectedTab = pinnedTab;
+      await frame();
+
+      const clipped = tabContainer.getAttribute("closebuttons") === "activetab";
+      const background = Array.from(gb.tabs).find(tab =>
+        tab !== gb.selectedTab && !tab.pinned && !tab.hidden && closeButton(tab));
+      const button = closeButton(background);
+      const pinnedButton = closeButton(pinnedTab);
+      if (!background || !button || !pinnedButton) {
+        return {
+          narrow_tabs_clipped: false,
+          close_hidden_when_off: false,
+          close_collapsed_before_hover: false,
+          close_visible_on_hover: false,
+          layout_stable_on_hover: false,
+          pinned_close_hidden: false,
+          close_collapsed_after_hover: false,
+        };
+      }
+
+      const hiddenWhenOff = clipped && style(button).display === "none";
+      setClippedCloseHover(true);
+      const collapsedBeforeHover = await wait(() =>
+        style(button).display !== "none" && style(button).visibility === "collapse");
+      const before = background.getBoundingClientRect();
+      InspectorUtils.addPseudoClassLock(background, ":hover");
+      await frame();
+      const hoverStyle = style(button);
+      const during = background.getBoundingClientRect();
+      const visibleOnHover = hoverStyle.visibility === "visible" && hoverStyle.opacity === "1";
+      const layoutStable = Math.abs(before.width - during.width) < 0.5 &&
+        Math.abs(before.left - during.left) < 0.5;
+      InspectorUtils.removePseudoClassLock(background, ":hover");
+      await frame();
+      const collapsedAfterHover = style(button).visibility === "collapse";
+      return {
+        narrow_tabs_clipped: clipped,
+        close_hidden_when_off: hiddenWhenOff,
+        close_collapsed_before_hover: collapsedBeforeHover,
+        close_visible_on_hover: visibleOnHover,
+        layout_stable_on_hover: layoutStable,
+        pinned_close_hidden: style(pinnedButton).display === "none",
+        close_collapsed_after_hover: collapsedAfterHover,
+      };
+    }
     case "restore": {
       const restored = await wait(() => {
         const tabs = tracked();
