@@ -477,6 +477,12 @@ class GateTest(unittest.TestCase):
                          for i, name in enumerate(("baseline", "results"), 1)}
                 with self.subTest(key=key, target=target):
                     self.assertEqual(verify(stages=stages, views=views)["stages"], stages)
+                    if key == "daylight.full-mar-package":
+                        for stage in ("receipt_match", "signer_revision", "tree_digest",
+                                      "helper_mode", "candidate_digest", "missing_receipt"):
+                            self.assertIn(stage, stages)
+                            with self.assertRaises(ValueError):
+                                verify(stages={k: v for k, v in stages.items() if k != stage}, views=views)
                     for fields in ({}, {"views": views}, {"stages": stages}):
                         with self.assertRaises(ValueError):
                             verify(**fields)
