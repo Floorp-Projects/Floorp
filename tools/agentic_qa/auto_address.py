@@ -9,7 +9,7 @@ import time
 import browser
 from auto_apps import contact, open_menu, require, reset_store, start_settings, until
 from pwa import URL, edit_preferences
-from settings_ui import ControlUnavailable, controls
+from settings_ui import ControlUnavailable, Mismatch, controls
 
 
 def seed(ctx):
@@ -71,37 +71,85 @@ def position(client):
 def pointer(client, url, gesture):
     # Native events exercise the window drag region, which DOM dispatch bypasses.
     # All points are computed inside the focused, loopback-only Web App.
+    system = platform.system()
     points = client.script(FIELD + """
         if (!ready) return false;
         const kind = arguments[1];
         const r = field.getBoundingClientRect(), x = Math.round(r.x + 16);
         const y = Math.round(r.y + r.height / 2);
-        let start = x, end = x, row = y;
+        // Quartz uses screen points, X11 and Win32 use device pixels.
+        const scale = arguments[2] === "Darwin" ? 1 : window.devicePixelRatio;
+        const px = v => Math.round((window.mozInnerScreenX + v) * scale);
+        const py = v => Math.round((window.mozInnerScreenY + v) * scale);
         if (kind === "toolbar") {
             const b = bar.getBoundingClientRect();
-            const candidates = [b.top+2, b.bottom-2, y];
-            let found = false;
-            for (const cy of candidates) {
-                for (let cx = Math.ceil(b.left+8); cx < b.right-65; cx += 4) {
+            // On Windows the frame resize border takes priority over CSS drag.
+            // Collect only empty toolbar pixels. No speculative clicks.
+            const windows = arguments[2] === "Windows";
+            const rows = windows ? [y, b.bottom-3, b.top+10] : [b.top+2, b.bottom-2, y];
+            const candidates = [];
+            for (const cy of rows) {
+                for (let cx = Math.ceil(b.left + (windows ? 16 : 8)); cx < b.right-65; cx += 4) {
                     const hit = document.elementFromPoint(cx, cy);
                     if (!hit || !bar.contains(hit) || hit.closest("input,button,toolbarbutton,#urlbar") ||
                         hit.closest("#ssb-container-indicator") || dragging(hit) !== "drag") continue;
-                    start = cx; end = cx + 48; row = cy; found = true; break;
+                    const point = [px(cx), px(cx + 48), py(cy)];
+                    if (!windows) return point;
+                    candidates.push(point);
                 }
-                if (found) break;
             }
-            if (!found) return false;
-        } else if (document.elementFromPoint(x, y) !== field) return false;
-        if (kind === "select") end += 105;
-        if (kind === "select" && document.elementFromPoint(end, y) !== field) return false;
-        // Quartz uses screen points, X11 and Win32 use device pixels.
-        const scale = arguments[2] ? 1 : window.devicePixelRatio;
-        const px = v => Math.round((window.mozInnerScreenX + v) * scale);
-        return [px(start), px(end), Math.round((window.mozInnerScreenY + row) * scale)];
-    """, url, gesture, platform.system() == "Darwin")
+            return windows ? [Services.appinfo.processID, candidates] : false;
+        }
+        const end = kind === "select" ? x + 105 : x;
+        if (document.elementFromPoint(x, y) !== field ||
+            document.elementFromPoint(end, y) !== field) return false;
+        return [px(x), px(end), py(y)];
+    """, url, gesture, system)
+    if system == "Windows" and gesture == "toolbar":
+        require(points and len(points) == 2, "missing-pointer-target-toolbar")
+        points = caption_point(*points)
     require(points and len(points) == 3 and all(type(p) is int and p >= 0 for p in points),
             "missing-pointer-target-" + gesture)
     native_gesture(*points, gesture)
+
+
+def caption_point(pid, candidates):
+    """Query the focused guest browser's frame before the single native drag."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    api = c.WinDLL("user32")
+    foreground = api.GetForegroundWindow
+    foreground.restype = w.HWND
+    owner = api.GetWindowThreadProcessId
+    owner.argtypes = [w.HWND, c.POINTER(w.DWORD)]
+    owner.restype = w.DWORD
+    query = api.SendMessageTimeoutW
+    query.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM, w.UINT, w.UINT, c.POINTER(c.c_size_t)]
+    query.restype = c.c_ssize_t
+    hwnd, actual = foreground(), w.DWORD()
+    require(hwnd and owner(hwnd, c.byref(actual)) and actual.value == pid, "wrong-foreground-app")
+
+    def hit(x, y):
+        result = c.c_size_t()
+        # WM_NCHITTEST uses signed screen coordinates. Abort on a hung guest.
+        if not query(hwnd, 0x0084, 0, x | (y << 16), 0x0002, 500, c.byref(result)):
+            raise ControlUnavailable("toolbar-hit-test")
+        return result.value
+
+    point = find_caption(candidates, hit)
+    require(foreground() == hwnd, "changed-foreground-app")
+    return point
+
+
+def find_caption(candidates, hit):
+    for point in candidates:
+        require(len(point) == 3 and all(type(n) is int and 0 <= n <= 32767 for n in point),
+                "invalid-toolbar-point")
+        x, end, y = point
+        if hit(x, y) == 2:  # HTCAPTION, never a resize border, button or client pixel
+            return point
+    raise Mismatch("missing-draggable-toolbar")
 
 
 def native_gesture(start, end, y, gesture):

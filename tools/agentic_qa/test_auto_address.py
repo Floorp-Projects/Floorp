@@ -123,6 +123,59 @@ class Address(unittest.TestCase):
         self.assertEqual([c.args[0][1:] for c in run.call_args_list],
                          [["mousemove", "20", "40"], ["mousedown", "3"], ["mouseup", "3"]])
 
+    def test_windows_only_drags_confirmed_caption_once(self):
+        client = Mock()
+        points = [[x, x + 48, 90] for x in (90, 94, 98, 102, 106)]
+        client.script.return_value = [123, points]
+        # HTTOP, HTCLIENT, HTMAXBUTTON, HTCAPTION, unused
+        hit = Mock(side_effect=[12, 1, 9, 2])
+        with patch.object(address.platform, "system", return_value="Windows"), \
+                patch.object(address, "caption_point", side_effect=lambda pid, pts: address.find_caption(pts, hit)), \
+                patch.object(address, "native_gesture") as gesture:
+            address.pointer(client, "url", "toolbar")
+            gesture.assert_called_once_with(102, 150, 90, "toolbar")
+            self.assertEqual(hit.call_count, 4)
+            hit.side_effect = [12] * len(points)
+            with self.assertRaisesRegex(Mismatch, "^missing-draggable-toolbar$"):
+                address.pointer(client, "url", "toolbar")
+            gesture.assert_called_once()
+
+    @patch("ctypes.WinDLL", create=True)
+    def test_caption_probe_requires_same_guest_and_responsive_window(self, dll):
+        import ctypes
+        from ctypes import wintypes
+
+        api = dll.return_value
+        api.GetForegroundWindow.return_value = 42
+        def owner(hwnd, out):
+            ctypes.cast(out, ctypes.POINTER(wintypes.DWORD))[0] = 123
+            return 1
+        api.GetWindowThreadProcessId.side_effect = owner
+        points = [[90, 138, 120]]
+        with self.assertRaisesRegex(Mismatch, "^wrong-foreground-app$"):
+            address.caption_point(321, points)
+        api.SendMessageTimeoutW.assert_not_called()
+        api.SendMessageTimeoutW.return_value = 0
+        with self.assertRaisesRegex(ControlUnavailable, "^toolbar-hit-test$"):
+            address.caption_point(123, points)
+
+        def hit(hwnd, message, wparam, lparam, flags, timeout, result):
+            self.assertEqual((hwnd, message, lparam), (42, 0x84, (120 << 16) | 90))
+            ctypes.cast(result, ctypes.POINTER(ctypes.c_size_t))[0] = 2
+            return 1
+        api.SendMessageTimeoutW.side_effect = hit
+        self.assertEqual(address.caption_point(123, points), points[0])
+        api.GetForegroundWindow.side_effect = [42, 43]
+        with self.assertRaisesRegex(Mismatch, "^changed-foreground-app$"):
+            address.caption_point(123, points)
+
+    def test_invalid_caption_coordinate_never_probes_desktop(self):
+        hit = Mock()
+        for n in (-1, 32768, True, 1.5):
+            with self.assertRaisesRegex(Mismatch, "^invalid-toolbar-point$"):
+                address.find_caption([[90, 138, n]], hit)
+        hit.assert_not_called()
+
     def test_driver_step_keeps_only_fixed_operation_and_category(self):
         for reason, suffix in (("javascript error", "-javascript-error"),
                                ("no such window", "-no-such-window"), ("private", "")):
