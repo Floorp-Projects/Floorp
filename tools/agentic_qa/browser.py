@@ -202,7 +202,19 @@ def _bind_start_tab(client):
         while time.monotonic() < deadline:
             state = client.script(START_TAB + "return check();")
             if state is True:
-                break
+                # Startup can replace the document between the two probes.
+                # Keep readiness and handle capture in the original budget.
+                # A malformed binding still fails immediately, without input.
+                tab = client.script(START_TAB + """
+                    const state = check();
+                    if (state !== true) return {notReady: state};
+                    const {NavigableManager} = ChromeUtils.importESModule(
+                        "chrome://remote/content/shared/NavigableManager.sys.mjs");
+                    return [tab.linkedPanel, NavigableManager.getIdForBrowser(gb.selectedBrowser)];
+                """)
+                if not isinstance(tab, dict) or set(tab) != {"notReady"}:
+                    break
+                state = tab["notReady"]
             reason = state if state in (
                 "unlinked", "hidden", "pending", "inactive", "no-document", "stale", "loading",
                 "no-document-detached", "no-document-crashed", "no-document-startup",
@@ -211,13 +223,6 @@ def _bind_start_tab(client):
             time.sleep(0.15)
         else:
             raise Mismatch("missing-idle-start-tab-" + reason)
-        # Startup can replace the initial WebDriver tab. Recheck at binding.
-        tab = client.script(START_TAB + """
-            if (check() !== true) return null;
-            const {NavigableManager} = ChromeUtils.importESModule(
-                "chrome://remote/content/shared/NavigableManager.sys.mjs");
-            return [tab.linkedPanel, NavigableManager.getIdForBrowser(gb.selectedBrowser)];
-        """)
         if not isinstance(tab, list) or len(tab) != 2 or not all(isinstance(v, str) and v for v in tab):
             raise Mismatch("missing-start-tab")
         panel, handle = tab
