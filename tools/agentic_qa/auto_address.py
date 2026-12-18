@@ -465,6 +465,27 @@ def exercise(ctx, client, url, stage):
 
 
 @contextmanager
+def preserve_windows_cursor():
+    # A real drag moves the guest pointer. Leave later cases the same hover
+    # position they had before this scenario, including after an early failure.
+    if platform.system() != "Windows":
+        yield
+        return
+    import ctypes
+    from ctypes import wintypes
+    point = wintypes.POINT()
+    mouse = ctypes.windll.user32
+    if not mouse.GetCursorPos(ctypes.byref(point)):
+        raise ControlUnavailable("guest-cursor-unavailable")
+    try:
+        yield
+    finally:
+        restored = mouse.SetCursorPos(point.x, point.y)
+    if not restored:
+        raise ControlUnavailable("guest-cursor-not-restored")
+
+
+@contextmanager
 def window_manager():
     # Only the isolated Linux guest has a bare Xvfb display.
     if platform.system() != "Linux":
@@ -489,7 +510,7 @@ def run(ctx):
         raise ControlUnavailable("disposable-offline-guest-required")
     url = seed(ctx)
     stages = {}
-    with window_manager():
+    with window_manager(), preserve_windows_cursor():
         for stage in ("initial", "restarted"):
             with ctx.launch() as client:
                 launch_app(ctx, client, url, stage == "initial")

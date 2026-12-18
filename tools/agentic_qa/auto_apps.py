@@ -254,16 +254,22 @@ def open_apps(client):
 OCEAN_PIN = "9e5114d089200898f1d18c12cef3557b524f9165d6415e4263ba2eb7edc0f822"
 
 
-def decline_ocean_pin(desktop, mouse):
+def decline_ocean_pin(desktop, mouse, observed=None):
     primary = desktop.monitors[1]
     if any(primary[k] != v for k, v in dict(left=0, top=0, width=1024, height=768).items()):
+        if observed is not None:
+            observed.add("geometry")
         return False
-    for _ in range(2):
+    for index in range(2):
         shot = desktop.grab(dict(left=650, top=540, width=350, height=158))
         if hashlib.sha256(shot.rgb).hexdigest() != OCEAN_PIN:
+            if observed is not None:
+                observed.add("changed" if index else "unmatched")
             return False
     # Centre of "No, thanks" in the verified toast. No keyboard fallback.
     if not mouse.SetCursorPos(910, 675):
+        if observed is not None:
+            observed.add("position")
         return False
     # Keep the pointer on the verified button while Windows processes the
     # press and release. Never send another click if the dialog stays open.
@@ -277,14 +283,18 @@ def decline_ocean_pin(desktop, mouse):
     return True
 
 
-def guest_pin_prompt():
+def guest_pin_prompt(observed=None):
     if not (os.environ.get("QA_OFFLINE") == "Windows" and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and platform.system() == "Windows"):
         return False
     import ctypes
     import mss
     with mss.mss() as desktop:
-        return decline_ocean_pin(desktop, ctypes.windll.user32)
+        return decline_ocean_pin(desktop, ctypes.windll.user32, observed)
+
+
+# Only fixed labels leave the guest. Never export desktop pixels or digests.
+PIN_FAILURES = ("position", "changed", "geometry", "unmatched")
 
 
 def listed(client, blue, red_url, red_container, badge=None):
@@ -293,6 +303,7 @@ def listed(client, blue, red_url, red_container, badge=None):
     names = ([blue] if blue else []) + [RED]
 
     pin_state = None
+    observed = set()
 
     def read():
         nonlocal pin_state
@@ -330,7 +341,7 @@ def listed(client, blue, red_url, red_container, badge=None):
         if not rows and blue == OCEAN and red_container == 1 and pin_state != "sent" and platform.system() == "Windows":
             if client.script("""return document.querySelector(
                 '[role=dialog] input[aria-label="Enter new name"]')?.value === "QA Ocean";""") is True:
-                pin_state = "sent" if guest_pin_prompt() else "unconfirmed"
+                pin_state = "sent" if guest_pin_prompt(observed) else "unconfirmed"
         if not rows or sorted(row["name"] for row in rows) != sorted(names):
             return None
         for row in rows:
@@ -352,6 +363,8 @@ def listed(client, blue, red_url, red_container, badge=None):
         rows = until("web-app-list", read)
     except Mismatch as exc:
         if str(exc) == "web-app-list" and pin_state:
+            if pin_state == "unconfirmed":
+                pin_state = next((k for k in PIN_FAILURES if k in observed), pin_state)
             raise Mismatch("web-app-list-pin-" + pin_state) from None
         raise
     raw = client.command("WebDriver:ExecuteAsyncScript", {"args": [], "script": """
@@ -570,7 +583,8 @@ def observe_rename(client):
         return listed(client, OCEAN, RED_URL, 1, "existing")
     except Mismatch as error:
         label = str(error)
-        if label in ("web-app-list", "web-app-list-pin-sent", "web-app-list-pin-unconfirmed"):
+        if label == "web-app-list" or label in {
+                "web-app-list-pin-" + state for state in ("sent", "unconfirmed", *PIN_FAILURES)}:
             pin = label.removeprefix("web-app-list")
             # Sample the dialog before switching away from the content context.
             try:
