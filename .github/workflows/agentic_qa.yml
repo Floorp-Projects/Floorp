@@ -24,7 +24,7 @@ on:
       verdict_id:
         value: ${{ jobs.gate.outputs.verdict_id }}
       verdict:
-        value: ${{ jobs.gate.outputs.verdict || jobs.plan.outputs.exempt }}
+        value: ${{ jobs.verify.outputs.verdict || jobs.plan.outputs.exempt }}
 
 jobs:
   plan:
@@ -156,7 +156,7 @@ jobs:
     env:
       QA_PLAN_SHA: ${{ needs.adapt.outputs.plan_sha }}
     outputs:
-      verdict: ${{ steps.final.outputs.verdict }}
+      verdict_sha: ${{ steps.final.outputs.verdict_sha }}
       verdict_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -191,3 +191,28 @@ jobs:
           path: _dist/agentic-qa/report
           retention-days: 7
           if-no-files-found: error
+
+  verify:
+    name: Revalidate uploaded verdict and current candidate
+    needs: [adapt, gate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      verdict: ${{ steps.publish.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.gate.outputs.verdict_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa/report
+      - id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_PLAN_SHA: ${{ needs.adapt.outputs.plan_sha }}
+          QA_VERDICT_SHA: ${{ needs.gate.outputs.verdict_sha }}
+        run: python3 -B tools/agentic_qa/controller.py publish

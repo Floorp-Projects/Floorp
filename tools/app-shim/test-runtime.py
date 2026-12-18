@@ -100,7 +100,7 @@ class Marionette:
 class HostProcess:
     """Keep a LaunchServices helper distinct from the exact test browser it owns."""
 
-    def __init__(self, browser, binary, profile, output, log, launch_services=False, *, bidi=False, env=None, open_blank=True):
+    def __init__(self, browser, binary, profile, output, log, launch_services=False, *, bidi=False, env=None, open_blank=True, exec_prefix=()):
         self.profile = profile
         self.command = [str(binary), "--no-remote", "--profile", str(profile),
                         "--marionette", "--remote-allow-system-access"]
@@ -116,7 +116,11 @@ class HostProcess:
         self.exit_events = None
         self.exit_code = None
         self.requested_signal = None
-        command = self.command
+        # A sandbox launcher must exec the product in-place. Keep the PID and
+        # exact post-exec product command verification unchanged.
+        command = [*exec_prefix, *self.command]
+        if launch_services and exec_prefix:
+            raise ValueError("LaunchServices does not support an exec prefix")
         if launch_services:
             # open(1) owns the foreground request and keeps separate stdout and
             # stderr files; opening both streams at one path could overwrite data.

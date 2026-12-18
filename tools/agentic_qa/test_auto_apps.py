@@ -18,6 +18,16 @@ def validate(key, stages):
 
 
 class TwoWindows(unittest.TestCase):
+    def test_verify_selection_in_both_geometries_before_capture(self):
+        pages = SimpleNamespace(first="http://localhost/first", last="http://localhost/last")
+        for stage, width in [("before", 920), ("after", 1140)]:
+            client, ctx = Mock(), Mock()
+            client.script.side_effect = ["a", pages.last, True, "b", "http://localhost/one", True]
+            apps.capture_windows(ctx, client, stage, pages)
+            self.assertEqual([c.args[1]["width"] for c in client.command.call_args_list], [width]*2)
+            self.assertEqual([c.args[0] for c in ctx.capture.call_args_list], [stage, stage+"_b"])
+
+
     def test_quit_state_requires_exact_selected_entries_and_window_membership(self):
         key = "common.two-window-restart"
         pages = SimpleNamespace(first="http://127.0.0.1:9090/token/first")

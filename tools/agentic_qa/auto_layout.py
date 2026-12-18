@@ -382,7 +382,9 @@ def _archive(ui):
             ui.reveal_url(title)
         ui.snap(label)
     stages["remaining"] = _archives(ui)
+    _require(stages["remaining"] == [], "archive-not-empty")
     ui.snap("removed")
+    # Close the archive list via its toolbar toggle, never an item action.
     ui.click("#workspacesRestoreWorkspaceButton")
     ui.switch("A")
     ui.selected("Other")

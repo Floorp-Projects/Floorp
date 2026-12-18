@@ -42,6 +42,16 @@ class Regression(Exception):
     """An operation on a verified product failed its observable contract."""
 
 
+def _sandbox():
+    # macOS forbids execution of privileged utilities such as /bin/ps inside
+    # sandbox-exec. Only the supervisor needs ps to verify the exact process.
+    if platform.system() == "Darwin":
+        return ("/usr/bin/sandbox-exec", "-p",
+                '(version 1)(allow default)(deny network-outbound)'
+                '(allow network-outbound (remote ip "localhost:*"))')
+    return ()
+
+
 def _env():
     # Never inherit controller credentials, runner file commands or a loader override.
     allowed = {
@@ -97,7 +107,7 @@ def _install(package, root, expected):
     binary = binary.resolve(strict=True)
     if not binary.is_relative_to(root):
         raise ValueError("Unexpected executable")
-    version = subprocess.check_output([binary, "--full-version"], cwd=binary.parent, timeout=30,
+    version = subprocess.check_output([*_sandbox(), binary, "--full-version"], cwd=binary.parent, timeout=30,
                                       stderr=subprocess.DEVNULL, env=_env(), text=True)
     if version.split()[-3:] != [expected["version"], expected["build_id"], expected["build_id"]]:
         raise ValueError("Native version mismatch")
@@ -109,7 +119,8 @@ def _browser(binary, profile, port, expected, events):
     with open(os.devnull, "wb") as log:
         # Let the product choose the startup document and restore the selection.
         # A command-line URL requests a competing navigation on every launch.
-        host = native.HostProcess(binary, binary, profile, profile.parent, log, env=_env(), open_blank=False)
+        host = native.HostProcess(binary, binary, profile, profile.parent, log, env=_env(),
+                                  open_blank=False, exec_prefix=_sandbox())
     client = None
     try:
         def connect():

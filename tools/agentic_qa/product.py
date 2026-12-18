@@ -36,6 +36,17 @@ def trial(kind, run, attempt):
     else:
         raise ValueError("Unknown trial")
     selected = [case for case in cases.local() if mode in case["modes"]]
+    if kind == "pr-trial":
+        # Regress the generated-step interpreter with two recorded ACP outputs.
+        # Never add replay data to protected plans or count it as a new design.
+        import design_schema
+        for sample in read_json(Path(__file__).with_name("trial_designs.json")):
+            scenario = sample["case"]
+            design_schema.validate_steps(scenario["steps"])
+            item = design_schema.compile_case(scenario)
+            item.update(key=f"replay.{sample['pr']}.{scenario['id']}",
+                        source_head=sample["head"], source_base=sample["base"])
+            selected.append(item)
     return dict(mode=kind, run=run, attempt=attempt, workflow_head=pr["head"]["sha"],
                 head=builds["linux-x64"]["head"], candidates=builds,
                 cases=[c for c in selected if c["automation"] != "device"],

@@ -130,6 +130,13 @@ class Workflows(unittest.TestCase):
         self.assertEqual(jobs["gate"]["outputs"]["verdict_id"], "${{ steps.upload.outputs.artifact-id }}")
         self.assertEqual(jobs["gate"]["steps"][-1]["id"], "upload")
         outputs = workflow("agentic_qa")["on"]["workflow_call"]["outputs"]
+        self.assertIn("jobs.verify.outputs.verdict", outputs["verdict"]["value"])
+        verify = jobs["verify"]
+        self.assertEqual(verify["needs"], ["adapt", "gate"])
+        self.assertNotIn("environment", verify)
+        self.assertNotIn("secrets.", str(verify))
+        self.assertIn("needs.gate.outputs.verdict_id", verify["steps"][-2]["with"]["artifact-ids"])
+        self.assertIn("needs.gate.outputs.verdict_sha", verify["steps"][-1]["env"]["QA_VERDICT_SHA"])
         self.assertEqual(outputs["verdict_id"]["value"], "${{ jobs.gate.outputs.verdict_id }}")
 
     def test_status_writer_never_runs_product_or_accepts_shadow_for_enforcement(self):

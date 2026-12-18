@@ -481,6 +481,15 @@ class Controller(unittest.TestCase):
         self.assertFalse((ci.ARTIFACT / "verdict.json").exists())
         ci.finalize(plan, summary, observation)
         result = read_json(ci.ARTIFACT / "verdict.json")
+        with patch.object(ci, "check_results", return_value=summary) as fresh:
+            ci.verify_publication(plan, summary, observation, result, digest(result))
+            with self.assertRaisesRegex(ValueError, "bind this analysis"):
+                ci.verify_publication(plan, summary, dict(observation, session="other"), result, digest(result))
+            with self.assertRaisesRegex(ValueError, "Uploaded verdict"):
+                ci.verify_publication(plan, summary, observation, dict(result, plan="stale"), digest(result))
+            fresh.return_value = dict(summary, results=[])
+            with self.assertRaisesRegex(ValueError, "measurements changed"):
+                ci.verify_publication(plan, summary, observation, result, digest(result))
         self.assertEqual(result["verdict"], "pass")
         self.assertIn("verdict=pass", (self.work / "outputs").read_text())
         self.assertEqual(result["plan"], digest(plan))

@@ -43,7 +43,14 @@ class Product(unittest.TestCase):
                     product.trial("pr-trial", RUN, ATTEMPT)
             candidates.assert_called_once()
         selected = [c for c in product.cases.local() if "pr" in c["modes"]]
-        self.assertEqual(plan["cases"], [c for c in selected if c["automation"] != "device"])
+        self.assertEqual(plan["cases"][:-2], [c for c in selected if c["automation"] != "device"])
+        self.assertEqual([c["key"] for c in plan["cases"][-2:]], [
+            "replay.3182.post-restart-selected-shell", "replay.3191.vertical-toggle-sync-restart"])
+        for item in plan["cases"][-2:]:
+            self.assertTrue(item["required"])
+            self.assertEqual(item["automation"], "generated")
+            self.assertIn("restart", [s["op"] for s in item["steps"]])
+            self.assertRegex(item["source_head"], "^[0-9a-f]{40}$")
         self.assertEqual({c["key"] for c in plan["device_not_run"]},
                          {c["key"] for c in selected if c["automation"] == "device"})
         with self.assertRaisesRegex(ValueError, "Wrong diagnostic phase"):

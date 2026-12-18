@@ -93,6 +93,9 @@ operations from applicable affected cases, beginning with startup.
   Independent per-target sessions and a cross-platform observer can flag
   discrepancies. An empty findings list alone cannot pass a run. CI
   rechecks evidence and provenance before writing `verdict.json`.
+  A fresh read-only job downloads that exact artifact ID, verifies the
+  sealed plan and verdict hashes, recomputes every result from the product
+  archives and rechecks the current candidate before returning a pass.
 - **Report.** Only the separate status writer has statuses write access.
   It checks the live PR and records success or failure on the source head
   with an Actions link when identity can be established. Missing status,
@@ -430,7 +433,12 @@ stage, revision, portion, size, timing and verdict diagnostics.
 - The optional `[QA trial]` title marker on a same-repository PR targeting
   main exercises browser adapters and artifact handoff without audit
   credentials. The trial verifier reconstructs the matrix. `pr-trial`
-  uses the three PR targets. `release-trial` uses the five Stable targets
+  uses the three PR targets and replays two recorded ACP scenarios from
+  [#3182](https://github.com/Floorp-Projects/Floorp/pull/3182) and
+  [#3191](https://github.com/Floorp-Projects/Floorp/pull/3191) on their
+  designed targets as interpreter regression tests. These examples in
+  [trial_designs.json](trial_designs.json) never enter protected plans.
+  `release-trial` uses the five Stable targets
   with pinned v12.21.4 and v12.21.5 packages. A successful trial cannot
   establish signed design, physical coverage or production acceptance.
 - Set `AGENTIC_QA_PR` and `AGENTIC_QA_STABLE` separately. Unset or `off`

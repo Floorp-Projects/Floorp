@@ -111,6 +111,8 @@ return {
 # before its first operation, without touching the restored state later.
 INITIAL = CHROME + """
 if (windows.length !== 1 || pbu.isWindowPrivate(w)) return false;
+// Restore the previous session in this scenario's disposable profile.
+// The post-restart selected document is observed before subsequent tab actions.
 Services.prefs.setIntPref("browser.startup.page", 3);
 const original = Array.from(g.tabs);
 g.selectedTab = g.addTrustedTab("about:blank", {skipAnimation:true});

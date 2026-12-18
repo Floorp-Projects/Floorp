@@ -104,7 +104,7 @@ jobs:
               exit "$code"
             fi
           elif [[ "$RUNNER_OS" == macOS ]]; then
-            QA_OFFLINE=Darwin sandbox-exec -p '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))' "$(command -v python)" -B tools/agentic_qa/product.py run
+            QA_OFFLINE=Darwin python -B tools/agentic_qa/product.py run
           elif [[ "$RUNNER_OS" == Windows ]]; then
             python -B tools/agentic_qa/product.py run
           else

@@ -97,6 +97,15 @@ def capture_windows(ctx, client, label, pages):
         client.context("chrome")
         require(client.script("return window.wrappedJSObject.gBrowser.selectedBrowser.currentURI.spec") == url,
                 "wrong-screenshot-window")
+        # Exercise both compact and wide chrome without touching tab order or
+        # selection. A pixel-identical restored window cannot prove two captures.
+        width = {"before": 920, "after": 1140}[label]
+        client.command("WebDriver:SetWindowRect", {"width": width, "height": 680})
+        until("window-size-or-selection", lambda: client.script("""
+            const w = window.wrappedJSObject;
+            return w.outerWidth === arguments[0] &&
+                w.gBrowser.selectedBrowser.currentURI.spec === arguments[1];
+        """, width, url) is True)
         ctx.capture(label + suffix)
 
 
@@ -122,7 +131,8 @@ def two_windows(ctx):
                         throw new Error();
                     };
                     async function seed(win, pair, active) {
-                        await wait(() => win.gBrowserInit?.delayedStartupFinished && win.gBrowser);
+                        await wait(() => win.gBrowserInit?.delayedStartupFinished &&
+                            win.gBrowser?.selectedTab && !win.gBrowser.selectedBrowser.webProgress.isLoadingDocument);
                         const g = win.gBrowser;
                         const old = Array.from(g.tabs);
                         const tabs = pair.map(url => g.addTab(url, {
