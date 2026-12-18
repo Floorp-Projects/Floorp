@@ -34,6 +34,47 @@ def sample(key, index):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_seed_opens_new_history_and_rejects_a_contaminated_start(self):
+        for clean in (True, False):
+            client = Mock()
+            client.script.side_effect = [True, clean]
+            with patch.object(h.browser, "_bind_start_tab"), patch.object(
+                    h, "controls", return_value=(None, Mock(), None, None)), patch.object(h, "_flush") as flush:
+                if clean:
+                    h._seed_workspace(client, "First", PAGES.first)
+                else:
+                    with self.assertRaisesRegex(h.Mismatch, "workspace-seed-history"):
+                        h._seed_workspace(client, "First", PAGES.first)
+                flush.assert_called_once_with(client)
+            client.navigate.assert_not_called()
+            create, check = client.script.call_args_list
+            self.assertIn("gb.addTab(arguments[0]", create.args[0])
+            self.assertIn("gb.removeTab(starter", create.args[0])
+            self.assertEqual(create.args[1], PAGES.first)
+            self.assertIn("state.entries?.length === 1", check.args[0])
+            self.assertEqual(check.args[1], PAGES.first)
+
+    def test_upgraded_seed_checked_before_click_without_repair(self):
+        client = Mock()
+        client.script.return_value = False
+        ctx = SimpleNamespace(pages=PAGES, capture=Mock())
+        click = Mock()
+        with patch.object(h, "_workspace_pair", return_value=(("a", "b"), {})), patch.object(
+                h, "controls", return_value=(None, Mock(), click, None)), patch.object(h, "_flush") as flush:
+            with self.assertRaisesRegex(h.Mismatch, "workspace-upgrade-history"):
+                h._save_upgrade(ctx, client, ("a", "b"))
+            flush.assert_not_called()
+        click.assert_not_called()
+        client.navigate.assert_not_called()
+
+    def test_extra_blank_is_a_product_failure(self):
+        stop, tabs = sample(h.CONTAINER, 3)
+        stop["urls"].append("about:blank")
+        stop.update(forward=True, navForward=True)
+        with patch.object(h, "_tabs", return_value=tabs):
+            with self.assertRaisesRegex(h.Mismatch, "wrong-history-extra-blank"):
+                h._snapshot(SimpleNamespace(key=h.CONTAINER, pages=PAGES), None, HUB, stop, "panel-1", 3)
+
     def test_transitions_and_evidence_names(self):
         for key in (h.RECENT, h.UPGRADE, h.CONTAINER):
             with self.subTest(key=key):
@@ -135,6 +176,9 @@ class HistoryTests(unittest.TestCase):
             other.update(workspaceId="b")
             state.update(index=1)
             with self.assertRaisesRegex(h.Mismatch, "wrong-saved-history"):
+                h._read(ctx, record)
+            state["entries"].pop()
+            with self.assertRaisesRegex(h.Mismatch, "wrong-saved-history-stale-first"):
                 h._read(ctx, record)
 
     def test_history_menu_must_match_session_order(self):

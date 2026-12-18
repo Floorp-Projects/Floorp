@@ -64,6 +64,43 @@ def _workspace_pair(client, pages):
     return (a["workspace"], b["workspace"]), dict(visible=names[a["url"]], hidden=names[b["url"]])
 
 
+def _single_entry(client, url, failure):
+    # Do not navigate or replace state here. A profile that already has a
+    # Back entry cannot establish which navigation introduced an extra page.
+    _require(client.script(GB + """
+        const t = gb.selectedTab, b = t.linkedBrowser;
+        const state = JSON.parse(w.SessionStore.getTabState(t));
+        return b.currentURI.spec === arguments[0] && !b.webNavigation.canGoBack &&
+            !b.webNavigation.canGoForward && state.index === 1 &&
+            state.entries?.length === 1 && state.entries[0].url === arguments[0];
+    """, url) is True, failure)
+
+
+def _seed_workspace(client, title, url):
+    # The old release's starter can be about:home or its configured new-tab
+    # page. Navigating it in place can retain that page behind First. Open
+    # the loopback URL as a new tab's initial load in the same workspace.
+    _require(client.script(GB + """
+        const starter = gb.selectedTab;
+        const workspace = starter.getAttribute("floorpWorkspaceId");
+        if (!workspace || gb.visibleTabs.length !== 1 || gb.visibleTabs[0] !== starter ||
+            !starter.linkedBrowser.currentURI.spec.startsWith("about:")) return false;
+        const tab = gb.addTab(arguments[0], {
+            skipAnimation:true, triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()
+        });
+        gb.selectedTab = tab;
+        if (tab.getAttribute("floorpWorkspaceId") !== workspace) return false;
+        gb.removeTab(starter, {animate:false});
+        return true;
+    """, url) is True, "workspace-starter")
+    browser._bind_start_tab(client)
+    controls(client)[1]("workspace-source", f"""document.title === '{title}' &&
+        document.visibilityState === 'visible' && document.readyState === 'complete'""")
+    client.context("chrome")
+    _flush(client)
+    _single_entry(client, url, "workspace-seed-history")
+
+
 def _prepare(ctx):
     with ctx.launch(previous=True) as client:
         client.context("chrome")
@@ -74,11 +111,7 @@ def _prepare(ctx):
         for title, url in (("First", ctx.pages.first), ("Other", ctx.pages.other)):
             if title == "Other":
                 client.script("window.wrappedJSObject.workspacesFuncs.createNoNameWorkspace();")
-            browser._bind_start_tab(client)
-            client.navigate(url)
-            wait("workspace-source", f"document.title === '{title}' && document.readyState === 'complete'")
-            client.context("chrome")
-            _flush(client)
+            _seed_workspace(client, title, url)
         client.script("window.wrappedJSObject.workspacesFuncs.changeWorkspace(arguments[0]);", first_id)
         wait("return-to-first", "window.wrappedJSObject.gBrowser.selectedBrowser.contentTitle === 'First'")
         return _workspace_pair(client, ctx.pages)[0]
@@ -100,6 +133,7 @@ def _save_upgrade(ctx, client, ids):
         window.wrappedJSObject.workspacesFuncs""")
     restored_ids, initial = _workspace_pair(client, ctx.pages)
     _require(restored_ids == ids, "changed-workspaces")
+    _single_entry(client, ctx.pages.first, "workspace-upgrade-history")
     ctx.capture("initial")
     browser._bind_start_tab(client)
     first = client.command("WebDriver:GetWindowHandle")["value"]
@@ -147,8 +181,10 @@ def _read(ctx, record):
     else:
         data, digest = backup.read_manual(ctx.profile, record, browser._session_bytes, browser.session.decode)
     if ctx.key != CONTAINER:
-        _require(backup.history(data, ctx.pages.first, ctx.pages.last) == backup.EXPECTED_HISTORY,
-                 "wrong-saved-history")
+        history = backup.history(data, ctx.pages.first, ctx.pages.last)
+        if history == dict(matches=1, url="last", entries=["first"], index=1):
+            raise Mismatch("wrong-saved-history-stale-first")
+        _require(history == backup.EXPECTED_HISTORY, "wrong-saved-history")
     return digest
 
 
@@ -228,6 +264,8 @@ def _snapshot(ctx, client, hub, stop, panel, position):
     if ctx.key == UPGRADE:
         _require(all(t["label"] == label for t, label in zip(tabs, labels) if label != "Settings"),
                  "unreadable-tab-label")
+    if stop["urls"] == urls + ["about:blank"]:
+        raise Mismatch("wrong-history-extra-blank")
     _require(stop["panel"] and stop["panel"] == panel and stop["urls"] == urls
              and type(stop["index"]) is int and stop["index"] == position, "wrong-history")
     _require(stop["back"] is stop["navBack"] is (position > 1)
