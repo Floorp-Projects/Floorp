@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 // QA group g4 (G-*): additive restore (workspaces disabled, or tabs-mode file).
+import { withLocalHistoryPages } from "./workspace-history-pages.ts";
 import {
   assert,
   assertEquals,
@@ -180,11 +181,12 @@ function assertOk(result: RestoreBackupResult, label: string): void {
 }
 
 // G-03 / G-04 / G-10 / G-12 / G-14 with a real workspaces-mode capture.
-async function testWorkspacesFileWhileDisabled(): Promise<void> {
+async function testWorkspacesFileWhileDisabled(
+  urlA: string,
+  urlB: string,
+): Promise<void> {
   await withCleanup(async (track) => {
     let fileName = "";
-    const urlA = `${PREFIX}/ws-a`;
-    const urlB = `${PREFIX}/ws-b-hidden`;
     await withWindows(false, false, async (open) => {
       const win = (await open()) as QaWindow;
       const ws = win.workspacesFuncs;
@@ -195,14 +197,25 @@ async function testWorkspacesFileWhileDisabled(): Promise<void> {
           .getSystemPrincipal(),
         inBackground: true,
       }) as XULElement;
+      // SessionStore may already report a typed URL while the browser is
+      // still on about:blank. Finish each navigation before hiding the tab.
+      const loaded = (tab: XULElement, url: string, title: string) => {
+        const { linkedBrowser } = tab as XULElement & {
+          linkedBrowser: { currentURI: { spec: string }; contentTitle: string };
+        };
+        return linkedBrowser.currentURI.spec === url &&
+          linkedBrowser.contentTitle === title;
+      };
+      await waitFor(() => loaded(a, urlA, "first"), "workspace A page loaded");
       const first = ws.getSelectedWorkspaceID();
       ws.createNoNameWorkspace();
       await settle();
-      win.gBrowser.addTab(urlB, {
+      const b = win.gBrowser.addTab(urlB, {
         triggeringPrincipal: Services.scriptSecurityManager
           .getSystemPrincipal(),
         inBackground: true,
-      });
+      }) as XULElement;
+      await waitFor(() => loaded(b, urlB, "last"), "workspace B page loaded");
       ws.changeWorkspace(first);
       await settle();
       await waitFor(
@@ -454,7 +467,7 @@ export async function runAllTests(): Promise<void> {
   await runTests("workspacesBackupQaG4Additive.test.ts", [
     {
       name: "G-03/04/10/12/14 workspaces file restored while disabled",
-      fn: testWorkspacesFileWhileDisabled,
+      fn: () => withLocalHistoryPages(testWorkspacesFileWhileDisabled),
     },
     {
       name: "G-05/06/08 multi-window restore with focused window",
