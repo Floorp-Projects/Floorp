@@ -31,14 +31,16 @@ class Candidate(unittest.TestCase):
             with patch.object(Path, "read_bytes", return_value=json.dumps(pin).encode()):
                 self.assertRaises(ValueError, check.candidate)
 
-    def test_distinct_revisions(self):
+    @patch.object(full_mar, "signed_receipts", return_value={})
+    def test_distinct_revisions(self, _pins):
         with patch.dict(os.environ, GITHUB_SHA="b" * 40, SEQUENCE="0"):
             self.assertEqual(full_mar.source_revision("linux"), check.candidate()["product_commit"])
             for platform in ("windows", "mac"):
                 self.assertEqual(full_mar.source_revision(platform), os.environ["GITHUB_SHA"])
             self.assertRaisesRegex(ValueError, "sequence", full_mar.pack, Path("unused"))
 
-    def test_collection(self):
+    @patch.object(full_mar, "signed_receipts", return_value={})
+    def test_collection(self, _pins):
         pin = check.candidate()
         inputs = pin["inputs"]
         sha = "b" * 40
@@ -76,3 +78,27 @@ class Candidate(unittest.TestCase):
                            ("runs/2", "head_sha"), ("runs/3", "head_sha")):
             with patch.dict(responses[key], {field: "0" * 40}):
                 self.assertRaises(ValueError, collect)
+
+    def test_signed_receipts(self):
+        import hashlib
+        pin = Path(__file__).with_name("candidate.json")
+        file = {"id": 71, "digest": "sha256:" + "c" * 64}
+        tree = {"id": 72, "digest": "sha256:" + "d" * 64}
+        run = {"id": 73, "head_sha": "e" * 40}
+        record = {"candidate_sha256": hashlib.sha256(pin.read_bytes()).hexdigest(),
+                  "mac": {**run, "installer": file, "companion": tree}}
+        with patch.object(full_mar, "signed_receipts", return_value=record), patch.dict(
+            os.environ, GITHUB_SHA="b" * 40
+        ), patch.object(full_mar, "signing_blobs", return_value={"file": "same"}):
+            with patch.object(full_mar, "signing_blobs", side_effect=[{"file": "old"}, {"file": "new"}]):
+                self.assertRaises(ValueError, full_mar.source_revision, "mac")
+            self.assertRaises(ValueError, full_mar.source_revision, "windows")
+            self.assertEqual(full_mar.source_revision("mac"), run["head_sha"])
+            full_mar.verify_signed("mac", run, file, "installer")
+            full_mar.verify_signed("mac", run, tree, "companion")
+            for artifact in [tree, {**file, "id": 72}, {**file, "digest": tree["digest"]}]:
+                self.assertRaises(ValueError, full_mar.verify_signed, "mac", run, artifact, "installer")
+            for change in (dict(id=74), dict(head_sha="a" * 40)):
+                self.assertRaises(ValueError, full_mar.verify_signed, "mac", {**run, **change}, file, "installer")
+            with patch.dict(record, candidate_sha256="0" * 64):
+                self.assertRaises(ValueError, full_mar.source_revision, "mac")

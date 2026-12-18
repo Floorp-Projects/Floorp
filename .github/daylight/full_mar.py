@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Collect successful, same-revision Daylight jobs for offline MAR approval."""
+"""Collect successful, revision-pinned Daylight jobs for offline MAR approval."""
 
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -80,9 +81,65 @@ def extract(artifact, run, files, destination):
     return {"id": artifact["id"], "digest": artifact["digest"]}
 
 
+SIGNING_FILES = {
+    ".github/workflows/daylight-os-signing.yml",
+    ".github/workflows/assets/windows/7zSD.sfx",
+    "tools/check_windows_signing.py",
+    "tools/validate_macos_helper_trust.py",
+} | {".github/daylight/" + name for name in (
+    "candidate.json", "check.py", "windows_tree.py", "app.tag", "mac.py", "mac.sh",
+    "firefox.browser.xml", "media-plugin-helper.xml", "plugin-container.xml",
+    "security-module-helper.xml",
+)}
+
+
+@lru_cache(maxsize=4)
+def signing_blobs(sha):
+    require(re.fullmatch("[0-9a-f]{40}", sha), "Invalid signing commit")
+    tree = json.loads(subprocess.check_output([
+        "gh", "api", f"repos/{REPO}/git/trees/{sha}?recursive=1",
+    ]))
+    require(tree["truncated"] is False, "Incomplete signing tree")
+    files = {f["path"]: (f["mode"], f["sha"]) for f in tree["tree"]
+             if f["path"] in SIGNING_FILES and f["type"] == "blob"}
+    require(set(files) == SIGNING_FILES, "Missing signing inputs")
+    return files
+
+
+def signed_receipts():
+    path = Path(__file__).with_name("signed-receipts.json")
+    if not path.exists():
+        return {}
+    pins = json.loads(path.read_bytes())
+    require(set(pins) == {"candidate_sha256", "windows", "mac"},
+            "Expected both signed receipts")
+    return pins
+
+
 def source_revision(target):
-    # Both signers and the MAR collector must share one reviewed workflow revision.
-    return candidate()["product_commit"] if target == "linux" else os.environ["GITHUB_SHA"]
+    if target == "linux":
+        return candidate()["product_commit"]
+    pins = signed_receipts()
+    if not pins:
+        return os.environ["GITHUB_SHA"]
+    raw = Path(__file__).with_name("candidate.json").read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == pins["candidate_sha256"]
+            and target in pins and re.fullmatch("[0-9a-f]{40}", pins[target]["head_sha"]),
+            "Stale or incomplete signing receipts")
+    revision = pins[target]["head_sha"]
+    require(signing_blobs(revision) == signing_blobs(os.environ["GITHUB_SHA"]),
+            "Signing inputs changed")
+    return revision
+
+
+def verify_signed(target, run, artifact, role):
+    require(run["head_sha"] == source_revision(target), "Wrong signing revision")
+    pins = signed_receipts()
+    if pins:
+        entry = pins[target]
+        require(run["id"] == entry["id"] and entry[role] == {
+            "id": artifact["id"], "digest": artifact["digest"],
+        }, "Unreviewed signed artifact")
 
 
 def collect(root):
@@ -106,6 +163,8 @@ def collect(root):
         validate_run(run, target, source_revision(target))
         if target == "linux":
             verify_input("linux", run, artifact)
+        else:
+            verify_signed(target, run, artifact, "installer")
         entry = {"run": run["id"], "installer": extract(artifact, run, {file}, payload)}
         if target in EXTRA:
             extra, files = EXTRA[target]
@@ -116,6 +175,8 @@ def collect(root):
                     "Wrong companion artifact")
             if target == "linux":
                 verify_input("linux_tools", run, companion)
+            else:
+                verify_signed(target, run, companion, "companion")
             entry["companion"] = extract(companion, run, files, root / "companions")
         receipts[target] = entry
     (root / "sources.json").write_text(json.dumps(receipts))
