@@ -5,6 +5,33 @@ shared folders and host integration. Allow loopback only. Use the candidate
 package with Web Apps enabled and its toolbar visible. Do not reuse the
 management-test profile or a real site.
 
+## Packaged automation
+
+The protected runner uses the same test journey with a seeded guest app.
+Serve the random loopback /address fixture and seed its exact URL as both
+scope and start URL for QA Blue App in the default container. No real site
+or host clipboard is allowed. Start at width 940 and restart at width 880.
+Use the browser menu to launch the same app each time. On Linux the
+isolated Xvfb guest needs Openbox for the window movement check.
+
+Capture contact, initial_selection, initial_paste, restarted_selection and
+restarted_paste as separate images. Record the following boolean checkpoints
+with both initial_ and restarted_ prefixes. Each must be true.
+
+- readonly and styles show both read-only flags, a selectable no-drag input
+  receiving pointer events and a transparent pointer target on the overlay.
+- double_click and selection require completed, trusted mouse actions with
+  stable, distinct nonempty selection ranges.
+- copied requires a fresh context-menu copy and a trusted paste into an empty
+  textarea matching the loopback URL. unchanged requires a trusted x keydown
+  on the field without an edit or navigation.
+- stationary and moved distinguish a stationary field drag from a horizontal
+  toolbar movement of at least 12 CSS pixels.
+
+The run requires two launches and two clean exits on the same profile.
+The following diagnostic procedure is supplemental and cannot replace
+the required packaged evidence.
+
 ## Local app
 
 Create an empty directory containing these two UTF-8 files.

@@ -214,10 +214,9 @@ export async function runPageTests() {
         () => state.locale === "en-US",
         "System locale did not use installed en-US",
       );
-      assertEquals(
-        element<HTMLSelectElement>("#setup-language").value,
-        "en-US",
-        "System locale selection",
+      await until(
+        () => element<HTMLSelectElement>("#setup-language").value === "en-US",
+        "System locale selection did not render",
       );
     },
   });

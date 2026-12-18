@@ -12,7 +12,7 @@ import zlib
 
 from cases import OPERATIONS, PR, STABLE, discover
 from contract import aggregate, binding, canonical, check_plan, digest, png, proof_file, read_json, record
-from contract import CHECKPOINTS, CHECKPOINT_VIEWS, manual_confirmations, manual_obligation
+from contract import CHECKPOINTS, CHECKPOINT_VIEWS, check_views, check_stages, history_checkpoints, daylight_proof
 from test_cases import FILES, PATHS, TRACKED
 
 
@@ -44,20 +44,6 @@ def plan_for(mode="pr"):
                 candidates=builds, cases=items, audit=audit, executor="operator")
 
 
-def manual_identity(plan, item, target=TARGET):
-    def running(build):
-        return dict(abi="aarch64" if target.endswith("arm64") else "x86_64",
-                    version=build["version"], floorp_version=build["floorp_version"],
-                    build_id=build["build_id"], platform_id=build["build_id"],
-                    build_id2=build.get("build_id2", "5670e7fe-d9a4-488c-beb6-814ed899e9f0"),
-                    sha256=build.get("sha256", build.get("digest")))
-    candidate = plan["candidates"][target]
-    data = dict(target=target, running=running(candidate))
-    if item["fixture"] == "previous-stable":
-        data["previous_running"] = running(candidate["previous"])
-    return data
-
-
 def screenshot(color=0, pixels=None):
     def chunk(kind, body):
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
@@ -81,7 +67,13 @@ def simulated_case(root, item, build, index, plan):
     steps = item["steps"]
     events = [boot(build["previous"] if "update" in steps else build)]
     evidence = []
-    for offset, step in enumerate(steps, start=1):
+    measured = deepcopy(item["expect"])
+    if item["automation"] == "generated":
+        evidence = [f"{index}-s{i}.png" for i in range(len(steps))]
+        for i, name in enumerate(evidence):
+            (root / name).write_bytes(screenshot(index * 10 + i))
+        measured = dict(measured, captures={f"s{i}": n for i, n in enumerate(evidence)})
+    for offset, step in enumerate(steps if item["automation"] == "auto" else [], start=1):
         if step in ("restart", "update"):
             events.extend([{"exit": 0}, {"session_sha256": digest([index, offset])}, boot(build)])
         events.append({"step": step, "observed": {name: True for name in OPERATIONS[step]}})
@@ -103,7 +95,7 @@ def simulated_case(root, item, build, index, plan):
         events.append({"consumed_sha256": next(e["session_sha256"] for e in events if "session_sha256" in e)})
     screens = {name: proof_file(root, name) for name in evidence}
     evidence.append(f"{index}.json")
-    row = dict(key=item["key"], observed=item["expect"], duration_ms=1234, status="pass",
+    row = dict(key=item["key"], observed=measured, duration_ms=1234, status="pass",
                evidence=evidence, version=build["version"], build_id=build["build_id"])
     proof = digest(binding(plan, build["target"], item))
     (root / evidence[-1]).write_bytes(canonical(dict(row, binding=proof, screens=screens, steps=steps, events=events)))
@@ -192,14 +184,8 @@ class PlanTest(unittest.TestCase):
 
 
 class GateTest(unittest.TestCase):
-    def prepare(self, mode="pr", manual=False, optional=False):
+    def prepare(self, mode="pr", optional=False):
         self.plan = plan_for(mode)
-        if manual:
-            self.plan["cases"][-1].update(
-                automation="manual", targets=[TARGET], steps=["Inspect tab overlap at 200% zoom"],
-                exclusions={t: "Separate layout" for t in STABLE - {TARGET}},
-                expect={"criterion": "No overlapping tabs"},
-            )
         if optional:
             self.plan["cases"][-1]["required"] = False
         self.plan["audit"]["digest"] = digest(self.plan["cases"])
@@ -217,10 +203,10 @@ class GateTest(unittest.TestCase):
         self.results = self.folder / "results.json"
         self.rows = read_json(self.results)
 
-    def reject(self, rows, comments=()):
+    def reject(self, rows):
         self.results.write_bytes(canonical(rows))
         with self.assertRaises(ValueError):
-            aggregate(self.plan, self.roots, comments, [42])
+            aggregate(self.plan, self.roots)
 
     def test_complete_pr_and_stable(self):
         for mode, count in (("pr", 3), ("stable", 5)):
@@ -230,7 +216,7 @@ class GateTest(unittest.TestCase):
                 self.assertEqual(len(self.plan["candidates"]), count)
                 self.assertEqual(len(report["results"]), sum(
                     len(set(i["targets"]) & self.plan["candidates"].keys()) for i in self.plan["cases"]))
-                self.assertFalse(report["manual"] or report["investigate"])
+                self.assertFalse(report["investigate"])
 
     def test_missing_duplicate_unplanned_or_unexecuted(self):
         self.prepare()
@@ -373,7 +359,7 @@ class GateTest(unittest.TestCase):
             (self.folder / name).write_bytes(canonical(original))
             row["evidence"][name] = proof_file(self.folder, name)
         self.results.write_bytes(canonical(self.rows))
-        self.assertFalse(aggregate(self.plan, self.roots)["manual"])
+        self.assertFalse(aggregate(self.plan, self.roots)["investigate"])
 
     def test_reject_unsafe_or_ambiguous_files(self):
         self.prepare()
@@ -393,40 +379,27 @@ class GateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 png(screenshot(pixels=pixels))
 
-    def confirmation(self, item, target=TARGET, **edits):
-        data = dict(binding=digest(binding(self.plan, target, item)), status="pass",
-                    measured=item["expect"], observed="The tab strip has no overlap.", screenshot=base64.b64encode(screenshot()).decode())
-        data.update(manual_identity(self.plan, item, target))
-        data.update(edits)
-        return dict(id=99, user={"id": 42, "type": "User"}, commit_id=HEAD, created_at="t", updated_at="t",
-                    body="floorp-qa-v1\n" + json.dumps(data))
-
-    def test_same_candidate_manual_evidence_only(self):
-        self.prepare(manual=True)
-        item = self.plan["cases"][-1]
-        good = self.confirmation(item)
+    def test_screen_outage_cannot_be_overridden(self):
+        self.prepare()
+        self.rows[0].update(simulated_outage(self.folder, self.plan["cases"][0], self.plan, TARGET, "display.json"))
         self.reject(self.rows)
-        self.reject(self.rows, [good, good])
-        for bad in (
-            self.confirmation(item, target="windows-x64"), self.confirmation(self.plan["cases"][0]),
-            self.confirmation(item, status="fail"), self.confirmation(item, observed="ok"),
-            self.confirmation(item, measured={"criterion": "Other case"}), self.confirmation(item, screenshot=""), dict(good, commit_id=BASE), dict(good, updated_at="later"),
-            dict(good, body=good["body"].replace("{", '{"status":"fail",', 1)),
-            dict(good, user={"id": 43, "type": "User"}), dict(good, user={"id": 42, "type": "Bot"}),
-        ):
-            with self.subTest(body=bad["body"][:64]):
-                self.reject(self.rows, [bad])
-        other = deepcopy(self.plan)
-        other["candidates"][TARGET]["artifact"] += 1
-        self.reject(self.rows, [self.confirmation(item, binding=digest(binding(other, TARGET, item)))])
-        report = aggregate(self.plan, self.roots, [good], [42])
-        self.assertEqual([(c["user"], c["comment"]) for c in report["manual"]], [(42, 99)])
+        with self.assertRaises(TypeError):
+            aggregate(self.plan, self.roots, [{"status": "pass"}], [42])
 
-    def test_github_crlf_confirmation(self):
-        self.prepare(manual=True)
-        comment = self.confirmation(self.plan["cases"][-1])
-        comment["body"] = comment["body"].replace("\n", "\r\n")
-        self.assertEqual(len(aggregate(self.plan, self.roots, [comment], [42])["manual"]), 1)
+    def checkpoint(self, key, target=TARGET, **fields):
+        fields.update(target=target, screenshot=base64.b64encode(screenshot()).decode())
+        data = dict(json.loads(json.dumps(fields), object_pairs_hook=tuple))
+        from contract import DAYLIGHT
+        if key in DAYLIGHT:
+            check_views(key, data)
+            return {"stages": daylight_proof(key, data)}
+        proof = {}
+        if key in CHECKPOINTS:
+            check_views(key, data)
+            proof["stages"] = check_stages(key, data.get("stages"))
+        if key in {"workspaces.reopen-recent-backup", "workspaces.upgrade-workspace-backup"}:
+            proof["history"] = history_checkpoints(data, key)
+        return proof
 
     def test_plan_limit_is_checked_before_publication(self):
         from contract import PLAN_LIMIT, write_plan
@@ -455,7 +428,7 @@ class GateTest(unittest.TestCase):
             self.assertEqual(case["modes"], ["pr"])
             self.assertEqual(set(case["targets"]), targets)
             self.assertTrue(case["required"])
-            self.assertEqual(case["automation"], "manual")
+            self.assertEqual(case["automation"], "device")
         self.assertEqual(sum(map(len, expected.values())), 14)
 
         key = "daylight.signed-full-update"
@@ -473,7 +446,7 @@ class GateTest(unittest.TestCase):
             self.assertEqual(set(actual), stages)
             self.assertEqual(set(DAYLIGHT[key]), common)
 
-    def test_daylight_manual_proof_requires_all_platform_records(self):
+    def test_daylight_device_proof_requires_all_platform_records(self):
         from contract import DAYLIGHT, daylight_checks
 
         self.assertEqual(set(DAYLIGHT), {k for k in TRACKED if k.startswith("daylight.")})
@@ -481,11 +454,9 @@ class GateTest(unittest.TestCase):
         for key in DAYLIGHT:
             item = TRACKED[key]
             for target in item["targets"]:
-                pending = {digest(binding(self.plan, target, item)): item}
 
                 def verify(**fields):
-                    comment = self.confirmation(item, target, **fields)
-                    return manual_confirmations(self.plan, pending, [comment], {42})[0]
+                    return self.checkpoint(key, target, **fields)
 
                 stages = {}
                 for name, status in daylight_checks(key, target).items():
@@ -578,7 +549,6 @@ class GateTest(unittest.TestCase):
         self.plan = plan_for("stable")
         for key, expected in CHECKPOINTS.items():
             item = TRACKED[key]
-            pending = {digest(binding(self.plan, TARGET, item)): item}
             stages = deepcopy(expected)
             if key == "workspaces.container-history":
                 stages.update(saved_sha256="d"*64, reopened_sha256="d"*64)
@@ -593,7 +563,7 @@ class GateTest(unittest.TestCase):
                                         forward=base64.b64encode(screenshot(2)).decode())
 
             def verify(data):
-                return manual_confirmations(self.plan, pending, [self.confirmation(item, **data)], {42})
+                return [self.checkpoint(key, **data)]
 
             self.assertEqual(verify(proof)[0]["stages"], stages)
             first, second = list(views)[:2]
@@ -615,7 +585,6 @@ class GateTest(unittest.TestCase):
     def test_manual_reopen_needs_timing_record_and_three_distinct_views(self):
         self.plan = plan_for()
         item = TRACKED["workspaces.reopen-recent-backup"]
-        pending = {digest(binding(self.plan, TARGET, item)): manual_obligation(item)}
         history = dict(click_ms=5000, saved_sha256=HEAD[:1] * 64, reopened_sha256=HEAD[:1] * 64,
                        back=base64.b64encode(screenshot(1)).decode(),
                        forward=base64.b64encode(screenshot(2)).decode())
@@ -626,8 +595,7 @@ class GateTest(unittest.TestCase):
                          back=[True, False, True], forward=[False, True, False])
 
         def verify(stages=stages_ok, **fields):
-            comment = self.confirmation(item, stages=stages, **fields)
-            return manual_confirmations(self.plan, pending, [comment], {42})
+            return [self.checkpoint(item["key"], stages=stages, **fields)]
 
         self.assertEqual(verify(history=history)[0]["history"], dict(history, stages=stages_ok))
         for edit in (None, {}, dict(selected=["First", "First", "Last"]), dict(index=[2, 2, 2]),
@@ -647,60 +615,3 @@ class GateTest(unittest.TestCase):
                      dict(forward=base64.b64encode(screenshot()).decode()), dict(back="AAAA")):
             with self.subTest(change=edit), self.assertRaises(ValueError):
                 verify(history=history | edit)
-
-    def test_outage_cannot_replace_automated_persistence_proof(self):
-        for key in ("common.session", "common.upgrade", "pwa.cancel-removal", "workspaces.recent-backup"):
-            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "automated evidence"):
-                manual_obligation(TRACKED[key])
-
-    def test_an_old_duplicate_field_does_not_poison_new_evidence_on_the_same_commit(self):
-        self.prepare(manual=True)
-        item = self.plan["cases"][-1]
-        current = self.confirmation(item)
-        previous = self.confirmation(item, binding="b" * 64)
-        previous.update(id=97, body=previous["body"].replace("{", '{"status":"fail",', 1))
-        report = aggregate(self.plan, self.roots, [previous, current], [42])
-        self.assertEqual([entry["comment"] for entry in report["manual"]], [99])
-        ambiguous = current["body"][:-1] + ', "binding":"' + 'b' * 64 + '"}'
-        self.reject(self.rows, [dict(current, id=98, body=ambiguous), current])
-
-    def test_invalid_confirmation_json_only_blocks_its_current_binding(self):
-        self.prepare(manual=True)
-        item = self.plan["cases"][-1]
-        current = self.confirmation(item)
-        for extra in (',', ', "extra":' + '[' * 2000):
-            previous = self.confirmation(item, binding="b" * 64)
-            previous.update(id=97, body=previous["body"][:-1] + extra)
-            report = aggregate(self.plan, self.roots, [previous, current], [42])
-            self.assertEqual([entry["comment"] for entry in report["manual"]], [99])
-            self.reject(self.rows, [dict(current, id=98, body=current["body"][:-1] + extra), current])
-
-    def test_manual_substitute_only_for_unobserved_environment_failure(self):
-        self.prepare()
-        item = self.plan["cases"][0]
-        confirmation = self.confirmation(item)
-        rows = self.rows
-        rows[0].update(status="blocked", reason="environment", observed={}, evidence={})
-        self.reject(rows, [confirmation])
-        rows[0].update(simulated_outage(self.folder, item, self.plan, TARGET, "outage.json"))
-        rows[0]["evidence"] = {"outage.json": proof_file(self.folder, "outage.json")}
-        self.reject(rows)
-        for wrong in ({}, {"ready": True}, {k: 1 for k in item["expect"]}):
-            self.reject(rows, [self.confirmation(item, measured=wrong)])
-        running = manual_identity(self.plan, item)["running"]
-        self.reject(rows, [self.confirmation(item, running=None)])
-        for field in running:
-            with self.subTest(field=field):
-                self.reject(rows, [self.confirmation(item, running=dict(running, **{field: "wrong"}))])
-        report = aggregate(self.plan, self.roots, [confirmation], [42])
-        self.assertEqual(len(report["manual"]), 1)
-        for change in ({"status": "fail"}, {"status": "manual-required"}, {"reason": "unknown"},
-                       {"observed": {"ready": False}}, {"version": "160.0"}, {"evidence": {}}):
-            with self.subTest(change=change):
-                self.reject([dict(rows[0], **change), *rows[1:]], [confirmation])
-        path = self.folder / "outage.json"
-        log = read_json(path)
-        log["events"].insert(0, {"boot": {}})
-        path.write_bytes(canonical(log))
-        rows[0]["evidence"] = {path.name: proof_file(self.folder, path.name)}
-        self.reject(rows, [confirmation])

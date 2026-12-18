@@ -26,7 +26,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: fresh
     steps:
       - Use only a disposable offline VM with no host integration or shared folders. With Floorp closed create the edit profile per tools/agentic_qa/README.md. Start the candidate with this profile. Allow guest-only launcher updates. Do not launch an app.
@@ -45,7 +45,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: fresh
     steps:
       - In a new disposable offline VM without shared folders, roaming profiles or host integration, prepare qa-remove per tools/agentic_qa/README.md. Record ssb/ssb.json before launch. Never use real apps.
@@ -58,19 +58,20 @@ items:
     cleanup: Quit and destroy the entire VM including guest launcher changes. Never run on a shared desktop.
   - id: readonly-address
     spec: browser-features/chrome/common/pwa/test/readonly-address.md
-    purpose: Allow selection and copying of a read-only PWA address while preserving toolbar window dragging.
+    purpose: Select and copy a Web App address without editing it or losing toolbar window dragging.
     modes: [pr, stable]
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: fresh
     steps:
-      - In a disposable VM follow readonly-address.md to serve the loopback fixture, install it and open the actual packaged Web App with its toolbar visible.
-      - Inspect the URL input and overlay in the Browser Toolbox. Capture the DOM flags and computed styles specified in the procedure.
-      - Double-click and drag-select URL text. Select the entire address, right-click Copy and paste into the fixture textarea. Attempt typing into the URL field and drag the surrounding toolbar.
-      - Quit the whole application normally, reopen the same installed app and profile, and repeat the style, selection, copy, read-only and window movement checks.
+      - In an isolated offline guest seed one default-container Web App for the disposable loopback address page. Start the candidate and capture the app menu.
+      - Launch QA Blue App from Web Apps. Check the taskbartab window, exact page URL, read-only flags, input hit target, computed pointer and text styles and overlay.
+      - Double-click a word and drag-select a distinct range. Capture the selection and check that the window did not move.
+      - Select the complete address and right-click Copy. Paste into the empty fixture textarea and capture the result. Select the address and type x. Drag the surrounding toolbar.
+      - Quit normally, restart with the same profile at a different window width and repeat the Web App checks with a fresh copy and paste.
     expect:
-      criterion: On both launches readOnly and aria-readonly are true. The overlay has pointer-events none. The input has pointer-events auto, user-select text and -moz-window-dragging no-drag. Text selection leaves the window still, Copy yields the input value, typing neither edits nor navigates and dragging empty toolbar space moves the window.
-    observation: Record target, build, profile continuity and fixture URL. Attach one labeled PNG per target combining before and after restart DOM flags, computed styles, selected text, context menu, pasted value and window positions before and after each drag. Missing observations block acceptance.
-    cleanup: Quit the app and browser, stop the loopback server and destroy the disposable VM and its clipboard.
+      criterion: Both launches show readOnly and aria-readonly true, pointer-events auto on the field and none on the overlay, user-select text and no-drag on the input. Selection leaves the window still, the pasted text equals the complete URL, typing neither edits nor navigates and a toolbar drag moves the window at least 12 CSS pixels.
+    observation: Require contact, initial_selection, initial_paste, restarted_selection and restarted_paste images, two successful application exits and the eight named observations for each launch in readonly-address.md. Missing events, repeated images or a non-app window block acceptance.
+    cleanup: Quit the browser and Web App, stop the loopback server and guest window manager, discard the temporary profile and destroy the guest and its clipboard.

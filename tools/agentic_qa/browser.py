@@ -50,7 +50,13 @@ def _env():
         "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "COMSPEC", "PATHEXT",
         "TEMP", "TMP", "TMPDIR", "USER", "USERNAME", "XDG_RUNTIME_DIR",
     }
-    return {k: v for k, v in os.environ.items() if k.upper() in allowed}
+    env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+    # SHGetKnownFolderPath needs the drive to resolve ProgramData for
+    # Gecko's UpdRootD and the Start Menu shortcut log. No path or arguments.
+    drive = os.environ.get("SYSTEMDRIVE", "")
+    if platform.system() == "Windows" and re.fullmatch("[A-Za-z]:", drive):
+        env["SYSTEMDRIVE"] = drive
+    return env
 
 
 def _target():
@@ -59,7 +65,7 @@ def _target():
     return os_name + "-" + arch[platform.machine().lower()]
 
 
-def _install(package, root, expected):
+def _install(package, root, expected, *, native_shortcuts=False):
     package = package.resolve(strict=True)
     if "sha256" in expected:
         with package.open("rb") as stream:
@@ -90,8 +96,12 @@ def _install(package, root, expected):
     else:
         # The SFX passes switches to NSIS, which expects quotes around the value only.
         install = root / "app"
+        # Use the normal Start Menu registration in disposable Windows guests
+        # for the native shortcut log. Never register a shortcut on local hosts.
+        start = "true" if (native_shortcuts and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                           and os.environ.get("GITHUB_ACTIONS") == "true") else "false"
         run(f'"{package}" -y /S /InstallDirectoryPath="{install}" /DesktopShortcut=false '
-            '/DesktopLauncher=false /StartMenuShortcut=false /PrivateBrowsingShortcut=false '
+            f'/DesktopLauncher=false /StartMenuShortcut={start} /PrivateBrowsingShortcut=false '
             '/TaskbarShortcut=false /MaintenanceService=false /RegisterDefaultAgent=false')
         binary = install / "floorp.exe"
     binary = binary.resolve(strict=True)
@@ -113,7 +123,10 @@ def _browser(binary, profile, port, expected, events):
     client = None
     try:
         def connect():
-            if host.poll() is not None:
+            code = host.poll()
+            if code is not None:
+                if type(code) is int and -128 <= code <= 4294967295:
+                    raise Regression(f"early-exit-{code}")
                 raise Regression("early-exit")
             try:
                 return native.Marionette(port, max_frame=8 * 1024 * 1024)
@@ -338,16 +351,61 @@ def _temporary_directory():
                 time.sleep(delays[attempt])
 
 
+class Scenario:
+    """A fresh disposable profile shared only across a scenario's own launches."""
+
+    def __init__(self, key, profile, prefs, pages, launch, capture):
+        self.key, self.profile, self.prefs, self.pages = key, profile, prefs, pages
+        self.launch, self._capture, self.captures = launch, capture, {}
+        self.isolated_guest = (os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                               and os.environ.get("GITHUB_ACTIONS") == "true"
+                               and os.environ.get("QA_OFFLINE") == platform.system())
+
+    def capture(self, label, *, popup=False):
+        if label in self.captures or not re.fullmatch(r"[a-z0-9_]{1,48}", label):
+            raise ValueError("Invalid capture label")
+        if popup:
+            if not self.isolated_guest or label not in ("contact", "menu"):
+                raise ValueError("Untrusted popup capture")
+            self.captures[label] = self._capture(label, popup=True)
+        else:
+            self.captures[label] = self._capture(label)
+        return self.captures[label]
+
+
+def scenario_module(key):
+    import auto_history
+    import auto_layout
+    import auto_apps
+    import auto_address
+    return {
+        "workspaces.reopen-recent-backup": auto_history,
+        "workspaces.upgrade-workspace-backup": auto_history,
+        "workspaces.container-history": auto_history,
+        "workspaces.archive-history": auto_layout,
+        "workspaces.reopen-layout": auto_layout,
+        "workspaces.restored-sidebar-workspaces": auto_layout,
+        "common.two-window-restart": auto_apps,
+        "pwa.readonly-address": auto_address,
+        "pwa.confirm-removal": auto_apps,
+        "pwa.reset-deleted-container": auto_apps,
+    }[key]
+
+
 def _case(index, case, candidate, binary, previous, output, proof):
     start = time.monotonic()
     events, observed, evidence, screens = [], {}, [], {}
     row = {"key": case["key"], "status": "blocked", "observed": observed,
            "version": "", "build_id": "", "evidence": evidence}
 
-    def capture(stage):
+    def capture(stage, *, popup=False):
         name = f"{index}-{stage}.png"
-        screen = client.command("WebDriver:TakeScreenshot", {"full": False})["value"]
-        png = base64.b64decode(screen, validate=True)
+        if popup:
+            from popup import snapshot
+            png = snapshot(client, stage)
+        else:
+            screen = client.command("WebDriver:TakeScreenshot", {"full": False})["value"]
+            png = base64.b64decode(screen, validate=True)
         if not png.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("Missing screen")
         with (output / name).open("xb") as target:
@@ -391,14 +449,53 @@ def _case(index, case, candidate, binary, previous, output, proof):
         ), encoding="utf-8")
         try:
             upgrading = case["fixture"] == "previous-stable"
-            if not steps or steps[0] != "startup" or upgrading != ("update" in steps):
+            scenario = case.get("automation") in {"browser", "generated"}
+            if not scenario and (not steps or steps[0] != "startup" or upgrading != ("update" in steps)):
                 raise ValueError("Invalid fixture")
             if platform.system() == "Linux" and not (os.environ.get("DISPLAY") or os.environ.get("MOZ_HEADLESS")):
-                # A known unavailable display, before any product observation,
-                # is eligible for independent, same-candidate manual verification.
                 row["reason"] = "environment"
                 raise OSError("No display")
-            offset = 0
+            if scenario:
+                candidate_binary, prior_binary = binary, previous
+
+                @contextmanager
+                def launch(previous=False):
+                    nonlocal client
+                    if previous != (upgrading and not events):
+                        raise ValueError("Unexpected upgrade order")
+                    expected = candidate["previous"] if previous else candidate
+                    executable = prior_binary if previous else candidate_binary
+                    (profile / "user.js").write_text("".join(
+                        f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
+                    ), encoding="utf-8")
+                    with _browser(executable, profile, port, expected, events) as (client, identity):
+                        if not previous:
+                            row.update(version=identity["version"], build_id=identity["build_id"])
+                        if not _act(client, "startup", marker).get("ready"):
+                            raise Regression("startup")
+                        yield client
+                        client.context("chrome")
+                    client = None
+
+                with local_pages.serve() as pages:
+                    ctx = Scenario(case["key"], profile, prefs, pages, launch, capture)
+                    if ctx.key.startswith("pwa.") and not ctx.isolated_guest:
+                        raise ValueError("Offline hosted guest required")
+                    if case["automation"] == "generated":
+                        import dynamic_browser
+                        from design_schema import validate_steps
+                        from contract import canonical
+                        validate_steps(steps)
+                        measured = dynamic_browser.run(ctx, steps)
+                        observed.update(measured, captures=ctx.captures)
+                        if canonical(measured) != canonical(case["expect"]):
+                            raise Regression("generated-expectation")
+                    else:
+                        measured = scenario_module(ctx.key).run(ctx)
+                        observed.update(measured, captures=ctx.captures)
+                        from contract import scenario_evidence
+                        scenario_evidence(ctx.key, observed, screens, output)
+            offset = len(steps) if scenario else 0
             saved_digest = None
             while offset < len(steps):
                 old = offset == 0 and upgrading
@@ -470,7 +567,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         if consumed != saved_digest:
                             raise Regression("different-session-consumed")
                         events.append({"consumed_sha256": consumed})
-            row["status"] = "pass" if observed == case["expect"] else "fail"
+            row["status"] = "pass" if scenario or observed == case["expect"] else "fail"
         except (Regression, Mismatch) as exc:
             events.append({"failure": str(exc)})
             row["status"] = "fail"
@@ -499,7 +596,11 @@ def execute(package: Path, previous: Path | None, candidate: dict, cases: list[d
     output.mkdir(exist_ok=True, parents=True)
     with _temporary_directory() as directory:
         root = Path(directory).resolve()
-        binary = _install(package, root / "candidate", candidate)
+        binary = _install(package, root / "candidate", candidate, native_shortcuts=any(
+            item["key"] == "pwa.reset-deleted-container" for item in cases))
         prior = _install(previous, root / "previous", candidate["previous"]) if previous else None
+        if platform.system() == "Windows" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+            subprocess.run(["pwsh", "-NoProfile", "-File", HERE / "offline.ps1", root], check=True, timeout=180)
+            os.environ["QA_OFFLINE"] = "Windows"
         return [_case(i, case, candidate, binary, prior, output, bindings[case["key"]])
                 for i, case in enumerate(cases)]

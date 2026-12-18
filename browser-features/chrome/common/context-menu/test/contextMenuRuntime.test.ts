@@ -1472,14 +1472,34 @@ function testCurrentFirefoxContextMenuContracts(): void {
   );
 
   const navigationGroup = document.getElementById("context-navigation");
-  assert(
-    navigationGroup !== null && navigationGroup.localName === "menugroup",
-    "Firefox content navigation remains a menugroup contract",
-  );
   const contentPopup = document.getElementById("contentAreaContextMenu");
   assert(contentPopup !== null, "Firefox content popup must exist");
   const contentSurface = registry.resolvePopup(contentPopup, window);
   assert(contentSurface !== null, "Firefox content popup must resolve");
+  // XP_MACOSX in browser-context.inc.xhtml puts these commands directly
+  // in the popup instead of wrapping them in the navigation menugroup.
+  if (Services.appinfo.OS === "Darwin") {
+    assertEquals(navigationGroup, null, "Mac uses individual navigation items");
+    for (const command of ["back", "forward", "reload", "stop"]) {
+      const item = document.getElementById(`context-${command}`);
+      assert(item?.localName === "menuitem", `Mac has a ${command} menu item`);
+      assertEquals(
+        item.parentElement,
+        contentPopup,
+        "direct navigation command",
+      );
+      assertEquals(
+        registry.identifyItem(contentSurface.adapter, item)?.key,
+        `content.navigation.${command}`,
+        "Mac navigation command retains its semantic alias",
+      );
+    }
+    return;
+  }
+  assert(
+    navigationGroup !== null && navigationGroup.localName === "menugroup",
+    "Firefox content navigation remains a menugroup contract",
+  );
   assertEquals(
     registry.identifyItem(contentSurface.adapter, navigationGroup)
       ?.childContainerKey,

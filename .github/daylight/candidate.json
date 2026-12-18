@@ -1,0 +1,26 @@
+{
+  "product_commit": "fb458008744e16c5c297111437c17877eb307d4d",
+  "sequence": "1",
+  "inputs": {
+    "linux": {
+      "run": 50222505017,
+      "id": 17199659812,
+      "digest": "sha256:000a31daa31978236645f4460e8812af469b4cc1d3634811ec66bfff11bcb1f6"
+    },
+    "linux_tools": {
+      "run": 50222505017,
+      "id": 17200019412,
+      "digest": "sha256:39d63db8338d07bdb22a520825c2041ceec283898a580a6dad68c67402ba6f3f"
+    },
+    "windows": {
+      "run": 50222493169,
+      "id": 17202186948,
+      "digest": "sha256:2c1dac47e20983f1fa14758477c6b4dbbe503daff8af154969421a21ebb3c5c1"
+    },
+    "macos": {
+      "run": 50204690084,
+      "id": 17202623929,
+      "digest": "sha256:62037b161153b0854965892ad93c431a2a5fa0bf6045e68d9251c5100dcdd7c8"
+    }
+  }
+}

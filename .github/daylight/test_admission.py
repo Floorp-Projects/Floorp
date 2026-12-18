@@ -29,21 +29,24 @@ class Admission(unittest.TestCase):
         )
 
     def test_fetch(self):
-        digest = "c" * 64
+        pin = check.candidate()
+        windows = pin["inputs"]["windows"]
+        digest = windows["digest"][7:]
         run = {
-            "id": 123,
+            "id": windows["run"],
             "repository": {"id": 437505831},
             "head_repository": {"id": 437505831},
             "event": "workflow_dispatch",
             "head_branch": "main",
-            "head_sha": "a" * 40,
+            "head_sha": pin["product_commit"],
             "path": ".github/workflows/daylight-candidate.yml",
             "status": "completed",
             "conclusion": "success",
             "run_attempt": 1,
         }
         artifact = {
-            "workflow_run": {"id": 123, "head_sha": "a" * 40},
+            "id": windows["id"],
+            "workflow_run": {"id": windows["run"], "head_sha": pin["product_commit"]},
             "expired": False,
             "name": "daylight-windows-unsigned",
             "digest": "sha256:" + digest,
@@ -52,7 +55,7 @@ class Admission(unittest.TestCase):
         replies = [done] * 3 + [json.dumps(artifact), json.dumps(run)]
 
         def fetch():
-            check.fetch("windows", "1234", digest)
+            check.fetch("windows", str(windows["id"]), digest)
 
         with patch("subprocess.check_output", side_effect=replies) as api:
             fetch()
@@ -63,8 +66,8 @@ class Admission(unittest.TestCase):
                     "package_and_publish_release.yml",
                     "publish_release.yml",
                     "package.yml",
-                    "artifacts/1234",
-                    "runs/123",
+                    f"artifacts/{windows['id']}",
+                    f"runs/{windows['run']}",
                 ],
             ):
                 self.assertIn(name, call.args[0][-1])
@@ -73,11 +76,12 @@ class Admission(unittest.TestCase):
             side_effect=[done, json.dumps({"workflow_runs": [{"status": "queued"}]})],
         ):
             self.assertRaisesRegex(ValueError, "Stable priority", fetch)
-        with (
-            patch("subprocess.check_output", side_effect=replies),
-            patch.dict(os.environ, GITHUB_SHA="b" * 40),
-        ):
-            self.assertRaisesRegex(ValueError, "current main", fetch)
+        for field, value in (("head_sha", "b" * 40), ("id", 123)):
+            altered = {**run, field: value}
+            other = {**artifact, "workflow_run": {"id": altered["id"], "head_sha": altered["head_sha"]}}
+            with patch("subprocess.check_output", side_effect=[done] * 3 + [
+                    json.dumps(other), json.dumps(altered)]):
+                self.assertRaisesRegex(ValueError, "Unreviewed", fetch)
         with patch(
             "subprocess.check_output",
             side_effect=subprocess.CalledProcessError(1, "gh"),

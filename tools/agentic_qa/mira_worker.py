@@ -94,7 +94,10 @@ def event(headers, raw, secret):
         return None
     data = json.loads(raw)
     repo = data["repository"]
-    if (data["action"] in {"opened", "reopened", "synchronize"}
+    changes = data.get("changes")
+    edited = (data["action"] == "edited" and isinstance(changes, dict)
+              and ("title" in changes or "body" in changes))
+    if ((data["action"] in {"opened", "reopened", "synchronize"} or edited)
             and repo["id"] == 437505831 and repo["full_name"] == audit.REPO
             and repo["private"] is False and data["installation"]["id"] == INSTALLATION):
         number, head = data["number"], data["pull_request"]["head"]["sha"]
@@ -520,6 +523,52 @@ def recoverable(review, number, base, head, changes, retry_id):
         body.removeprefix(prefix)))
 
 
+async def effective_base(pr, get):
+    reported = pr["base"]["sha"]
+    if pr["base"].get("ref") != "main":
+        return reported
+    main = (await get("branches/main"))["commit"]["sha"]
+    if main == reported:
+        return main
+    head, merge = pr["head"]["sha"], pr["merge_commit_sha"]
+    if not all(re.fullmatch("[0-9a-f]{40}", value or "") for value in (main, head, merge)):
+        raise AuditError("base", "missing-merge")
+    commit = await get(f"git/commits/{merge}")
+    comparison = await get(f"compare/{main}...{head}?per_page=1")
+    if (commit["sha"] != merge or [p["sha"] for p in commit["parents"]] != [main, head]
+            or comparison["status"] != "diverged" or comparison["behind_by"] <= 0
+            or comparison["ahead_by"] <= 0 or comparison["base_commit"]["sha"] != main
+            or comparison["merge_base_commit"]["sha"] != reported):
+        raise AuditError("base", "wrong-merge")
+    return main
+
+
+def design_sources(changes, sources, enriched):
+    """For a local feature, design against its tests and the shared contracts.
+
+    Full inventory and every specification still go to assess(). Mixed or
+    unowned paths, renames across areas and QA edits keep full design context.
+    """
+    paths = {p for row in changes for p in (row["filename"], row.get("previous_filename")) if p}
+    if not paths or any("_qa" in p.split("/") for p in paths):
+        return enriched
+    matrices = [p for p in sources if p.startswith("browser-features/") and p.endswith("/_qa/cases.yaml")]
+    areas = {m[:-len("_qa/cases.yaml")] for m in matrices}
+    owners = {a for a in areas if any(p.startswith(a) for p in paths)}
+    if len(owners) != 1:
+        return enriched
+    area, = owners
+    if not all(p.startswith(area) for p in paths):
+        return enriched
+    keep = set(enriched) - set(sources)
+    for path, contents in sources.items():
+        if path.startswith((area, "_qa/")) or path in paths:
+            keep.add(path)
+            if "_qa" in path.split("/"):
+                keep.update(re.findall(r"(?m)^[ \t]*spec:[ \t]*([^\r\n]+)", contents))
+    return {p: v for p, v in enriched.items() if p in keep}
+
+
 async def review(number, head, auth, cfg, key, retry_id=None):
     import httpx
     from mira.llm import create_llm
@@ -543,25 +592,28 @@ async def review(number, head, auth, cfg, key, retry_id=None):
         pr = await get(path)
         if pr["state"] != "open" or pr["head"]["sha"] != head:
             return
-        base = pr["base"]["sha"]
+        base = await effective_base(pr, get)
 
         async def current():
             fresh = await get(path)
             return (fresh["state"] == "open" and fresh["head"]["sha"] == head
-                    and fresh["base"]["sha"] == base)
+                    and audit.description(pr) == audit.description(fresh)
+                    and await effective_base(fresh, get) == base)
 
-        latest = None
+        reviews = {}
         for page in range(1, 101):
             rows = await get(f"{path}/reviews?per_page=100&page={page}")
             for row in rows:
-                if audit.dedicated(row, head) and (latest is None or row["id"] > latest["id"]):
-                    latest = row
+                if audit.dedicated(row, head):
+                    reviews[row["id"]] = row
             if len(rows) < 100:
                 break
         else:
             raise ValueError("Incomplete reviews")
+        latest = reviews[max(reviews)] if reviews else None
         changes = []
         head_blobs = {}
+        design_block = ""
         stage = "inventory"
         try:
             count = pr["changed_files"]
@@ -587,9 +639,29 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                     LOG.warning("QA #%d rejected recovery review=%d", number, retry_id)
                     return
                 LOG.info("QA #%d operator recovery review=%d", number, retry_id)
-            elif latest and audit.receipt_verdict(latest, number, base, head, changes):
-                LOG.info("QA #%d deduplicated review=%d", number, latest["id"])
-                return
+            else:
+                # Count distinct signed deliveries for this exact comparison and
+                # policy across all pages. An edit cannot reopen a failed audit.
+                issued = 0
+                for rid in sorted(reviews, reverse=True):
+                    row = reviews[rid]
+                    verdict = audit.receipt_verdict(row, number, base, head, changes)
+                    if not verdict:
+                        continue
+                    issued += 1
+                    if issued >= 3:
+                        LOG.info("QA #%d automatic review limit reached", number)
+                        return
+                    if issued != 1:
+                        continue
+                    # Legacy static-only matrices have no description binding.
+                    if verdict != "Passed":
+                        LOG.info("QA #%d keeping signed %s review=%d", number, verdict, rid)
+                        return
+                    if row is latest and ("\nQA_DESIGN_V1=" not in row["body"]
+                                          or audit.description_matches(row, pr)):
+                        LOG.info("QA #%d deduplicated review=%d", number, rid)
+                        return
             if count > 300 or pr["additions"] + pr["deletions"] > 30000:
                 raise AuditError("partition", "diff-limit")
             stage = "patch"
@@ -598,6 +670,26 @@ async def review(number, head, auth, cfg, key, retry_id=None):
             files = await sources(get, head)
             LOG.info("QA #%d head=%s base=%s files=%d sources=%d missing=%d", number, head, base,
                      len(changes), len(files), sum(not complete(row) for row in changes))
+            # Old matrices remain static-only during rollout. The new controller
+            # will reject any receipt without a separately audited design.
+            if re.search(r"""(?m)^\s*automation\s*:\s*["']?browser\b""", files.get("_qa/cases.yaml", "")):
+                import design
+                import design_context
+                from design_schema import validate_design
+                stage = "design"
+                enriched = await design_context.enrich(get, changes, files, head)
+                description = audit.description(pr)
+                if len(description) > 12000:
+                    raise AuditError(stage, "description-limit")
+                proposal = await asyncio.wait_for(design.generate(
+                    create_llm, cfg.llm, changes, design_sources(changes, files, enriched),
+                    base, head, description, current), timeout=1200)
+                validate_design(proposal, changes)
+                payload = json.dumps(proposal, ensure_ascii=False, separators=(",", ":"))
+                files = {**files, "generated-plan.json": payload}
+                payload = json.dumps(dict(design=proposal, description=hashlib.sha256(description.encode()).hexdigest()),
+                                     ensure_ascii=False, separators=(",", ":"))
+                design_block = "\nQA_DESIGN_V1=" + base64.b64encode(payload.encode()).decode()
             stage = "partition"
             verdict, report = await assess(create_llm(cfg.llm), changes, files, base, head, current)
         except Exception as exc:
@@ -618,7 +710,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
             report = f"Recovery of review {retry_id}.\n\n" + report
 
         def escape(text):
-            return html.escape(text.replace("\r", "").replace("\x00", "")).replace("@", "&#64;")
+            return html.escape(text.replace("\r", "").replace("QA_DESIGN_V1=", "QA_DESIGN_V1:").replace("\x00", "")).replace("@", "&#64;")
 
         safe = escape(report)
         scope = ""
@@ -635,6 +727,8 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                 LOG.info("QA #%d superseded during Daylight assessment", number)
                 return
         LOG.info("QA head=%.12s daylight=%s", head, "unaffected" if scope else "full")
+        if verdict == "Passed" and design_block:
+            safe = safe[:57000 - len(design_block)] + design_block
         # The optional field is outside escaped model prose. Older workers
         # always wrote <pre> immediately after the signed header.
         body = audit.header(number, base, head, changes, verdict) + scope + "<pre>" + safe + "</pre>"
@@ -695,9 +789,13 @@ class Companion:
                 if not re.fullmatch(r"[1-9][0-9]*-[a-f0-9]{40}", path.name):
                     continue
                 number, head = path.name.split("-")
+                stamp = path.stat().st_mtime_ns
                 try:
                     await review(int(number), head, *self.args)
-                    path.unlink(missing_ok=True)
+                    # A title/body edit can touch this same HEAD while the old
+                    # request is awaiting its model. Leave that work queued.
+                    if path.stat().st_mtime_ns == stamp:
+                        path.unlink(missing_ok=True)
                 except Exception as exc:
                     # Persist bounded retries even across service restarts.
                     count = int(path.read_text() or "0") + 1

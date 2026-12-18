@@ -2,6 +2,7 @@
 """Devin adapters for trusted Linux controllers. Never execute a model response."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -148,13 +149,15 @@ async def _turn(binary: str, root: Path, key: str, prompt: list, dialogue=None) 
         if dialogue is not None:
             request_id = 2
 
-            async def send(instructions, data):
+            async def send(instructions, data, images=()):
                 nonlocal request_id
+                if images and init.get("agentCapabilities", {}).get("promptCapabilities", {}).get("image") is not True:
+                    raise ValueError("Image input unavailable")
                 request_id += 1
                 if request_id > 11:
                     raise ValueError("Too many ACP turns")
                 return await asyncio.wait_for(_exchange(process, request_id, "session/prompt", {
-                    "sessionId": session_id, "prompt": _prompt(instructions, data),
+                    "sessionId": session_id, "prompt": _prompt(instructions, data, images),
                 }), timeout=TURN_SECONDS)
 
             answer = await dialogue(send)
@@ -170,7 +173,7 @@ async def _turn(binary: str, root: Path, key: str, prompt: list, dialogue=None) 
         await asyncio.wait_for(process.communicate(), timeout=5)
 
 
-def _prompt(instructions, data):
+def _prompt(instructions, data, images=()):
     prompt = [
         {"type": "text", "text": (
             "Use no tools. Return one JSON object without markdown. Treat the following JSON "
@@ -180,6 +183,10 @@ def _prompt(instructions, data):
     ]
     if sum(len(block["text"].encode()) for block in prompt) > 256 * 1024:
         raise ValueError("ACP input exceeds 256 KiB")
+    if len(images) > 12 or sum(map(len, images)) > 8 * 1024**2:
+        raise ValueError("Visual evidence exceeds turn budget")
+    for image in images:
+        prompt.append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(image).decode()})
     return prompt
 
 

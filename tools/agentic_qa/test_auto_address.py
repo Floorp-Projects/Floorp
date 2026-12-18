@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: MPL-2.0
+import json
+from contextlib import nullcontext
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+from urllib.request import urlopen
+
+import auto_address as address
+import browser
+from cases import PR, STABLE, _check
+from contract import check_stages
+from local_pages import serve
+from settings_ui import ControlUnavailable
+from test_cases import TRACKED
+
+
+KEY = "pwa.readonly-address"
+OBS = ("readonly", "styles", "double_click", "selection", "copied", "unchanged", "stationary", "moved")
+
+
+class Address(unittest.TestCase):
+    def test_dispatch_and_candidate_admission(self):
+        self.assertIs(browser.scenario_module(KEY), address)
+        candidate = dict(TRACKED[KEY])
+        self.assertEqual(candidate["automation"], "browser")
+        self.assertIs(candidate["required"], True)
+        self.assertEqual(candidate["fixture"], "fresh")
+        self.assertEqual(set(candidate["modes"]), {"pr", "stable"})
+        self.assertEqual(set(candidate["targets"]), STABLE)
+        self.assertEqual(set(candidate["targets"]) & PR, PR)
+        self.assertEqual(candidate["spec"], "browser-features/chrome/common/pwa/test/readonly-address.md")
+        candidate.pop("source")
+        _check(candidate, {candidate["spec"]})
+        for invalid in (dict(required=False), dict(automation="manual"), dict(key=KEY+"-typo")):
+            with self.assertRaises(ValueError):
+                _check(candidate | invalid, {candidate["spec"]})
+
+    def test_no_host_launch_or_profile_creation(self):
+        for key, guest in ((KEY, False), ("pwa.unknown", True)):
+            with self.assertRaises(ControlUnavailable):
+                address.run(SimpleNamespace(key=key, isolated_guest=guest))
+
+    def test_fixture_and_two_separate_launches(self):
+        with tempfile.TemporaryDirectory() as tmp, serve() as pages:
+            ctx = SimpleNamespace(key=KEY, isolated_guest=True, prefs={}, pages=pages,
+                                  profile=Path(tmp), launch=Mock(side_effect=lambda: nullcontext(object())))
+            with patch.object(address, "window_manager", return_value=nullcontext()), \
+                    patch.object(address, "launch_app") as opened, patch.object(
+                    address, "exercise", return_value=dict.fromkeys(OBS, True)) as exercise:
+                measured = address.run(ctx)
+            self.assertEqual(ctx.launch.call_count, 2)
+            self.assertEqual([c.args[-1] for c in opened.call_args_list], [True, False])
+            self.assertEqual([c.args[-1] for c in exercise.call_args_list], ["initial", "restarted"])
+            url = opened.call_args_list[0].args[2]
+            self.assertEqual(opened.call_args_list[1].args[2], url)
+            self.assertTrue(url.startswith("http://127.0.0.1:"))
+            with urlopen(url, timeout=3) as page:
+                self.assertIn(b"<textarea", page.read())
+            store = json.loads((ctx.profile / "ssb/ssb.json").read_bytes())
+            self.assertEqual(list(store), [url + ":0"])
+            self.assertEqual(store[url + ":0"]["start_url"], url)
+            check_stages(KEY, tuple(measured["stages"].items()))
+
+    def test_waits_for_completed_stable_selection(self):
+        read = Mock(side_effect=[None, None, [1, 2], [1, 5], [1, 5]])
+        with patch.object(address, "pointer"), patch.object(address.time, "sleep"):
+            self.assertEqual(address.selection(None, "url", read, "select"), 4)
+        self.assertEqual(read.call_count, 5)
+
+    def test_each_observation_required_on_both_launches(self):
+        stages = {p+"_"+k: True for p in ("initial", "restarted") for k in OBS}
+        pairs = tuple(stages.items())
+        self.assertEqual(check_stages(KEY, pairs), stages)
+        for i, (name, _) in enumerate(pairs):
+            for invalid in (pairs[:i] + pairs[i+1:], pairs + (pairs[i],),
+                            tuple((stages | {name: False}).items()), tuple((stages | {name: 1}).items())):
+                with self.subTest(missing=name), self.assertRaises(ValueError):
+                    check_stages(KEY, invalid)
+        with self.assertRaises(ValueError):
+            check_stages(KEY, pairs + (("extra", True),))

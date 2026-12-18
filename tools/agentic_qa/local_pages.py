@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Loopback pages for packaged Floorp checks and the manual upgrade exercise."""
+"""Loopback pages for packaged Floorp checks and the upgrade exercise."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -24,6 +24,7 @@ class Pages(NamedTuple):
 def serve():
     prefix = "/" + secrets.token_hex(12)
     paths = {prefix + "/" + name.lower(): name for name in ("First", "Last", "Other", "Closed", "Left", "Right", "One", "Two")}
+    paths[prefix + "/address"] = "Address"
     visited = []
 
     class Page(BaseHTTPRequestHandler):
@@ -34,6 +35,8 @@ def serve():
                 return
             visited.append(base + self.path)
             link = '<a href="last">Open next page</a>' if title == "First" else ""
+            if title == "Address":
+                link = '<textarea aria-label="Paste address"></textarea>'
             body = f'<!DOCTYPE html><title>{title}</title><h1>{title}</h1>{link}'.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
@@ -55,9 +58,9 @@ def serve():
             worker.join()
 
 
-def container_profile(pages):
+def container_profile(pages, profile=None):
     """Mirror the H-26 history in a new, separate packaged-browser profile."""
-    profile = Path(tempfile.mkdtemp(prefix="floorp-history-"))
+    profile = profile or Path(tempfile.mkdtemp(prefix="floorp-history-"))
     folder = profile / "workspaces" / "backup"
     folder.mkdir(parents=True)
     (profile / "user.js").write_text(
