@@ -49,6 +49,24 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(self.run_case()["status"], "pass")
         self.assertIs(self.launch.call_args.kwargs["open_blank"], False)
 
+    def test_navigation_timeout_preserves_delivery_evidence_even_if_context_reset_times_out(self):
+        pages = browser.local_pages.Pages("http://127.0.0.1/first", "http://127.0.0.1/last",
+                                          "http://127.0.0.1/other", [])
+        pages.visits.append(pages.first)
+        self.client.script.side_effect = [self.client.script.return_value, True, ["panel", "handle"], True]
+        self.client.navigate.side_effect = TimeoutError("private " + pages.first)
+        self.client.context.side_effect = [None, None, TimeoutError("private cleanup")]
+        case = dict(CASE, steps=["startup", "navigate"], expect={"ready": True, "loaded": True})
+        with patch.object(browser.local_pages, "serve") as serve:
+            serve.return_value.__enter__.return_value = pages
+            row = browser._case(0, case, PACKAGE, self.root / "floorp", None, self.root, "a" * 64)
+        self.assertEqual(row["status"], "blocked")
+        log = (self.root / "0.json").read_text()
+        self.assertEqual(json.loads(log)["events"][-1], {"blocked": "navigate-first-request"})
+        self.assertNotIn("private", log)
+        self.assertNotIn(pages.first, log)
+        self.client.navigate.assert_called_once_with(pages.first)
+
     def test_windows_release_delay_retries_only_cleanup(self):
         locked = PermissionError()
         locked.winerror = 32
@@ -301,6 +319,31 @@ class NavigationTest(unittest.TestCase):
             self.client.navigate.assert_called_once_with(first)
             self.client.command.assert_not_called()
             self.client.context.assert_called_with("chrome")
+
+    def test_timeout_reports_only_delivery_or_stage_without_retries(self):
+        first = self.pages.first
+        for visits, label in (([], "navigate-no-request"), ([first], "navigate-first-request"),
+                              ([first, first], "navigate-unexpected-requests")):
+            self.client.reset_mock()
+            self.client.navigate.side_effect = TimeoutError("private " + first)
+            self.pages.visits[:] = visits
+            with self.subTest(label=label), self.assertRaisesRegex(browser.ControlUnavailable, "^" + label + "$"):
+                browser._navigate(self.client)
+            self.client.navigate.assert_called_once_with(first)
+            self.client.command.assert_not_called()
+            self.client.context.assert_called_with("chrome")
+
+    def test_timeout_after_delivery_is_not_a_success_or_a_second_navigation(self):
+        for label in ("click-local-link", "return-to-chrome", "inspect-selected-page"):
+            error = TimeoutError("private " + self.pages.first)
+            self.client.reset_mock()
+            self.client.command.side_effect = [self.responses[0], error] if label == "click-local-link" else self.responses
+            self.client.context.side_effect = [None, error] if label == "return-to-chrome" else None
+            self.client.script.side_effect = [*self.start, True, True, error]
+            with self.subTest(label=label), self.assertRaisesRegex(browser.ControlUnavailable, "^" + label + "$"):
+                browser._navigate(self.client)
+            self.client.navigate.assert_called_once_with(self.pages.first)
+            self.assertEqual(self.client.command.call_count, 2 if label == "click-local-link" else 3)
 
     def test_background_or_replaced_tab_cannot_pass_with_the_right_url_and_receipts(self):
         self.client.script.side_effect = [*self.start, True, True, False]
