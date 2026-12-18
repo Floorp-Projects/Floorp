@@ -94,12 +94,18 @@ def _schema(role, ids):
     if role == "review":
         return _object(reviewed=reviewed, report=_string(24, 700),
                        verdict=dict(enum=["Passed", "Revise", "Inconclusive"]))
-    steps = [_object(op=dict(const=op), expect=_object(**{k: dict(enum=v) for k, v in fields.items()}))
-             for op, fields in SCHEMA.items()]
+    # Keep the transport schema compact. validate() below also requires every
+    # field, exact primitive type and per-operation domain before any audit.
+    fields = {}
+    for outcomes in SCHEMA.values():
+        for field, choices in outcomes.items():
+            fields.setdefault(field, set()).update(choices)
+    step = _object(op=dict(enum=list(SCHEMA)), expect=dict(type="object", additionalProperties=False,
+        required=["named", "tablist"], properties={k: dict(enum=sorted(v)) for k,v in fields.items()}))
     case = _object(id=dict(type="string", pattern="^[a-z][a-z0-9-]{0,39}$"),
                    rationale=_string(1, 500), path=dict(type="string"), line=_string(2, 512),
                    targets=dict(type="array", uniqueItems=True, minItems=1, items=dict(enum=sorted(TARGETS))),
-                   steps=dict(type="array", minItems=2, maxItems=12, items=dict(oneOf=steps)))
+                   steps=dict(type="array", minItems=2, maxItems=12, items=step))
     return _object(reviewed=reviewed, impact=_object(**{axis: _string(12, 400) for axis in AXES}),
                    cases=dict(type="array", maxItems=3, items=case))
 
@@ -156,6 +162,17 @@ def _partition(context, rows):
 
 async def _turn(factory, config, current, role, task, data, ids):
     schema = _schema(role, ids)
+    schema["description"] = (
+        "Return one object. reviewed contains precisely these strings if inspected: " + _dump(ids) + ". " +
+        {"inspect": "report is one short plain string, aim for 600 characters. Include one exact full "
+                    "assigned path and one relevant changed line where present. Do not list every file in prose.",
+         "review": "report is one short string, aim for 320 characters. Include one exact full assigned "
+                   "path AND one literal proposed case ID. Give a specific reason for your verdict.",
+         "design": 'For each case quote one exact changed line (with +/- and indentation). '
+                   'Use concise impact strings of 20-120 characters. Use 1-3 focused cases. '
+                   'Example step {"op":"tab_new","expect":{"named":true,"tablist":true,"tabs":2,'
+                   '"selected":2,"page":"blank"}}. Every step includes named:true and tablist:true. '
+                   'Use only ALL exact fields for that operation, from this lookup: ' + _dump(SCHEMA)}[role])
     system = RULES + task + "\n" + BROWSER + _dump(SCHEMA)
     messages = [dict(role="system", content=system), dict(role="user", content=_dump(data))]
     tools = [dict(function=dict(name="qa_" + role, parameters=schema))]
