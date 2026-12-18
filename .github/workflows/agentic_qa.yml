@@ -100,7 +100,9 @@ jobs:
   evidence_ready:
     name: Resume collection after manual evidence is posted
     needs: [plan, execute]
-    if: needs.plan.outputs.mode == 'pr' && needs.plan.outputs.collection == 'wait'
+    if: >-
+      needs.plan.result == 'success' && needs.execute.result == 'success' &&
+      needs.plan.outputs.mode == 'pr' && needs.plan.outputs.collection == 'wait'
     environment: agentic-qa-manual-ready
     permissions: {}
     runs-on: ubuntu-24.04
@@ -112,8 +114,11 @@ jobs:
     name: Verify every required observation
     needs: [plan, execute, evidence_ready]
     # A rejected, failed or cancelled hold must never become a direct run.
+    # tools/agentic_qa/test_workflows.py runs these expressions in
+    # test_manual_window_cannot_skip_validation_or_resume_a_failed_job.
     if: >-
       !cancelled() && needs.plan.result == 'success' && needs.execute.result == 'success' &&
+      (needs.plan.outputs.mode == 'pr' || needs.plan.outputs.mode == 'stable') &&
       ((needs.plan.outputs.collection == 'direct' && needs.evidence_ready.result == 'skipped') ||
        (needs.plan.outputs.collection == 'wait' && needs.plan.outputs.mode == 'pr' && needs.evidence_ready.result == 'success'))
     runs-on: ubuntu-24.04

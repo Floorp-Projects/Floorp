@@ -137,7 +137,8 @@ class Workflows(unittest.TestCase):
                          "vars.AGENTIC_QA_HOLD_PR == steps.intake.outputs.pr && 'wait' || 'direct' }}")
         hold = jobs["evidence_ready"]
         self.assertEqual(hold["needs"], ["plan", "execute"])
-        self.assertEqual(hold["if"], "needs.plan.outputs.mode == 'pr' && needs.plan.outputs.collection == 'wait'")
+        self.assertEqual(hold["if"], "needs.plan.result == 'success' && needs.execute.result == 'success' && "
+                         "needs.plan.outputs.mode == 'pr' && needs.plan.outputs.collection == 'wait'")
         self.assertEqual(hold["environment"], "agentic-qa-manual-ready")
         self.assertEqual(hold["permissions"], {})
         self.assertEqual(hold["steps"], [
@@ -172,17 +173,20 @@ class Workflows(unittest.TestCase):
         ]) {
           const collection = route({intake:{outputs:{mode, pr}}}, {AGENTIC_QA_HOLD_PR:target});
           assert.equal(collection, expected);
-          assert.equal(hold({plan:{outputs:{mode, collection}}}), expected === 'wait');
+          assert.equal(hold({plan:{result:'success',outputs:{mode, collection}},
+                             execute:{result:'success'}}), expected === 'wait');
         }
         const outcomes = ['success', 'failure', 'cancelled', 'skipped'];
-        for (const mode of ['pr','stable'])
-        for (const collection of ['direct','wait',''])
+        for (const mode of ['pr','stable','exempt',''])
+        for (const collection of ['direct','wait','','unexpected'])
         for (const cancelled of [false,true])
         for (const plan of outcomes)
         for (const execute of outcomes)
         for (const ready of outcomes) {
           const needs = {plan:{result:plan,outputs:{collection,mode}},
                          execute:{result:execute},evidence_ready:{result:ready}};
+          assert.equal(hold(needs), mode === 'pr' && collection === 'wait' &&
+                                    plan === 'success' && execute === 'success');
           const expected = [
             'stable/direct/false/success/success/skipped',
             'pr/direct/false/success/success/skipped',
