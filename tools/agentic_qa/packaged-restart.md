@@ -16,7 +16,12 @@ Never copy a snapshot into a running profile.
   order and selection in sessionstore.jsonlz4. Relaunch on the same profile.
   For upgrade, seed on the bound previous Stable and relaunch on the candidate,
   verifying the build transition. Require the consumed previous.jsonlz4 to
-  match the clean session digest.
+  match the clean session digest. After the previous Stable exits cleanly,
+  hash sessionstore.jsonlz4 before launching the candidate. After candidate
+  shutdown, hash sessionstore-backups/previous.jsonlz4. The mandatory event
+  fields session_sha256 and consumed_sha256 must be identical. These are
+  artifact-dependent values checked by contract.py in addition to the
+  Boolean UI observations. A matching tab list cannot substitute for them.
 - Before interacting, both preferences must persist. The tracked open tabs
   must be exactly M-left then M, both visible, M active and M-closed absent
   from live and saved open tabs. For restored-tabs, require the vertical

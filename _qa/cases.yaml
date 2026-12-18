@@ -59,7 +59,7 @@ items:
       tab_order: true
       tab_selected: true
       closed_tab_absent: true
-    observation: Verify the build transition, the original session bytes and preference, both open tabs in order, selection and absence of the closed tab on the candidate.
+    observation: After clean previous-Stable shutdown record session_sha256 of sessionstore.jsonlz4 before launching the candidate. Verify the build transition, persisted homepage and browser.startup.page, both open tabs in order, selection and absence of the closed tab. After clean candidate shutdown require consumed_sha256 of sessionstore-backups/previous.jsonlz4 to equal session_sha256. Missing or different bytes fail even when the tabs look correct.
     cleanup: Stop both owned installations and discard their shared test profile.
   - id: two-window-restart
     spec: tools/agentic_qa/packaged-restart.md

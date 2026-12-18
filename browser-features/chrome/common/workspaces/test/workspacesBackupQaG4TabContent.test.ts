@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 // QA group g4 (H-*): contents of tabs after an additive restore.
+//
+// workspaces.reopen-layout exercises whole, contiguous, unpinned groups and
+// two-pane splits in tabs mode. Retain only eligible tabs after filtering.
+// If a member is filtered out, do not serialize a partial group or its label.
+// Noncontiguous, pinned, mixed, nested or invalidly labelled containers have
+// no layout record. Eligible tabs still reopen individually. Legacy backups
+// without layout metadata have the same behavior. Neither counts as a
+// failed layout operation. Workspace mode does not capture layout metadata.
+//
+// A recorded container that cannot be rebuilt must instead produce
+// restore-partial-failure with layoutFailures, without losing the count of
+// live tabs. Reject malformed records before starting an additive restore.
+// The packaged manual case must still verify visible order and interaction.
 import {
   assert,
   assertEquals,
@@ -446,6 +459,146 @@ async function testCancelledHistoryFlush(): Promise<void> {
   });
 }
 
+// A closed owner can no longer run its timeout or promise continuations.
+// The surviving window must release its listener before the flush resolves.
+async function testFlushOwnerClosed(start: string): Promise<void> {
+  await withCleanup(async (track) => {
+    await withWindows(false, false, async (open) => {
+      const survivor = (await open()) as QaWindow;
+      const owner = (await open()) as QaWindow;
+      const backup = owner.workspacesBackupFuncs;
+      assert(backup, "owner exposes the backup API");
+      const tabs = gb(survivor) as QaGBrowser & {
+        addTabsProgressListener(listener: unknown): void;
+        removeTabsProgressListener(listener: unknown): void;
+      };
+      const survivingBackup = survivor.workspacesBackupFuncs;
+      assert(survivingBackup, "survivor exposes the backup API");
+      const active = tabs.addTab(start, {
+        triggeringPrincipal: Services.scriptSecurityManager
+          .getSystemPrincipal(),
+      });
+      tabs.selectedTab = active;
+      const held = tabs.getBrowserForTab(active);
+      await waitFor(
+        () => held.contentTitle === "first",
+        "survivor page loaded",
+      );
+      const manualFiles = async () =>
+        (await survivingBackup.listBackups())
+          .filter((entry) => entry.kind === "manual")
+          .map((entry) => entry.fileName)
+          .sort();
+      const before = await manualFiles();
+      // listBackups skips invalid records. Check disk too, so a truncated
+      // result or abandoned temporary file cannot masquerade as no output.
+      const files = async () =>
+        (await IOUtils.exists(backupDir()))
+          ? (await IOUtils.getChildren(backupDir())).sort()
+          : [];
+      const priorFiles = await files();
+      const hold = Promise.withResolvers<boolean>();
+      const flush = TabStateFlusher.flush;
+      const add = tabs.addTabsProgressListener;
+      const remove = tabs.removeTabsProgressListener;
+      let registration: unknown;
+      let observed: unknown;
+      const removed = new Set<unknown>();
+      tabs.addTabsProgressListener = function (listener) {
+        add.call(this, listener);
+        registration = listener;
+      };
+      tabs.removeTabsProgressListener = function (listener) {
+        remove.call(this, listener);
+        removed.add(listener);
+      };
+      TabStateFlusher.flush = (browser) => {
+        if (browser !== held) return flush.call(TabStateFlusher, browser);
+        observed = registration;
+        return hold.promise;
+      };
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const capture = backup.backupNow().then(
+          () => "published",
+          (error: Error) => error.message,
+        );
+        await waitFor(() => !!observed, "survivor is being flushed");
+        assert(!removed.has(observed), "listener remains during the flush");
+        owner.close();
+        await waitFor(
+          () => owner.closed && removed.has(observed),
+          "closing owner removes listener from surviving window",
+          5000,
+        );
+        const outcome = await Promise.race([
+          capture,
+          new Promise<string>((resolve) => {
+            timeout = setTimeout(() => resolve("pending"), 5000);
+          }),
+        ]);
+        assertEquals(
+          outcome,
+          "tab-history-flush-interrupted",
+          "capture aborted while still held",
+        );
+        assertStringArrayEqual(
+          await manualFiles(),
+          before,
+          "no aborted backup published",
+        );
+      } finally {
+        clearTimeout(timeout);
+        hold.resolve(true);
+        TabStateFlusher.flush = flush;
+        tabs.addTabsProgressListener = add;
+        tabs.removeTabsProgressListener = remove;
+      }
+      await settle();
+      assertStringArrayEqual(
+        await files(),
+        priorFiles,
+        "no file left after releasing the flush",
+      );
+      assertEquals(tabs.selectedTab, active, "survivor selection unchanged");
+      assertEquals(held.currentURI.spec, start, "survivor page unchanged");
+
+      const retry = await survivingBackup.backupNow();
+      track(retry.fileName);
+      assert(!before.includes(retry.fileName), "retry uses a new file");
+      assertStringArrayEqual(
+        await manualFiles(),
+        [...before, retry.fileName].sort(),
+        "only the successful retry publishes a backup",
+      );
+      assertStringArrayEqual(
+        await files(),
+        [...priorFiles, PathUtils.join(backupDir(), retry.fileName)].sort(),
+        "retry leaves exactly one new file and no delayed aborted output",
+      );
+      const saved = await readBackup(retry.fileName);
+      assertEquals(saved.kind, "manual", "retry writes a manual record");
+      assertEquals(saved.mode, "tabs", "retry remains in tabs mode");
+      const copies = saved.windows.flatMap((w) => w.tabs).filter((t) =>
+        t.url === start
+      );
+      assertEquals(
+        copies.length,
+        1,
+        "retry captures the surviving page exactly once",
+      );
+      assert(copies[0].isSelected, "retry preserves the selected page");
+      const state = copies[0].state as SessionTabState;
+      assertEquals(state.index, 1, "retry preserves the history index");
+      assertEquals(
+        state.entries?.map((entry) => entry.url).join(","),
+        start,
+        "retry preserves the exact history",
+      );
+    }, false);
+  });
+}
+
 // Keep a second live tab outstanding after the first tab has flushed.
 async function testInterruptedCapture(
   hung: boolean,
@@ -507,6 +660,7 @@ async function testInterruptedCapture(
           "getPublicIdentities",
         );
         const flush = TabStateFlusher.flush;
+        let identityRechecked = false;
         const first = Promise.withResolvers<void>();
         const hold = Promise.withResolvers<boolean>();
         TabStateFlusher.flush = async (browser) => {
@@ -545,11 +699,13 @@ async function testInterruptedCapture(
               Object.defineProperty(identities, "getPublicIdentities", {
                 configurable: true,
                 writable: true,
-                value: () =>
-                  rows.map((row) => ({
+                value: () => {
+                  identityRechecked = true;
+                  return rows.map((row) => ({
                     ...row,
                     floorpPrivateContainer: row === next,
-                  })),
+                  }));
+                },
               });
             } else if (change === "restore") {
               assert(otherBackup, "second window backup controller");
@@ -591,8 +747,28 @@ async function testInterruptedCapture(
             }
             hold.resolve(true);
           }
+          const failure = await capture;
+          if (change === "identity") {
+            // captureAllWorkspaces compares captureContainerId() again after
+            // flushing. H-34 reports private-container-detection-failed;
+            // H-35 wraps that failure as pre-restore-failed before replacement.
+            assert(
+              identityRechecked,
+              "private container rechecked after flush",
+            );
+            assertEquals(
+              tabs.selectedTab,
+              active,
+              "selection survived identity change",
+            );
+            assertEquals(
+              fast.currentURI.spec,
+              start,
+              "original page still visible",
+            );
+          }
           assertEquals(
-            await capture,
+            failure,
             safety
               ? "pre-restore-failed"
               : hung
@@ -682,7 +858,7 @@ async function testContainers(): Promise<void> {
         tab(missing, { userContextId: 4242 }),
       ],
     }]),
-    async (win, result) => {
+    async (win, result, before) => {
       assert(
         result.success,
         `H-04 restore with deleted container succeeds ${
@@ -693,6 +869,22 @@ async function testContainers(): Promise<void> {
       const b = findTab(win, missing);
       assert(a && b, "both tabs restored");
       assertEquals(a.getAttribute("usercontextid"), "1", "H-03 container kept");
+      const added = newTabs(win, before);
+      assertEquals(added.length, 2, "H-04 exactly two restored tabs");
+      assert(
+        a !== b && added.includes(a) && added.includes(b),
+        "H-04 restore both distinct URLs into the target window",
+      );
+      assertEquals(
+        b.getAttribute("usercontextid"),
+        "0",
+        "H-04 deleted container falls back to the default container",
+      );
+      assertEquals(
+        (b as unknown as { userContextId: number }).userContextId,
+        0,
+        "H-04 restored tab has no orphan cookie jar",
+      );
       await note("H-04 usercontextid", {
         attribute: b.getAttribute("usercontextid"),
         identity: (b as unknown as { userContextId?: number }).userContextId,
@@ -1259,7 +1451,16 @@ async function testSsbWindow(): Promise<void> {
           () => !!findTab(ssb, url),
           "SSB window shows its start URL",
         );
+        assertEquals(
+          ssb.document.documentElement.getAttribute("taskbartab"),
+          "qa-g4-ssb",
+          "H-21 fixture is a taskbar tab window",
+        );
         win.focus();
+        await waitFor(
+          () => Services.wm.getMostRecentWindow("navigator:browser") === win,
+          "H-21 focus the normal window before capture",
+        );
         const summary = await backup.backupNow();
         track(summary.fileName);
         const file = await readBackup(summary.fileName);
@@ -1270,12 +1471,38 @@ async function testSsbWindow(): Promise<void> {
           captured,
           ssbAttr: ssb.document.documentElement.getAttribute("taskbartab"),
         });
+        // Tabs-mode captures non-private browser windows. Each unfocused
+        // window restores separately, without replacing the original tabs.
+        assertEquals(file.mode, "tabs", "H-21 additive tabs mode");
+        const records = file.windows.flatMap((w) =>
+          w.tabs.filter((t) => t.url === url).map(() => w)
+        );
+        assertEquals(records.length, 1, "H-21 capture the SSB URL once");
+        assert(!records[0].isFocused, "H-21 SSB is not the restore target");
+        const original = findTab(ssb, url);
+        assert(original, "H-21 original SSB tab still present");
+        const priorWindows = browserWindows();
         const before = [...gb(win).tabs];
         const result = await backup.restoreBackup(summary.fileName);
         await settle();
         assert(
           result.success,
           `H-21 restore succeeds ${JSON.stringify(result)}`,
+        );
+        const matches = browserWindows().flatMap((owner) =>
+          gb(owner).tabs.filter((t) => tabUrls(owner, t).includes(url))
+            .map((tab) => ({ owner, tab }))
+        );
+        assertEquals(matches.length, 2, "H-21 original plus exactly one copy");
+        assert(
+          matches.some(({ owner, tab }) => owner === ssb && tab === original),
+          "H-21 original SSB tab survives",
+        );
+        const copy = matches.find(({ owner }) => !priorWindows.includes(owner));
+        assert(copy, "H-21 restore into a new window, never the caller");
+        assert(
+          !copy.owner.document.documentElement.getAttribute("taskbartab"),
+          "H-21 restored window is a normal browser window",
         );
         await note("H-21 restored", {
           intoCurrentWindow: newTabs(win, before).some((t) =>
@@ -1288,6 +1515,31 @@ async function testSsbWindow(): Promise<void> {
       }
     }, false);
   });
+}
+
+type LayoutTab = XULElement & {
+  group?: { tabs: XULElement[]; label: string; collapsed: boolean };
+  splitview?: { tabs: XULElement[] };
+};
+
+function assertLayout(tabs: LayoutTab[], stage: string): void {
+  const [one, two, left, right] = tabs;
+  const group = one.group;
+  const split = left.splitview;
+  assert(group && group === two.group, stage + " H-23 same tab group");
+  assertEquals(group.label, "QA g4", stage + " H-23 original label");
+  assert(
+    group.tabs.length === 2 && group.tabs[0] === one && group.tabs[1] === two,
+    stage + " H-23 exact ordered members",
+  );
+  assert(!left.group && !right.group, stage + " H-23 split outside group");
+  assert(split && split === right.splitview, stage + " H-22 same split");
+  assert(
+    split.tabs.length === 2 && split.tabs[0] === left &&
+      split.tabs[1] === right,
+    stage + " H-22 exact left and right panes",
+  );
+  assert(!one.splitview && !two.splitview, stage + " H-22 group outside split");
 }
 
 // H-22 / H-23: split view and tab groups survive a round trip.
@@ -1315,6 +1567,7 @@ async function testSplitViewAndGroups(): Promise<void> {
         split = true;
       }
       await settle();
+      assertLayout(created, "source");
       const sourceInSplit = created.filter((t) =>
         !!(t as unknown as { splitview?: unknown }).splitview
       ).length;
@@ -1346,6 +1599,22 @@ async function testSplitViewAndGroups(): Promise<void> {
           !!(t as unknown as { splitview?: unknown }).splitview
         ).length,
       });
+      const restored = urls.map((url) => {
+        const matches = added.filter((t) => tabUrls(win, t).includes(url));
+        assertEquals(matches.length, 1, `H-22/H-23 one copy of ${url}`);
+        return matches[0] as LayoutTab;
+      });
+      assertEquals(new Set(restored).size, 4, "H-22/H-23 four distinct tabs");
+      assertLayout(restored, "restored");
+      const group = restored[0].group;
+      assert(group, "H-23 restored group");
+      g.selectedTab = restored[2];
+      group.collapsed = true;
+      await waitFor(() => group.collapsed, "H-23 group collapses");
+      assertLayout(restored, "collapsed");
+      group.collapsed = false;
+      await waitFor(() => !group.collapsed, "H-23 group expands");
+      assertLayout(restored, "expanded");
     }, false);
   });
 }
@@ -1389,6 +1658,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "H-26 eager container history has no placeholder load",
       fn: testContainerHistoryPlaceholder,
+    },
+    {
+      name: "closing the flush owner releases other windows",
+      fn: () => withLocalHistoryPages(testFlushOwnerClosed),
     },
     {
       name: "H-27 hung flush aborts and releases the next backup",

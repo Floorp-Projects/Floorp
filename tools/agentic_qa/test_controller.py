@@ -41,7 +41,7 @@ class Controller(unittest.TestCase):
         self.enterContext(patch.object(ci, "WORK", self.work))
         self.enterContext(patch.object(ci, "ARTIFACT", self.work / "report"))
         ci.ARTIFACT.mkdir()
-        self.enterContext(patch.dict(os.environ, QA_MAINTAINERS="42", GITHUB_OUTPUT=str(self.work / "outputs")))
+        self.enterContext(patch.dict(os.environ, QA_MAINTAINERS="73892113,42", GITHUB_OUTPUT=str(self.work / "outputs")))
         self.ask = self.enterContext(patch("devin.ask"))
         self.sleep = self.enterContext(patch("controller.time.sleep"))
         self.github = self.enterContext(patch("controller.github_api", side_effect=self.get))
@@ -133,6 +133,48 @@ class Controller(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.pr_input()
         self.ask.assert_not_called()
+
+    def test_daylight_needs_a_signed_scope_header_and_a_complete_isolated_diff(self):
+        self.changes = [dict(filename="browser-features/chrome/common/split-view/test/splitViewUtilities.test.ts",
+                             status="modified", additions=1, deletions=0, changes=1,
+                             patch="@@ -20,0 +21 @@\n+// Cover reversed pane order.")]
+        header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
+        marker = "DAYLIGHT_SCOPE=UNAFFECTED\n"
+        row = dict(id=111, state="COMMENTED", commit_id=HEAD,
+                   user=dict(login="floorp-review[bot]", type="Bot", id=369911452))
+        def get(endpoint):
+            return row if endpoint == "pulls/9/reviews/111" else self.get(endpoint)
+        self.github.side_effect = get
+        def count(items):
+            return sum(len(set(i["targets"]) & {"linux-x64", "windows-x64", "macos-arm64"})
+                       for i in items if i["automation"] == "manual")
+        with patch("controller.inventory", return_value=list(TRACKED.values())), \
+                patch("cases.local", return_value=list(TRACKED.values())), \
+                patch("mira_audit.valid_signature", return_value=True) as signature:
+            def receipt(text):
+                row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
+            receipt("<pre>" + marker)
+            self.assertEqual(count(self.pr_input()["context"]["cases"]), 38)
+            receipt(marker + "<pre>")
+            prepared = self.pr_input()
+            items = prepared["context"]["cases"]
+            self.assertEqual(count(items), 24)
+            self.assertEqual(prepared["context"]["daylight_excluded"], sorted(ci.DAYLIGHT))
+            self.ask.return_value = "operator", dict(order=[i["key"] for i in items], explore=[])
+            plan = ci.instructions(prepared)
+            ci.recheck(plan)
+            receipt("<pre>")
+            with self.assertRaises(ValueError):
+                ci.recheck(plan)
+            receipt(marker + "<pre>")
+            signature.return_value = False
+            with self.assertRaises(ValueError):
+                self.pr_input()
+            signature.return_value = True
+            self.changes[0]["filename"] = ".github/workflows/package.yml"
+            self.assertEqual(count(self.pr_input()["context"]["cases"]), 38)
+            with self.assertRaises(ValueError):
+                ci.recheck(plan)
 
     def test_pr_rechecks_live_head_review_and_package(self):
         plan = self.pr_plan()
@@ -229,15 +271,20 @@ class Controller(unittest.TestCase):
                 ci.instructions(data)
             self.ask.assert_not_called()
 
-    def test_stable_images_need_another_maintainer_on_the_frozen_proof(self):
+    def test_personal_stable_review_requires_a_separate_comment_on_the_frozen_proof(self):
         plan = plan_for("stable")
-        manual = [dict(user=42, comment=123, screenshot="image")]
+        manual = [dict(user=73892113, comment=123, screenshot="image")]
         fingerprint = digest({"plan": digest(plan), "manual": manual})
         comment = dict(id=999, body="floorp-qa-reviewed-v1 " + fingerprint,
-                       commit_id=HEAD, user=dict(id=45, type="User"), created_at="t", updated_at="t")
+                       commit_id=HEAD, user=dict(id=73892113, type="User"), created_at="t", updated_at="t")
         def verify(comments):
-            return ci.independent_stable_review(plan, manual, comments, {42, 45})
-        self.assertEqual(verify([comment])["user"], 45)
+            return ci.stable_image_review(plan, manual, comments)
+        self.assertEqual(verify([comment])["user"], 73892113)
+        for value in ("", "42", "073892113", "738921130"):
+            with patch.dict(os.environ, QA_MAINTAINERS=value), self.assertRaises(ValueError):
+                verify([comment])
+        with self.assertRaises(ValueError):
+            verify([dict(comment, user=dict(id=73892113, type="Bot"))])
         for rows in ([], [dict(comment, user=dict(id=42, type="User"))], [dict(comment, updated_at="u")],
                      [dict(comment, commit_id=MAIN)], [comment, comment]):
             with self.assertRaises(ValueError):
@@ -404,7 +451,7 @@ class Controller(unittest.TestCase):
                     **manual_identity(plan, item),
                     observed="Navigation, tab and window round trips completed on this build",
                     status="pass", screenshot=base64.b64encode(screenshot()).decode())
-        comment = dict(id=555, commit_id=HEAD, user={"id": 42, "type": "User"}, created_at="t", updated_at="t",
+        comment = dict(id=555, commit_id=HEAD, user={"id": 73892113, "type": "User"}, created_at="t", updated_at="t",
                        body="floorp-qa-v1\n" + json.dumps(data))
         self.sleep.side_effect = lambda _: self.comments.append(comment)
         summary = ci.check_results(plan)
@@ -422,7 +469,7 @@ class Controller(unittest.TestCase):
         self.comments = [comment] + earlier + [dict(comment, id=556)]
         with self.assertRaisesRegex(ValueError, "Ambiguous"):
             ci.recheck_evidence(plan, summary)
-        for changed in ([], [comment, comment], [dict(comment, id=556)], [dict(comment, updated_at="edited")]):
+        for changed in ([], [dict(comment, user=dict(id=42, type="User"))], [comment, comment], [dict(comment, id=556)], [dict(comment, updated_at="edited")]):
             self.comments = changed
             with self.assertRaises(ValueError):
                 ci.recheck_evidence(plan, summary)
@@ -578,7 +625,7 @@ class Controller(unittest.TestCase):
         fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
         self.assertIn(fingerprint, (self.work / "summary.md").read_text())
         os.environ["QA_FINGERPRINT"] = fingerprint
-        approval = dict(state="approved", user=dict(id=42, type="User"), comment=fingerprint,
+        approval = dict(state="approved", user=dict(id=73892113, type="User"), comment=fingerprint,
                         environments=[dict(name="agentic-qa-pr-evidence")])
         self.github.side_effect = lambda url: [approval] if url == f"actions/runs/{RUN}/approvals" else self.get(url)
         command("confirm")

@@ -194,7 +194,13 @@ Deno.test("shared packaging selects the channel and isolates validation-only run
     "uses: ./.github/workflows/publish_release.yml",
   );
   assertStringIncludes(qa, "uses: ./.github/workflows/agentic_qa.yml");
-  assertEquals(qa.includes("secrets:"), false);
+  // Name just the controller key. Neither signing nor publishing secrets
+  // may cross this boundary, even through inherited or aliased bindings.
+  const binding =
+    "    secrets:\n      WINDSURF_API_KEY: ${{ secrets.WINDSURF_API_KEY }}\n    with:";
+  assertStringIncludes(qa, binding);
+  assertEquals(/\bsecrets\b/i.test(qa.replace(binding, "")), false);
+  assertEquals(environmentDeclarations(qa), []);
   assertEquals(qa.includes(": write"), false);
   assertStringIncludes(qa, "needs: assemble-release-bundle");
   assertStringIncludes(
