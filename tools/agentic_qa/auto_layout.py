@@ -102,10 +102,29 @@ class UI:
         self.js("g.removeTab(strip[0],{animate:false});")
         self.wait("initial-tab-closed", "strip.length===1 && strip[0]===active")
 
+    def _tab_point(self, index, title):
+        # A group can expose its members while they are still expanding.
+        # A single rect at that point can target a neighbour by pointerDown.
+        end = time.monotonic() + 15
+        prior = None
+        while time.monotonic() < end:
+            rect = self.js("""
+                const tab=strip[arguments[1]];
+                if (!visible(tab) || name(tab)!==arguments[2]) return null;
+                const r=tab.getBoundingClientRect();
+                const x=Math.round(r.left+r.width/2), y=Math.round(r.top+r.height/2);
+                const hit=d.elementFromPoint(x,y);
+                if (!hit || !tab.contains(hit) || hit.closest('.tab-close-button')) return null;
+                return [x,y,r.left,r.top,r.width,r.height];
+            """, index, title)
+            if rect and rect == prior:
+                return rect[:2]
+            prior = rect
+            time.sleep(.12)
+        raise Mismatch("unstable-tab-target")
+
     def select(self, index, title):
-        self.wait("tab-not-visible", "visible(strip[arguments[1]])", index)
-        x, y = self.js("""const r=strip[arguments[1]].getBoundingClientRect();
-            return [Math.round(r.left+r.width/2), Math.round(r.top+r.height/2)]""", index)
+        x, y = self._tab_point(index, title)
         self.client.command("WebDriver:PerformActions", {"actions": [{
             "type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [
                 {"type": "pointerMove", "duration": 0, "origin": "viewport", "x": x, "y": y},
@@ -273,6 +292,15 @@ def _archives(ui):
     return ui.js("return all('.workspaceRestoreItemName').filter(visible).map(e=>e.textContent.trim())")
 
 
+def _archive_width(ui, *, wide):
+    # Before and after a faithful restore the two tabs can look identical.
+    # Exercise both toolbar layouts without changing the selected container.
+    ui.client.command("WebDriver:SetWindowRect", {"width": 1200 if wide else 960, "height": 840})
+    ui.wait("archive-window-width", "(w.innerWidth >= 1100) === arguments[1] && w.innerWidth > 0", wide)
+    _require(ui.js("return strip.length===2 && strip[0]===active"), "archive-selection-changed")
+    _history(ui, 2)
+
+
 def _archive(ui):
     client = ui.client
     ui.replace_start("Other")
@@ -300,6 +328,7 @@ def _archive(ui):
     ui.select(0, "Last")
     _history(ui, 2)
     _require(ui.js("return strip[0]===active"), "first-container-not-selected")
+    _archive_width(ui, wide=False)
     ui.snap("before")
     ui.popup()
     ui.wait("workspace-context-source", "visible(button('B')) && button('B').id==='workspace-'+current()")
@@ -326,6 +355,7 @@ def _archive(ui):
     stages = ui.js("""return {restored:all('.workspaceButton').filter(b=>b.label==='B').map(b=>b.label),
         tabs:strip.length,selected:strip.indexOf(active)+1}""")
     _require(stages["selected"] == 1, "wrong-restored-container")
+    _archive_width(ui, wide=True)
     stages.update(archived=archived, containers=[], positions=[], sequence=[], back=[], forward=[])
     for i, label in enumerate(("restored", "back", "forward", "activated", "second_back", "second_forward")):
         if i == 3:

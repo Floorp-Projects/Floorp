@@ -81,3 +81,49 @@ class LayoutTest(unittest.TestCase):
             layout._flush(ui)
         ui.client.command.assert_called_once()
         ui.click.assert_not_called()
+
+    def test_expanding_group_requires_stable_hit_before_single_click(self):
+        ui = layout.UI.__new__(layout.UI)
+        ui.client = Mock()
+        moving = [460, 20, 410, 0, 100, 40]
+        settled = [710, 20, 610, 0, 200, 40]
+        # An intercepted hit between two identical rectangles breaks stability.
+        ui.js = Mock(side_effect=[moving, settled, None, settled, settled])
+        ui.wait = Mock()
+        ui.selected = Mock(return_value="Left")
+        with patch.object(layout.time, "sleep"):
+            self.assertEqual(ui.select(3, "Left"), "Left")
+        self.assertEqual(ui.js.call_count, 5)
+        self.assertTrue(all(c.args[1:] == (3, "Left") for c in ui.js.call_args_list))
+        ui.client.command.assert_called_once()
+        command, payload = ui.client.command.call_args.args
+        self.assertEqual(command, "WebDriver:PerformActions")
+        actions = payload["actions"][0]["actions"]
+        self.assertEqual([a["type"] for a in actions], ["pointerMove", "pointerDown", "pointerUp"])
+        self.assertEqual([actions[0]["x"], actions[0]["y"]], settled[:2])
+        ui.wait.assert_called_once_with("tab-not-selected", "strip[arguments[1]]===active", 3)
+        ui.selected.assert_called_once_with("Left")
+
+    def test_moving_tab_never_receives_click(self):
+        ui = layout.UI.__new__(layout.UI)
+        ui.client = Mock()
+        ui.js = Mock(side_effect=[[460, 20, 410, 0, 100, 40], [460, 20, 400, 0, 120, 40]])
+        with patch.object(layout.time, "monotonic", side_effect=[0, 1, 2, 16]), \
+                patch.object(layout.time, "sleep"), self.assertRaisesRegex(Mismatch, "unstable-tab-target"):
+            ui.select(3, "Left")
+        ui.client.command.assert_not_called()
+
+    def test_archive_resize_requires_history_and_first_container(self):
+        for wide, width in ((False, 960), (True, 1200)):
+            with self.subTest(wide=wide), patch.object(layout, "_history") as history:
+                ui = Mock()
+                ui.js.return_value = True
+                layout._archive_width(ui, wide=wide)
+                ui.client.command.assert_called_once_with("WebDriver:SetWindowRect", {"width": width, "height": 840})
+                self.assertIs(ui.wait.call_args.args[-1], wide)
+                history.assert_called_once_with(ui, 2)
+                ui.js.return_value = False
+                with self.assertRaisesRegex(Mismatch, "archive-selection-changed"):
+                    layout._archive_width(ui, wide=wide)
+                ui.select.assert_not_called()
+                ui.snap.assert_not_called()
