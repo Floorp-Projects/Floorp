@@ -169,9 +169,9 @@ async def _turn(factory, config, current, role, task, data, ids):
          "review": "report is one short string, aim for 320 characters. Include one exact full assigned "
                    "path AND one literal proposed case ID. Give a specific reason for your verdict.",
          "design": 'For each case quote one exact changed line (with +/- and indentation). '
-                   'Use concise impact strings of 20-120 characters. Use 1-3 focused cases. '
+                   'Use concise impact strings of 20-120 characters. Prefer one focused 4-8 step test if it can exercise the risk. Do not duplicate JSON keys. '
                    'Example step {"op":"tab_new","expect":{"named":true,"tablist":true,"tabs":2,'
-                   '"selected":2,"page":"blank"}}. Every step includes named:true and tablist:true. No fields from other operations. '
+                   '"selected":2,"page":"blank"}}. Each expect object has exactly one named:true, one tablist:true, and each other operation field once. No fields from other operations. '
                    'Use only ALL exact fields for that operation, from this lookup: ' + _dump(SCHEMA)}[role])
     system = RULES + task + "\n" + BROWSER + _dump(SCHEMA)
     messages = [dict(role="system", content=system), dict(role="user", content=_dump(data))]

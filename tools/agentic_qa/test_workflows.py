@@ -71,7 +71,7 @@ class Workflows(unittest.TestCase):
         ]:
             with self.subTest(display=display, product=product):
                 proc = subprocess.run(["bash", "-e", "-c", wrapper + script],
-                    env=dict(RUNNER_ENVIRONMENT="github-hosted", RUNNER_OS="Linux", DISPLAY=":1", MOZ_HEADLESS="1",
+                    env=dict(QA_HOST="github-hosted", RUNNER_OS="Linux", DISPLAY=":1", MOZ_HEADLESS="1",
                              product_status=str(product), display_status=str(display)),
                     capture_output=True, text=True, timeout=5)
                 self.assertEqual((proc.returncode, proc.stdout.strip()), (code, event), proc.stderr)
