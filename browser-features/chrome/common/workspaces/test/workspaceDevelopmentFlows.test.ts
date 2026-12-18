@@ -185,10 +185,19 @@ export async function runAllTests(): Promise<void> {
           // popupshowing/activateItem test with Gecko's XUL popup backend.
           const nativePref = "widget.macos.native-context-menus";
           const mac = Services.appinfo.OS === "Darwin";
-          const hadPref = Services.prefs.prefHasUserValue(nativePref);
-          const previous = Services.prefs.getBoolPref(nativePref, true);
+          const prefs = [nativePref, "widget.macos.native-anchored-menus"].map(
+            (name) => ({
+              name,
+              hadPref: Services.prefs.prefHasUserValue(name),
+              previous: Services.prefs.getBoolPref(name, true),
+            }),
+          );
           try {
-            if (mac) Services.prefs.setBoolPref(nativePref, false);
+            if (mac) {
+              for (const { name } of prefs) {
+                Services.prefs.setBoolPref(name, false);
+              }
+            }
             await withMenuCleanup(async () => {
               root.openPopup(moving, "after_start", 0, 0, true, false);
               await waitFor(
@@ -200,7 +209,9 @@ export async function runAllTests(): Promise<void> {
                 moving,
                 "native context menu selects the intended tab",
               );
-              popup.openPopup(menu, "end_before", 0, 0, false, false);
+              // Ask the owning menu to open its child. Opening a standalone
+              // popup can dismiss the root and clear TabContextMenu.contextTab.
+              (menu as Element & { open: boolean }).open = true;
               await waitFor(
                 () => popup.state === "open",
                 "workspace submenu opens through popupshowing",
@@ -252,8 +263,10 @@ export async function runAllTests(): Promise<void> {
             });
           } finally {
             if (mac) {
-              if (hadPref) Services.prefs.setBoolPref(nativePref, previous);
-              else Services.prefs.clearUserPref(nativePref);
+              for (const { name, hadPref, previous } of prefs) {
+                if (hadPref) Services.prefs.setBoolPref(name, previous);
+                else Services.prefs.clearUserPref(name);
+              }
             }
           }
         }),

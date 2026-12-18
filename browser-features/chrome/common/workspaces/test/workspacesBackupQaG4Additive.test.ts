@@ -9,6 +9,7 @@ import {
 import {
   settle,
   waitFor,
+  waitForStableTabs,
   withWindows,
 } from "./workspace-last-tab-test-utils.ts";
 import {
@@ -209,6 +210,7 @@ async function testWorkspacesFileWhileDisabled(): Promise<void> {
         "the other workspace's tab is hidden at capture time",
       );
       assert(!a.hasAttribute("hidden"), "current workspace tab visible");
+      await waitForStableTabs(win);
       const summary = await backup.backupNow();
       assertEquals(summary.mode, "workspaces", "capture is workspaces mode");
       fileName = summary.fileName;

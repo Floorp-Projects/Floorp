@@ -8,7 +8,12 @@ import {
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import { createRoot } from "solid-js";
-import { settle, withWindows } from "./workspace-last-tab-test-utils.ts";
+import {
+  settle,
+  waitFor,
+  waitForStableTabs,
+  withWindows,
+} from "./workspace-last-tab-test-utils.ts";
 import {
   WORKSPACE_BACKUP_CONFIG_PREF_NAME,
   WORKSPACE_BACKUP_LAST_RUN_PREF_NAME,
@@ -610,7 +615,10 @@ function lastTabCase(closeWithLastTab: boolean, exitWorkspace: boolean) {
           only,
           JSON.stringify(tabState(`${PREFIX}/last/only`)),
         );
-        await settle();
+        await waitFor(() =>
+          win.gBrowser.selectedBrowser.currentURI.spec ===
+            `${PREFIX}/last/only`, "last tab reaches its restored location");
+        await waitForStableTabs(win);
         const saved = await backup.backupNow();
         const expected = expectedTabCount(win, saved);
         const result = await backup.restoreBackup(saved.fileName);
@@ -669,6 +677,7 @@ async function testSingleWorkspace(): Promise<void> {
       [{ url: `${PREFIX}/single/a`, workspaceId: id, selected: true }],
       id,
     ));
+    await waitForStableTabs(win);
     const result = await backup.restoreBackup(fileName);
     assert(result.success, `restore succeeds (${result.error ?? ""})`);
     const restored = workspaceIdByName("single-A");

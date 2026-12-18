@@ -2086,7 +2086,22 @@ export function clearBrowserTestControlPrefs(
   }
 }
 
-async function main(): Promise<number> {
+// Start a fresh browser between window-heavy backup suites on hosted Macs.
+// Every discovered file belongs to exactly one batch, including new suites.
+export function browserBatches(files: string[]): string[][] {
+  const batches = new Map<string, string[]>();
+  for (const file of files) {
+    const group = file.match(/\/workspaces\/test\/(workspacesBackupQaG\d+)/)
+      ?.[1];
+    const key = group ?? "other";
+    const batch = batches.get(key) ?? [];
+    batch.push(file);
+    batches.set(key, batch);
+  }
+  return [...batches.values()];
+}
+
+async function main(batch?: string[]): Promise<number> {
   const startedAt = new Date();
   const logLines: string[] = [];
   const logFilePath = path.join(
@@ -2164,7 +2179,7 @@ async function main(): Promise<number> {
     );
     writeSection("Discovered Test Targets");
 
-    let testFiles = discoverBrowserTests();
+    let testFiles = batch ?? discoverBrowserTests();
     testFiles = filterByLayer(testFiles, options.layer);
     if (options.near) {
       testFiles = filterNear(testFiles, options.near);
@@ -2191,7 +2206,8 @@ async function main(): Promise<number> {
     writeLine("INFO", "Waiting for browser test results via prefs file...");
 
     const runningBeforeConnect = await hasRunningTestBrowser();
-    const scopedRun = options.near !== undefined || options.layer !== "all";
+    const scopedRun = batch !== undefined || options.near !== undefined ||
+      options.layer !== "all";
     if (runningBeforeConnect && scopedRun) {
       writeLine(
         "ERROR",
@@ -2435,6 +2451,13 @@ async function main(): Promise<number> {
           `Downloaded Firefox coverage: ${downloadedResults.length} file(s), ${downloadedTasks.length} task(s), ${passedDownloadedTasks} passed`,
         );
       }
+      if (batch && passed !== batch.length) {
+        writeLine(
+          "ERROR",
+          `Expected ${batch.length} passing files, got ${passed}`,
+        );
+        exitCode = 1;
+      }
       if (failed > 0) {
         exitCode = 1;
       }
@@ -2522,6 +2545,29 @@ async function main(): Promise<number> {
 }
 
 if (import.meta.main) {
-  const exitCode = await main();
-  Deno.exit(exitCode);
+  if (Deno.env.get("FLOORP_ISOLATE_WINDOW_TESTS") === "1") {
+    const options = parseOptions(Deno.args);
+    if (
+      !options.autoStart || options.near || options.layer !== "all" ||
+      options.listOnly || options.help
+    ) {
+      throw new Error("Window isolation requires a full auto-started run");
+    }
+    const files = discoverBrowserTests();
+    if (!files.length) throw new Error("Empty browser test discovery");
+    const batches = browserBatches(files);
+    let failed = false;
+    for (const [index, batch] of batches.entries()) {
+      console.log(
+        `Browser batch ${index + 1}/${batches.length}: ${batch.length} files`,
+      );
+      if (await main(batch) !== 0) failed = true;
+    }
+    if (failed) Deno.exit(1);
+    console.log(
+      `All ${files.length} browser files passed across ${batches.length} batches`,
+    );
+  } else {
+    Deno.exit(await main());
+  }
 }

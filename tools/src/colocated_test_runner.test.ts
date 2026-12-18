@@ -16,6 +16,7 @@ import {
 } from "./colocated_test_utils.ts";
 import {
   assertWindowsAutoStartPreflight,
+  browserBatches,
   captureWindowsReadyBrowser,
   clearBrowserTestControlPrefs,
   createWindowsAutoStartState,
@@ -1438,4 +1439,19 @@ Deno.test("Windows verified teardown combines root-only fallback failure", async
     "process query failed; spawned Deno root-only fallback failed",
   );
   assertEquals(killCount, 1);
+});
+
+Deno.test("window isolation partitions every discovered file exactly once", () => {
+  const files = [
+    "a/test/one.test.ts",
+    "a/workspaces/test/workspacesBackupQaG1Capture.test.ts",
+    "b/test/two.test.mts",
+    "a/workspaces/test/workspacesBackupQaG1Limits.test.ts",
+    "a/workspaces/test/workspacesBackupQaG10New.test.ts",
+  ];
+  const batches = browserBatches(files);
+  assertEquals(batches, [[files[0], files[2]], [files[1], files[3]], [
+    files[4],
+  ]]);
+  assertEquals(batches.flat().sort(), files.toSorted());
 });

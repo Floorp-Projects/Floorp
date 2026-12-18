@@ -14,6 +14,12 @@ import {
 } from "../utils/workspaces-static-names.ts";
 import type { TestWindow } from "./workspace-last-tab-test-types.ts";
 
+// A second browser window can occlude the test window on macOS. Poll
+// startup with a system timer so a background DOM timer is not throttled.
+const { setTimeout: schedulePoll } = ChromeUtils.importESModule(
+  "resource://gre/modules/Timer.sys.mjs",
+);
+
 const CLOSE_PREF = "browser.tabs.closeWindowWithLastTab";
 
 export async function waitFor(
@@ -23,7 +29,7 @@ export async function waitFor(
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate() && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => schedulePoll(resolve, 50));
   }
   assert(predicate(), message);
 }
@@ -31,6 +37,20 @@ export async function waitFor(
 export async function settle(): Promise<void> {
   // Window closure is deliberately deferred by the workspace manager.
   await new Promise((resolve) => setTimeout(resolve, 250));
+}
+
+// Tab creation and SessionStore restoration both precede the initial
+// navigation. A capture during that navigation must abort in production.
+export async function waitForStableTabs(win: TestWindow): Promise<void> {
+  await waitFor(
+    () =>
+      [...win.gBrowser.tabs].every((tab) =>
+        tab.hasAttribute("pending") || (!tab.hasAttribute("busy") &&
+          !tab.linkedBrowser?.webProgress?.isLoadingDocument)
+      ),
+    "fixture tabs finish navigating before backup",
+    30_000,
+  );
 }
 
 export async function withWindows(

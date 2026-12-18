@@ -641,6 +641,8 @@ jobs:
           test -f "$resources/browser/chrome/browser/content/browser/browser-init.js"
           test -f "$resources/moz-src/browser/components/BrowserGlue.sys.mjs"
       - name: Run all colocated integration tests in Floorp
+        env:
+          FLOORP_ISOLATE_WINDOW_TESTS: "1"
         shell: bash
         run: |
           deno task test --layer all --timeout-ms 3600000 --startup-timeout-ms 300000
@@ -651,7 +653,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: test-logs-macos-latest
-          path: logs/test/latest.log
+          path: logs/test/*.log
 
   # Preserve the existing branch protection context, even on Linux-only PRs.
   macos-gate:
