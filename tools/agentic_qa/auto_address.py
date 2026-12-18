@@ -223,6 +223,42 @@ def check_address(flags):
     require(not failed, "address-" + "-".join(failed))
 
 
+@contextmanager
+def driver_step(label):
+    # Marionette exceptions can contain the URL, page contents and profile path.
+    # Only identify the failed operation and a fixed protocol error category.
+    try:
+        yield
+    except ControlUnavailable:
+        raise
+    except RuntimeError as exc:
+        for code in ("javascript error", "no such window", "invalid argument",
+                     "unsupported operation", "unexpected alert open", "script timeout"):
+            if str(exc).partition(": ")[2].startswith("{'error': '" + code + "'"):
+                label += "-" + code.replace(" ", "-")
+                break
+        raise ControlUnavailable(label) from None
+
+
+def activate_copy(client):
+    # A native context menu can take focus from the browser. Check its owner
+    # and selected field directly, then let the popup perform normal dismissal.
+    return client.script("""
+        const doc = window.wrappedJSObject.document;
+        const popup = doc.getElementById("textbox-contextmenu");
+        const item = doc.getElementById("edit-contextmenu-copy");
+        const field = doc.getElementById("urlbar-input");
+        if (popup?.state !== "open" || !item || !popup.contains(item) ||
+            item.getAttribute("command") !== "cmd_copy" || item.disabled ||
+            item.hidden || item.collapsed || !field?.readOnly ||
+            doc.commandDispatcher.focusedElement !== field ||
+            field.selectionStart !== 0 || field.selectionEnd !== field.value.length)
+            return false;
+        popup.activateItem(item);
+        return true;
+    """)
+
+
 def exercise(ctx, client, url, stage):
     def read(script, *args):
         return client.script(FIELD + "if (!ready) return null;\n" + script, url, *args)
@@ -243,69 +279,73 @@ def exercise(ctx, client, url, stage):
     drag = selection(client, url, read, "select")
     require(double < drag < len(url), "drag-range")
     ctx.capture(stage + "_selection")
-    stationary = position(client) == original
+    with driver_step("check-selection-position"):
+        stationary = position(client) == original
     # Replace any prior contents before the copy. Do not inspect host clipboard data.
-    prepared = read("""
-        Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper)
-          .copyString("address-not-copied");
-        if (arguments[1] === "restarted") {
-            field.setSelectionRange(0, 0);
-            return field.selectionStart === 0 && field.selectionEnd === 0;
-        }
-        field.select();
-        return field.selectionStart === 0 && field.selectionEnd === field.value.length;
-    """, stage)
+    with driver_step("prepare-address-copy"):
+        prepared = read("""
+            Components.classes["@mozilla.org/widget/clipboardhelper;1"]
+              .getService(Components.interfaces.nsIClipboardHelper)
+              .copyString("address-not-copied");
+            if (arguments[1] === "restarted") {
+                field.setSelectionRange(0, 0);
+                return field.selectionStart === 0 && field.selectionEnd === 0;
+            }
+            field.select();
+            return field.selectionStart === 0 && field.selectionEnd === field.value.length;
+        """, stage)
     require(prepared is True, "copy-not-prepared")
-    pointer(client, url, "menu")
-    def copy():
-        return read("""
-            const item = [...document.querySelectorAll('menupopup menuitem')].find(m =>
-                m.parentElement.state === "open" && !m.disabled &&
-                (m.getAttribute("command") === "cmd_copy" || m.getAttribute("data-l10n-id") === "text-action-copy"));
-            if (!item) return false;
-            item.doCommand();
-            item.parentElement.hidePopup();
-            return true;
+    with driver_step("open-address-menu"):
+        pointer(client, url, "menu")
+    with driver_step("activate-address-copy"):
+        until("copy-menu", lambda: activate_copy(client))
+        until("copy-menu-open", lambda: client.script("""
+                return window.wrappedJSObject.document.getElementById("textbox-contextmenu")?.state === "closed";
+            """))
+    with driver_step("bind-address-content"):
+        client.context("content")
+        require(client.script("return location.href;") == url, "wrong-paste-target")
+    with driver_step("prepare-address-paste"):
+        require(client.script("""
+            const target = document.querySelector("textarea");
+            if (!target || target.value) return false;
+            target.focus();
+            target.addEventListener("paste", e => {
+                if (e.isTrusted && e.target === target && e.clipboardData.getData("text/plain") === location.href)
+                    target.setAttribute("data-qa-pasted", "true");
+            }, {once:true});
+            return document.activeElement === target;
+        """) is True, "paste-not-prepared")
+    with driver_step("send-address-paste"):
+        key(client, ("\ue03d" if platform.system() == "Darwin" else "\ue009") + "v")
+    with driver_step("verify-address-paste"):
+        copied = until("wrong-copy", lambda: client.script("""
+            return document.querySelector("textarea[data-qa-pasted=true]")?.value === location.href;
+        """))
+        client.context("chrome")
+    with driver_step("capture-address-paste"):
+        ctx.capture(stage + "_paste")
+    with driver_step("type-readonly-address"):
+        read("""
+            field.focus();
+            field.select();
+            field.removeAttribute("data-qa-typed");
+            field.addEventListener("keydown", e => {
+                if (e.isTrusted && e.key === "x" && e.target === field)
+                    field.setAttribute("data-qa-typed", "x");
+            }, {once:true, capture:true});
         """)
-    until("copy-menu", copy)
-    until("copy-menu-open", lambda: read("return !document.querySelector('menupopup[open=true]');"))
-    client.context("content")
-    require(client.script("return location.href;") == url, "wrong-paste-target")
-    require(client.script("""
-        const target = document.querySelector("textarea");
-        if (!target || target.value) return false;
-        target.focus();
-        target.addEventListener("paste", e => {
-            if (e.isTrusted && e.target === target && e.clipboardData.getData("text/plain") === location.href)
-                target.setAttribute("data-qa-pasted", "true");
-        }, {once:true});
-        return document.activeElement === target;
-    """) is True, "paste-not-prepared")
-    key(client, ("\ue03d" if platform.system() == "Darwin" else "\ue009") + "v")
-    copied = until("wrong-copy", lambda: client.script("""
-        return document.querySelector("textarea[data-qa-pasted=true]")?.value === location.href;
-    """))
-    client.context("chrome")
-    ctx.capture(stage + "_paste")
-    read("""
-        field.focus();
-        field.select();
-        field.removeAttribute("data-qa-typed");
-        field.addEventListener("keydown", e => {
-            if (e.isTrusted && e.key === "x" && e.target === field)
-                field.setAttribute("data-qa-typed", "x");
-        }, {once:true, capture:true});
-    """)
-    key(client, "x")
-    unchanged = read("""
-        return field.getAttribute("data-qa-typed") === "x" &&
-            document.activeElement === field && field.value === arguments[0];
-    """)
+        key(client, "x")
+        unchanged = read("""
+            return field.getAttribute("data-qa-typed") === "x" &&
+                document.activeElement === field && field.value === arguments[0];
+        """)
     require(unchanged is True, "missing-key-or-edited-address")
     require(stationary and position(client) == original, "dragged-address-window")
-    pointer(client, url, "toolbar")
-    moved = until("toolbar-did-not-move", lambda: abs(position(client)[0] - original[0]) >= 12)
-    require(read("return field.value === arguments[0];"), "unexpected-navigation")
+    with driver_step("move-address-toolbar"):
+        pointer(client, url, "toolbar")
+        moved = until("toolbar-did-not-move", lambda: abs(position(client)[0] - original[0]) >= 12)
+        require(read("return field.value === arguments[0];"), "unexpected-navigation")
     return dict(readonly=all(flags[:2]), styles=all(flags[2:6]), double_click=double > 0,
                 selection=drag > double, copied=copied, unchanged=unchanged, stationary=stationary, moved=moved)
 
