@@ -1,0 +1,260 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Read-only Web App address regression. Only for the isolated packaged runner."""
+from contextlib import contextmanager
+import json
+import subprocess
+import platform
+import time
+
+from auto_apps import contact, open_menu, require, reset_store, start_settings, until
+from pwa import URL, edit_preferences
+from settings_ui import ControlUnavailable, controls
+
+
+def seed(ctx):
+    # Use the existing guest-only store format. Never register a host app.
+    url = ctx.pages.first.rsplit("/", 1)[0] + "/address"
+    apps = json.loads(reset_store())
+    app = apps[URL + ":0"]
+    app.update(start_url=url, scope=url)
+    ctx.prefs.update(edit_preferences())
+    ctx.prefs.update({"browser.urlbar.trimURLs": False, "browser.startup.page": 1})
+    folder = ctx.profile / "ssb"
+    folder.mkdir(mode=0o700)
+    with (folder / "ssb.json").open("xb") as f:
+        f.write(json.dumps({url + ":0": app}).encode())
+    return url
+
+
+FIELD = """
+const field = document.getElementById("urlbar-input");
+const bar = document.getElementById("nav-bar");
+const root = document.documentElement;
+const app = window.wrappedJSObject.gBrowser?.selectedBrowser;
+const ready = root.hasAttribute("taskbartab") &&
+    root.getAttribute("floorp-ssb-init-done") === "true" &&
+    app?.currentURI.spec === arguments[0] && !app.webProgress.isLoadingDocument &&
+    document.hasFocus() && field?.getBoundingClientRect().width > 180;
+"""
+
+
+def launch_app(ctx, client, url, first):
+    start_settings(client)
+    if first:
+        contact(ctx, client)
+    existing = set(client.handles())
+    open_menu(client)
+    _, wait, click, _ = controls(client)
+    click("open-web-apps", '//*[@id="appMenu-ssb-button"]')
+    wait("missing-app", 'document.getElementById("ssb-qa-sample-0")?.getClientRects().length')
+    click("launch-app", '//*[@id="ssb-qa-sample-0"]')
+    opened = until("missing-web-app", lambda: set(client.handles()) - existing)
+    require(len(opened) == 1, "ambiguous-web-app")
+    client.command("WebDriver:SwitchToWindow", {"handle": opened.pop(), "focus": True})
+    client.context("chrome")
+    client.command("WebDriver:SetWindowRect", {"width": 940 if first else 880, "height": 650, "x": 60, "y": 60})
+    until("wrong-app", lambda: client.script(FIELD + "return ready && field.value.includes('/address');", url))
+
+
+def position(client):
+    return client.script("return [window.screenX, window.screenY];")
+
+
+def pointer(client, url, gesture):
+    # Native events exercise the window drag region, which DOM dispatch bypasses.
+    # All points are computed inside the focused, loopback-only Web App.
+    ok = client.script(FIELD + """
+        if (!ready) return false;
+        const kind = arguments[1], utils = window.windowUtils;
+        const r = field.getBoundingClientRect(), x = Math.round(r.x + 16);
+        const y = Math.round(r.y + r.height / 2);
+        let start = x, end = x, row = y;
+        if (kind === "toolbar") {
+            const b = bar.getBoundingClientRect();
+            const candidates = [b.top+2, b.bottom-2, y];
+            let found = false;
+            for (const cy of candidates) {
+                for (let cx = Math.ceil(b.left+8); cx < b.right-65; cx += 4) {
+                    const hit = document.elementFromPoint(cx, cy);
+                    if (!hit || !bar.contains(hit) || hit.closest("input,button,toolbarbutton,#urlbar") ||
+                        getComputedStyle(hit).getPropertyValue("-moz-window-dragging") !== "drag") continue;
+                    start = cx; end = cx + 48; row = cy; found = true; break;
+                }
+                if (found) break;
+            }
+            if (!found) return false;
+        } else if (document.elementFromPoint(x, y) !== field) return false;
+        if (kind === "select") end += 105;
+        const scale = window.devicePixelRatio;
+        const origin = window.mozInnerScreenX;
+        const px = v => Math.round((origin + v) * scale);
+        const py = Math.round((window.mozInnerScreenY + row) * scale);
+        const button = kind === "menu" ? 2 : 0;
+        const send = (v, msg) => utils.sendNativeMouseEvent(px(v), py, msg, button, 0, bar);
+        const tap = () => {
+            send(start, utils.NATIVE_MOUSE_MESSAGE_BUTTON_DOWN);
+            try {
+                for (let i = 1; i <= 6 && end !== start; i++)
+                    send(start+(end-start)*i/6, utils.NATIVE_MOUSE_MESSAGE_MOVE);
+            } finally {
+                send(end, utils.NATIVE_MOUSE_MESSAGE_BUTTON_UP);
+            }
+        };
+        send(start, utils.NATIVE_MOUSE_MESSAGE_MOVE);
+        tap();
+        if (kind === "double") tap();
+        return true;
+    """, url, gesture)
+    require(ok, "missing-pointer-target-" + gesture)
+
+
+def key(client, value):
+    actions = [{"type": "keyDown", "value": k} for k in value]
+    actions += [{"type": "keyUp", "value": k} for k in reversed(value)]
+    client.command("WebDriver:PerformActions", {"actions": [
+        {"type": "key", "id": "address-keys", "actions": actions}]})
+
+
+def selection(client, url, read, gesture):
+    read("""
+        field.focus();
+        field.setSelectionRange(0, 0);
+        field.removeAttribute("data-qa-complete");
+        const type = arguments[1] === "double" ? "dblclick" : "mouseup";
+        field.addEventListener(type, e => {
+            if (e.isTrusted && e.button === 0 && e.target === field)
+                field.setAttribute("data-qa-complete", type);
+        }, {once:true, capture:true});
+    """, gesture)
+    pointer(client, url, gesture)
+    previous = None
+
+    def stable():
+        nonlocal previous
+        current = read("""
+            if (!field.hasAttribute("data-qa-complete")) return null;
+            return [field.selectionStart, field.selectionEnd];
+        """)
+        if current and current == previous and current[1] > current[0]:
+            return current[1] - current[0]
+        previous = current
+        return None
+
+    return until("incomplete-" + gesture, stable)
+
+
+def exercise(ctx, client, url, stage):
+    def read(script, *args):
+        return client.script(FIELD + "if (!ready) return null;\n" + script, url, *args)
+
+    flags = read("""
+        const css = getComputedStyle(field);
+        const overlay = getComputedStyle(document.getElementById("urlbar"), "::after");
+        return [field.readOnly && field.getAttribute("aria-readonly") === "true",
+                css.pointerEvents === "auto" && css.userSelect === "text" &&
+                css.getPropertyValue("-moz-window-dragging") === "no-drag" &&
+                overlay.pointerEvents === "none", field.value];
+    """)
+    require(flags and flags[:2] == [True, True] and flags[2] == url, "address-state")
+    original = position(client)
+    double = selection(client, url, read, "double")
+    require(0 < double < len(url), "double-click-range")
+    time.sleep(.75)
+    drag = selection(client, url, read, "select")
+    require(double < drag < len(url), "drag-range")
+    ctx.capture(stage + "_selection")
+    stationary = position(client) == original
+    # Replace any prior contents before the copy. Do not inspect host clipboard data.
+    prepared = read("""
+        Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper)
+          .copyString("address-not-copied");
+        field.select();
+        return field.selectionStart === 0 && field.selectionEnd === field.value.length;
+    """)
+    require(prepared is True, "copy-not-prepared")
+    pointer(client, url, "menu")
+    def copy():
+        return read("""
+            const item = [...document.querySelectorAll('menupopup menuitem')].find(m =>
+                m.parentElement.state === "open" && !m.disabled &&
+                (m.getAttribute("command") === "cmd_copy" || m.getAttribute("data-l10n-id") === "text-action-copy"));
+            if (!item) return false;
+            item.doCommand();
+            item.parentElement.hidePopup();
+            return true;
+        """)
+    until("copy-menu", copy)
+    until("copy-menu-open", lambda: read("return !document.querySelector('menupopup[open=true]');"))
+    client.context("content")
+    require(client.script("return location.href;") == url, "wrong-paste-target")
+    require(client.script("""
+        const target = document.querySelector("textarea");
+        if (!target || target.value) return false;
+        target.focus();
+        target.addEventListener("paste", e => {
+            if (e.isTrusted && e.target === target && e.clipboardData.getData("text/plain") === location.href)
+                target.setAttribute("data-qa-pasted", "true");
+        }, {once:true});
+        return document.activeElement === target;
+    """) is True, "paste-not-prepared")
+    key(client, ("\ue03d" if platform.system() == "Darwin" else "\ue009") + "v")
+    copied = until("wrong-copy", lambda: client.script("""
+        return document.querySelector("textarea[data-qa-pasted=true]")?.value === location.href;
+    """))
+    client.context("chrome")
+    ctx.capture(stage + "_paste")
+    read("""
+        field.focus();
+        field.select();
+        field.removeAttribute("data-qa-typed");
+        field.addEventListener("keydown", e => {
+            if (e.isTrusted && e.key === "x" && e.target === field)
+                field.setAttribute("data-qa-typed", "x");
+        }, {once:true, capture:true});
+    """)
+    key(client, "x")
+    unchanged = read("""
+        return field.getAttribute("data-qa-typed") === "x" &&
+            document.activeElement === field && field.value === arguments[0];
+    """)
+    require(unchanged is True, "missing-key-or-edited-address")
+    require(stationary and position(client) == original, "dragged-address-window")
+    pointer(client, url, "toolbar")
+    moved = until("toolbar-did-not-move", lambda: abs(position(client)[0] - original[0]) >= 12)
+    require(read("return field.value === arguments[0];"), "unexpected-navigation")
+    return dict(readonly=flags[0], styles=flags[1], double_click=double > 0,
+                selection=drag > double, copied=copied, unchanged=unchanged, stationary=stationary, moved=moved)
+
+
+@contextmanager
+def window_manager():
+    # Only the isolated Linux guest has a bare Xvfb display.
+    if platform.system() != "Linux":
+        yield
+        return
+    with subprocess.Popen(["/usr/bin/openbox", "--sm-disable"]) as wm:
+        try:
+            time.sleep(2)
+            require(wm.poll() is None, "window-manager-unavailable")
+            yield
+        finally:
+            if wm.poll() is None:
+                wm.terminate()
+                try:
+                    wm.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    wm.kill()
+
+
+def run(ctx):
+    if ctx.key != "pwa.readonly-address" or getattr(ctx, "isolated_guest", False) is not True:
+        raise ControlUnavailable("disposable-offline-guest-required")
+    url = seed(ctx)
+    stages = {}
+    with window_manager():
+        for stage in ("initial", "restarted"):
+            with ctx.launch() as client:
+                launch_app(ctx, client, url, stage == "initial")
+                measurements = exercise(ctx, client, url, stage)
+                stages.update({stage + "_" + k: v for k, v in measurements.items()})
+    return dict(stages=stages)

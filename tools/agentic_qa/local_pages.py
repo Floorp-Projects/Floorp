@@ -24,6 +24,7 @@ class Pages(NamedTuple):
 def serve():
     prefix = "/" + secrets.token_hex(12)
     paths = {prefix + "/" + name.lower(): name for name in ("First", "Last", "Other", "Closed", "Left", "Right", "One", "Two")}
+    paths[prefix + "/address"] = "Address"
     visited = []
 
     class Page(BaseHTTPRequestHandler):
@@ -34,6 +35,8 @@ def serve():
                 return
             visited.append(base + self.path)
             link = '<a href="last">Open next page</a>' if title == "First" else ""
+            if title == "Address":
+                link = '<textarea aria-label="Paste address"></textarea>'
             body = f'<!DOCTYPE html><title>{title}</title><h1>{title}</h1>{link}'.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")

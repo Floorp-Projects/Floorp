@@ -377,6 +377,7 @@ def scenario_module(key):
     import auto_history
     import auto_layout
     import auto_apps
+    import auto_address
     return {
         "workspaces.reopen-recent-backup": auto_history,
         "workspaces.upgrade-workspace-backup": auto_history,
@@ -385,6 +386,7 @@ def scenario_module(key):
         "workspaces.reopen-layout": auto_layout,
         "workspaces.restored-sidebar-workspaces": auto_layout,
         "common.two-window-restart": auto_apps,
+        "pwa.readonly-address": auto_address,
         "pwa.confirm-removal": auto_apps,
         "pwa.reset-deleted-container": auto_apps,
     }[key]
