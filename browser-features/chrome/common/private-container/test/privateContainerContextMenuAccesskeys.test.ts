@@ -228,6 +228,26 @@ function assertVisibleConflictFreeAccessKey(
 ): void {
   const popup = contextMenuPopup();
   const key = item.getAttribute("accesskey");
+  // macOS exposes extra top-level navigation commands with their own
+  // localized mnemonics. Check the first available choice against the live
+  // menu, while keeping the exact non-Mac fixture expectations.
+  if (Services.appinfo.OS === "Darwin") {
+    const occupied = new Set(
+      Array.from(popup.children)
+        .filter((row) =>
+          row !== item && ["menuitem", "menu"].includes(row.localName) &&
+          isVisibleMenuElement(row)
+        )
+        .map((row) => row.getAttribute("accesskey")?.toLowerCase()),
+    );
+    const choices = item.id === EXTERNAL_MENU_ID ? "ExBrz" : "vCatq";
+    const available = Array.from(
+      choices + "abcdefghijklmnopqrstuvwxyz0123456789",
+    )
+      .find((candidate) => !occupied.has(candidate.toLowerCase()));
+    assert(available, "fixture has an available access key");
+    expectedKey = available;
+  }
   assertEquals(key, expectedKey, `${contextName}: ${item.id} access key`);
   assert(key, `${contextName}: ${item.id} has an access key`);
   assert(
@@ -593,16 +613,33 @@ async function testRealContextMenuAccessKeys(): Promise<void> {
 
         // Reinsertion with an explicit key reproduces the replacement row
         // created by menus.refresh(). It must reclaim the conflict again.
-        extensionItem.setAttribute("accesskey", "E");
+        const initialKey = document.getElementById(EXTERNAL_MENU_ID)
+          ?.getAttribute("accesskey");
+        assert(
+          initialKey,
+          "external link command has a key before reinsertion",
+        );
+        extensionItem.setAttribute("accesskey", initialKey);
         popup.appendChild(extensionItem);
         await sleep(0);
         assertContextKeys("x", "v", "extension row reinserted while open");
 
         // If the extension changes its key while open, Floorp must release its
         // fallback and move back to the preferred key.
-        extensionItem.setAttribute("accesskey", "x");
+        const fallback = document.getElementById(EXTERNAL_MENU_ID)
+          ?.getAttribute("accesskey");
+        assert(
+          fallback && fallback !== initialKey,
+          "conflict moves the external command",
+        );
+        extensionItem.setAttribute("accesskey", fallback);
         await sleep(0);
         assertContextKeys("E", "v", "extension key changed while open");
+        assertEquals(
+          document.getElementById(EXTERNAL_MENU_ID)?.getAttribute("accesskey"),
+          initialKey,
+          "releasing the original key restores it",
+        );
       } finally {
         extensionItem.remove();
       }

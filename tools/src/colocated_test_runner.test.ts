@@ -16,6 +16,7 @@ import {
 } from "./colocated_test_utils.ts";
 import {
   assertWindowsAutoStartPreflight,
+  browserBatches,
   captureWindowsReadyBrowser,
   clearBrowserTestControlPrefs,
   createWindowsAutoStartState,
@@ -28,6 +29,7 @@ import {
   stopWindowsAutoStartedBrowser,
   stopWindowsAutoStartedBrowserWithRootFallback,
   stopWindowsSpawnedChildRootOnly,
+  waitForBatchShutdown,
   type WindowsProcessControlDeps,
   type WindowsProcessRecord,
   writeBrowserTestControlPrefs,
@@ -234,8 +236,9 @@ Deno.test("parseOptions rejects invalid timeout values", () => {
     "Invalid --startup-timeout-ms value",
   );
 
+  assertEquals(parseOptions(["--timeout-ms", "3600000"]).timeoutMs, 3_600_000);
   assertThrows(
-    () => parseOptions(["--timeout-ms", "1800001"]),
+    () => parseOptions(["--timeout-ms", "3600001"]),
     Error,
     "Invalid --timeout-ms value",
   );
@@ -1437,4 +1440,31 @@ Deno.test("Windows verified teardown combines root-only fallback failure", async
     "process query failed; spawned Deno root-only fallback failed",
   );
   assertEquals(killCount, 1);
+});
+
+Deno.test("window isolation partitions every discovered file exactly once", () => {
+  const files = [
+    "a/test/one.test.ts",
+    "a/workspaces/test/workspacesBackupQaG1Capture.test.ts",
+    "b/test/two.test.mts",
+    "a/workspaces/test/workspacesBackupQaG1Limits.test.ts",
+    "a/workspaces/test/workspacesBackupQaG10New.test.ts",
+  ];
+  const batches = browserBatches(files);
+  assertEquals(batches, [[files[0], files[2]], [files[1], files[3]], [
+    files[4],
+  ]]);
+  assertEquals(batches.flat().sort(), files.toSorted());
+});
+
+Deno.test("batch restart waits for port release and rejects a persistent listener", async () => {
+  let polls = 0;
+  const pause = () => Promise.resolve();
+  await waitForBatchShutdown(() => Promise.resolve(++polls < 3), pause);
+  assertEquals(polls, 3);
+  await assertRejects(
+    () => waitForBatchShutdown(() => Promise.resolve(true), pause),
+    Error,
+    "Previous test browser still listening",
+  );
 });

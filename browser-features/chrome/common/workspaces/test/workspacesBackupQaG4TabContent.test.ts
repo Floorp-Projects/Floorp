@@ -14,6 +14,7 @@
 // restore-partial-failure with layoutFailures, without losing the count of
 // live tabs. Reject malformed records before starting an additive restore.
 // The packaged manual case must still verify visible order and interaction.
+import { withLocalHistoryPages } from "./workspace-history-pages.ts";
 import {
   assert,
   assertEquals,
@@ -304,44 +305,6 @@ async function testHistoryPinsSelection(): Promise<void> {
       assertEquals(gb(win).selectedTab, hist, "H-05 selected tab restored");
     },
   );
-}
-
-async function withLocalHistoryPages(
-  check: (start: string, end: string) => Promise<void>,
-): Promise<void> {
-  const { HttpServer } = ChromeUtils.importESModule(
-    "chrome://remote/content/server/httpd.sys.mjs",
-  ) as {
-    HttpServer: new () => {
-      start(port: number): void;
-      stop(): Promise<void>;
-      identity: { primaryPort: number };
-      registerPathHandler(
-        path: string,
-        handler: (
-          request: unknown,
-          response: {
-            write(html: string): void;
-            setHeader(name: string, value: string, merge: boolean): void;
-          },
-        ) => void,
-      ): void;
-    };
-  };
-  const server = new HttpServer();
-  for (const name of ["first", "last"]) {
-    server.registerPathHandler("/" + name, (_, response) => {
-      response.setHeader("Content-Type", "text/html; charset=utf-8", false);
-      response.write(`<!doctype html><title>${name}</title>`);
-    });
-  }
-  server.start(-1);
-  try {
-    const base = `http://127.0.0.1:${server.identity.primaryPort}`;
-    await check(base + "/first", base + "/last");
-  } finally {
-    await server.stop();
-  }
 }
 
 // H-24: a manual backup taken before SessionStore's periodic history update.
@@ -1543,8 +1506,8 @@ function assertLayout(tabs: LayoutTab[], stage: string): void {
 }
 
 // H-22 / H-23: split view and tab groups survive a round trip.
-async function testSplitViewAndGroups(): Promise<void> {
-  const urls = [0, 1, 2, 3].map((i) => `${PREFIX}/grp-${i}`);
+async function testSplitViewAndGroups(page: string): Promise<void> {
+  const urls = [0, 1, 2, 3].map((i) => `${page}?grp=${i}`);
   await withCleanup(async (track) => {
     await withWindows(false, false, async (open) => {
       const win = (await open()) as QaWindow;
@@ -1558,7 +1521,15 @@ async function testSplitViewAndGroups(): Promise<void> {
           inBackground: true,
         })
       );
-      await settle();
+      await waitFor(
+        () =>
+          created.every((tab, i) => {
+            const browser = g.getBrowserForTab(tab);
+            return browser.currentURI.spec === urls[i] &&
+              browser.contentTitle === "first";
+          }),
+        "all four source tabs finish loading before grouping",
+      );
       assert(typeof g.addTabGroup === "function", "tab groups supported");
       g.addTabGroup(created.slice(0, 2), { label: "QA g4" });
       let split = false;
@@ -1580,15 +1551,16 @@ async function testSplitViewAndGroups(): Promise<void> {
         result.success,
         `H-22/H-23 restore succeeds ${JSON.stringify(result)}`,
       );
-      const added = newTabs(win, before);
-      for (const u of urls) {
-        assert(
-          added.some((t) =>
-            tabUrls(win, t).includes(u)
+      await waitFor(
+        () =>
+          urls.every((url) =>
+            newTabs(win, before).some((tab) =>
+              tabUrls(win, tab).includes(url)
+            )
           ),
-          `${u} restored`,
-        );
-      }
+        "all four group and split URLs restored",
+      );
+      const added = newTabs(win, before);
       await note("H-22/H-23", {
         splitApi: split,
         sourceInSplit,
@@ -1645,7 +1617,7 @@ export async function runAllTests(): Promise<void> {
     { name: "H-21 SSB window round trip", fn: testSsbWindow },
     {
       name: "H-22/23 split view and tab groups round trip",
-      fn: testSplitViewAndGroups,
+      fn: () => withLocalHistoryPages(testSplitViewAndGroups),
     },
     {
       name: "H-24 manual backup immediately after navigation",
