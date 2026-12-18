@@ -3,6 +3,12 @@
 name: "(CI) 🧪 Browser Integration + Runner Tests"
 
 on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_call:
+    secrets:
+      PAT:
+        required: false
   workflow_dispatch:
     inputs:
       workspace_restart_only:
@@ -171,13 +177,25 @@ jobs:
 
   # ── Smoke: lint / type check / test discovery (fast, no browser) ──
   smoke:
+    outputs:
+      mac: ${{ steps.plan.outputs.mac }}
+      full: ${{ steps.plan.outputs.full }}
+      native: ${{ steps.plan.outputs.native }}
+      auth: ${{ steps.plan.outputs.auth }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          fetch-depth: 1
+          fetch-depth: 2
           persist-credentials: false
+      - name: Select native platforms
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 -B -m unittest discover -s .github/scripts -p test_native_ci.py
+          python3 .github/scripts/native_ci.py
       - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
         with:
           deno-version: v2.x
@@ -221,31 +239,12 @@ jobs:
     if: inputs.workspace_six_only != true && inputs.workspace_extended_only != true && inputs.workspace_restart_only != true
     needs: smoke
     name: Native Runtime / ${{ matrix.runner }}
-    concurrency:
-      group: floorp-integration-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.runner == 'macos-latest' && 'macos' || format('native-runtime-{0}', matrix.runner) }}
-      cancel-in-progress: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            platform: linux
-            architecture: x86_64
-            browser_suite: true
-          - runner: ubuntu-24.04-arm
-            platform: linux
-            architecture: aarch64
-            browser_suite: false
-          - runner: windows-latest
-            platform: windows
-            architecture: x86_64
-            browser_suite: false
-          - runner: macos-latest
-            platform: macos
-            architecture: universal
-            browser_suite: false
+        runner: ${{ fromJSON(needs.smoke.outputs.native) }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -263,7 +262,7 @@ jobs:
           restore-keys: deno-native-runtime-${{ matrix.runner }}-
 
       - name: Cache locked Linux x64 browser Runtime
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: _dist/bin
@@ -275,29 +274,19 @@ jobs:
         run: deno run -A tools/runtime-lock/runtime_lock_cli.ts validate-lock
 
       - name: Validate locked native Runtime artifact
-        if: matrix.browser_suite != true
+        if: matrix.runner != 'ubuntu-24.04'
         run: >-
           deno run -A tools/runtime-lock/runtime_lock_cli.ts
           validate-native --out _dist/runtime-validation
 
-      - name: Verify macOS G5 lifecycle helper foundation
-        if: matrix.platform == 'macos'
-        run: >-
-          deno test --allow-read --allow-write --allow-run
-          tools/native/tests/g5_macos_lifecycle_helper.test.ts
-
-      - name: Build and test universal macOS App Shim
-        if: matrix.platform == 'macos'
-        run: deno task app-shim:build --test --universal
-
       - name: Install locked Runtime for browser suite
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         run: >-
           deno run -A tools/runtime-lock/runtime_lock_cli.ts
           install-native
 
       - name: Read locked Runtime source
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         id: runtime-lock
         shell: bash
         run: |
@@ -314,7 +303,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Checkout locked Floorp Runtime source
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           repository: ${{ steps.runtime-lock.outputs.repository }}
@@ -324,7 +313,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify locked Runtime source identity
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         shell: bash
         env:
           EXPECTED_COMMIT: ${{ steps.runtime-lock.outputs.commit }}
@@ -335,11 +324,11 @@ jobs:
           test "$(git -C _dist/floorp-runtime rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
 
       - name: Test helper signing identifiers against locked Runtime source
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         run: python3 tools/test_macos_signing_identifiers.py --runtime-root _dist/floorp-runtime -v
 
       - name: Collect locked Firefox browser tests
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         shell: bash
         env:
           RUNTIME_REF: ${{ steps.runtime-lock.outputs.ref }}
@@ -353,15 +342,15 @@ jobs:
             --source-ref "$RUNTIME_REF"
 
       - name: Triage locked Firefox browser tests
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         run: deno task firefox-tests:triage-browser
 
       - name: Prepare locked Firefox browser test wrappers
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         run: deno task firefox-tests:prepare-browser
 
       - name: Verify generated wrappers exist before browser startup
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         shell: bash
         run: |
           set -euo pipefail
@@ -422,7 +411,7 @@ jobs:
           '
 
       - name: Set up virtual display
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         shell: bash
         run: |
           set -euo pipefail
@@ -441,7 +430,7 @@ jobs:
           xdotool version
 
       - name: Run combined browser test suite against locked Runtime
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         shell: bash
         run: |
           set -euo pipefail
@@ -552,7 +541,7 @@ jobs:
             tools/src/mouse_gesture_wheel_x11_e2e.ts
 
       - name: Verify downloaded Firefox execution coverage
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         shell: bash
         run: |
           set -euo pipefail
@@ -591,11 +580,11 @@ jobs:
           '
 
       - name: Run runner unit tests
-        if: matrix.browser_suite == true
+        if: matrix.runner == 'ubuntu-24.04'
         run: deno test -A tools/src/colocated_test_runner.test.ts
 
       - name: Upload browser integration evidence
-        if: always() && matrix.browser_suite == true
+        if: always() && matrix.runner == 'ubuntu-24.04'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: test-logs-${{ matrix.runner }}
@@ -608,6 +597,63 @@ jobs:
             _dist/firefox-tests/TRIAGE.md
             _dist/firefox-tests/triage.json
             browser-features/chrome/test/firefox-downloaded/generated/manifest.json
+
+  macos-integration:
+    needs: smoke
+    if: >-
+      needs.smoke.outputs.mac == 'true' &&
+      !inputs.workspace_six_only && !inputs.workspace_extended_only && !inputs.workspace_restart_only
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
+        with:
+          deno-version: v2.x
+      - run: deno install
+      - name: Run macOS Python authentication contracts
+        if: needs.smoke.outputs.full == 'true'
+        run: python3 -B -m unittest discover -s tools/os-test -p test_os_test_client.py
+      - name: Verify macOS G5 lifecycle helper foundation
+        run: >-
+          deno test --allow-read --allow-write --allow-run
+          tools/native/tests/g5_macos_lifecycle_helper.test.ts
+
+      - name: Build and test universal macOS App Shim
+        run: deno task app-shim:build --test --universal
+
+      - name: Install and validate the locked macOS Runtime
+        run: deno run -A tools/runtime-lock/runtime_lock_cli.ts install-native
+      - name: Run all colocated integration tests in Floorp
+        run: deno task test --layer all --timeout-ms 1800000 --startup-timeout-ms 300000
+      - name: Preserve macOS integration logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: test-logs-macos-latest
+          path: logs/test/latest.log
+
+  # Preserve the existing branch protection context, even on Linux-only PRs.
+  macos-gate:
+    name: Native Runtime / macos-latest
+    needs: [smoke, macos-integration]
+    if: ${{ always() && !inputs.workspace_six_only && !inputs.workspace_extended_only && !inputs.workspace_restart_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require a successful integration run whenever selected
+        env:
+          SMOKE: ${{ needs.smoke.result }}
+          REQUIRED: ${{ needs.smoke.outputs.mac }}
+          RESULT: ${{ needs.macos-integration.result }}
+        run: |
+          test "$SMOKE" = success
+          case "$REQUIRED/$RESULT" in
+            true/success|false/skipped) echo "macOS required=$REQUIRED result=$RESULT" ;;
+            *) echo "::error::Unexpected macOS result ($REQUIRED/$RESULT)"; exit 1 ;;
+          esac
 
   # Read-only contract: builds the real bridge/loader-modules adapter and runs
   # the built-adapter integration tests plus the shared lifecycle host tests.
@@ -670,15 +716,13 @@ jobs:
 
   python-os-api-auth:
     name: Python OS API Auth / ${{ matrix.runner }}
-    concurrency:
-      group: floorp-integration-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.runner == 'macos-latest' && 'macos' || format('python-os-api-auth-{0}', matrix.runner) }}
-      cancel-in-progress: false
+    needs: smoke
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, windows-latest, macos-latest]
+        runner: ${{ fromJSON(needs.smoke.outputs.auth) }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:

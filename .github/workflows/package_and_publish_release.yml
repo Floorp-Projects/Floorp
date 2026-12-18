@@ -121,9 +121,15 @@ jobs:
               );
             }
 
+  integration:
+    needs: check-version
+    uses: ./.github/workflows/colocated_runner_test.yml
+    secrets:
+      PAT: ${{ secrets.PAT }}
+
   validate-runtime-provenance:
     name: Validate Runtime provenance
-    needs: check-version
+    needs: integration
     uses: ./.github/workflows/validate-runtime-provenance.yml
     with:
       runtime_workflow_run_id: ${{ inputs.runtime_workflow_run_id }}
