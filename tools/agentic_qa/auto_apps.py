@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 """Packaged two-window restoration and guest-only Web Apps edit checks."""
+from contextlib import contextmanager
 import json
+import os
+from pathlib import Path
+import subprocess
 import platform
 import time
 from urllib.parse import urljoin
@@ -610,6 +614,29 @@ def observe_rename(client):
         raise Mismatch(label) from None
 
 
+@contextmanager
+def decline_fixture_pin(ctx, fixture):
+    # A Windows shell prompt can keep the browser's rename promise pending.
+    # Observe the real Shell UI in parallel, within the existing DOM deadline.
+    if platform.system() != "Windows":
+        yield
+        return
+    require(ctx.isolated_guest is True and os.environ.get("QA_OFFLINE") == "Windows"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("GITHUB_ACTIONS") == "true"
+            and fixture in (OCEAN, RED), "unsafe-pin-request")
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    helper = Path(__file__).resolve().with_name("decline_fixture_pin.ps1")
+    with subprocess.Popen([str(shell), "-NoProfile", "-NonInteractive", "-File", str(helper), fixture],
+                          stdin=subprocess.DEVNULL, creationflags=0x08000000) as process:
+        try:
+            yield
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=3)
+
+
 def reset(ctx, store, initial, stages):
     with ctx.launch() as client:
         start_settings(client)
@@ -628,8 +655,9 @@ def reset(ctx, store, initial, stages):
         client.command("WebDriver:ElementSendKeys", {"id": element, "text": OCEAN})
         _, wait, click, _ = controls(client)
         wait("name-not-typed", """document.querySelector('[role=dialog] input')?.value === "QA Ocean" """)
-        click("rename-app", DIALOG + '//button[normalize-space(.)="Rename"]')
-        rows, _ = observe_rename(client)
+        with decline_fixture_pin(ctx, OCEAN):
+            click("rename-app", DIALOG + '//button[normalize-space(.)="Rename"]')
+            rows, _ = observe_rename(client)
         stages["renamed"] = [row[2] for row in sorted(rows, key=lambda item: item[1])]
         ctx.capture("renamed")
         client.context("chrome")
@@ -646,8 +674,9 @@ def reset(ctx, store, initial, stages):
               f' and normalize-space(.)="{TEMP_CONTAINER}"]')
         require(client.script("return document.querySelector('[role=dialog] select').value;") == str(created),
                 "wrong-container-selected")
-        click("save-container", DIALOG + '//button[normalize-space(.)="Save"]')
-        listed(client, OCEAN, RED_URL, created, TEMP_CONTAINER)
+        with decline_fixture_pin(ctx, RED):
+            click("save-container", DIALOG + '//button[normalize-space(.)="Save"]')
+            listed(client, OCEAN, RED_URL, created, TEMP_CONTAINER)
         open_apps(client)
         rows, _ = listed(client, OCEAN, RED_URL, created, TEMP_CONTAINER)
         stages["saved_container"] = next(row[3] for row in rows if row[2] == RED)
@@ -655,8 +684,9 @@ def reset(ctx, store, initial, stages):
         open_apps(client)
         _, stages["deleted_warning"] = listed(client, OCEAN, RED_URL, created, "Container deleted")
         ctx.capture("deleted_warning")
-        click("reset-deleted-container", ROW.format(RED) + '//button[normalize-space(.)="Reset"]')
-        _, stages["reset_warning"] = listed(client, OCEAN, RED_URL, 0)
+        with decline_fixture_pin(ctx, RED):
+            click("reset-deleted-container", ROW.format(RED) + '//button[normalize-space(.)="Reset"]')
+            _, stages["reset_warning"] = listed(client, OCEAN, RED_URL, 0)
         ctx.capture("reset")
         client.context("chrome")
     stored(store, OCEAN, RED_URL, 0)
