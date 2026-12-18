@@ -69,9 +69,10 @@ items:
     fixture: fresh
     steps:
       - Use an isolated qualification run without publishing credentials. Record the protected product commit, protected signing commit, sequence, the Linux build, the verified Windows installer and the notarized universal DMG. Require successful first attempts. Check the Windows signer fingerprint and timestamp, and Gatekeeper, team and stapling on both Mac CPUs.
+      - Run the Daylight Python suite without credentials and compare candidate.json to all four original ID and digest pairs. Replay one altered input at a time for the product SHA, run ID, archive ID, sequence, Linux tool origin, expiry and attempt. Require rejection before signing or MAR generation. Verify both signing jobs and collection share a workflow revision.
       - For an approved artifact retention window run daylight-candidate.yml target mar with the three exact installer IDs and SHA-256 digests. Independently compare companion archive origins to the Linux and Mac runs and compare the extracted app to the mounted DMG.
       - Inventory the output ZIP. Hash each installer and compare to its input. Inspect all three full MAR product blocks and indexes with the pinned mar tool. Extract and compare update files to Linux, Windows core and the signed app including the injected Floorp files and cleanup list.
-      - Compare candidate-metadata.json to the three source runs, actual BuildIDs, Floorp SHA, channel, identical machineVersion and requested sequence. Before private signing check that no update URL, release asset or feed offers any unsigned MAR and that the native updater refuses it.
+      - Compare candidate-metadata.json to the three source runs, actual BuildIDs, product.product_commit, signing workflow commit, channel, identical machineVersion and requested sequence. Before private signing check that no update URL, release asset or feed offers any unsigned MAR and that the native updater refuses it.
       - Replay collection and packaging on disposable copies with a wrong digest, different commit, mismatched companion run, missing platform, changed sequence, mixed machineVersion and foreign MAR header separately. Check that no candidate is handed off.
     expect:
       criterion: Exactly three matching installers, three unsigned MAR1 files with zero signatures, one floorp-daylight product block each and version 163.0, and one matching metadata file. All seven negative runs stop before handoff. No unsigned update is accepted or served. A missing approval for retention blocks this test.
@@ -119,22 +120,3 @@ items:
       criterion: No rejected dispatch submits a signing request. All three invalid payloads stop before repacking. Every installed Windows binary has a valid signature and both required hashes match. Password login, USB registration and USB sign-in must each succeed on Intel and Apple Silicon. A missing Apple prompt alone is insufficient. Both products launch independently without shared profile or cache writes. OS registrations remain distinct and removing Daylight does not change Stable or redirect updates.
     observation: Record CPU, OS, BuildID, redacted request options, server verdicts for each authentication flow and prompt behavior without credentials or challenge values. Record workflow decisions, certificate hashes, effective configuration, registration and directory comparisons and before/after Stable launch evidence for every platform.
     cleanup: Discard every test account and snapshot. Leave the real Stable installation and feeds alone.
-
-  - id: reviewed-build-inputs
-    spec: .github/daylight/README.md
-    purpose: Keep one reviewed Daylight build across the signing and full MAR jobs.
-    modes: [pr]
-    targets: [linux-x64]
-    exclusions:
-      windows-x64: Signing admission and MAR collection run on Linux for this fixture.
-      macos-arm64: The fixture uses recorded metadata and no Apple APIs.
-    required: true
-    automation: manual
-    fixture: fresh
-    steps:
-      - In a disposable checkout with no signing credentials run python3 -B -m unittest discover -s .github/daylight. Compare candidate.json with the official successful first-attempt main runs and their original artifact digests.
-      - Replay the admission checks offline. Change only the product SHA, run ID, ZIP ID, ZIP digest, Linux tool origin, signed workflow SHA and sequence in separate copies. Repeat with expired and rerun inputs. Check the signing and collection invocations.
-    expect:
-      criterion: The exact set passes. Every altered input fails before signing or MAR generation. Both signers and the collector use one workflow commit and all products use one product commit.
-    observation: Record both SHAs, artifact IDs, digests, tests and rejection messages for each case. Confirm no signing requests or publications.
-    cleanup: Discard the fixture and leave live feeds empty.
