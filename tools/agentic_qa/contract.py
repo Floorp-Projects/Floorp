@@ -427,6 +427,9 @@ DAYLIGHT = {
         "valid": "updated-once",
     },
     "daylight.full-mar-package": {
+        "receipt_match": "matched",
+        **dict.fromkeys(("signer_revision", "tree_digest", "helper_mode",
+                         "candidate_digest", "missing_receipt"), "no-handoff"),
         **dict.fromkeys("digest commit companion platform sequence machine_version header".split(), "no-handoff"),
         "retention": "approved", "unsigned": "rejected-unpublished", "metadata": "matched",
         **dict.fromkeys(["linux", "windows", "universal"], "MAR1/0/floorp-daylight/163.0"),
