@@ -216,7 +216,7 @@ function createIsPanelSidebarEnabled(): [Accessor<boolean>, Setter<boolean>] {
       defaultEnabled,
     );
   const [isPanelSidebarEnabled, setIsPanelSidebarEnabled] = createSignal(
-    readEnabled() || defaultEnabled,
+    readEnabled(),
   );
   createEffect(() => {
     Services.prefs.setBoolPref(

@@ -49,6 +49,31 @@ def verify_mac_entitlements(app):
         require(plistlib.loads(raw) == expected, f"Unexpected {arch} browser entitlements")
 
 
+def candidate():
+    # This file comes from the reviewed checkout, never the input ZIP or dispatch.
+    pin = json.loads(Path(__file__).with_name("candidate.json").read_bytes())
+    require(re.fullmatch("[a-f0-9]{40}", pin["product_commit"]) and
+            re.fullmatch("[1-9][0-9]{0,4}", pin["sequence"]) and int(pin["sequence"]) <= 65535 and
+            set(pin["inputs"]) == {"windows", "macos", "linux", "linux_tools"},
+            "Invalid Daylight candidate")
+    entries = pin["inputs"]
+    require(len({entry["id"] for entry in entries.values()}) == 4 and
+            entries["linux"]["run"] == entries["linux_tools"]["run"] and
+            len({entry["run"] for entry in entries.values()}) == 3,
+            "Invalid Daylight run set")
+    for entry in entries.values():
+        require(all(type(entry[k]) is int and entry[k] > 0 for k in ("id", "run")) and
+                re.fullmatch("sha256:[a-f0-9]{64}", entry["digest"]), "Invalid artifact pin")
+    return pin
+
+
+def verify_input(target, run, artifact):
+    pin = candidate()
+    require(run["head_sha"] == pin["product_commit"] and pin["inputs"][target] == {
+        "run": run["id"], "id": artifact["id"], "digest": artifact["digest"],
+    }, "Unreviewed Daylight build")
+
+
 def validate_source(run, artifact, platform, digest):
     require(platform in PLATFORMS and re.fullmatch("[0-9a-f]{64}", digest), "Invalid request")
     require(run["repository"]["id"] == run["head_repository"]["id"] == 437505831 and
@@ -178,7 +203,8 @@ def fetch(platform, artifact_id, digest):
     artifact = api("artifacts/" + artifact_id)
     run = api("runs/" + str(int(artifact["workflow_run"]["id"])))
     validate_source(run, artifact, platform, digest)
-    require(run["head_sha"] == os.environ["GITHUB_SHA"], "Rebuild from current main")
+    require(str(artifact["id"]) == artifact_id, "Unexpected artifact ID")
+    verify_input(platform, run, artifact)
 
 
 
