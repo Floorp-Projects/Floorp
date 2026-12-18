@@ -22,7 +22,8 @@
 }
 
 #nav-bar {
-  -moz-window-dragging: drag;
+  --floorp-pwa-window-dragging: drag;
+  -moz-window-dragging: var(--floorp-pwa-window-dragging);
 }
 
 #nav-bar toolbarbutton {
@@ -66,7 +67,8 @@
 }
 
 #urlbar-input[readonly][aria-readonly="true"] {
-  -moz-window-dragging: no-drag;
+  --floorp-pwa-window-dragging: no-drag;
+  -moz-window-dragging: var(--floorp-pwa-window-dragging);
   pointer-events: auto;
   user-select: text;
 }

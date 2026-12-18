@@ -63,7 +63,10 @@ PWA toolbar. Missing prerequisites or a normal browser tab are not a pass.
 Inspect the app chrome with the Browser Toolbox inspector. Record the input's
 value, readOnly property and aria-readonly attribute. Capture the computed
 pointer-events for #urlbar::after and #urlbar-input, plus user-select and
--moz-window-dragging for the input. Inspect the enclosing toolbar drag region.
+-moz-window-dragging for the input and toolbar. When CSSOM hides this chrome-only
+property, inspect the computed --floorp-pwa-window-dragging value used by the
+declaration on each element. Require no-drag on the field and drag on the bar.
+Both native movement checks remain mandatory.
 Close the toolbox before interaction. Double-click a word and drag across the
 URL text. Verify selection without moving the window. Select the full displayed
 text and use its context menu Copy. Paste into the fixture textarea and compare

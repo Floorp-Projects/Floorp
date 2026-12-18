@@ -64,6 +64,15 @@ class Address(unittest.TestCase):
             self.assertEqual(store[url + ":0"]["start_url"], url)
             check_stages(KEY, tuple(measured["stages"].items()))
 
+    def test_measured_values_drive_the_native_window_regions(self):
+        css = (Path(__file__).resolve().parents[2] / "browser-features/chrome/common/pwa"
+               / "pwa-window-style.css").read_text(encoding="utf-8")
+        for selector, value in (("#nav-bar", "drag"),
+                                ('#urlbar-input[readonly][aria-readonly="true"]', "no-drag")):
+            with self.subTest(selector=selector):
+                self.assertIn(selector + " {\n  --floorp-pwa-window-dragging: " + value
+                              + ";\n  -moz-window-dragging: var(--floorp-pwa-window-dragging);", css)
+
     def test_address_reports_each_mismatch_without_values(self):
         address.check_address([True] * 7)
         for invalid in (None, [], [True] * 6, [True] * 8, "private"):

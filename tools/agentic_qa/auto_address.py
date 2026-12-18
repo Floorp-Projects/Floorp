@@ -27,6 +27,13 @@ def seed(ctx):
 
 
 FIELD = """
+// Gecko hides chrome-only properties in CSSOM. Read the actual CSS variable
+// consumed by the declaration, then require native drag behavior in both regions.
+function dragging(node) {
+    const style = getComputedStyle(node);
+    return style.getPropertyValue("-moz-window-dragging").trim() ||
+        style.getPropertyValue("--floorp-pwa-window-dragging").trim();
+}
 const field = document.getElementById("urlbar-input");
 const bar = document.getElementById("nav-bar");
 const root = document.documentElement;
@@ -77,7 +84,7 @@ def pointer(client, url, gesture):
                 for (let cx = Math.ceil(b.left+8); cx < b.right-65; cx += 4) {
                     const hit = document.elementFromPoint(cx, cy);
                     if (!hit || !bar.contains(hit) || hit.closest("input,button,toolbarbutton,#urlbar") ||
-                        getComputedStyle(hit).getPropertyValue("-moz-window-dragging") !== "drag") continue;
+                        hit.closest("#ssb-container-indicator") || dragging(hit) !== "drag") continue;
                     start = cx; end = cx + 48; row = cy; found = true; break;
                 }
                 if (found) break;
@@ -160,7 +167,7 @@ def exercise(ctx, client, url, stage):
         const overlay = getComputedStyle(document.getElementById("urlbar"), "::after");
         return [field.readOnly, field.getAttribute("aria-readonly") === "true",
                 css.pointerEvents === "auto", css.userSelect === "text",
-                css.getPropertyValue("-moz-window-dragging") === "no-drag",
+                dragging(field) === "no-drag" && dragging(bar) === "drag",
                 overlay.pointerEvents === "none", field.value === arguments[0]];
     """)
     check_address(flags)
