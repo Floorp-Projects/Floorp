@@ -111,7 +111,7 @@ class Workflows(unittest.TestCase):
         self.assertIn("refs/heads/main", jobs["plan"]["if"])
         self.assertEqual(jobs["execute"]["needs"], "plan")
         self.assertNotIn("secrets", jobs["execute"])
-        self.assertEqual(jobs["gate"]["needs"], ["plan", "execute"])
+        self.assertEqual(jobs["gate"]["needs"], ["plan", "execute", "evidence_ready"])
         for name, command in (("plan", "plan"), ("gate", "observe")):
             job = jobs[name]
             self.assertEqual(job["environment"], "agentic-qa-controller")
@@ -129,6 +129,69 @@ class Workflows(unittest.TestCase):
         self.assertEqual(jobs["gate"]["steps"][-1]["id"], "upload")
         outputs = workflow("agentic_qa")["on"]["workflow_call"]["outputs"]
         self.assertEqual(outputs["verdict_id"]["value"], "${{ jobs.gate.outputs.verdict_id }}")
+
+    def test_manual_window_is_opt_in_and_separate_from_approval(self):
+        jobs = workflow("agentic_qa")["jobs"]
+        self.assertEqual(jobs["plan"]["outputs"]["collection"],
+                         "${{ steps.intake.outputs.mode == 'pr' && steps.intake.outputs.pr != '' && "
+                         "vars.AGENTIC_QA_HOLD_PR == steps.intake.outputs.pr && 'wait' || 'direct' }}")
+        hold = jobs["evidence_ready"]
+        self.assertEqual(hold["needs"], ["plan", "execute"])
+        self.assertEqual(hold["if"], "needs.plan.outputs.mode == 'pr' && needs.plan.outputs.collection == 'wait'")
+        self.assertEqual(hold["environment"], "agentic-qa-manual-ready")
+        self.assertEqual(hold["permissions"], {})
+        self.assertEqual(hold["steps"], [
+            {"run": 'echo "Collection requested. All evidence must still pass verification."'}
+        ])
+        self.assertFalse({"env", "secrets", "outputs", "continue-on-error"} & hold.keys())
+        self.assertEqual(workflow("agentic_qa_pr")["jobs"]["independent-review"]["environment"],
+                         "agentic-qa-pr-evidence")
+        gate = jobs["gate"]
+        self.assertEqual(gate["environment"], "agentic-qa-controller")
+        self.assertEqual(gate["timeout-minutes"], "22")
+        commands = [step["run"].split()[-1] for step in gate["steps"]
+                    if "controller.py " in step.get("run", "")]
+        self.assertEqual(commands, ["collect", "observe", "final"])
+
+    def test_manual_window_cannot_skip_validation_or_resume_a_failed_job(self):
+        # These expressions use only fixed strings and Boolean operators
+        # shared by Actions and JS. Exercise the actual checked-in expressions.
+        jobs = workflow("agentic_qa")["jobs"]
+        route = jobs["plan"]["outputs"]["collection"][3:-3]
+        hold = jobs["evidence_ready"]["if"]
+        gate = jobs["gate"]["if"]
+        script = ("const route = (steps, vars) => " + route + ";\n"
+                  "const hold = needs => " + hold + ";\n"
+                  "const collect = (needs, cancelled) => " + gate + ";\n")
+        harness = r'''
+        const assert = require('node:assert/strict');
+        for (const [mode, pr, target, expected] of [
+          ['stable', '', '', 'direct'], ['stable', '', '3360', 'direct'],
+          ['exempt', '3360', '3360', 'direct'], ['pr', '3360', '', 'direct'],
+          ['pr', '3360', '3361', 'direct'], ['pr', '3360', '3360', 'wait']
+        ]) {
+          const collection = route({intake:{outputs:{mode, pr}}}, {AGENTIC_QA_HOLD_PR:target});
+          assert.equal(collection, expected);
+          assert.equal(hold({plan:{outputs:{mode, collection}}}), expected === 'wait');
+        }
+        const outcomes = ['success', 'failure', 'cancelled', 'skipped'];
+        for (const mode of ['pr','stable'])
+        for (const collection of ['direct','wait',''])
+        for (const cancelled of [false,true])
+        for (const plan of outcomes)
+        for (const execute of outcomes)
+        for (const ready of outcomes) {
+          const needs = {plan:{result:plan,outputs:{collection,mode}},
+                         execute:{result:execute},evidence_ready:{result:ready}};
+          const expected = [
+            'stable/direct/false/success/success/skipped',
+            'pr/direct/false/success/success/skipped',
+            'pr/wait/false/success/success/success'
+          ].includes([mode,collection,cancelled,plan,execute,ready].join('/'));
+          assert.equal(collect(needs, () => cancelled), expected);
+        }
+        '''
+        subprocess.run(["node", "-e", script + harness], check=True, timeout=15)
 
     def test_status_writer_never_runs_product_or_accepts_shadow_for_enforcement(self):
         trigger = workflow("agentic_qa_pr")

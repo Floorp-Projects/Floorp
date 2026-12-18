@@ -571,3 +571,34 @@ external logs. Ryosuke-Asano must match the recorded digests
 to those records and the candidate. Leave blocked if any required signed
 input, platform, retention approval or trace is missing. Do not use the
 unsigned PR trial as a substitute for signed Daylight evidence.
+
+### Optional manual evidence window for one PR
+
+For a scheduled device session, configure the separate GitHub Environment
+`agentic-qa-manual-ready` **before** opting in. Restrict deployments to the
+main branch, require only Ryosuke-Asano (73892113), allow the owner to
+review their own run, disable admin bypass and store no secrets there.
+Leave the repository variable `AGENTIC_QA_HOLD_PR` unset for normal operation.
+To wait on one PR, set it to that open PR's decimal number before the next
+plan. The plan freezes the route using the verified PR number. No candidate
+text, label or artifact selects it. Stable, unrelated and exempt PRs never
+request the environment.
+
+After product jobs finish, check the run, attempt, plan, head, per-target
+build identities and result artifacts. Use the same manual forms and post
+all required observations on the current commit. Only then approve
+**Resume collection after manual evidence is posted** in that run. This
+starts the existing collector. It does not approve any observation, replace
+the final fingerprint review, or authorize distribution. The waiting job
+has no checkout, repository permissions, credentials or verdict outputs.
+A rejected or cancelled request cannot select direct collection. A product
+job failure prevents collection. The collector still rejects invalid evidence
+and waits at most 600 seconds for missing comments.
+
+Keep the schedule inside the shortest artifact retention window (at most
+seven days for the plan and results). If the base, head, attempt or evidence
+changes, or an artifact expires, stop and prepare a fresh run. Remove the
+variable after the scheduled plan has selected its route. This only affects
+future plans. For rollback, stop any pending holds first, remove the variable,
+and remove the dedicated environment only after all references have drained.
+Do not change controller credentials, evidence review or release approvals.

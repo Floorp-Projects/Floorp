@@ -39,6 +39,8 @@ jobs:
     environment: agentic-qa-controller
     outputs:
       mode: ${{ steps.intake.outputs.mode }}
+      # Freeze the opt-in once, using the PR number from verified intake.
+      collection: ${{ steps.intake.outputs.mode == 'pr' && steps.intake.outputs.pr != '' && vars.AGENTIC_QA_HOLD_PR == steps.intake.outputs.pr && 'wait' || 'direct' }}
       pr: ${{ steps.intake.outputs.pr }}
       merge_binding: ${{ steps.intake.outputs.merge_binding }}
       exempt: ${{ steps.intake.outputs.mode == 'exempt' && 'exempt' || '' }}
@@ -95,9 +97,25 @@ jobs:
       plan_id: ${{ needs.plan.outputs.plan_id }}
       plan_sha: ${{ needs.plan.outputs.plan_sha }}
 
+  evidence_ready:
+    name: Resume collection after manual evidence is posted
+    needs: [plan, execute]
+    if: needs.plan.outputs.mode == 'pr' && needs.plan.outputs.collection == 'wait'
+    environment: agentic-qa-manual-ready
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "Collection requested. All evidence must still pass verification."
+
   gate:
     name: Verify every required observation
-    needs: [plan, execute]
+    needs: [plan, execute, evidence_ready]
+    # A rejected, failed or cancelled hold must never become a direct run.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.execute.result == 'success' &&
+      ((needs.plan.outputs.collection == 'direct' && needs.evidence_ready.result == 'skipped') ||
+       (needs.plan.outputs.collection == 'wait' && needs.plan.outputs.mode == 'pr' && needs.evidence_ready.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     environment: agentic-qa-controller
