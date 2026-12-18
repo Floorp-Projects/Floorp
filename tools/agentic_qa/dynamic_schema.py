@@ -2,6 +2,12 @@
 """Closed vocabulary shared by the planner, independent auditor and packaged runner."""
 
 SCHEMA = {
+    "inspect_tab_style": {"named": [True], "tablist": [True],
+                          "tabbarStyle": ["horizontal", "vertical", "multirow"],
+                          "vertical": [False, True], "revamp": [False, True]},
+    "inspect_active": {"named": [True], "tablist": [True], "active": [True],
+                       "docShellIsActive": [True], "loaded": [True], "linkedPanel": [True],
+                       "label": ["First", "Last"], "page": ["first", "last"]},
     "navigate_first": {"named": [True], "tablist": [True], "page": ["first", "last"], "private": [False, True]},
     "navigate_last": {"named": [True], "tablist": [True], "page": ["first", "last"], "private": [False, True]},
     "tab_new": {"named": [True], "tablist": [True], "tabs": [1, 2, 3, 4, 5, 6, 7, 8], "selected": [1, 2, 3, 4, 5, 6, 7, 8], "page": ["blank", "first", "last", "other"]},

@@ -36,6 +36,49 @@ class BrowserScenarios(unittest.TestCase):
         self.assertEqual(browser.validate([good]*10 + [step("restart")]*2),
                          ["navigate_first"]*10 + ["restart"]*2)
 
+    def test_independent_pref_and_active_inspections_never_write_state(self):
+        client = Mock()
+        ctx = SimpleNamespace(pages=SimpleNamespace(first="first", last="last"))
+        style = step("inspect_tab_style", tabbarStyle="multirow", vertical=False, revamp=True)
+        active = step("inspect_active", page="last", label="Last")
+        for probe in (style, active):
+            op, expected = probe["op"], probe["expect"]
+            client.script.return_value = expected
+            self.assertEqual(browser.state(ctx, client, op), expected)
+            for field in expected:
+                for value in (None, 1, "unknown"):
+                    client.script.return_value = expected | {field: value}
+                    with self.assertRaisesRegex(Mismatch, "unsupported-" + op):
+                        browser.state(ctx, client, op)
+            client.script.return_value = {"unsupported": True}
+            with self.assertRaisesRegex(Mismatch, "unsupported-" + op):
+                browser.state(ctx, client, op)
+        # An actual inconsistency remains in the trace for the verifier.
+        for op, observed in [
+            ("inspect_tab_style", style["expect"] | {"vertical": True, "revamp": False}),
+            ("inspect_active", active["expect"] | {"active": False, "linkedPanel": False}),
+        ]:
+            client.script.return_value = observed
+            self.assertEqual(browser.state(ctx, client, op), observed)
+        self.assertNotIn("setBoolPref", browser.OBSERVE)
+        self.assertNotIn("setStringPref", browser.OBSERVE)
+
+    def test_inspect_does_not_dispatch_an_action(self):
+        client = Mock()
+        client.script.return_value = True
+
+        @contextmanager
+        def launch():
+            yield client
+
+        ctx = SimpleNamespace(launch=launch, capture=Mock())
+        steps = [step("inspect_tab_style"), step("inspect_tab_style")]
+        with patch.object(browser, "state", return_value=dict(id="A", tabs=1, page="blank")), \
+                patch.object(browser, "settled", return_value=steps[0]["expect"]):
+            browser.run(ctx, steps)
+        client.script.assert_called_once_with(browser.INITIAL)
+        self.assertEqual(ctx.capture.call_args_list, [call("s0"), call("s1")])
+
     def test_generated_vocabulary(self):
         for op, fields in SCHEMA.items():
             self.assertEqual(fields["named"], [True])

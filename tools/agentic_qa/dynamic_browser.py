@@ -66,6 +66,31 @@ const menu = item("PanelUI-menu-button");
 const rail = item("panel-sidebar-select-box");
 const vertical = !!strip.verticalMode;
 const sidebar = w.SidebarController;
+const inspection = {};
+if (arguments[2] === "inspect_tab_style") {
+    const prefs = Services.prefs;
+    // Never infer the stored style from Firefox or normalize an invalid value.
+    if (prefs.getPrefType("floorp.design.configs") !== prefs.PREF_STRING ||
+        !prefs.prefHasUserValue("floorp.design.configs") ||
+        prefs.getPrefType("sidebar.verticalTabs") !== prefs.PREF_BOOL ||
+        prefs.getPrefType("sidebar.revamp") !== prefs.PREF_BOOL) return {unsupported:true};
+    try {
+        const design = JSON.parse(prefs.getStringPref("floorp.design.configs"));
+        inspection.tabbarStyle = design.tabbar?.tabbarStyle;
+    } catch { return {unsupported:true}; }
+    inspection.vertical = prefs.getBoolPref("sidebar.verticalTabs");
+    inspection.revamp = prefs.getBoolPref("sidebar.revamp");
+}
+if (arguments[2] === "inspect_active") {
+    if (!["first", "last"].includes(page)) return {unsupported:true};
+    const bc = b.browsingContext;
+    inspection.active = bc.isActive;
+    inspection.docShellIsActive = b.docShellIsActive;
+    inspection.loaded = !b.webProgress.isLoadingDocument &&
+        bc.currentWindowGlobal.isCurrentGlobal && b.documentURI?.spec === url;
+    inspection.linkedPanel = !!item(t.linkedPanel)?.contains(b) && t.linkedBrowser === b;
+    inspection.label = t.label;
+}
 if (vertical !== Services.prefs.getBoolPref("sidebar.verticalTabs", false) ||
     (vertical && !item("vertical-tabs")?.contains(strip)) ||
     !!rail !== Services.prefs.getBoolPref("floorp.panelSidebar.enabled", false)) return null;
@@ -77,7 +102,8 @@ return {
     tablist:visible(strip) && strip.getAttribute("aria-multiselectable") === "true",
     named:visible(t) && t.hasAttribute("selected") &&
         !!(t.getAttribute("aria-label") || t.getAttribute("label"))?.trim() &&
-        !!(menu?.getAttribute("aria-label") || menu?.getAttribute("label"))?.trim()
+        !!(menu?.getAttribute("aria-label") || menu?.getAttribute("label"))?.trim(),
+    ...inspection
 };
 """
 
@@ -126,8 +152,17 @@ return true;
 """
 
 
-def state(ctx, client):
-    return client.script(OBSERVE, ctx.pages.first, ctx.pages.last)
+def state(ctx, client, op=None):
+    result = client.script(OBSERVE, ctx.pages.first, ctx.pages.last, op)
+    if result and op in ("inspect_tab_style", "inspect_active"):
+        # Missing browser APIs are not evidence of a false/disabled setting.
+        if result.get("unsupported"):
+            raise Mismatch("unsupported-" + op)
+        for key, choices in SCHEMA[op].items():
+            if (key not in result or type(result[key]) is not type(choices[0])
+                    or (type(result[key]) is str and result[key] not in choices)):
+                raise Mismatch("unsupported-" + op + "-" + key)
+    return result
 
 
 def navigate(ctx, client, op):
@@ -196,7 +231,7 @@ def switch_window(client, op, previous, history):
 
 def settled(ctx, client, op, prior):
     def read():
-        now = state(ctx, client)
+        now = state(ctx, client, op)
         if not now:
             return None
         if op in ("sidebar_open", "sidebar_close") and now["sidebar"] != (op == "sidebar_open"):
@@ -237,7 +272,7 @@ def run(ctx, steps):
                 navigate(ctx, client, op)
             elif op.startswith("window_"):
                 switch_window(client, op, prior, history)
-            elif client.script(ACT, op) is not True:
+            elif op not in ("inspect_tab_style", "inspect_active") and client.script(ACT, op) is not True:
                 raise Mismatch("unavailable-browser-" + op)
             observed = settled(ctx, client, op, prior)
             if op == "restart":
