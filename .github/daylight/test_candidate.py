@@ -120,3 +120,24 @@ class Candidate(unittest.TestCase):
             Path, "read_bytes", return_value=b'{"mac": {}}'
         ):
             self.assertRaises(ValueError, full_mar.source_revision, "windows")
+
+    def test_reviewed_signer_pair(self):
+        pins = full_mar.signed_receipts()
+        if not pins:
+            return
+        ids = set()
+        with patch.object(full_mar, "signing_blobs", return_value={}), patch.dict(
+            os.environ, GITHUB_SHA="b" * 40
+        ):
+            for platform in ("mac", "windows"):
+                entry = pins[platform]
+                roles = {"installer", "companion"} if platform == "mac" else {"installer"}
+                self.assertEqual(set(entry), roles | {"head_sha", "id"})
+                for role in roles:
+                    file = entry[role]
+                    self.assertRegex(file["digest"], r"^sha256:[a-f0-9]{64}$")
+                    self.assertIs(type(file["id"]), int)
+                    self.assertGreater(file["id"], 0)
+                    self.assertNotIn(file["id"], ids)
+                    ids.add(file["id"])
+                    full_mar.verify_signed(platform, entry, file, role)
