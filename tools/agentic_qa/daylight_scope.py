@@ -57,7 +57,11 @@ def _complete(change: dict) -> bool:
         elif line.startswith(" "):
             before -= 1
             after -= 1
-        elif line.startswith(("+", "-")) and not _SENSITIVE.search(line):
+        elif line.startswith(("+", "-")):
+            # Inspect both sides of every hunk, even on an allowed UI path.
+            # A sensitive deletion also keeps all Daylight obligations.
+            if _SENSITIVE.search(line):
+                return False
             if line.startswith("+"):
                 after -= 1
                 added -= 1

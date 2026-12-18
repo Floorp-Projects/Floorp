@@ -63,3 +63,12 @@ class DaylightScope(unittest.TestCase):
                 self.assertFalse(isolated_from_daylight([dict(EDIT, patch=EDIT["patch"] + " " + word)]))
                 deletion = dict(EDIT, patch="@@ -1 +0,0 @@\n-" + word, additions=0, deletions=1)
                 self.assertFalse(isolated_from_daylight([deletion]))
+
+    def test_second_hunk_sensitive_content_blocks_whole_ui_change(self):
+        ui = ROOT + "panel-sidebar/data/data.ts"
+        for before, after, safe in [("false", "true", True), ("USB", "true", False),
+                                    ("false", "WebAuthn", False), ("daylight", "signing", False)]:
+            with self.subTest(before=before, after=after):
+                change = dict(filename=ui, status="modified", changes=4, additions=2, deletions=2,
+                              patch="@@ -2 +2 @@\n-old\n+new\n@@ -9 +9 @@\n-" + before + "\n+" + after)
+                self.assertIs(isolated_from_daylight([EDIT, change]), safe)

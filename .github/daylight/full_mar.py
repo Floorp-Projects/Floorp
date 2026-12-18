@@ -12,7 +12,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-from check import REPO, ini, require, validate_product
+from check import REPO, candidate, ini, require, validate_product, verify_input
 
 FILES = {
     "linux": ("daylight-linux-unsigned", "floorp-daylight-linux-x86_64.tar.xz"),
@@ -80,6 +80,11 @@ def extract(artifact, run, files, destination):
     return {"id": artifact["id"], "digest": artifact["digest"]}
 
 
+def source_revision(target):
+    # Both signers and the MAR collector must share one reviewed workflow revision.
+    return candidate()["product_commit"] if target == "linux" else os.environ["GITHUB_SHA"]
+
+
 def collect(root):
     payload = root / "payload"
     payload.mkdir()
@@ -97,15 +102,21 @@ def collect(root):
             "Wrong installer artifact",
         )
         run = api("runs/" + str(int(artifact["workflow_run"]["id"])))
-        validate_run(run, target, os.environ["GITHUB_SHA"])
+        require(str(artifact["id"]) == aid, "Wrong artifact ID")
+        validate_run(run, target, source_revision(target))
+        if target == "linux":
+            verify_input("linux", run, artifact)
         entry = {"run": run["id"], "installer": extract(artifact, run, {file}, payload)}
         if target in EXTRA:
             extra, files = EXTRA[target]
             items = api(f"runs/{run['id']}/artifacts?per_page=100")["artifacts"]
             (match,) = [a for a in items if a["name"] == extra]
-            entry["companion"] = extract(
-                api(f"artifacts/{int(match['id'])}"), run, files, root / "companions"
-            )
+            companion = api(f"artifacts/{int(match['id'])}")
+            require(companion["name"] == extra and companion["id"] == match["id"],
+                    "Wrong companion artifact")
+            if target == "linux":
+                verify_input("linux_tools", run, companion)
+            entry["companion"] = extract(companion, run, files, root / "companions")
         receipts[target] = entry
     (root / "sources.json").write_text(json.dumps(receipts))
 
@@ -159,6 +170,8 @@ def verify_header(header, size):
 
 
 def pack(root):
+    pin = candidate()
+    require(os.environ["SEQUENCE"] == pin["sequence"], "Unreviewed sequence")
     payload = root / "payload"
     tools = root / "companions"
     trees = root / "trees"
@@ -223,6 +236,7 @@ def pack(root):
             {
                 "channel": "daylight",
                 "commit": os.environ["GITHUB_SHA"],
+                "product": pin,
                 "sources": metadata,
             },
             sort_keys=True,
