@@ -135,6 +135,31 @@ class Address(unittest.TestCase):
                     raise error
             self.assertIs(raised.exception, error)
 
+    def test_paste_rebinds_current_app_document_without_navigation(self):
+        url = "http://127.0.0.1/sample/address"
+        client = Mock()
+        events = []
+        client.context.side_effect = lambda mode: events.append(mode)
+        client.switch.side_effect = lambda handle: events.append(handle)
+        client.script.side_effect = [True, True, ["panel", "live-app"], True, url]
+        address.bind_address_content(client, url)
+        self.assertEqual(events, ["content", "live-app"])
+        self.assertIn("getIdForBrowser(gb.selectedBrowser)", client.script.call_args_list[2].args[0])
+        self.assertIn("visibilityState", client.script.call_args_list[3].args[0])
+        client.navigate.assert_not_called()
+        client.handles.assert_not_called()
+
+    def test_paste_rejects_changed_app_missing_binding_or_wrong_document(self):
+        for replies, label in (([False], "wrong-address-before-paste"),
+                               ([True, True, None], "missing-start-tab"),
+                               ([True, True, ["panel", "live-app"], True, "about:blank"], "wrong-paste-target")):
+            client = Mock()
+            client.script.side_effect = replies
+            with self.subTest(label=label), self.assertRaisesRegex(Mismatch, "^" + label + "$"):
+                address.bind_address_content(client, "http://127.0.0.1/sample/address")
+            client.navigate.assert_not_called()
+            client.command.assert_not_called()
+
     def test_copy_activation_error_stops_before_paste(self):
         client = Mock()
         def script(source, *args):

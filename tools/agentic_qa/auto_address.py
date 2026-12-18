@@ -6,6 +6,7 @@ import subprocess
 import platform
 import time
 
+import browser
 from auto_apps import contact, open_menu, require, reset_store, start_settings, until
 from pwa import URL, edit_preferences
 from settings_ui import ControlUnavailable, controls
@@ -259,6 +260,16 @@ def activate_copy(client):
     """)
 
 
+def bind_address_content(client, url):
+    # Opening the app bound the chrome window. Its content handle can change
+    # when the initial app document replaces the startup tab. Resolve the
+    # selected browser again without navigating, focusing or replaying Copy.
+    require(client.script(FIELD + "return ready && field.value === arguments[0];", url) is True,
+            "wrong-address-before-paste")
+    browser._bind_start_tab(client)
+    require(client.script("return location.href;") == url, "wrong-paste-target")
+
+
 def exercise(ctx, client, url, stage):
     def read(script, *args):
         return client.script(FIELD + "if (!ready) return null;\n" + script, url, *args)
@@ -303,8 +314,7 @@ def exercise(ctx, client, url, stage):
                 return window.wrappedJSObject.document.getElementById("textbox-contextmenu")?.state === "closed";
             """))
     with driver_step("bind-address-content"):
-        client.context("content")
-        require(client.script("return location.href;") == url, "wrong-paste-target")
+        bind_address_content(client, url)
     with driver_step("prepare-address-paste"):
         require(client.script("""
             const target = document.querySelector("textarea");
