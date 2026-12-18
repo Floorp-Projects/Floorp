@@ -517,6 +517,14 @@ def observe_rename(client):
     except Mismatch as error:
         label = str(error)
         if label == "web-app-list":
+            import os
+            if (os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                    and os.environ.get("GITHUB_REF") == "refs/heads/qa/verify-win-rename"
+                    and platform.system() == "Windows"):
+                import mss
+                with mss.mss() as desktop:
+                    desktop.shot(mon=1, output="_dist/agentic-qa/evidence/rename-desktop.png")
+
             # Sample the dialog before switching away from the content context.
             try:
                 dialog_state = client.script("""

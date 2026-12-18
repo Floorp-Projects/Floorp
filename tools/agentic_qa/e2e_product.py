@@ -50,6 +50,9 @@ def assemble(source, changes, run, attempt, workflow_head):
     fixed = [c for c in cases.local() if "pr" in c["modes"]]
     batch = generated + [c for c in fixed if c["automation"] != "device"]
     require(len({c["key"] for c in batch}) == len(batch) <= 48, "Invalid case inventory")
+    # Standalone diagnostic only. Never eligible for a validation status.
+    batch = [case for case in fixed if case["key"] == "pwa.reset-deleted-container"]
+    require(len(batch) == 1, "No Windows case")
     return dict(source, mode="pr-trial", run=run, attempt=attempt, workflow_head=workflow_head,
                 cases=batch, device_not_run=[
                     dict(key=c["key"], targets=[t for t in c["targets"] if t in builds],
@@ -164,7 +167,7 @@ def generated_report(plan, roots, receipts):
 def main():
     require(os.environ["GITHUB_REPOSITORY"] == pr_build.REPOSITORY
             and os.environ["GITHUB_EVENT_NAME"] == "push"
-            and os.environ["GITHUB_REF"] == "refs/heads/qa/design-evidence", "Wrong experiment branch")
+            and os.environ["GITHUB_REF"] == "refs/heads/qa/verify-win-rename", "Wrong experiment branch")
     plan = resolve()
     if sys.argv[1] == "prepare":
         product.WORK.mkdir(parents=True, exist_ok=True)
