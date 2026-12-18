@@ -102,3 +102,21 @@ class Candidate(unittest.TestCase):
                 self.assertRaises(ValueError, full_mar.verify_signed, "mac", {**run, **change}, file, "installer")
             with patch.dict(record, candidate_sha256="0" * 64):
                 self.assertRaises(ValueError, full_mar.source_revision, "mac")
+
+    def test_signing_tree_is_complete(self):
+        rows = [{"type": "blob", "path": name, "sha": "c" * 40, "mode": "100644"}
+                for name in full_mar.SIGNING_FILES]
+        for index, (truncated, tree) in enumerate(((True, rows), (False, rows[1:]), (False, rows))):
+            with patch("subprocess.check_output", return_value=json.dumps(dict(truncated=truncated, tree=tree))):
+                sha = str(index) * 40
+                if index < 2:
+                    self.assertRaises(ValueError, full_mar.signing_blobs, sha)
+                else:
+                    self.assertEqual(set(full_mar.signing_blobs(sha)), full_mar.SIGNING_FILES)
+        full_mar.signing_blobs.cache_clear()
+
+    def test_partial_receipts_never_fall_back(self):
+        with patch.object(Path, "exists", return_value=True), patch.object(
+            Path, "read_bytes", return_value=b'{"mac": {}}'
+        ):
+            self.assertRaises(ValueError, full_mar.source_revision, "windows")
