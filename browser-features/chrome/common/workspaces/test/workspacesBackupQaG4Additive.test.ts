@@ -209,6 +209,10 @@ async function testWorkspacesFileWhileDisabled(): Promise<void> {
         () => findTabs(win, urlB).some((t) => t.hasAttribute("hidden")),
         "the other workspace's tab is hidden at capture time",
       );
+      await waitFor(
+        () => findTabs(win, urlA).includes(a),
+        "the first tab reaches its fixture URL before capture",
+      );
       assert(!a.hasAttribute("hidden"), "current workspace tab visible");
       await waitForStableTabs(win);
       const summary = await backup.backupNow();
@@ -230,6 +234,7 @@ async function testWorkspacesFileWhileDisabled(): Promise<void> {
         assert(t.isConnected, "G-04 existing tabs are not closed");
       }
       for (const url of [urlA, urlB]) {
+        await waitFor(() => !!windowWithUrl(url), `G-03 ${url} restored`);
         const found = windowWithUrl(url);
         assert(found, `G-03 ${url} restored into some window`);
         for (const t of findTabs(found, url)) {
