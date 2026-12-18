@@ -39,7 +39,7 @@ def plan(paths, full=False, platform_edits=False):
     return dict(mac=mac, full=full, native=native, auth=auth)
 
 
-def platform_lines_changed(base):
+def platform_lines_changed(base, cwd=None):
     # UI files can contain platform branches without naming the OS in the path.
     # A diff error also selects the native jobs.
     return subprocess.run([
@@ -47,7 +47,7 @@ def platform_lines_changed(base):
         "-G", r"[Mm][Aa][Cc](OS|os|Intel)|[Dd]arwin|[Xx][Pp]_(MACOSX|WIN)|"
         r"[Ww]in32|WINNT|[Ii]sMac|[Ii]sWindows|[\"']mac[\"']",
         base, "HEAD", "--", "browser-features/",
-    ]).returncode != 0
+    ], cwd=cwd).returncode != 0
 
 
 def changed_paths(base):

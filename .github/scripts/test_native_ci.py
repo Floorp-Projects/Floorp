@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
+import itertools
+from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
-from native_ci import changed_paths, plan
+from native_ci import changed_paths, plan, platform_lines_changed
 
 
 class NativePlanTest(unittest.TestCase):
@@ -20,8 +25,41 @@ class NativePlanTest(unittest.TestCase):
             self.assertTrue(plan(["docs/a.md", path])["mac"], path)
 
     def test_platform_logic_in_ui(self):
-        self.assertTrue(plan(["browser-features/pages-settings/a.ts"],
-                             platform_edits=True)["mac"])
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", *args], cwd=directory, text=True,
+                ).strip()
+
+            git("init", "-q")
+            path = Path(directory, "browser-features/pages-settings/a.css")
+            path.parent.mkdir(parents=True)
+            for content, expected in (("a", None), ("b", False),
+                                      ("@media (-moz-platform: macos) {}", True),
+                                      ("c", True)):
+                path.write_text(content)
+                git("add", ".")
+                git("-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                    "commit", "-qm", "fixture")
+                if expected is not None:
+                    base = git("rev-parse", "HEAD^")
+                    self.assertEqual(platform_lines_changed(base, directory), expected)
+
+    def test_required_check(self):
+        workflow = Path(__file__).parents[1] / "workflows/colocated_runner_test.yml"
+        gate = workflow.read_text().split("  macos-gate:", 1)[1].split("\n\n", 1)[0]
+        script = textwrap.dedent(gate.split("run: |", 1)[1])
+        states = ("success", "failure", "cancelled", "skipped")
+        for smoke, required, result in itertools.product(states, ("true", "false", ""), states):
+            with self.subTest(smoke=smoke, required=required, result=result):
+                run = subprocess.run(
+                    ["bash", "-e", "-c", script], capture_output=True,
+                    env=dict(SMOKE=smoke, REQUIRED=required, RESULT=result),
+                )
+                expected = smoke == "success" and (required, result) in (
+                    ("true", "success"), ("false", "skipped"),
+                )
+                self.assertEqual(run.returncode == 0, expected)
 
     def test_windows(self):
         result = plan(["native/windows-profile-token/token.cpp"])

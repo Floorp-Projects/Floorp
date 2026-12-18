@@ -1832,7 +1832,7 @@ function buildCiTestReference(inventory: DocsInventory): string {
     "",
     `Triggers: ${formatList(browserWorkflow?.triggers ?? [])}`,
     "",
-    "The browser integration workflow validates the canonical Runtime lock, checks host and synchronization tooling, prepares the locked Firefox browser tests, starts a virtual display, launches Floorp through `feles-build test`, waits for Marionette, and runs the combined all-layer suite against that instance. Linux x64 runs the browser suite on every PR. The required macOS check runs on Linux and verifies the result of a separate Mac job when selected by `.github/scripts/native_ci.py`. That job builds the App Shim and runs all colocated test layers in Floorp. A missing diff selects both Mac and Windows. Nightly and full manual runs cover every platform, including Linux ARM64.",
+    "The browser integration workflow validates the canonical Runtime lock, checks host and synchronization tooling, prepares the locked Firefox browser tests, starts a virtual display, launches Floorp through `feles-build test`, waits for Marionette, and runs the combined all-layer suite against that instance. Linux x64 runs the browser suite on every PR. The required macOS check runs on Linux and verifies the result of a separate Mac job when selected by `.github/scripts/native_ci.py`. That job builds the App Shim and runs the PWA browser UI and native app modules in Floorp. Nightly runs also exercise the full macOS suite. A missing diff selects both Mac and Windows. Nightly and full manual runs cover every platform, including Linux ARM64.",
     "",
     "```bash",
     ...browserCommands,

@@ -176,6 +176,16 @@ Deno.test("shared packaging selects the channel and isolates validation-only run
     callInputs,
     "validation_only:\n        type: boolean\n        default: false",
   );
+  const integration = jobBlock(entry, "integration");
+  assertStringIncludes(integration, "needs: check-version");
+  assertStringIncludes(
+    integration,
+    "uses: ./.github/workflows/colocated_runner_test.yml",
+  );
+  assertStringIncludes(
+    jobBlock(entry, "validate-runtime-provenance"),
+    "needs: integration",
+  );
   const publish = jobBlock(entry, "publish");
   const qa = jobBlock(entry, "agentic-qa");
   const alpha = jobBlock(entry, "publish-alpha");
