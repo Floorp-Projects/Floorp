@@ -60,6 +60,17 @@
   caret-color: transparent;
 }
 
+/* Keep the surrounding toolbar draggable. Only the read-only URL is selectable. */
+#urlbar:has(#urlbar-input[readonly][aria-readonly="true"])::after {
+  pointer-events: none;
+}
+
+#urlbar-input[readonly][aria-readonly="true"] {
+  -moz-window-dragging: no-drag;
+  pointer-events: auto;
+  user-select: text;
+}
+
 #urlbar-input-container,
 #urlbar-background,
 .urlbar-input-box {
