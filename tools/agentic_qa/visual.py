@@ -3,6 +3,7 @@
 from contract import batch, binding, check_log, read_json
 from cases import require
 import devin
+import hashlib
 
 
 def frames(plan, root, target):
@@ -24,8 +25,13 @@ def frames(plan, root, target):
                 import device
                 folder = root / case["key"]
                 verified = device.verify(plan, target, case, folder, device_delivery.key())
-                for name in verified["observed"]["captures"].values():
-                    yield (case["key"] + "/" + name, pixels((folder / name).read_bytes()))
+                require(verified["status"] == "pass" and verified["observed"]["captures"] == device.CAPTURES,
+                        "Incomplete device capture set")
+                for name in device.CAPTURES.values():
+                    data = (folder / name).read_bytes()
+                    require(hashlib.sha256(data).hexdigest() == verified["evidence"].get(name),
+                            "Device image changed after verification")
+                    yield (case["key"] + "/" + name, pixels(data))
 
 
 def pixels(data):

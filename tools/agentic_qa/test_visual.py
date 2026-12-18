@@ -153,3 +153,75 @@ class VisualTest(unittest.TestCase):
         ):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "inconsistent visual evidence"):
                 self.review(change)
+
+    def device_context(self):
+        import device
+        import device_delivery
+        self.plan.update(mode="pr", feedback={"action": dict(key="generated.feedback", targets=[TARGET])})
+        (self.root / "results.json").write_text("[]", encoding="utf8")
+        case = dict(key="daylight.fixture")
+        requested = self.enterContext(patch.object(device_delivery, "requested", return_value=[
+            ("unrelated", dict(key="other")), (TARGET, case)]))
+        self.enterContext(patch.object(device_delivery, "key", return_value="public"))
+        verify = self.enterContext(patch.object(device, "verify"))
+        return requested, verify, case, self.root / case["key"]
+
+    def test_verified_device_images_in_contract_order_only(self):
+        requested, verify, case, folder = self.device_context()
+        names = ["contact.png", "baseline.png", "results.png"]
+
+        def accept(*args):
+            # There are no image files to open until the verifier is called.
+            folder.mkdir()
+            evidence = {}
+            for i, name in enumerate(names):
+                data = frame(i)
+                (folder / name).write_bytes(data)
+                evidence[name] = contract.proof_file(folder, name)
+            captures = {n[:-4]: n for n in reversed(names)}
+            return dict(status="pass", observed=dict(captures=captures), evidence=evidence)
+
+        verify.side_effect = accept
+        rows = self.review()
+        requested.assert_called_once_with(self.plan)
+        verify.assert_called_once_with(self.plan, TARGET, case, folder, "public")
+        self.assertEqual([r["label"] for r in rows], [case["key"] + "/" + n for n in names])
+        images = [base64.b64decode(part["data"]) for part in self.turns[0][2:]]
+        self.assertEqual(images, [frame(i, metadata=False) for i in range(3)])
+        self.assertTrue(all(b"private marker" not in data for data in images))
+
+    def test_no_device_delivery_during_probe_or_stable(self):
+        requested, verify, _, _ = self.device_context()
+        del self.plan["feedback"]
+        for mode in ("pr", "stable"):
+            self.plan["mode"] = mode
+            self.assertEqual(list(visual.frames(self.plan, self.root, TARGET)), [])
+        requested.assert_not_called()
+        verify.assert_not_called()
+
+    def test_device_refusal_missing_and_replaced_images_never_reach_model(self):
+        import device
+        _, verify, _, folder = self.device_context()
+        verify.side_effect = ValueError("signature refused")
+        with self.assertRaisesRegex(ValueError, "signature refused"):
+            self.review()
+        verify.side_effect = None
+        result = dict(status="pass", observed=dict(captures={}), evidence={})
+        verify.return_value = result
+        with self.assertRaisesRegex(ValueError, "Incomplete device"):
+            self.review()
+        result["observed"]["captures"] = device.CAPTURES.copy()
+        result["status"] = "blocked"
+        with self.assertRaisesRegex(ValueError, "Incomplete device"):
+            self.review()
+        result["status"] = "pass"
+        folder.mkdir()
+        with self.assertRaises(FileNotFoundError):
+            self.review()
+        file = folder / "contact.png"
+        file.write_bytes(frame(0))
+        result["evidence"][file.name] = contract.proof_file(folder, file.name)
+        file.write_bytes(frame(1))
+        with self.assertRaisesRegex(ValueError, "changed after verification"):
+            self.review()
+        self.assertEqual(self.turns, [])
