@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 """Shared receipt format for the trusted Mira server and protected-main controller."""
+import base64
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -65,6 +67,10 @@ def receipt_verdict(review, number, base, head, changes):
     return None
 
 
+class PendingAudit(ValueError):
+    """Delivery has not completed for this revision."""
+
+
 def verify(number, base, head, changes, api):
     matches = []
     for page in range(1, 101):
@@ -77,8 +83,58 @@ def verify(number, base, head, changes, api):
     else:
         raise ValueError("Incomplete review listing")
     if not matches:
-        raise ValueError("Missing Mira QA audit")
+        raise PendingAudit("Missing Mira QA audit")
     review = max(matches, key=lambda row: row["id"])
     if receipt_verdict(review, number, base, head, changes) != "Passed":
         raise ValueError("Unsuccessful, stale or invalid Mira QA audit")
     return review["id"]
+
+
+def description(pr):
+    return pr.get("title", "") + "\n" + (pr.get("body") or "")
+
+
+def _design_record(review):
+    """Parse the unique machine record after the caller verified the signature."""
+    body, marker, suffix = review["body"].replace("\r\n", "\n").rpartition(MARK)
+    if (not marker or not re.fullmatch(r"[0-9a-f]{128} -->", suffix)
+            or body.count("\nQA_DESIGN_V1=") != 1 or not body.endswith("</pre>")):
+        raise ValueError("Missing signed test design")
+    encoded = body.rpartition("\nQA_DESIGN_V1=")[2][:-6]
+    if not 0 < len(encoded) <= 22000:
+        raise ValueError("Invalid design size")
+    raw = base64.b64decode(encoded, validate=True)
+    data = json.loads(raw)
+    if (base64.b64encode(raw).decode() != encoded
+            or json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode() != raw
+            or not isinstance(data, dict) or set(data) != {"design", "description"}
+            or not isinstance(data["design"], dict)
+            or set(data["design"]) != {"impact", "cases", "rounds", "findings"}
+            or not isinstance(data["description"], str)
+            or not re.fullmatch("[a-f0-9]{64}", data["description"])):
+        raise ValueError("Ambiguous signed test design")
+    return data
+
+
+def description_matches(review, pr):
+    """For a verified Passed receipt, only an outdated description returns False."""
+    return _design_record(review)["description"] == hashlib.sha256(description(pr).encode()).hexdigest()
+
+
+def signed_design(review, number, base, head, changes, pr, api):
+    """Read only a final, signed machine record, never model prose."""
+    from design_schema import validate_design
+    if receipt_verdict(review, number, base, head, changes) != "Passed":
+        raise ValueError("Unsigned generated plan")
+    data = _design_record(review)
+    if data["description"] != hashlib.sha256(description(pr).encode()).hexdigest():
+        raise ValueError("Design does not cover the current PR description")
+    import asyncio
+    import mira_worker
+    async def get(path):
+        return api(path)
+    restored = [dict(c) for c in changes]
+    asyncio.run(mira_worker.restore_patch(get, restored, base, head,
+                                         {c["filename"]: c.get("sha") for c in changes}))
+    validate_design(data["design"], restored)
+    return data["design"]

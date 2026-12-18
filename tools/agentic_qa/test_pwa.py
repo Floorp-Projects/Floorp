@@ -38,7 +38,7 @@ class WebApps(unittest.TestCase):
         self.assertIn(red["start_url"] + ":1", apps)
         case = TRACKED["pwa.reset-deleted-container"]
         self.assertTrue(case["required"])
-        self.assertEqual(case["automation"], "manual")
+        self.assertEqual(case["automation"], "browser")
         self.assertIn("Rename App", case["steps"][2])
         self.assertIn("QA Ocean", case["expect"]["criterion"])
         self.assertEqual(set(case["targets"]), STABLE)
@@ -58,7 +58,7 @@ class WebApps(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             pwa.write_edit_fixture(root)
 
-    def test_confirmation_uses_same_page_in_an_isolated_manual_profile(self):
+    def test_confirmation_uses_same_page_in_an_isolated_guest_profile(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "qa-remove"
         pwa.write_edit_fixture(root, same_page=True)
         self.assertEqual((root / "ssb/ssb.json").read_bytes(), pwa.STORE)
@@ -68,7 +68,7 @@ class WebApps(unittest.TestCase):
             pwa.write_edit_fixture(root, same_page=True)
         item = TRACKED["pwa.confirm-removal"]
         self.assertTrue(item["required"])
-        self.assertEqual(item["automation"], "manual")
+        self.assertEqual(item["automation"], "browser")
         self.assertEqual(set(item["targets"]), STABLE)
         self.assertEqual(set(item["modes"]), {"pr", "stable"})
         self.assertIn("Click Uninstall once", item["steps"][2])

@@ -92,7 +92,8 @@ def result_artifacts(plan):
     run = plan["run"]
     # workflow_run executes on protected main, not the pull request commit.
     # The independent case binding inside each result covers the PR head.
-    prefix = "qa-results"
+    probing = "probe" in plan and "feedback" not in plan
+    prefix = "qa-probe" if probing else "qa-results"
     head = plan["base"] if plan["mode"] == "pr" else plan["head"]
     if plan["mode"] in ("release-trial", "pr-trial"):
         prefix, head = plan["mode"], plan["workflow_head"]
@@ -100,7 +101,7 @@ def result_artifacts(plan):
     require(positive(listing["total_count"]) and len(listing["artifacts"]) == listing["total_count"],
             "Incomplete evidence listing")
     selected = {}
-    for target in plan["candidates"]:
+    for target in (plan["probe"]["targets"] if probing else plan["candidates"]):
         name = f"{prefix}-{run}-{plan['attempt']}-{target}"
         matches = [a for a in listing["artifacts"] if a["name"] == name]
         require(len(matches) == 1, "Missing or duplicate evidence artifact")

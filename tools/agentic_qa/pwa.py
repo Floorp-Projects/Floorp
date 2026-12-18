@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Automatic cancellation check and separate offline manual edit fixture."""
+"""Automatic cancellation check and separate offline guest edit fixture."""
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -31,7 +31,7 @@ def reset_fixture():
 
 
 def edit_preferences():
-    """Manual VM only. Never apply to the automated cancellation profile."""
+    """Disposable offline VM only. Never apply to the automated cancellation profile."""
     assignments = {"pwa_container_support": dict(installId="floorp-qa", variantId="enabled",
                                                     assignedAt=datetime.now(timezone.utc).isoformat())}
     return {

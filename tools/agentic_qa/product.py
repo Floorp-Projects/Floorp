@@ -36,12 +36,23 @@ def trial(kind, run, attempt):
     else:
         raise ValueError("Unknown trial")
     selected = [case for case in cases.local() if mode in case["modes"]]
+    if kind == "pr-trial":
+        # Regress the generated-step interpreter with two recorded ACP outputs.
+        # Never add replay data to protected plans or count it as a new design.
+        import design_schema
+        for sample in read_json(Path(__file__).with_name("trial_designs.json")):
+            scenario = sample["case"]
+            design_schema.validate_steps(scenario["steps"])
+            item = design_schema.compile_case(scenario)
+            item.update(key=f"replay.{sample['pr']}.{scenario['id']}",
+                        source_head=sample["head"], source_base=sample["base"])
+            selected.append(item)
     return dict(mode=kind, run=run, attempt=attempt, workflow_head=pr["head"]["sha"],
                 head=builds["linux-x64"]["head"], candidates=builds,
-                cases=[c for c in selected if c["automation"] == "auto"],
-                manual_not_run=[dict(key=c["key"], targets=[t for t in c["targets"] if t in builds],
+                cases=[c for c in selected if c["automation"] != "device"],
+                device_not_run=[dict(key=c["key"], targets=[t for t in c["targets"] if t in builds],
                                      required=c["required"], case=digest(c))
-                                for c in selected if c["automation"] == "manual"])
+                                for c in selected if c["automation"] == "device"])
 
 
 def main():
@@ -56,7 +67,8 @@ def main():
         return
 
     plan = read_json(WORK / "plan.json")
-    if kind == "gate":
+    if kind in ("gate", "probe"):
+        require("probe" in plan and ("feedback" in plan) == (kind == "gate"), "Wrong diagnostic phase")
         check_plan(plan, os.environ["QA_PLAN_SHA"], run, attempt)
     else:
         require(kind in ("pr-trial", "release-trial") and plan["mode"] == kind
@@ -96,11 +108,11 @@ def main():
         package = WORK / "launch" / package.name
         package.parent.mkdir()
         unpack(archive, package.parent, LIMIT, package.name)
-    automated = [case for case in batch(plan, target) if case["automation"] == "auto"]
+    automated = [case for case in batch(plan, target) if case["automation"] != "device"]
     bindings = {case["key"]: digest(binding(plan, target, case)) for case in automated}
     rows = browser.execute(package, prior, build, automated, OUTPUT, bindings)
     record(plan, target, rows, OUTPUT)
-    if kind != "gate":
+    if kind not in ("gate", "probe"):
         (OUTPUT / "trial.json").write_bytes(canonical(plan))
         require(all(row["status"] == "pass" for row in rows), "Incomplete trial")
         print(f"Trial only. {len(rows)} checks on {target} for {build['head']}, BuildID {build['build_id']}")

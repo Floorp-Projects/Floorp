@@ -1,0 +1,399 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Offline guardrails for generated browser actions. No browser or network required."""
+from contextlib import contextmanager
+import json
+import subprocess
+from types import SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, Mock, call, patch
+
+import dynamic_browser as browser
+from dynamic_schema import SCHEMA
+from settings_ui import Mismatch
+
+
+def step(op, **values):
+    return dict(op=op, expect={name: allowed[0] for name, allowed in SCHEMA[op].items()} | values)
+
+
+class BrowserScenarios(unittest.TestCase):
+    def test_closed_shape_and_exact_types_before_launch(self):
+        good = step("navigate_first")
+        ctx = Mock()
+        for invalid in (
+            [], [good], [good]*13, [step("restart")]*3, (good, good),
+            [good, dict(good, args=["https://example.invalid/"])],
+            [good, dict(good, op="script")], [good, dict(good, op=[])],
+            [good, dict(good, expect={})], [good, dict(good, expect=None)],
+            [good, step("navigate_first", page="https://example.invalid/")],
+            [good, step("navigate_first", code="throw 1")],
+            [good, step("tab_new", selected=True)], [good, step("tab_new", selected=1.0)],
+            [good, step("tab_close", tabs=0)], [good, step("window_new", windows=5)],
+            [good, step("window_private", private=1)], [good, step("sidebar_open", sidebar=0)],
+            [good, step("panel_on", named=False)], [good, step("restart", private=True)],
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                browser.run(ctx, invalid)
+        ctx.launch.assert_not_called()
+        self.assertEqual(browser.validate([good]*10 + [step("restart")]*2),
+                         ["navigate_first"]*10 + ["restart"]*2)
+
+    def test_independent_pref_and_active_inspections_never_write_state(self):
+        client = Mock()
+        ctx = SimpleNamespace(pages=SimpleNamespace(first="first", last="last"))
+        style = step("inspect_tab_style", tabbarStyle="multirow", vertical=False, revamp=True)
+        active = step("inspect_active", page="last", label="Last")
+        for probe in (style, active, step("inspect_sidebar"), step("inspect_accessibility")):
+            op, expected = probe["op"], probe["expect"]
+            client.script.return_value = expected
+            self.assertEqual(browser.state(ctx, client, op), expected)
+            for field in expected:
+                for value in (None, 1, "unknown"):
+                    client.script.return_value = expected | {field: value}
+                    with self.assertRaisesRegex(Mismatch, "unsupported-" + op):
+                        browser.state(ctx, client, op)
+            client.script.return_value = {"unsupported": True}
+            with self.assertRaisesRegex(Mismatch, "unsupported-" + op):
+                browser.state(ctx, client, op)
+        # An actual inconsistency remains in the trace for the verifier.
+        for op, observed in [
+            ("inspect_tab_style", style["expect"] | {"vertical": True, "revamp": False}),
+            ("inspect_accessibility", step("inspect_accessibility")["expect"] | {"selectedState": False}),
+            ("inspect_active", active["expect"] | {"active": False, "linkedPanel": False}),
+        ]:
+            client.script.return_value = observed
+            self.assertEqual(browser.state(ctx, client, op), observed)
+        self.assertNotIn("setBoolPref", browser.OBSERVE)
+        self.assertNotIn("setStringPref", browser.OBSERVE)
+
+    def test_inspect_does_not_dispatch_an_action(self):
+        client = Mock()
+        client.script.return_value = True
+
+        @contextmanager
+        def launch():
+            yield client
+
+        ctx = SimpleNamespace(launch=launch, capture=Mock())
+        steps = [step("inspect_sidebar"), step("inspect_sidebar")]
+        with patch.object(browser, "state", return_value=dict(id="A", tabs=1, page="blank")), \
+                patch.object(browser, "settled", return_value=steps[0]["expect"]):
+            browser.run(ctx, steps)
+        client.script.assert_called_once_with(browser.INITIAL)
+        self.assertEqual(ctx.capture.call_args_list, [call("s0"), call("s1")])
+
+    def test_lazy_tab_must_finish_restore_without_a_second_selection(self):
+        client = Mock()
+        client.script.return_value = True
+        client.command.return_value = {"value": False}
+
+        @contextmanager
+        def launch():
+            yield client
+
+        ctx = SimpleNamespace(launch=launch, capture=Mock())
+        with patch.object(browser, "state", return_value=dict(id="A", tabs=1, page="blank")), self.assertRaisesRegex(
+                Mismatch, "tab-restore-incomplete"):
+            browser.run(ctx, [step("tab_first"), step("inspect_active")])
+        client.command.assert_called_once_with("WebDriver:ExecuteAsyncScript",
+                                               {"script": browser.SELECT, "args": ["tab_first"]})
+        self.assertLess(browser.SELECT.index("addEventListener"), browser.SELECT.index("advanceSelectedTab"))
+        self.assertIn("!pending.has(target)", browser.SELECT)
+        ctx.capture.assert_not_called()
+
+    def test_generated_vocabulary(self):
+        for op, fields in SCHEMA.items():
+            self.assertEqual(fields["named"], [True])
+            self.assertEqual(fields["tablist"], [True])
+            self.assertEqual(browser.validate([step(op), step("navigate_last")]), [op, "navigate_last"])
+            for field in fields:
+                short = step(op)
+                del short["expect"][field]
+                with self.assertRaises(ValueError):
+                    browser.validate([step("navigate_first"), short])
+
+    def test_capture_each_measured_step_and_never_apply_defaults_after_restart(self):
+        events = []
+        clients = []
+
+        @contextmanager
+        def launch():
+            client = Mock()
+            client.script.return_value = True
+            clients.append(client)
+            events.append("launch")
+            try:
+                yield client
+            finally:
+                events.append("quit")
+
+        ctx = SimpleNamespace(launch=launch, capture=events.append)
+        initial = dict(id="A", tabs=1, windows=1, selected=1, private=False, vertical=False,
+                       page="blank", named=True, tablist=True)
+        # Simulate a product selecting the wrong tab. The trace must retain
+        # the measured value, even when the expected value differs.
+        states = [dict(initial, tabs=2, selected=2),
+                  dict(initial, id="B", tabs=2, selected=1),
+                  dict(initial, id="C", tabs=2, selected=2)]
+        steps = [step("tab_new", tabs=2, selected=2), step("restart", tabs=2, selected=2),
+                 step("restart", tabs=2, selected=2)]
+        with patch.object(browser, "state", return_value=initial), \
+                patch.object(browser, "settled", side_effect=states):
+            outcome = browser.run(ctx, steps)
+        self.assertEqual(events, ["launch", "s0", "quit", "launch", "s1", "quit", "launch", "s2", "quit"])
+        self.assertEqual(list(outcome), ["trace"])
+        self.assertEqual(outcome["trace"][0], dict(op="tab_new", actual=steps[0]["expect"]))
+        self.assertEqual(outcome["trace"][1]["actual"]["selected"], 1)
+        self.assertEqual(outcome["trace"][2]["actual"]["selected"], 2)
+        self.assertEqual(clients[0].script.call_args_list, [call(browser.INITIAL), call(browser.ACT, "tab_new")])
+        for client in clients[1:]:
+            client.script.assert_not_called()
+
+    def test_forbidden_operations_fail_without_capturing_success(self):
+        ctx = MagicMock()
+        client = ctx.launch.return_value.__enter__.return_value
+        client.script.side_effect = [True, False]
+        with patch.object(browser, "state", return_value=dict(id="A", tabs=1, page="blank")), \
+                self.assertRaises(Mismatch):
+            browser.run(ctx, [step("tab_close"), step("navigate_first")])
+        ctx.capture.assert_not_called()
+        ctx.launch.return_value.__exit__.assert_called_once()
+        for op in ("window_close", "window_back"):
+            with self.assertRaises(Mismatch):
+                browser.switch_window(client, op, {"id": "A"}, ["A"])
+
+    def test_navigation_requires_new_request_and_visible_document(self):
+        ctx = SimpleNamespace(pages=SimpleNamespace(first="http://127.0.0.1/first", visits=[]))
+        client = Mock()
+        ctx.pages.visits.append(ctx.pages.first)
+        with patch("browser._bind_start_tab"), self.assertRaisesRegex(Mismatch, "missing-loopback-request"):
+            browser.navigate(ctx, client, "navigate_first")
+        client.navigate.side_effect = ctx.pages.visits.append
+        client.script.return_value = False
+        with patch("browser._bind_start_tab"), self.assertRaisesRegex(Mismatch, "missing-loopback-document"):
+            browser.navigate(ctx, client, "navigate_first")
+        client.context.assert_called_with("chrome")
+
+
+class WindowScenarios(unittest.TestCase):
+    normal = dict(id="A", live=["A"], private=False, handles=["tab-A"], pages=["blank"], selected=1)
+    private = dict(id="B", live=["A", "B"], private=True, handles=["tab-B"], pages=["blank"], selected=1)
+
+    def test_open_back_and_close_follow_live_window_history(self):
+        client = Mock()
+        history = ["A"]
+        # Back should promote B without discarding C. Closing B then selects C,
+        # and closing C returns to A. Handles belong to each selected browser.
+        for op, target, after in (
+            ("window_new", "B", ["A", "B"]),
+            ("window_private", "C", ["A", "B", "C"]),
+            ("window_back", "B", ["A", "C", "B"]),
+            ("window_close", "C", ["A", "C"]),
+            ("window_close", "A", ["A"]),
+        ):
+            with self.subTest(op=op, target=target):
+                before = history.copy()
+                handle = "tab-" + target
+                opening = op in ("window_new", "window_private")
+                client.reset_mock()
+                client.script.side_effect = (
+                    ([before, None] if opening else []) + [[target, handle], target]
+                    + ([True] if op == "window_close" else []))
+                browser.switch_window(client, op, {"id": before[-1]}, history)
+                self.assertEqual(history, after)
+                scripts = client.script.call_args_list
+                if opening:
+                    self.assertEqual(scripts[1].args[1:], (op == "window_private",))
+                self.assertEqual(scripts[2 if opening else 0].args[1:],
+                                 (None, before) if opening else (target, []))
+                client.assert_has_calls([call.context("content"), call.switch(handle),
+                                         call.context("chrome"), call.script(browser.CHROME + "return id(w);")])
+                client.switch.assert_called_once_with(handle)
+                if op == "window_close":
+                    self.assertEqual(scripts[-1].args[1:], (before[-1],))
+
+    def test_limit_and_stale_history_fail_before_mutation(self):
+        for op in ("window_new", "window_private", "window_back", "window_close"):
+            with self.subTest(op=op):
+                client = Mock()
+                client.script.return_value = list("ABCD")
+                history = ["A", "B"]
+                opening = op in ("window_new", "window_private")
+                reason = "window-limit" if opening else "missing-prior-window"
+                with self.assertRaisesRegex(Mismatch, reason):
+                    browser.switch_window(client, op, {"id": "D"}, history)
+                self.assertEqual(client.script.call_count, int(opening))
+                client.switch.assert_not_called()
+                self.assertEqual(history, ["A", "B"])
+
+    def test_wrong_target_never_closes_source_and_last_normal_cannot_close(self):
+        for replies, reason in (
+            ([["A", "tab-A"], "C"], "wrong-window-selected"),
+            ([["A", "tab-A"], "A", False], "cannot-close-last-normal-window"),
+        ):
+            with self.subTest(reason=reason):
+                client = Mock()
+                client.script.side_effect = replies
+                history = ["A", "B"]
+                with self.assertRaisesRegex(Mismatch, reason):
+                    browser.switch_window(client, "window_close", {"id": "B"}, history)
+                self.assertEqual(client.script.call_count, len(replies))
+                self.assertEqual(history, ["A", "B"])
+
+    def test_missing_private_binding_never_reopens_or_records_success(self):
+        ctx = MagicMock()
+        client = ctx.launch.return_value.__enter__.return_value
+        client.script.side_effect = [True, ["A"], None, None, None]
+        initial = dict(id="A", tabs=1, page="blank")
+        with patch.object(browser, "window_snapshot", return_value=self.normal), \
+                patch.object(browser, "state", return_value=initial), \
+                patch.object(browser.time, "monotonic", side_effect=[0, 1, 2, 3, 4, 18]), \
+                patch.object(browser.time, "sleep"), self.assertRaisesRegex(Mismatch, "missing-target-window"):
+            browser.run(ctx, [step("window_private", windows=2, private=True), step("window_back")])
+        self.assertEqual(client.script.call_count, 5)
+        self.assertEqual(client.script.call_args_list[-2:], [call(client.script.call_args.args[0], None, ["A"])]*2)
+        client.switch.assert_not_called()
+        ctx.capture.assert_not_called()
+        ctx.launch.return_value.__exit__.assert_called_once()
+
+    def test_trace_waits_for_actual_window_count_without_exporting_handles(self):
+        ctx = MagicMock()
+        client = ctx.launch.return_value.__enter__.return_value
+        client.script.side_effect = [True, self.normal, ["A"], None, ["B", "tab-B"], "B",
+                                     self.private, self.private, ["A", "tab-A"], "A", True, self.normal]
+        initial = dict(id="A", tabs=1, selected=1, page="blank", windows=1, private=False, named=True, tablist=True)
+        opened = dict(initial, id="B", windows=2, private=True)
+        steps = [step("window_private", windows=2, private=True), step("window_close")]
+        with patch.object(browser, "state", side_effect=[initial, initial, opened, opened, initial]), \
+                patch.object(browser.time, "sleep"):
+            trace = browser.run(ctx, steps)["trace"]
+        self.assertEqual(trace, [
+            dict(op="window_private", actual=steps[0]["expect"]),
+            dict(op="window_close", actual=steps[1]["expect"]),
+        ])
+        self.assertEqual(ctx.capture.call_args_list, [call("s0"), call("s1")])
+
+    def test_same_window_count_cannot_mask_replacement_or_changed_content(self):
+        a = dict(self.normal, handles=["tab-A", "tab-X"], pages=["first", "last"])
+        back = dict(a, live=["A", "B"])
+        saved = {}
+        browser.check_window("window_private", a, self.private, ("B", "tab-B"), saved)
+        self.assertEqual(saved, {"A": a})
+        for op, before, after, target, reason in (
+            ("window_private", a, dict(self.private, private=False), ("B", "tab-B"), "wrong-new-window"),
+            ("window_new", a, self.private, ("B", "tab-B"), "wrong-new-window"),
+            ("window_back", self.private, back, ("A", "wrong-tab"), "wrong-window-content"),
+            ("window_back", self.private, back, ("C", "tab-A"), "wrong-window-content"),
+            ("window_back", self.private, dict(back, selected=2), ("A", "tab-X"), "prior-window-content-changed"),
+            ("window_back", self.private, dict(back, pages=["first", "blank"]),
+             ("A", "tab-A"), "prior-window-content-changed"),
+            ("window_back", self.private, dict(back, handles=["tab-A", "tab-Y"]),
+             ("A", "tab-A"), "prior-window-content-changed"),
+            ("window_back", self.private, dict(back, private=True), ("A", "tab-A"), "prior-window-content-changed"),
+            ("window_back", self.private, dict(back, live=["A", "C"]), ("A", "tab-A"), "unexpected-window-set"),
+            ("window_close", dict(self.private, live=["A", "B", "C"]), back,
+             ("A", "tab-A"), "unexpected-window-set"),
+        ):
+            with self.subTest(op=op, after=after, target=target), self.assertRaisesRegex(Mismatch, reason):
+                browser.check_window(op, before, after, target, saved)
+            self.assertEqual(saved, {"A": a})
+        browser.check_window("window_back", self.private, back, ("A", "tab-A"), saved)
+        browser.check_window("window_back", back, self.private, ("B", "tab-B"), saved)
+        browser.check_window("window_close", self.private, a, ("A", "tab-A"), saved)
+        self.assertNotIn("B", saved)
+
+    def test_wrong_privacy_stops_before_capture_even_if_design_predicts_it(self):
+        ctx = MagicMock()
+        client = ctx.launch.return_value.__enter__.return_value
+        client.script.side_effect = [True, self.normal, ["A"], None, ["B", "tab-B"], "B",
+                                     dict(self.private, private=False)]
+        initial = dict(id="A", tabs=1, selected=1, page="blank", windows=1, private=False, named=True, tablist=True)
+        with patch.object(browser, "state", side_effect=[initial, dict(initial, id="B", windows=2)]), \
+                self.assertRaisesRegex(Mismatch, "wrong-new-window"):
+            browser.run(ctx, [step("window_private", windows=2, private=False), step("window_back")])
+        ctx.capture.assert_not_called()
+        ctx.launch.return_value.__exit__.assert_called_once()
+
+    def test_snapshot_rejects_selection_races_and_ambiguous_ids(self):
+        client, ctx = Mock(), Mock()
+        observed = dict(id="A", windows=1, tabs=1, selected=1, private=False, page="blank")
+        for change in (dict(id="B"), dict(live=["B"]), dict(live=["A", "A"]),
+                       dict(private=True), dict(handles=[None]), dict(selected=0), dict(pages=["last"])):
+            client.script.return_value = dict(self.normal, **change)
+            with self.subTest(change=change), self.assertRaisesRegex(Mismatch, "window-state-changed"):
+                browser.window_snapshot(ctx, client, observed)
+        client.script.return_value = dict(self.normal, handles=["tab-A"]*2, pages=["blank"]*2)
+        with self.assertRaisesRegex(Mismatch, "window-state-changed"):
+            browser.window_snapshot(ctx, client, dict(observed, tabs=2))
+
+    def test_chrome_scripts_bind_unique_ready_selected_browser_and_guard_close(self):
+        # Execute the actual chrome snippets against synthetic Gecko objects.
+        # A mock returning False alone would not catch deleting the native guard.
+        client = Mock()
+        client.script.side_effect = [["A"], None, ["B", "tab-B"], "B", ["A", "tab-A"], "A", True]
+        history = ["A"]
+        browser.switch_window(client, "window_private", {"id": "A"}, history)
+        browser.switch_window(client, "window_close", {"id": "B"}, history)
+        client.script.side_effect = None
+        client.script.return_value = self.normal
+        ctx = SimpleNamespace(pages=SimpleNamespace(first="loopback-first", last="loopback-last"))
+        browser.window_snapshot(ctx, client, dict(id="A", windows=1, tabs=1, selected=1, private=False, page="blank"))
+        scripts = [c.args for c in client.script.call_args_list]
+        js = """
+        const assert = require("node:assert/strict");
+        const scripts = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+        const closed = [], opened = [];
+        const win = (id, priv) => ({
+            browsingContext:{id}, private:priv, gBrowserInit:{delayedStartupFinished:true},
+            gBrowser:{selectedBrowser:{handle:"tab-"+id}},
+            OpenBrowserWindow: options => opened.push(options),
+            BrowserCommands:{tryToCloseWindow: () => closed.push(id)}
+        });
+        const a = win("A", false), b = win("B", true), c = win("C", false);
+        const live = [a];
+        const window = {wrappedJSObject:a};
+        const Services = {wm:{getEnumerator: () => live}};
+        const ChromeUtils = {importESModule: () => ({
+            PrivateBrowsingUtils:{isWindowPrivate: w => w.private},
+            NavigableManager:{getIdForBrowser: browser => browser.handle}
+        })};
+        function run(i) {
+            const [source, ...args] = scripts[i];
+            return Function("window", "Services", "ChromeUtils",
+                "return function(){"+source+"}")(window, Services, ChromeUtils)(...args);
+        }
+        assert.deepEqual(run(0), ["A"]);
+        run(1);
+        assert.deepEqual(opened, [{private:true}]);
+        assert.equal(run(2), null);
+        live.push(b, c);
+        assert.equal(run(2), null);
+        live.pop();
+        b.gBrowserInit.delayedStartupFinished = false;
+        assert.equal(run(2), null);
+        b.gBrowserInit.delayedStartupFinished = true;
+        assert.deepEqual(run(2), ["B", "tab-B"]);
+        window.wrappedJSObject = b;
+        assert.equal(run(3), "B");
+        assert.deepEqual(run(4), ["A", "tab-A"]);
+        assert.equal(run(6), false); // the close source is still active
+        window.wrappedJSObject = a;
+        assert.equal(run(5), "A");
+        a.private = true;
+        b.private = false;
+        assert.equal(run(6), false); // B is the only normal window
+        assert.deepEqual(closed, []);
+        live.push(c);
+        assert.equal(run(6), true);
+        assert.deepEqual(closed, ["B"]);
+        a.gBrowser.tabs = ["loopback-last", "about:blank", "loopback-first", "unknown"].map(
+            (spec, index) => ({linkedBrowser:{handle:"tab-"+index, currentURI:{spec}}}));
+        a.gBrowser.selectedTab = a.gBrowser.tabs[2];
+        assert.deepEqual(run(7), {
+            id:"A", live:["A", "B", "C"], private:true, selected:3,
+            handles:["tab-0", "tab-1", "tab-2", "tab-3"], pages:["last", "blank", "first", "other"]
+        });
+        a.gBrowser.tabs[1].closing = true;
+        assert.equal(run(7), null);
+        """
+        subprocess.run(["node", "-e", js], input=json.dumps(scripts), text=True, check=True, timeout=10)

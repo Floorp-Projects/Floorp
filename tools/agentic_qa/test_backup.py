@@ -92,7 +92,7 @@ class Backup(unittest.TestCase):
         item = TRACKED["workspaces.reopen-recent-backup"]
         self.assertTrue(item["required"])
         self.assertEqual(item["modes"], ["pr"])
-        self.assertEqual(item["automation"], "manual")
+        self.assertEqual(item["automation"], "browser")
         self.assertEqual(set(item["targets"]), set(CASE["targets"]))
         self.assertIn("Close the source tab", item["steps"][2])
         self.assertIn("Reopen tabs on that same manual record", item["steps"][2])
@@ -114,7 +114,7 @@ class Backup(unittest.TestCase):
         self.assertEqual((CASE["modes"], set(CASE["targets"])), (["pr"], PR))
         self.assertEqual((UPGRADE["modes"], set(UPGRADE["targets"])), (["stable"], STABLE))
         self.assertEqual((CASE["fixture"], CASE["automation"]), ("fresh", "auto"))
-        self.assertEqual((UPGRADE["fixture"], UPGRADE["automation"]), ("previous-stable", "manual"))
+        self.assertEqual((UPGRADE["fixture"], UPGRADE["automation"]), ("previous-stable", "browser"))
         self.assertEqual(CASE["steps"], ["startup", "recent-backup"])
         self.assertFalse(backup.PREFS["floorp.workspaces.enabled"])
         for steps in (["startup", "recent-backup", "tabs"], ["startup", "navigate", "recent-backup"]):
@@ -122,7 +122,7 @@ class Backup(unittest.TestCase):
             with self.subTest(steps=steps), self.assertRaises(ValueError):
                 discover(matrix(steps=steps, expect=expected), PATHS)
 
-    def test_published_trial_explicitly_excludes_the_manual_upgrade(self):
+    def test_published_trial_includes_the_automated_upgrade(self):
         event = Path(self.enterContext(tempfile.TemporaryDirectory())) / "pr.json"
         event.write_text(json.dumps({"pull_request": {"head": {"sha": "a" * 40}}}))
         with patch.dict(os.environ, GITHUB_EVENT_PATH=str(event)), patch.object(
@@ -131,13 +131,12 @@ class Backup(unittest.TestCase):
             ],
         ):
             plan = product.trial("release-trial", 789, 1)
-        self.assertNotIn(UPGRADE, plan["cases"])
-        self.assertIn(dict(key=UPGRADE["key"], targets=UPGRADE["targets"], required=True,
-                           case=contract.digest(UPGRADE)), plan["manual_not_run"])
+        self.assertIn(UPGRADE, plan["cases"])
+        self.assertFalse(plan["device_not_run"])
         with self.assertRaises(ValueError):
             contract.check_plan(plan, contract.digest(plan), 789, 1)
 
-    def test_unconfirmed_upgrade_stays_pending_on_each_candidate(self):
+    def test_missing_upgrade_blocks_on_each_candidate(self):
         plan = plan_for("stable")
         plan["cases"].append(UPGRADE)
         plan["order"].append(UPGRADE["key"])
@@ -150,10 +149,7 @@ class Backup(unittest.TestCase):
             rows = [simulated_case(root, item, build, n, plan)
                     for n, item in enumerate(plan["cases"]) if item["automation"] == "auto"]
             contract.record(plan, target, rows, root)
-        report, pending = contract.inspect_results(plan, roots)
-        self.assertEqual({r["target"] for r in report["results"] if r["status"] == "manual-required"}, STABLE)
-        self.assertCountEqual(pending, [contract.digest(contract.binding(plan, t, UPGRADE)) for t in STABLE])
-        with self.assertRaises(contract.MissingConfirmation):
+        with self.assertRaisesRegex(ValueError, "Missing planned"):
             contract.aggregate(plan, roots)
 
     def test_url_without_matching_active_history_is_not_enough(self):

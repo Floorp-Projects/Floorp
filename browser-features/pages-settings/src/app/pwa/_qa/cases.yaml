@@ -26,7 +26,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: fresh
     steps:
       - Use only a disposable offline VM with no host integration or shared folders. With Floorp closed create the edit profile per tools/agentic_qa/README.md. Start the candidate with this profile. Allow guest-only launcher updates. Do not launch an app.
@@ -45,7 +45,7 @@ items:
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
     required: true
-    automation: manual
+    automation: browser
     fixture: fresh
     steps:
       - In a new disposable offline VM without shared folders, roaming profiles or host integration, prepare qa-remove per tools/agentic_qa/README.md. Record ssb/ssb.json before launch. Never use real apps.
