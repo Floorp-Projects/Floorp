@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """Packaged two-window restoration and guest-only Web Apps edit checks."""
+import hashlib
 import json
+import os
 import platform
 import time
 from urllib.parse import urljoin
@@ -245,12 +247,49 @@ def open_apps(client):
     controls(client)[3]("webapps")
 
 
+# Windows Server 2025, hosted guest, 100% scaling. Hash of the exact
+# 350 x 158 RGB toast interior including the app name, pin question and
+# both buttons, verified in independent runs 50262864727 and 50263488272.
+# A different locale, theme, position or fixture must never receive input.
+OCEAN_PIN = "9e5114d089200898f1d18c12cef3557b524f9165d6415e4263ba2eb7edc0f822"
+
+
+def decline_ocean_pin(desktop, mouse):
+    primary = desktop.monitors[1]
+    if any(primary[k] != v for k, v in dict(left=0, top=0, width=1024, height=768).items()):
+        return False
+    for _ in range(2):
+        shot = desktop.grab(dict(left=650, top=540, width=350, height=158))
+        if hashlib.sha256(shot.rgb).hexdigest() != OCEAN_PIN:
+            return False
+    # Centre of "No, thanks" in the verified toast. No keyboard fallback.
+    if not mouse.SetCursorPos(910, 675):
+        return False
+    mouse.mouse_event(2, 0, 0, 0, 0)
+    mouse.mouse_event(4, 0, 0, 0, 0)
+    mouse.SetCursorPos(512, 320)
+    return True
+
+
+def guest_pin_prompt():
+    if not (os.environ.get("QA_OFFLINE") == "Windows" and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and platform.system() == "Windows"):
+        return False
+    import ctypes
+    import mss
+    with mss.mss() as desktop:
+        return decline_ocean_pin(desktop, ctypes.windll.user32)
+
+
 def listed(client, blue, red_url, red_container, badge=None):
     # Inspect the rendered list before asking the read-only bridge for its
     # independently persisted identities. Neither step reloads or focuses it.
     names = ([blue] if blue else []) + [RED]
 
+    declined = False
+
     def read():
+        nonlocal declined
         rows = client.script("""
             const visible = """ + VISIBLE + """;
             const alert = document.querySelector('[role=alert]');
@@ -282,6 +321,10 @@ def listed(client, blue, red_url, red_container, badge=None):
             # Never export arbitrary alert text from the product.
             code = rows if rows in {"rename", "container", "native", "uninstall"} else "unknown"
             raise Mismatch("web-app-alert-" + code)
+        if not rows and blue == OCEAN and red_container == 1 and not declined and platform.system() == "Windows":
+            if client.script("""return document.querySelector(
+                '[role=dialog] input[aria-label="Enter new name"]')?.value === "QA Ocean";""") is True:
+                declined = guest_pin_prompt()
         if not rows or sorted(row["name"] for row in rows) != sorted(names):
             return None
         for row in rows:

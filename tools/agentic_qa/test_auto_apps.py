@@ -70,6 +70,25 @@ class WebApps(unittest.TestCase):
         self.profile = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = self.profile / "ssb" / "ssb.json"
 
+    def test_only_exact_guest_toast_receives_decline(self):
+        desktop, mouse = Mock(), Mock()
+        desktop.monitors = [{}, dict(left=0, top=0, width=1024, height=768)]
+        with patch.object(apps.hashlib, "sha256") as sha:
+            sha.return_value.hexdigest.return_value = "other"
+            self.assertFalse(apps.decline_ocean_pin(desktop, mouse))
+            sha.return_value.hexdigest.side_effect = [apps.OCEAN_PIN, "changed"]
+            self.assertFalse(apps.decline_ocean_pin(desktop, mouse))
+            mouse.SetCursorPos.assert_not_called()
+            sha.return_value.hexdigest.side_effect = [apps.OCEAN_PIN] * 2
+            self.assertTrue(apps.decline_ocean_pin(desktop, mouse))
+            self.assertEqual(mouse.SetCursorPos.call_args_list[0].args, (910, 675))
+            self.assertEqual([c.args[0] for c in mouse.mouse_event.call_args_list], [2, 4])
+        desktop.monitors[1]["width"] = 1920
+        self.assertFalse(apps.decline_ocean_pin(desktop, mouse))
+        for key in ("QA_OFFLINE", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT"):
+            with patch.dict(apps.os.environ, {key: ""}):
+                self.assertFalse(apps.guest_pin_prompt())
+
     def test_block_before_fixture_creation_without_isolated_guest(self):
         for key in ("pwa.confirm-removal", "pwa.reset-deleted-container"):
             for guest in (False, None, 1, "yes"):
