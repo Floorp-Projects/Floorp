@@ -88,3 +88,44 @@ jobs:
           trap - EXIT
           BASH
           timeout 90 dbus-run-session -- bash check.sh
+      - name: Verify coexistence with the public Stable 12.21.6 package
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/inspection"
+          curl -fsSL --retry 2 https://github.com/Floorp-Projects/Floorp/releases/download/v12.21.6/floorp-linux-x86_64.tar.xz -o stable.tar.xz
+          echo "831699e2a04b7a1eefac12740f7b696536b78b32e314daa24c58fe9a81d212e3  stable.tar.xz" | sha256sum -c -
+          mkdir stable
+          tar -xJf stable.tar.xz -C stable
+          export HOME="$RUNNER_TEMP/pair-home" XDG_CACHE_HOME="$RUNNER_TEMP/pair-cache" XDG_CONFIG_HOME="$RUNNER_TEMP/pair-config"
+          mkdir "$HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
+          cat > pair.sh <<'BASH'
+          set -euo pipefail
+          ./stable/floorp/floorp --headless "file://$PWD/local.html" >stable.log 2>&1 &
+          stable=$!
+          sleep 12
+          kill -0 "$stable"
+          stable_ini=$(find "$HOME" "$XDG_CONFIG_HOME" -name profiles.ini -print -quit)
+          test -s "$stable_ini"
+          echo "$stable_ini"
+          sha256sum "$stable_ini" > before
+          ./floorp/floorp --headless "file://$PWD/local.html" >daylight.log 2>&1 &
+          dl=$!
+          sleep 20
+          kill -0 "$stable" "$dl"
+          busctl --user --no-pager list > names
+          awk -v pid="$stable" '$2==pid && $1~/^org\.mozilla\.floorp\./ {print $1; ok=1} END {exit !ok}' names
+          awk -v pid="$dl" '$2==pid && $1~/^org\.mozilla\.floorp_daylight\./ {print $1; ok=1} END {exit !ok}' names
+          day_ini="$XDG_CONFIG_HOME/floorp-daylight/profiles.ini"
+          test -s "$day_ini" && test ! "$day_ini" -ef "$stable_ini" || exit 1
+          find "$XDG_CACHE_HOME" -maxdepth 2 -type d
+          test -d "$XDG_CACHE_HOME/floorp-daylight"
+          test -d "$XDG_CACHE_HOME/floorp"
+          kill -TERM "$dl"
+          wait "$dl" || true
+          mv floorp retired-daylight
+          kill -0 "$stable"
+          sha256sum --check before
+          kill -TERM "$stable"
+          wait "$stable" || true
+          BASH
+          timeout 100 dbus-run-session -- bash pair.sh
