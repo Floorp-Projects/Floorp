@@ -229,7 +229,7 @@ function createIsPanelSidebarEnabled(): [Accessor<boolean>, Setter<boolean>] {
       PanelSidebarStaticNames.panelSidebarEnabledPrefName,
       defaultEnabled,
     );
-    if (enabled && enabled !== isPanelSidebarEnabled()) {
+    if (enabled !== isPanelSidebarEnabled()) {
       setIsPanelSidebarEnabled(enabled);
     }
   };

@@ -150,6 +150,31 @@ async function testCompletedResizePersists(): Promise<void> {
   });
 }
 
+async function testExternalPanelPreference(): Promise<void> {
+  await withPanel(async () => {
+    const pref = "floorp.panelSidebar.enabled";
+    const hadPref = Services.prefs.prefHasUserValue(pref);
+    const saved = Services.prefs.getBoolPref(pref, true);
+    try {
+      for (const enabled of [true, false, true]) {
+        Services.prefs.setBoolPref(pref, enabled);
+        await nextFrame();
+        assertEquals(isPanelSidebarEnabled(), enabled);
+        assertEquals(
+          document.getElementById("panel-sidebar-select-box") !== null,
+          enabled,
+        );
+      }
+    } finally {
+      if (hadPref) {
+        Services.prefs.setBoolPref(pref, saved);
+      } else {
+        Services.prefs.clearUserPref(pref);
+      }
+    }
+  });
+}
+
 async function testFeatureToggleWithVerticalTabs(): Promise<void> {
   await withPanel(async () => {
     const root = document.documentElement;
@@ -1283,6 +1308,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "completed resize persists across closing and recreating panels",
       fn: testCompletedResizePersists,
+    },
+    {
+      name: "external panel preference changes update the open window",
+      fn: testExternalPanelPreference,
     },
     {
       name:
