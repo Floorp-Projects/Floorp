@@ -107,6 +107,15 @@ operations from applicable affected cases, beginning with startup.
   case bindings, action logs, package identity, shutdown, observations and
   PNGs. [Visual review](visual.py) removes ancillary PNG metadata and requires
   a specific consistent observation for every submitted image in order.
+  [The pixel reader](vision_report.py) examines each complete screenshot
+  and additionally reads a right-edge crop for generated panel observations.
+  A uniform crop alone cannot establish presence. The controller rejects
+  a reported visible panel when the crop is uniform or read as empty.
+  It verifies the ordered labels, stripped PNG hashes, target, model and
+  plan digest before submitting the captions and measurements to ACP.
+  Captions are untrusted data. Neither a model's opinion nor a change in
+  background color proves the expected state. The observations retain
+  the per-frame readings and ACP assessments for review.
   Independent per-target sessions and a cross-platform observer can flag
   discrepancies. An empty findings list alone cannot pass a run. CI
   rechecks evidence and provenance before writing `verdict.json`.
@@ -311,8 +320,8 @@ will fit, or that a provider has remaining quota.
   and 12,000 characters of title and body combined. Additional related
   context is limited to eight files, 48 KiB each and 96 KiB total.
   At most 12 portions, two proposals, 24 portion reviews and two combined
-  reviews fit within the **1,200 second** design deadline. Each turn is
-  limited to 120 seconds, 160,000 input bytes and 32,768 answer bytes.
+  reviews fit within the **1,200 second** design deadline. Design and inspection turns allow
+  120 seconds and independent reviews allow 180 seconds, each with 160,000 input bytes and 32,768 answer bytes.
   The validated design must fit in 16,384 bytes. Malformed answers and
   transport failures do not trigger a design retry.
 - The separate static audit targets 97,000 serialized input characters
@@ -322,10 +331,21 @@ will fit, or that a provider has remaining quota.
   and audited follow-up. Stable can propose up to twelve additions within
   the case limit. PR packaging allows three concurrent jobs of 90 minutes each.
   Product jobs run at most three at once, 25 minutes each. Controller jobs
-  allow 49 minutes for planning, 22 for adaptation and 37 for verification.
+  allow 49 minutes for planning, 38 for adaptation and 127 for verification.
+  This includes separate pixel steps capped at 16 and 90 minutes respectively.
+  Product timing assertions and ACP budgets are unchanged.
   Builds and Mira run in parallel. Planning waits up to 25 minutes for
   a missing receipt, rechecking the PR and main every 30 seconds. A signed
   failure ends the wait.
+- [The runtime](vision_runtime.py) downloads the pinned
+  [llama.cpp b13494](https://github.com/ggml-org/llama.cpp/releases/tag/b13494)
+  and [Qwen3-VL 2B Q4_K_M with Q8_0 projection](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/tree/52d6c8ffea26cc873ac5ad116f8631268d7eb503)
+  on the standard x64 Ubuntu controller, about 1.58 GB per job.
+  Verify sizes and SHA-256 values on upgrades. The inference step receives
+  no controller credentials. Each image runs in a fresh network namespace
+  and chroot as an unprivileged user, with a 90 second watchdog, up to
+  512 image tokens and 128 generated tokens. Missing downloads or unclear
+  observations block the gate. Never switch to text-only self-attestation.
 - [Controller ACP](devin.py) pins `swe-2-flash-medium` with a 135 second
   turn limit, 256 KiB text input and a 2 MiB response stream. A visual turn
   admits at most 12 images and 8 MiB of PNG data. Each visual session
@@ -451,7 +471,7 @@ Protect main and restrict the GitHub Environment `agentic-qa-controller`
 to main. Store `WINDSURF_API_KEY` only there. Use a dedicated service
 user with [Devin CLI access](https://docs.devin.ai/cli/enterprise/devin-auth).
 Verify spend limits, pinned CLI archive and binary hashes, ACP v1 model
-selection and image support before shadowing. Rotate by provisioning a
+selection and isolated pixel inference before shadowing. Rotate by provisioning a
 replacement, updating the environment secret, verifying a shadow session
 and revoking the old key. On suspected exposure revoke immediately, stop
 affected runs and investigate access history.

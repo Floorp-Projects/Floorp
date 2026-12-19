@@ -103,7 +103,7 @@ jobs:
     name: Inspect diagnostic and audit follow-up
     needs: [plan, probe]
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 38
     environment: agentic-qa-controller
     env:
       QA_PLAN_SHA: ${{ needs.plan.outputs.plan_sha }}
@@ -125,6 +125,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B tools/agentic_qa/controller.py screen
+      - name: Inspect verified pixels offline without credentials
+        timeout-minutes: 16
+        run: python3 -B tools/agentic_qa/vision_report.py
       - run: python3 -B tools/agentic_qa/devin.py install
       - id: adapt
         # The final deterministic gate and artifact uploads do not need this key.
@@ -156,7 +159,7 @@ jobs:
     name: Verify every required observation
     needs: [plan, adapt, execute]
     runs-on: ubuntu-24.04
-    timeout-minutes: 37
+    timeout-minutes: 127
     environment: agentic-qa-controller
     env:
       QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
@@ -179,6 +182,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B tools/agentic_qa/controller.py collect
+      - name: Inspect verified pixels offline without credentials
+        timeout-minutes: 90
+        run: python3 -B tools/agentic_qa/vision_report.py
       - run: python3 -B tools/agentic_qa/devin.py install
       - name: Inspect verified observations
         # The final deterministic gate and artifact uploads do not need this key.

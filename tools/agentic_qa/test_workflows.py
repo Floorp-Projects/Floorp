@@ -19,6 +19,19 @@ def workflow(name):
 
 
 class Workflows(unittest.TestCase):
+    def test_vision_runs_between_verification_and_acp_without_secrets(self):
+        jobs = workflow("agentic_qa")["jobs"]
+        for name, phase in (("adapt", "screen"), ("gate", "collect")):
+            job = jobs[name]
+            self.assertNotIn("secrets.", str(job["env"]))
+            steps = job["steps"]
+            commands = [step.get("run", "") for step in steps]
+            i = commands.index("python3 -B tools/agentic_qa/vision_report.py")
+            self.assertEqual(set(steps[i]), {"name", "run", "timeout-minutes"})
+            self.assertTrue(commands[i - 1].endswith("controller.py " + phase))
+            self.assertTrue(commands[i + 1].endswith("devin.py install"))
+            self.assertTrue(0 < int(steps[i]["timeout-minutes"]) <= 90)
+
     def test_only_stable_planning_needs_history(self):
         jobs = workflow("agentic_qa")["jobs"]
         checkout = jobs["plan"]["steps"][0]["with"]
