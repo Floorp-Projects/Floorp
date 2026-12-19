@@ -3,14 +3,14 @@
 
 ADDRESS_OPS = ("pwa_copy_address", "pwa_copy_selection")
 
+ADDRESS_PREFIX = ("navigate_first", "navigate_last", "inspect_active", "inspect_accessibility", "restart")
+
 
 def check_address_sequence(ops):
     # The app takes over focus and owns the final screenshot. No further
     # ordinary browser actions or private/multi-window targeting are valid.
     if any(op in ADDRESS_OPS for op in ops):
-        if ops[-1] not in ADDRESS_OPS or any(op not in {
-                "navigate_first", "navigate_last", "inspect_active", "inspect_accessibility",
-                "restart"} for op in ops[:-1]):
+        if ops[-1] not in ADDRESS_OPS or any(op not in ADDRESS_PREFIX for op in ops[:-1]):
             raise ValueError("design-invalid-address-sequence")
 
 
