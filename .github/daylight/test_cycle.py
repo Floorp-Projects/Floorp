@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: MPL-2.0
+import base64
+import json
+import os
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import cycle
+import delivery as d
+import fortnight as release
+
+
+def mar(content):
+    entry = struct.pack(">III", 128, len(content), 420) + b"file\0"
+    index = 128 + len(content)
+    header = struct.pack(">4sIQIIII", b"MAR1", index, index + len(entry) + 4, 0, 1, 104, 1)
+    return (header + b"floorp-daylight\x00163.0\0".ljust(96, b"\0") + content
+            + struct.pack(">I", len(entry)) + entry)
+
+
+class Cycle(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.version = "12.21.6-daylight.2"
+        self.last = dict(id=1, tag_name="v12.21.6-daylight.1")
+        self.run = dict(id=42, repository=dict(id=437505831), head_repository=dict(id=437505831),
+                        head_sha="a"*40, event="schedule", path=cycle.WORKFLOW, run_attempt=1,
+                        head_branch="main", status="completed", conclusion="success")
+        self.artifact = dict(id=8, digest="sha256:"+"b"*64)
+        self.enterContext(patch.dict(os.environ, dict(EXECUTOR=d.sha(b"a"*40), REVISION="a"*40,
+            RECEIPT_REPO="Floorp-Projects/fixture", RECEIPT_READER="fixture", GH_TOKEN="fixture")))
+        for name in release.FILES:
+            (self.root / name).write_bytes(mar(name.encode()))
+        meta = dict(channel="daylight", commit="a"*40, product=dict(product_commit="a"*40, sequence="2"),
+                    sources={k: dict(run=42, machineVersion=self.version) for k in d.full_mar.FILES})
+        (self.root / d.METADATA).write_bytes(d.canonical(meta))
+
+    def test_number(self):
+        self.assertEqual(cycle.sequence(self.last["tag_name"], "12.21.6"), "2")
+        self.assertEqual(cycle.sequence(self.last["tag_name"], "12.21.7"), "1")
+        for tag in ("v12.21.6-daylight.65535", "v12.21.7-daylight.2", "v12.21.6"):
+            with self.assertRaises(ValueError):
+                cycle.sequence(tag, "12.21.6")
+
+    def test_producer(self):
+        cycle.validate_run(self.run, 42, "a"*40, finished=True)
+        for k, v in dict(run_attempt=2, event="workflow_dispatch", path="other", id=7,
+                         conclusion="failure", head_branch="test", head_sha="b"*40).items():
+            with self.assertRaises(ValueError):
+                cycle.validate_run(self.run | {k: v}, 42, "a"*40, finished=True)
+
+    def test_binding(self):
+        def request():
+            return d.request(self.root, self.version, 1, self.run, self.artifact)
+        first = request()
+        self.assertEqual(first, request())
+        for name in release.FILES:
+            p = self.root / name
+            raw = p.read_bytes()
+            p.write_bytes(mar(b"changed"))
+            self.assertNotEqual(first, request())
+            p.write_bytes(raw)
+        self.artifact["id"] += 1
+        self.assertNotEqual(first, request())
+        self.run["id"] += 1
+        with self.assertRaises(ValueError):
+            request()
+
+    def test_mar(self):
+        raw = mar(b"test")
+        data = d.preimage(raw)
+        self.assertEqual(struct.unpack_from(">IQIII", data, 4), (524, len(raw)+392, 1, 2, 384))
+        self.assertEqual(struct.unpack_from(">I", data, 144)[0], 520)
+        for bad in (raw[:-1], raw.replace(b"daylight", b"anything"), raw[:136]+bytes(4)+raw[140:]):
+            with self.assertRaises(ValueError):
+                d.preimage(bad)
+        with self.assertRaises(ValueError):
+            d.assemble(data, base64.b64encode(bytes(384)))
+
+    def test_receipt(self):
+        key = "c"*64
+        item = dict(head_sha="a"*40, app=dict(id=15368), name="daylight-mar-"+key,
+                    conclusion="success", status="completed", external_id="7",
+                    output=dict(summary=json.dumps(dict(request=key, actor="73892113", run="7"))))
+        with patch.object(cycle.subprocess, "check_output") as read:
+            read.return_value = d.canonical(dict(total_count=0, check_runs=[]))
+            self.assertIsNone(cycle.receipt(key))
+            read.return_value = d.canonical(dict(total_count=1, check_runs=[item]))
+            self.assertEqual(cycle.receipt(key)["run"], "7")
+            for k, v in dict(external_id="8", app=dict(id=1), conclusion="failure").items():
+                read.return_value = d.canonical(dict(total_count=1, check_runs=[item | {k: v}]))
+                with self.assertRaises(ValueError):
+                    cycle.receipt(key)
+
+    def test_resume(self):
+        drafts = []
+        def create(args, input, **kwargs):
+            draft = json.loads(input)
+            self.assertEqual(draft["make_latest"], "false")
+            drafts.append(dict(draft, id=5, assets=[]))
+            return d.canonical(drafts[0])
+
+        def upload(method, url, stream, headers):
+            name = url.split("=")[1]
+            raw = stream.read()
+            assets = drafts[0]["assets"]
+            assets.append(dict(name=name, state="uploaded", size=len(raw), id=len(assets)+1,
+                               digest="sha256:"+d.sha(raw)))
+            if len(assets) == 1:
+                raise TimeoutError
+
+        self.enterContext(patch.object(release, "api", lambda p: drafts if "?" in p else drafts[0]))
+        self.enterContext(patch.object(d.subprocess, "check_output", create))
+        conn = self.enterContext(patch.object(d.http.client, "HTTPSConnection")).return_value
+        conn.request.side_effect = upload
+        conn.getresponse.return_value.status = 201
+        args = (self.last, "v"+self.version, "a"*40, "b"*64, self.root)
+        with self.assertRaises(TimeoutError):
+            d.stage(*args)
+        plan = d.stage(*args)
+        self.assertEqual(len(drafts), 1)
+        self.assertEqual(len(plan["files"]), 6)
+        self.assertEqual(conn.request.call_count, 6)
+        drafts[0]["assets"][0]["size"] += 1
+        with self.assertRaises(ValueError):
+            d.stage(*args)
+        self.assertEqual(conn.request.call_count, 6)

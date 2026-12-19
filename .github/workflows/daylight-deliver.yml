@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Deliver approved Daylight prerelease
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+permissions: {}
+concurrency:
+  group: daylight-fortnight
+  cancel-in-progress: false
+
+jobs:
+  lookup:
+    if: >-
+      vars.DAYLIGHT_CYCLE_EXECUTOR != '' && github.repository_id == '437505831' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event_name == 'schedule' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      request: ${{ steps.lookup.outputs.request }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - id: lookup
+        run: python3 -B .github/daylight/delivery.py lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  publish:
+    needs: lookup
+    if: needs.lookup.outputs.request != '' && vars.DAYLIGHT_CYCLE_EXECUTOR != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: daylight-receipts
+    permissions:
+      actions: read
+      contents: write
+    env:
+      EXECUTOR: ${{ vars.DAYLIGHT_CYCLE_EXECUTOR }}
+      REQUEST_ID: ${{ needs.lookup.outputs.request }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - id: receipt
+        run: python3 -B .github/daylight/delivery.py receipt
+        env:
+          RECEIPT_READER: ${{ secrets.DAYLIGHT_RECEIPT_READER }}
+          REVISION: ${{ secrets.DAYLIGHT_RECEIPT_REVISION }}
+          RECEIPT_REPO: ${{ secrets.DAYLIGHT_RECEIPT_REPO }}
+      - if: steps.receipt.outputs.ready == 'true'
+        run: python3 -B .github/daylight/delivery.py publish
+        env:
+          GH_TOKEN: ${{ github.token }}
