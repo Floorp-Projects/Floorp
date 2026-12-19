@@ -397,6 +397,20 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
     return answer
 
 
+def _revision_input(proposal):
+    # Only the designer speaks the transport format. Keep validated sequences
+    # flat for independent review, execution comparisons and signing.
+    if not proposal:
+        return {}
+    cases = []
+    for case in proposal["cases"]:
+        steps = case["steps"]
+        if steps[-1]["op"] in ADDRESS_OPS:
+            case = dict(case, steps=dict(prefix=steps[:-1], terminal=steps[-1]))
+        cases.append(case)
+    return dict(proposal, cases=cases)
+
+
 def _execution(cases):
     # Renaming, reordering, or rewriting the rationale for existing cases
     # alone cannot repair a gap in the executable plan.
@@ -472,7 +486,7 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
         for round_number in (1, 2):
             proposal = await ask("design", DESIGN, None if combined else parts[0], notes=notes,
                                  portion=0 if combined else 1, round_number=round_number,
-                                 previous=previous, findings=findings)
+                                 previous=_revision_input(previous), findings=findings)
             if not proposal["cases"]:
                 raise ValueError("design-unexpressible")
             validate(proposal["cases"], changes)

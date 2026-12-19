@@ -406,6 +406,37 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([i["text"] for i in review["inputs"] if i["kind"] == "patch"], [CHANGE["patch"]])
         self.assertEqual({i["filename"]: i["text"] for i in review["inputs"] if i["kind"] == "source"}, FILES)
 
+    async def test_address_revision_uses_transport_shape_only_for_designer(self):
+        def step(op):
+            return dict(op=op, expect={key: values[0] for key, values in design.SCHEMA[op].items()})
+
+        for op in design.ADDRESS_OPS:
+            initial = dict(prefix=[step("navigate_first")], terminal=step(op))
+
+            def edit(role, answer):
+                if role == "design" and peer.attempts == 1:
+                    answer["cases"][0]["steps"] = initial
+                return answer
+
+            peer = Peer(revise={(1, True)}, edit=edit)
+            result = await self.run_plan(peer)
+            reviewed = peer.calls[1][1]["proposal"]["cases"][0]
+            previous = peer.calls[2][1]["previous"]["cases"][0]
+            self.assertEqual(reviewed["steps"], [*initial["prefix"], initial["terminal"]])
+            self.assertEqual(previous, dict(reviewed, steps=initial))
+            self.assertEqual(result["cases"], proposal(True)["cases"])
+            validate_design(result, [CHANGE])
+
+            def repeat(role, answer):
+                if role == "design":
+                    answer["cases"][0]["steps"] = initial
+                return answer
+
+            peer = Peer(revise={(1, True)}, edit=repeat)
+            with self.assertRaisesRegex(ValueError, "design-unchanged"):
+                await self.run_plan(peer)
+            self.assertEqual(len(peer.calls), 3)
+
     async def test_one_revision_with_concrete_findings(self):
         peer = Peer(revise={(1, True)})
         result = await self.run_plan(peer)
