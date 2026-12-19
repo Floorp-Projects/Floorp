@@ -15,6 +15,7 @@ const defaultConfig: PanelSidebarConfig = {
   webExtensionRunningEnabled: false,
   overlay: false,
   openOnHover: false,
+  preferOverFirefoxSidebar: false,
 };
 
 const defaultData: PanelSidebarData = {

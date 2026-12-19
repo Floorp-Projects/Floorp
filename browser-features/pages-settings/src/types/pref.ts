@@ -151,6 +151,7 @@ export const zPanelSidebarFormData = t.type({
   displayed: t.boolean,
   webExtensionRunningEnabled: t.boolean,
   globalWidth: t.number,
+  preferOverFirefoxSidebar: t.boolean,
 });
 
 export type PanelSidebarFormData = t.TypeOf<typeof zPanelSidebarFormData>;

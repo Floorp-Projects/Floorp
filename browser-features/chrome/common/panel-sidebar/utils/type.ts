@@ -44,6 +44,7 @@ export const zPanelSidebarConfig = t.intersection([
     floatingHeight: t.number,
     floatingPositionLeft: t.number,
     floatingPositionTop: t.number,
+    preferOverFirefoxSidebar: t.boolean,
   }),
 ]);
 
