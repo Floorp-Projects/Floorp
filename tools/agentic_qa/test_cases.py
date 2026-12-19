@@ -36,6 +36,37 @@ def matrix(**edits):
 
 
 class MatrixTest(unittest.TestCase):
+    def test_fixed_panel_roundtrip_targets_every_stable_package(self):
+        from scope import assess
+        item = TRACKED["panel-sidebar.preference-roundtrip"]
+        self.assertEqual(item["modes"], ["stable"])
+        self.assertEqual(set(item["targets"]), STABLE)
+        self.assertTrue(item["required"])
+        self.assertEqual([s["op"] for s in item["steps"]],
+                         ["inspect_sidebar", "panel_off", "inspect_sidebar", "restart", "inspect_sidebar",
+                          "panel_on", "inspect_sidebar", "restart", "inspect_sidebar"])
+        for i, on in [(0, True), (2, False), (4, False), (6, True), (8, True)]:
+            state = item["expect"]["trace"][i]["actual"]
+            self.assertIs(state["panelEnabled"], on)
+            self.assertIs(state["panel"], on)
+            self.assertIs(state["tablist"], True)
+        assess([], local(), local())
+        with self.assertRaisesRegex(ValueError, "removed or weakened"):
+            assess([], [c for c in local() if c["key"] != item["key"]], local())
+
+    def test_fixed_panel_sequence_rejects_untrusted_substitution(self):
+        from pathlib import Path
+        path = TRACKED["panel-sidebar.preference-roundtrip"]["source"]
+        raw = (Path(__file__).resolve().parents[2] / path).read_text(encoding="utf-8")
+        for edit in (dict(steps=["inspect_sidebar"]), dict(required=False), dict(modes=["pr", "stable"]),
+                     dict(automation="auto"), dict(targets=sorted(PR), exclusions={t:"unused" for t in STABLE-PR}),
+                     dict(expect=dict(initial=True, disabled=0, restored_disabled=False, enabled=True,
+                                      restored_enabled=True))):
+            doc = yaml.safe_load(raw)
+            next(row for row in doc["items"] if row["id"] == "preference-roundtrip").update(edit)
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                discover({COMMON_FILE: FILES[COMMON_FILE], path: yaml.safe_dump(doc)}, PATHS)
+
     def test_packaged_smoke_is_independent_of_the_firefox_ci_cohort(self):
         smoke = TRACKED["common.smoke"]
         self.assertEqual(smoke["spec"], "tools/agentic_qa/packaged-smoke.md")
