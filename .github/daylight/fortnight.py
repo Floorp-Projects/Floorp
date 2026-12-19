@@ -72,10 +72,10 @@ def inventory(release):
     return files
 
 
-def proposal(last, draft):
+def proposal(last, draft, *, published=False):
     tag = draft["tag_name"]
     check(version(tag) > version(last["tag_name"]), "Stale Daylight version")
-    check(draft["draft"] and draft["prerelease"] and draft["id"] != last["id"]
+    check(draft["draft"] is (not published) and draft["prerelease"] and draft["id"] != last["id"]
           and draft["name"] == "Floorp Daylight " + tag[1:] and draft["body"]
           and re.fullmatch("[0-9a-f]{40}", draft["target_commitish"]), "Invalid prerelease draft")
     return dict(previous=last["id"], release=draft["id"], tag=tag,
@@ -136,10 +136,12 @@ def run(now, plan, head, publish=False):
     check(previous() == (last, due) and stable() == before, "Release history changed")
     preflight(head, plan)
     check(proposal(last, api(path)) == plan, "Draft changed during verification")
-    api(path, {"draft": False, "prerelease": True, "make_latest": "false"})
+    written = api(path, {"draft": False, "prerelease": True, "make_latest": "false"})
     result = api("releases/tags/" + plan["tag"])
-    check(stable() == before and result["id"] == rid and not result["draft"]
-          and result["prerelease"] and result["immutable"] and inventory(result) == plan["files"]
+    for published in (written, result):
+        check(proposal(last, published, published=True) == plan,
+              "Published metadata or assets changed. Inspect the release immediately.")
+    check(stable() == before and result["immutable"]
           and api("git/ref/tags/" + plan["tag"])["object"]["sha"] == plan["commit"],
           "Inspect published release and Stable immediately")
     print("Published", plan["tag"])

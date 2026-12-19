@@ -51,6 +51,15 @@ class Publication(unittest.TestCase):
         self.assertEqual(self.writes, [("releases/2", dict(
             draft=False, prerelease=True, make_latest="false"))])
 
+    def test_publication_race(self):
+        def race(path, body=None):
+            response = self.api(path, body)
+            return response | {"body": "edited"} if body else response
+
+        with patch.object(f, "api", race), self.assertRaisesRegex(ValueError, "Published metadata"):
+            f.run(self.now, self.plan, "main", True)
+        self.assertEqual(len(self.writes), 1)
+
     def test_invalid_drafts(self):
         for change in [dict(tag_name="v12.21.7"), dict(prerelease=False), dict(draft=False),
                        dict(tag_name=self.last["tag_name"]), dict(assets=self.draft["assets"][1:]),
