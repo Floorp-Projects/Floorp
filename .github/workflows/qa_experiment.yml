@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-name: Probe-driven extra window scenario (trial only)
+name: Preference round trip on isolated Floorp builds (trial only)
 on:
   push:
     branches: [qa/probe-response-diagnostic]

@@ -29,14 +29,6 @@ def assemble(source, changes, run, attempt, workflow_head):
     # Run generated cases first so failures in unrelated regressions cannot
     # prevent capture. Preserve the designer's OS assignments exactly.
     generated = [design_schema.compile_case(item) for item in design["cases"]]
-    extra = read_json(Path(__file__).with_name("e2e_follow.json"))
-    require(extra["head"] == source["head"] and extra["source_run"] == 50484071835
-            and extra["trigger"] == generated[0]["key"] + "/0-s6.png", "Wrong observed probe")
-    design_schema.validate_steps(extra["steps"])
-    follow = design_schema.compile_case(dict(id="follow-up", targets=["linux-x64"], steps=extra["steps"],
-        path="observations", line=digest(extra), rationale="Check cross-window changes in the opposite direction"))
-    follow["key"] = "explore.follow-up"
-    generated.append(follow)
     fixed = [c for c in cases.local() if "pr" in c["modes"]]
     batch = generated + [c for c in fixed if c["automation"] != "device"]
     require(len({c["key"] for c in batch}) == len(batch) <= 48, "Invalid case inventory")
