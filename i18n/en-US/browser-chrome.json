@@ -340,6 +340,16 @@
   },
   "panelSidebar": {
     "resize": "Resize panel sidebar",
+    "header": {
+      "back": "Back",
+      "forward": "Forward",
+      "reload": "Reload",
+      "goIndex": "Go to panel start page",
+      "float": "Float panel",
+      "dock": "Dock panel",
+      "openInMainWindow": "Open panel in main window",
+      "close": "Close panel"
+    },
     "modal": {
       "type": "Panel Type",
       "typeOptions": {
