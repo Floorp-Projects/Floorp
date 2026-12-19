@@ -20,28 +20,20 @@ from evidence_summary import write_summary
 
 
 def assemble(source, changes, run, attempt, workflow_head):
-    design = source["design"]
-    design_schema.validate_design(design, changes)
     builds = source["candidates"]
     require(set(builds) == cases.PR and all(
         b["target"] == t and b["head"] == source["head"] and b["run"] == source["source_run"]
         for t, b in builds.items()), "Candidate identity mismatch")
-    # Run generated cases first so failures in unrelated regressions cannot
-    # prevent capture. Preserve the designer's OS assignments exactly.
-    generated = [design_schema.compile_case(item) for item in design["cases"]]
-    fixed = [c for c in cases.local() if "pr" in c["modes"]]
-    batch = generated + [c for c in fixed if c["automation"] != "device"]
-    require(len({c["key"] for c in batch}) == len(batch) <= 48, "Invalid case inventory")
+    item, = [c for c in cases.local() if c["key"] == cases.PANEL_RESTART]
+    require(set(item["targets"]) == cases.STABLE and item["modes"] == ["stable"] and
+            digest(item) == source["matrix_digest"], "Expected fixed Stable case")
     return dict(source, mode="pr-trial", run=run, attempt=attempt, workflow_head=workflow_head,
-                cases=batch, device_not_run=[
-                    dict(key=c["key"], targets=[t for t in c["targets"] if t in builds],
-                         required=c["required"], case=digest(c))
-                    for c in fixed if c["automation"] == "device"])
+                cases=[item])
 
 
 def resolve():
     source = read_json(Path(__file__).with_name("e2e_plan.json"))
-    require(set(source) == {"pr", "head", "base", "source_run", "candidates", "design"}
+    require(set(source) == {"pr", "head", "base", "source_run", "candidates", "matrix_digest"}
             and positive(source["pr"]) and positive(source["source_run"])
             and all(re.fullmatch("[0-9a-f]{40}", source[k]) for k in ("base", "head"))
             and source["base"] != source["head"], "Invalid trial source")
@@ -91,9 +83,9 @@ def generated_report(plan, roots, receipts):
             records.append((target, case["key"], status, len(case["steps"]), digest(identity)))
     require(records, "No generated checks")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as out:
-        print("## PR design experiment (trial only)", file=out)
+        print("## Stable sequence on 3 unsigned packages (trial only)", file=out)
         print(f"PR #{plan['pr']} at `{plan['head']}`, source run {plan['source_run']}, "
-              f"design SHA-256 `{digest(plan['design'])}`. Device cases excluded.", file=out)
+              f"matrix SHA-256 `{plan['matrix_digest']}`. Device cases excluded.", file=out)
         print("\n| Target | Case | Status | Planned steps | Evidence ID | Binding SHA-256 |", file=out)
         print("|---|---|---|---:|---:|---|", file=out)
         for target, key, status, count, binding in records:

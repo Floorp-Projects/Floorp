@@ -110,6 +110,30 @@ def _names(values: list, allowed: set) -> set:
     return names
 
 
+PANEL_RESTART = "panel-sidebar.preference-roundtrip"
+
+
+def panel_steps():
+    """Fixed controller expectations for both directions of the Stable preference change."""
+    from design_schema import validate_steps
+
+    def step(op, **values):
+        return dict(op=op, expect=dict(named=True, tablist=True, **values))
+
+    def inspect(enabled):
+        return step("inspect_sidebar", panel=enabled, panelEnabled=enabled, private=False,
+                    vertical=False, sidebar=False, sidebarOpen=False, sidebarVisible=False)
+
+    steps = [inspect(True)]
+    for enabled in (False, True):
+        steps.extend([step("panel_on" if enabled else "panel_off", panel=enabled),
+                      inspect(enabled), step("restart", windows=1, selected=1, tabs=1,
+                                             page="blank", private=False, vertical=False),
+                      inspect(enabled)])
+    validate_steps(steps)
+    return steps
+
+
 def _check(item: dict, paths: set[str]) -> None:
     require(isinstance(item, dict) and set(item) == FIELDS, "Unknown or missing case fields")
     require(all(_text(item[k]) for k in ("spec", "purpose", "observation", "cleanup")),
@@ -130,6 +154,13 @@ def _check(item: dict, paths: set[str]) -> None:
     require(fixture == "fresh" or (fixture == "previous-stable" and modes == {"stable"}),
             "Unsupported profile fixture")
     require(isinstance(expect, dict), "Missing observation criteria")
+    if item["key"] == PANEL_RESTART:
+        require(item["automation"] == "fixed-sequence" and item["required"] and fixture == "fresh"
+                and modes == {"stable"} and targets == STABLE and spec == "tools/agentic_qa/packaged-restart.md"
+                and steps == [s["op"] for s in panel_steps()] and all(type(v) is bool for v in expect.values())
+                and expect == dict(initial=True, disabled=False, restored_disabled=False,
+                                   enabled=True, restored_enabled=True), "Invalid panel restart contract")
+        return
     if item["automation"] in {"browser", "device"}:
         from contract import CHECKPOINTS, DAYLIGHT
         key = item["key"]
@@ -190,6 +221,14 @@ def discover(files: dict[str, str], paths: set[str]) -> list[dict]:
             require(key not in cases, "Duplicate namespaced case ID")
             item = dict(entry, key=key)
             _check(item, paths)
+            if key == PANEL_RESTART:
+                # Reuse the typed trace driver and verifier. No operation or
+                # observation is taken from the candidate's YAML at runtime.
+                require(path == "browser-features/chrome/common/panel-sidebar/_qa/cases.yaml",
+                        "Unexpected panel restart source")
+                steps = panel_steps()
+                item.update(automation="generated", steps=steps,
+                            expect={"trace": [dict(op=s["op"], actual=dict(s["expect"])) for s in steps]})
             cases[key] = dict(item, source=path)
     for key, (modes, steps) in COMMON.items():
         item = cases.get(key)
@@ -231,7 +270,9 @@ def local() -> list[dict]:
             require(regular and path.resolve(strict=True) == path and path.stat().st_size <= 65536,
                     "Expected a tracked regular matrix")
             files[name] = path.read_text(encoding="utf-8")
-    return discover(files, paths)
+    items = discover(files, paths)
+    require(any(c["key"] == PANEL_RESTART for c in items), "Missing mandatory Stable panel restart")
+    return items
 
 
 if __name__ == "__main__":

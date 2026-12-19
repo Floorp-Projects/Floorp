@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-name: Check archive startup attribution on all three builds (trial only)
+name: Check Stable panel persistence on three unsigned builds (trial only)
 on:
   push:
     branches: [qa/probe-response-diagnostic]

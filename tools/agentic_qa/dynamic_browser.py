@@ -411,19 +411,7 @@ def run(ctx, steps):
                     raise Mismatch("tab-restore-incomplete")
             elif op not in ("inspect_tab_style", "inspect_active", "inspect_sidebar", "inspect_accessibility") and client.script(ACT, op) is not True:
                 raise Mismatch("unavailable-browser-" + op)
-            try:
-                observed = settled(ctx, client, op, prior)
-            except Mismatch:
-                if op in ("panel_on", "panel_off"):
-                    values = client.script(CHROME + """
-                        return [Services.prefs.getBoolPref("floorp.panelSidebar.enabled"),
-                            !!d.getElementById("panel-sidebar-select-box"),
-                            visible(d.getElementById("panel-sidebar-select-box"))];
-                    """)
-                    if type(values) is list and len(values) == 3 and all(type(v) is bool for v in values):
-                        print("Panel trial", index, op, "pref, mounted, visible:", values, flush=True)
-                    ctx.capture(f"s{index}")
-                raise
+            observed = settled(ctx, client, op, prior)
             if op == "restart":
                 history = [observed["id"]]
                 saved.clear()
