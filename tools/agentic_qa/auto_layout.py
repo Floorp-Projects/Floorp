@@ -66,6 +66,15 @@ _INITIAL_WORKSPACE = "w.workspacesFuncs && button('A')?.id==='workspace-'+curren
 _SIDEBAR_READY = """vertical() && strip.includes(active) && ready(active) &&
     !!current() && active.getAttribute('floorpWorkspaceId')?.replace(/[{}]/g,'')===current()"""
 
+# An empty tab can appear in the strip before workspace attribution or
+# document activation. Check both together before adding a real page.
+_EMPTY = "strip.length===1 && !name(active) && url(active).startsWith('about:')"
+_ARCHIVE_EMPTY = _EMPTY + """ && strip[0]===active && ready(active) && !active.hasAttribute("pending") &&
+    !!current() && active.getAttribute("floorpWorkspaceId")?.replace(/[{}]/g,"")===current() &&
+    active.linkedBrowser.isConnected && active.linkedBrowser.browsingContext?.isActive &&
+    active.linkedBrowser.browsingContext.currentWindowGlobal?.isCurrentGlobal"""
+
+
 _ADD_FAILURE = """
     if (!active?.linkedPanel) return "unlinked";
     if (active.hasAttribute("busy")) return "busy";
@@ -140,10 +149,22 @@ class UI:
             if state not in ("unlinked", "busy", "loading", "no-current-document", "target-in-background",
                              "wrong-url", "wrong-label", "ready-after-timeout"):
                 state = "unknown"
+            if state == "busy":
+                try:
+                    detail = self.js("""
+                        if (name(active)!==arguments[1]) return "different";
+                        return active.linkedBrowser.browsingContext?.currentWindowGlobal?.isCurrentGlobal
+                            ? "current" : "pending";
+                    """, title)
+                    if detail in ("different", "current", "pending"):
+                        hit = self.urls[title] in self.ctx.pages.visits
+                        state += "-" + detail + ("-visited" if hit else "-unvisited")
+                except Exception:
+                    pass
             raise Mismatch("add-selected-page-" + title + "-" + state) from None
 
     def replace_start(self, title):
-        self.wait("expected-empty-workspace", "strip.length===1 && !name(active) && url(active).startsWith('about:')")
+        self.wait("expected-empty-workspace", _ARCHIVE_EMPTY if self.ctx.key == "workspaces.archive-history" else _EMPTY)
         self.add(title)
         self.js("g.removeTab(strip[0],{animate:false});")
         self.wait("initial-tab-closed", "strip.length===1 && strip[0]===active")
@@ -397,7 +418,7 @@ def _archive(ui):
     client = ui.client
     ui.replace_start("Other")
     ui.switch("B")
-    ui.wait("empty-workspace-b", "strip.length===1 && !name(active) && url(active).startsWith('about:')")
+    ui.wait("empty-workspace-b", _ARCHIVE_EMPTY)
     _require(ui.js("""
         const {ContextualIdentityService:cis}=ChromeUtils.importESModule(
             'moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs');
