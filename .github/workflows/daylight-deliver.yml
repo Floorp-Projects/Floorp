@@ -65,7 +65,20 @@ jobs:
           RECEIPT_READER: ${{ steps.reader.outputs.token }}
           REVISION: ${{ secrets.DAYLIGHT_RECEIPT_REVISION }}
           RECEIPT_REPO: ${{ secrets.DAYLIGHT_RECEIPT_REPO }}
-      - if: steps.receipt.outputs.ready == 'true'
+      - id: draft
+        if: steps.receipt.outputs.ready == 'true'
+        run: python3 -B .github/daylight/delivery.py stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: record
+        if: steps.draft.outputs.release != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-plan-${{ steps.draft.outputs.release }}
+          path: ${{ runner.temp }}/plan.json
+          retention-days: 2
+          if-no-files-found: error
+      - if: steps.record.outputs.artifact-id != ''
         run: python3 -B .github/daylight/delivery.py publish
         env:
           GH_TOKEN: ${{ github.token }}

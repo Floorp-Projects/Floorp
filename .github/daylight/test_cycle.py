@@ -181,12 +181,32 @@ class Cycle(unittest.TestCase):
                          target_commitish=commit, assets=[
                              dict(id=i, name=name, size=size, digest=digest, state="uploaded")
                              for i, (name, (size, digest)) in enumerate(files.items(), 1)])
-        with patch.object(release, "api", return_value={"object": {"sha": commit}}), \
+        published.update(draft=False, prerelease=True, immutable=True)
+        prior = dict(self.last, prerelease=True, immutable=True)
+        plan = release.proposal(prior, published, published=True)
+        producer = self.run | dict(path=".github/workflows/daylight-deliver.yml")
+        item = dict(id=99, expired=False, workflow_run=producer)
+        fixtures = {"actions/artifacts?name=daylight-plan-11&per_page=100":
+                    dict(total_count=1, artifacts=[item]), "actions/runs/42": producer,
+                    "releases/1": prior, "releases/tags/v"+self.version: published,
+                    "git/ref/tags/v"+self.version: {"object": {"sha": commit}}}
+        folder = self.root / "review-99"
+        folder.mkdir()
+        (folder / "plan.json").write_bytes(d.canonical(plan))
+        due = d.datetime.now(d.timezone.utc) + d.timedelta(hours=335)
+        with patch.object(release, "api", side_effect=fixtures.__getitem__), \
+                patch.object(cycle, "exact", return_value=item), patch.object(d.full_mar, "extract"), \
+                patch.object(release, "previous", return_value=(published, due)), \
                 patch.object(release, "stable", return_value=(12,)):
-            d.reconcile(published)
-            published["assets"][0]["digest"] = "sha256:"+"f"*64
+            self.assertIsNone(d.lookup(self.root))
+            body = published["body"]
+            published["body"] = "changed"
             with self.assertRaises(ValueError):
-                d.reconcile(published)
+                d.lookup(self.root)
+            published["body"] = body
+            published["assets"][0]["id"] += 1
+            with self.assertRaises(ValueError):
+                d.lookup(self.root)
 
     def test_workflow_routing(self):
         folder = Path(__file__).resolve().parents[1] / "workflows"

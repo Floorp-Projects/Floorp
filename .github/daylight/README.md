@@ -48,9 +48,11 @@ or rejected signature needs operator review. Do not delete runs or rerun
 signing to bypass the reservation. For a transient delivery error leave the
 verified draft intact for the next poll. Empty starter assets or conflicting
 bytes need operator inspection. Stop delivery before correcting a failed
-upload. Never overwrite an asset or retry signing. Later polls reconcile
-immutable notes, checksums, tag and non-Latest status even after a lost PATCH
-response. They cannot recreate an interrupted pre-publication Stable snapshot.
+upload. Never overwrite an asset or retry signing. The writer saves a two-day Actions record containing only the approved
+release metadata, notes hash and file inventory before publishing. During
+the first 24 hours, polls compare the public release to that independent
+record, including after a lost PATCH response. Defer edits to notes for
+that window. Later polls permit a new cycle without freezing old notes. They cannot recreate an interrupted pre-publication Stable snapshot.
 For manual recovery disable both workflows, clear the opt-in variable and
 use the reviewed procedure below with a fresh candidate after resolving any
 pending requests or drafts. Never replace an immutable release.

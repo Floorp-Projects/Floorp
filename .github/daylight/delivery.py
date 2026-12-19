@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Bind one scheduled release to a member-approved detached MAR receipt."""
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
 import json
@@ -122,25 +122,47 @@ def release_notes(key, commit, files):
              "\n".join(f"- `{name}` {digest}" for name, (_, digest) in sorted(files.items())))
 
 
-def reconcile(last):
-    # The public immutable notes are written and compared before the PATCH.
-    # Check them even when the publishing runner never received its response.
-    body = last.get("body") or ""
-    if "Daylight approval `" not in body:
-        return
-    marker = re.search(r"Daylight approval `([a-f0-9]{64})` for `([a-f0-9]{40})`", body)
-    require(marker and last["target_commitish"] == marker[2], "Unexpected public target")
-    files = {name: row[1:] for name, row in release.inventory(last).items()}
-    require(last["name"] == "Floorp Daylight " + last["tag_name"][1:] and
-            body == release_notes(marker[1], marker[2], files) and
-            release.api("git/ref/tags/" + last["tag_name"])["object"]["sha"] == marker[2] and
-            release.stable()[0] != last["id"], "Public Daylight release mismatch")
+def reconcile(tmp, last):
+    # A release owner can edit notes even on immutable releases. Recover the
+    # reviewed plan from the delivery run, indexed by numeric release ID.
+    name = f"daylight-plan-{int(last['id'])}"
+    page = release.api(f"actions/artifacts?name={name}&per_page=100")
+    require(page["total_count"] == len(page["artifacts"]), "Incomplete plan inventory")
+    verified = None
+    for item in page["artifacts"]:
+        if item["expired"]:
+            continue
+        producer = item["workflow_run"]
+        run = release.api(f"actions/runs/{int(producer['id'])}")
+        if run["event"] != "schedule" or run["path"] != ".github/workflows/daylight-deliver.yml":
+            continue
+        require(run["id"] == producer["id"] and run["run_attempt"] == 1 and
+                run["repository"]["id"] == run["head_repository"]["id"] == 437505831 and
+                run["head_branch"] == "main", "Untrusted delivery plan")
+        artifact = cycle.exact(run, {name: item}, name)
+        folder = tmp / ("review-" + str(artifact["id"]))
+        full_mar.extract(artifact, run, {"plan.json"}, folder)
+        plan = json.loads((folder / "plan.json").read_bytes())
+        require(plan["release"] == last["id"] and (not verified or verified == plan),
+                "Conflicting delivery records")
+        verified = plan
+    if verified:
+        prior = release.api(f"releases/{int(verified['previous'])}")
+        require(prior["prerelease"] and prior["immutable"] and
+                release.proposal(prior, last, published=True) == verified,
+                "Published release differs from the delivery record")
+        release.check_public(prior, verified)
+        require(release.stable()[0] != last["id"], "Daylight became Latest")
+    elif "Daylight approval `" in (last.get("body") or ""):
+        raise ValueError("Missing delivery record during recovery window")
 
 
 def lookup(tmp):
     last, due = release.previous()
-    reconcile(last)
-    if datetime.now(timezone.utc) < due:
+    now = datetime.now(timezone.utc)
+    if now < due - timedelta(days=13):
+        reconcile(tmp, last)
+    if now < due:
         return
     run = cycle.previous_build(due)
     if not run or run["status"] != "completed":
@@ -193,7 +215,7 @@ def stage(last, tag, commit, key, root):
     return release.proposal(last, draft)
 
 
-def publish(tmp):
+def prepare_draft(tmp):
     last, run, artifact, key = lookup(tmp)
     require(key == os.environ["REQUEST_ID"] and not json.loads(release.APPROVAL.read_bytes()),
             "Changed request or manual plan")
@@ -212,7 +234,8 @@ def publish(tmp):
     head = os.environ["GITHUB_SHA"]
     release.preflight(head, dict(commit=run["head_sha"], tag=tag))
     plan = stage(last, tag, run["head_sha"], key, root)
-    release.run(datetime.now(timezone.utc), plan, head, True)
+    (tmp / "plan.json").write_bytes(canonical(plan))
+    cycle.emit(release=plan["release"])
 
 
 if __name__ == "__main__":
@@ -231,7 +254,11 @@ if __name__ == "__main__":
             with (tmp / "receipt.json").open("x") as stream:
                 json.dump(result, stream)
             cycle.emit(ready="true")
+    elif task == "stage":
+        prepare_draft(tmp)
     elif task == "publish":
-        publish(tmp)
+        plan = json.loads((tmp / "plan.json").read_bytes())
+        require(not json.loads(release.APPROVAL.read_bytes()), "Manual plan present")
+        release.run(datetime.now(timezone.utc), plan, os.environ["GITHUB_SHA"], True)
     else:
         raise SystemExit("Unknown task")
