@@ -34,12 +34,25 @@ class AuditError(ValueError):
         super().__init__(stage + ": " + code)
 
 
+# Never include arbitrary exception text, even with a design- prefix.
+_DESIGN_FAILURES = frozenset("design-" + suffix for suffix in (
+    "duplicate-field", "change-count", "missing-context", "missing-patch", "partial-patch",
+    "diff-limit", "line-limit", "portion-limit", "turn-limit", "superseded", "answer-size",
+    "fields", "coverage", "impact", "report", "missing-reference", "verdict", "missing-case",
+    "description", "comparison", "audit-inconclusive", "unexpressible", "unchanged", "rejected",
+    "invalid-shape", "invalid-observations", "invalid-value", "invalid-diff-anchor",
+))
+
+
 def failure(exc):
     if isinstance(exc, AuditError):
         return exc.code
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if type(status) is int:
         return f"http-{status}"
+    if (type(exc) is ValueError and len(exc.args) == 1 and type(exc.args[0]) is str
+            and exc.args[0] in _DESIGN_FAILURES):
+        return exc.args[0]
     if isinstance(exc, json.JSONDecodeError):
         return "invalid-json"
     if isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__:
