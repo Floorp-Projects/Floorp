@@ -30,13 +30,25 @@ def settings_home(pages):
     }
 
 
-def settings_ready(client, pages):
+def settings_ready(client, pages, source_page="first"):
+    # Fixed settings tests still require First. Generated address tests bind
+    # the page just measured, without navigating away to manufacture readiness.
+    if source_page == "blank":
+        return client.script("""
+            const b = window.wrappedJSObject.gBrowser.selectedBrowser;
+            return ["about:blank", "about:newtab", "about:home"].includes(b.currentURI.spec) &&
+                b.browsingContext?.currentWindowGlobal?.isCurrentGlobal === true &&
+                b.webProgress.isLoadingDocument === false;
+        """) is True
+    if source_page not in ("first", "last"):
+        return False
+    url = pages.first if source_page == "first" else pages.last
     return client.script("""
         const b = window.wrappedJSObject.gBrowser.selectedBrowser;
-        return b.currentURI.spec === arguments[0] && b.contentTitle === "First" &&
+        return b.currentURI.spec === arguments[0] && b.contentTitle === arguments[1] &&
             b.browsingContext?.currentWindowGlobal?.isCurrentGlobal === true &&
             b.webProgress.isLoadingDocument === false;
-    """, pages.first) is True and pages.first in pages.visits
+    """, url, source_page.title()) is True and url in pages.visits
 
 
 @contextmanager
