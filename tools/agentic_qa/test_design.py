@@ -482,6 +482,39 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(design._size(p) <= 72000 for p in split("abc\n" * 45000)))
         self.assertEqual(len(split(("x" * 999 + "\n") * 980)), 9)
 
+    async def test_remote_spec_gets_matrix_without_expanding_assignment(self):
+        files = dict(FILES, **{"a.ts": "x\n"*22000, "b.ts": "y\n"*22000,
+                               "tabs.test.ts": "z\n"*19000})
+        peer = Peer()
+        await self.run_plan(peer, files=files)
+        seen = []
+        for (role, data), (_, schema) in zip(peer.calls, peer.prompts):
+            assigned = [item["filename"] for item in data.get("inputs", [])]
+            if "tabs.test.ts" in assigned and "_qa/cases.yaml" not in assigned:
+                self.assertEqual(data["reference_matrices"], {"_qa/cases.yaml": FILES["_qa/cases.yaml"]})
+                self.assertNotIn("_qa/cases.yaml", schema["properties"]["path"]["enum"])
+                self.assertEqual(schema["properties"]["reviewed"]["items"]["enum"],
+                                 [item["id"] for item in data["inputs"]])
+                seen.append(role)
+            else:
+                self.assertNotIn("reference_matrices", data)
+        self.assertEqual(seen, ["inspect", "review"])
+
+    async def test_oversize_matrix_copy_keeps_all_original_inputs(self):
+        matrix = "spec: tabs.test.ts\n" + "# note\n"*21000
+        peer = Peer()
+        files = dict(FILES, **{"_qa/cases.yaml": matrix, "tabs.test.ts": "check()\n"*7500})
+        with patch.object(design, "_reference_matrices", wraps=design._reference_matrices) as refs:
+            await self.run_plan(peer, files=files)
+        self.assertTrue(any(design._reference_matrices(*call.args) for call in refs.call_args_list))
+        self.assertFalse(any("reference_matrices" in prompt for prompt, _ in peer.prompts))
+        for phase in ("inspect", "review"):
+            turns = [data for role, data in peer.calls if role == phase and "inputs" in data]
+            self.assertTrue(all("reference_matrices" not in data for data in turns))
+            self.assertEqual("".join(item["text"] for data in turns for item in data["inputs"]
+                                     if item["filename"] == "_qa/cases.yaml"), matrix)
+            self.assertTrue(any("reference_changes" in data for data in turns))
+
     async def test_partition_exact_coverage_and_final_reconciliation(self):
         files = dict(FILES, **{"long.ts": "追跡対象\n"*11000})
         peer = Peer(revise={(1, False)})
