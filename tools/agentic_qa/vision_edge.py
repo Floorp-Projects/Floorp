@@ -116,6 +116,23 @@ def uniform(png_bytes: bytes) -> bool:
     return first == first[:channels] * width and all(row == first for row in rows)
 
 
+def violet_grid(png_bytes):
+    """Locate violet areas without treating the colour as proof of a UI control."""
+    width, height, _, channels, transparency, raw = _decode(png_bytes)
+    if channels < 3 or transparency:
+        return None
+    counts = [[0] * 4 for _ in range(4)]
+    for y, row in enumerate(_rows(raw, width, channels, width)):
+        if y % 4:
+            continue
+        for x in range(0, width, 4):
+            i = x * channels
+            red, green, blue = row[i:i+3]
+            if (channels == 3 or row[i+3] == 255) and blue - red >= 24 and red - green >= 6:
+                counts[4*y//height][4*x//width] += 1
+    return counts
+
+
 def contrast_bands(png_bytes):
     """Count vertically separate, high-contrast marks in the captured rail.
 

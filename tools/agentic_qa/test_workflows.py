@@ -122,6 +122,17 @@ class Workflows(unittest.TestCase):
         self.assertIn("github.event.action == 'edited' && github.run_id", candidate["concurrency"]["group"])
         self.assertIn("!github.event.changes.title", candidate["run-name"])
 
+    def test_description_edits_produce_a_completed_run_without_checkout(self):
+        # An all-skipped workflow cannot serve as a metadata update. Both
+        # existing_build and the final status writer require success.
+        job = workflow("pr_qa_candidate")["jobs"]["description"]
+        self.assertEqual(job["if"].strip(), "github.event.action == 'edited' && "
+                         "(github.event.changes.title || github.event.changes.body)")
+        self.assertEqual(job["permissions"], {})
+        self.assertNotIn("environment", job)
+        self.assertNotIn("needs", job)
+        self.assertEqual(job["steps"], [{"run": "echo 'Recheck current description on protected main'"}])
+
     def test_uncredentialed_trials_recheck_the_shared_plan_on_linux(self):
         jobs = workflow("agentic_qa_product")["jobs"]
         self.assertEqual(jobs["verify-trial"]["needs"], ["trial-plan", "product"])

@@ -422,10 +422,56 @@ class WebApps(unittest.TestCase):
             with self.assertRaisesRegex(apps.Mismatch, "unverified-uninstall"):
                 apps.uninstall(client)
 
+    def test_only_capture_apps_after_rows_are_onscreen(self):
+        client, ctx = Mock(), Mock()
+        for value in (False, 1, None, "true"):
+            client.command.return_value = {"value": value}
+            with self.assertRaisesRegex(apps.Mismatch, "web-app-rows-outside-viewport"):
+                apps.capture_apps(ctx, client, "restarted", [apps.RED])
+        ctx.capture.assert_not_called()
+        client.command.return_value = {"value": True}
+        apps.capture_apps(ctx, client, "restarted", [apps.RED])
+        ctx.capture.assert_called_once_with("restarted")
+
+    def test_scroll_then_check_names_occlusion_and_viewport(self):
+        js = """
+        const check = new Function(""" + json.dumps(apps._SHOW_APPS) + """);
+        const assert = require("node:assert/strict");
+        globalThis.innerWidth=880; globalThis.innerHeight=600;
+        for(const mode of ["ok","clipped","covered","wrong","hidden-reset"]) {
+            let moved=false, frames=0, hits={};
+            globalThis.requestAnimationFrame=f=>{frames++;f()};
+            const control=(text,y)=>{
+                const node={innerText:text,isConnected:true,contains:n=>node===n,
+                    getBoundingClientRect:()=>({left:0,right:80,width:80,height:20,
+                        top:moved?y:y+900,bottom:moved?y+20:y+920})};
+                hits[y+10]=node;
+                return node;
+            };
+            const name=control(mode==="wrong"?"Blue":"Red",200);
+            const reset=control("Reset",mode==="hidden-reset"?640:360);
+            const btn=control("Uninstall App",mode==="clipped"?590:420);
+            btn.parentElement={parentElement:{querySelector:()=>name,
+                querySelectorAll:()=>[reset,btn],scrollIntoView:()=>{moved=true}}};
+            globalThis.document={querySelectorAll:()=>[btn],
+                elementFromPoint:(x,y)=>mode==="covered"?null:hits[y]};
+            let result;
+            check(["Red"], value=>{result=value});
+            assert.equal(frames,2);
+            assert.equal(result,mode==="ok");
+        }
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
+
     def simulate(self, key):
         self.labels = []
         client = Mock()
-        client.command.return_value = {"value": {"element-6066-11e4-a52e-4f735466cecf": "field"}}
+        def command(cmd, params=None):
+            if params and params.get("script") == apps._SHOW_APPS:
+                return {"value": True}
+            return {"value": {"element-6066-11e4-a52e-4f735466cecf": "field"}}
+
+        client.command.side_effect = command
         client.script.side_effect = lambda script, *args: (
             9 if "svc.create" in script else "9" if " select" in script else apps.BLUE)
         self.launched = 0
