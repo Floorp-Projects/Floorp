@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 //
-// Chrome extras — the 30 UI toggles, most of which used to be Lepton-specific.
+// Chrome extras — the 31 UI toggles, most of which used to be Lepton-specific.
 //
 // They used to be stored as `userChrome.*` bool prefs and implemented inside the
 // vendored Lepton stylesheet, so they only existed for the Lepton-family
@@ -326,7 +326,10 @@ function testHiddenCloseButtonOverridesLeptonClippedTabs(): void {
       before.every((display) => display !== "none"),
       "Lepton shows background close buttons",
     );
-    style.textContent = cssFor({ hiddenTabCloseButton: true });
+    style.textContent = cssFor({
+      clippedTabCloseButtonOnHover: true,
+      hiddenTabCloseButton: true,
+    });
     for (const button of buttons) {
       assertEquals(
         indicatorStyle(button).display,
@@ -345,6 +348,145 @@ function testHiddenCloseButtonOverridesLeptonClippedTabs(): void {
   });
 }
 
+function testClippedCloseButtonAppearsOnHover(): void {
+  withTabIndicatorFixture((tabs, style) => {
+    const toolbar = document.createElementNS(
+      "http://www.w3.org/1999/xhtml",
+      "div",
+    );
+    toolbar.id = "TabsToolbar";
+    const mainWindow = tabs.parentElement;
+    assert(mainWindow !== null, "fixture must wrap tabs in main-window");
+    mainWindow.insertBefore(toolbar, tabs);
+    toolbar.appendChild(tabs);
+    tabs.setAttribute("closebuttons", "activetab");
+
+    const nativeStyle = document.createElementNS(
+      "http://www.w3.org/1999/xhtml",
+      "style",
+    );
+    nativeStyle.textContent = `
+      #tabbrowser-tabs[closebuttons="activetab"]
+        .tabbrowser-tab:not([visuallyselected])
+        .tab-close-button {
+        display: none !important;
+      }
+    `;
+    toolbar.insertBefore(nativeStyle, tabs);
+
+    const scrollbox = document.createElementNS(
+      "http://www.w3.org/1999/xhtml",
+      "div",
+    );
+    scrollbox.id = "tabbrowser-arrowscrollbox";
+    tabs.appendChild(scrollbox);
+    const tab = tabIndicator(scrollbox, "tabbrowser-tab");
+    const stack = tabIndicator(tab, "tab-stack");
+    const content = tabIndicator(stack, "tab-content");
+    const closeButton = tabIndicator(content, "tab-close-button");
+    const pinnedTab = tabIndicator(scrollbox, "tabbrowser-tab", ["pinned"]);
+    const pinnedStack = tabIndicator(pinnedTab, "tab-stack");
+    const pinnedContent = tabIndicator(pinnedStack, "tab-content");
+    const pinnedCloseButton = tabIndicator(pinnedContent, "tab-close-button");
+
+    assertEquals(
+      indicatorStyle(closeButton).display,
+      "none",
+      "the native clipped-tab rule hides background close buttons",
+    );
+
+    style.textContent = cssFor({ clippedTabCloseButtonOnHover: true });
+    const restoredDisplay = indicatorStyle(closeButton).display;
+    assert(
+      restoredDisplay !== "none",
+      "the toggle restores the close button box without immediately showing it",
+    );
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "collapse",
+      "background close buttons stay collapsed before hover",
+    );
+
+    InspectorUtils.addPseudoClassLock(tab, ":hover");
+    try {
+      assertEquals(
+        indicatorStyle(closeButton).visibility,
+        "visible",
+        "hover reveals the background close button",
+      );
+      assertEquals(
+        indicatorStyle(closeButton).opacity,
+        "1",
+        "hover restores full opacity",
+      );
+    } finally {
+      InspectorUtils.removePseudoClassLock(tab, ":hover");
+    }
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "collapse",
+      "leaving hover collapses the button again",
+    );
+
+    tabs.setAttribute("tablist-has-focus", "");
+    tab.classList.add("tablist-keyboard-focus");
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "visible",
+      "tab-strip keyboard focus reveals the background close button",
+    );
+    tabs.removeAttribute("tablist-has-focus");
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "collapse",
+      "the keyboard-focus class alone does not reveal the button after focus leaves",
+    );
+    tabs.setAttribute("tablist-has-focus", "");
+    tab.classList.remove("tablist-keyboard-focus");
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "collapse",
+      "tab-strip focus alone does not reveal unrelated background buttons",
+    );
+    tabs.removeAttribute("tablist-has-focus");
+
+    assertEquals(
+      indicatorStyle(pinnedCloseButton).display,
+      "none",
+      "pinned tabs stay excluded",
+    );
+
+    tabs.setAttribute("orient", "vertical");
+    assertEquals(
+      indicatorStyle(closeButton).display,
+      "none",
+      "vertical tabs are excluded",
+    );
+    tabs.removeAttribute("orient");
+
+    toolbar.setAttribute("multibar", "true");
+    assertEquals(
+      indicatorStyle(closeButton).display,
+      "none",
+      "multirow tabs are excluded",
+    );
+    toolbar.removeAttribute("multibar");
+
+    tabs.setAttribute("movingtab", "");
+    assertEquals(
+      indicatorStyle(closeButton).display,
+      "none",
+      "dragged tabs are excluded",
+    );
+    tabs.removeAttribute("movingtab");
+    assertEquals(
+      indicatorStyle(closeButton).display,
+      restoredDisplay,
+      "horizontal clipped tabs restore the close button box again",
+    );
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Tests — the key set
 // ---------------------------------------------------------------------------
@@ -352,8 +494,8 @@ function testHiddenCloseButtonOverridesLeptonClippedTabs(): void {
 function testKeySetIsCompleteAndUnique(): void {
   assertEquals(
     CHROME_EXTRAS_KEYS.length,
-    30,
-    "there are exactly 30 chrome-extras toggles",
+    31,
+    "there are exactly 31 chrome-extras toggles",
   );
   const unique = new Set<string>(CHROME_EXTRAS_KEYS);
   assertEquals(
@@ -935,6 +1077,48 @@ function testIconMenuMigrationKeepsEffectiveDefault(): void {
   }
 }
 
+function testClippedCloseMigrationIsDesignAware(): void {
+  const pref = LEGACY_CHROME_EXTRAS_PREFS.clippedTabCloseButtonOnHover!;
+  const hadUserValue = Services.prefs.prefHasUserValue(pref);
+  const previousValue = Services.prefs.getBoolPref(pref, false);
+  try {
+    if (hadUserValue) Services.prefs.clearUserPref(pref);
+    for (const design of ["lepton", "photon", "protonfix"]) {
+      assertEquals(
+        getOldChromeExtrasConfig(design).clippedTabCloseButtonOnHover,
+        true,
+        `${design} keeps Lepton's clipped-tab close-button default`,
+      );
+    }
+    for (const design of ["proton", "fluerial"]) {
+      assertEquals(
+        getOldChromeExtrasConfig(design).clippedTabCloseButtonOnHover,
+        false,
+        `${design} does not inherit Lepton's clipped-tab default`,
+      );
+    }
+
+    Services.prefs.setBoolPref(pref, false);
+    assertEquals(
+      getOldChromeExtrasConfig("lepton").clippedTabCloseButtonOnHover,
+      false,
+      "an explicit off choice overrides Lepton's clipped-tab default",
+    );
+    Services.prefs.setBoolPref(pref, true);
+    assertEquals(
+      getOldChromeExtrasConfig("proton").clippedTabCloseButtonOnHover,
+      false,
+      "a stale or manual legacy pref does not opt Proton in",
+    );
+  } finally {
+    if (hadUserValue) {
+      Services.prefs.setBoolPref(pref, previousValue);
+    } else {
+      Services.prefs.clearUserPref(pref);
+    }
+  }
+}
+
 /** A disabled new toggle must also disable the pref-gated vendored rule. */
 function testLegacyLeptonPrefsFollowNewSettings(): void {
   const prefNames = [
@@ -955,6 +1139,7 @@ function testLegacyLeptonPrefsFollowNewSettings(): void {
       iconMenu: false,
       hiddenTabbar: true,
       urlViewAlwaysShowPageActions: true,
+      clippedTabCloseButtonOnHover: true,
     }));
     assertEquals(
       Services.prefs.getBoolPref("userChrome.icon.disabled"),
@@ -975,6 +1160,11 @@ function testLegacyLeptonPrefsFollowNewSettings(): void {
       Services.prefs.getBoolPref("userChrome.urlbar.always_show_page_actions"),
       true,
       "Lepton's alias must follow the new setting",
+    );
+    assertEquals(
+      Services.prefs.getBoolPref("userChrome.tab.close_button_at_hover"),
+      true,
+      "the clipped-tab close-button pref must follow the new setting",
     );
 
     syncLegacyChromeExtrasPrefs(toggles({}));
@@ -1200,6 +1390,10 @@ export async function runAllTests(): Promise<void> {
       name: "hidden close button overrides Lepton clipped tabs",
       fn: testHiddenCloseButtonOverridesLeptonClippedTabs,
     },
+    {
+      name: "clipped close button appears on hover",
+      fn: testClippedCloseButtonAppearsOnHover,
+    },
     { name: "no lepton pref gate", fn: testNoLeptonPrefGate },
     {
       name: "every used uc token is defined or has a fallback",
@@ -1265,6 +1459,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "icon menu migration keeps the design default",
       fn: testIconMenuMigrationKeepsEffectiveDefault,
+    },
+    {
+      name: "clipped close migration is design aware",
+      fn: testClippedCloseMigrationIsDesignAware,
     },
     {
       name: "legacy Lepton prefs follow new settings",

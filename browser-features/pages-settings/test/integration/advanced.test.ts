@@ -25,6 +25,7 @@ const GESTURE = "floorp.mousegesture.config";
 const SHORTCUT = "floorp.keyboardshortcut.config";
 const DESIGN = "floorp.design.configs";
 const chromeExtrasFields = [
+  ["clipped-tab-close-button-on-hover", "clippedTabCloseButtonOnHover"],
   ["autohide-tab", "autohideTab"],
   ["autohide-navbar", "autohideNavbar"],
   ["autohide-sidebar", "autohideSidebar"],
