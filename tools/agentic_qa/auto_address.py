@@ -84,8 +84,8 @@ def wait_for_app(client, url, first, visits, before):
         raise Mismatch("wrong-app-" + stage + "-" + "-".join(failures) + "-requests-" + receipt) from None
 
 
-def launch_app(ctx, client, url, first):
-    start_settings(ctx, client)
+def launch_app(ctx, client, url, first, *, source_page="first"):
+    start_settings(ctx, client, source_page=source_page)
     if first:
         contact(ctx, client)
     existing = set(client.handles())

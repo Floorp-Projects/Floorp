@@ -38,7 +38,7 @@ class GeneratedAddressTest(unittest.TestCase):
                 with self.assertRaises(ControlUnavailable):
                     browser.run(self.ctx, [step("navigate_first"), step("pwa_copy_address")])
                 with self.assertRaises(ControlUnavailable):
-                    app.measure(self.ctx, Mock(), self.url, "pwa_copy_address")
+                    app.measure(self.ctx, Mock(), self.url, "pwa_copy_address", "first")
                 seed.assert_not_called()
                 launch.assert_not_called()
 
@@ -75,6 +75,47 @@ class GeneratedAddressTest(unittest.TestCase):
         self.assertEqual([c.args[0] for c in self.ctx.capture.call_args_list], ["s0", "s1"])
         wm.__exit__.assert_called_once()
 
+    def test_generated_address_binds_exact_source_or_stops_before_launch(self):
+        blank = dict(id="a", windows=1, private=False, tabs=1, selected=1, page="blank",
+                     named=True, tablist=True)
+        last = dict(blank, page="last")
+        for change in ({}, {"id": "b"}, {"page": "first"}, {"page": "other"}, {"tabs": 2},
+                       {"private": True}, {"windows": 2}):
+            client = Mock()
+            client.script.return_value = True
+            self.ctx.launch = Mock(return_value=nullcontext(client))
+            with self.subTest(change=change), patch.object(app, "prepare", return_value=self.url), \
+                    patch.object(browser, "navigate"), patch.object(browser, "state",
+                    side_effect=[blank, last, dict(last, **change)]), patch.object(app, "measure",
+                    return_value={}) as measure:
+                steps = [step("navigate_last"), step("pwa_copy_selection")]
+                if change:
+                    with self.assertRaisesRegex(Mismatch, "unexpected-address-source"):
+                        browser.run(self.ctx, steps)
+                    measure.assert_not_called()
+                else:
+                    browser.run(self.ctx, steps)
+                    measure.assert_called_once_with(self.ctx, client, self.url, "pwa_copy_selection", "last")
+
+    def test_windows_address_checks_observed_document_and_visits(self):
+        import auto_apps
+        pages = SimpleNamespace(first="url1", last="url2", visits=["url2"])
+        self.ctx.pages = pages
+        with patch("browser._bind_settings_tab"), patch("auto_apps.platform.system", return_value="Windows"):
+            client = Mock()
+            client.script.return_value = True
+            auto_apps.start_settings(self.ctx, client, source_page="last")
+            self.assertEqual(client.script.call_args_list[0].args[1:], ("url2", "Last"))
+            with self.assertRaisesRegex(Mismatch, "wrong-web-app-starter"):
+                auto_apps.start_settings(self.ctx, client)
+            with self.assertRaisesRegex(Mismatch, "wrong-web-app-starter"):
+                auto_apps.start_settings(self.ctx, client, source_page="other")
+            auto_apps.start_settings(self.ctx, client, source_page="blank")
+            client.script.return_value = False
+            with self.assertRaisesRegex(Mismatch, "wrong-web-app-starter"):
+                auto_apps.start_settings(self.ctx, client, source_page="blank")
+            client.navigate.assert_not_called()
+
     def test_menu_close_timeout_stops_before_paste(self):
         client = Mock()
         client.script.side_effect = [True, [0, 0], True, False]
@@ -86,7 +127,7 @@ class GeneratedAddressTest(unittest.TestCase):
             stack.enter_context(patch("auto_apps.time.monotonic", side_effect=[0, 0, 0, 0, 21]))
             stack.enter_context(patch("auto_apps.time.sleep"))
             with self.assertRaisesRegex(Mismatch, "^address-menu-still-open$"):
-                app.measure(self.ctx, client, self.url, "pwa_copy_address")
+                app.measure(self.ctx, client, self.url, "pwa_copy_address", "first")
             address.bind_address_content.assert_not_called()
             address.key.assert_not_called()
 
@@ -108,13 +149,13 @@ class GeneratedAddressTest(unittest.TestCase):
                     stack.enter_context(patch.object(app, "until", lambda label, probe: probe()))
                     if failure:
                         with self.assertRaises(Mismatch):
-                            app.measure(self.ctx, client, self.url, op)
+                            app.measure(self.ctx, client, self.url, op, "first")
                         if failure == "selection":
                             address.pointer.assert_not_called()
                         if failure != "paste":
                             address.key.assert_not_called()
                         continue
-                    actual = app.measure(self.ctx, client, self.url, op)
+                    actual = app.measure(self.ctx, client, self.url, op, "first")
                     self.assertEqual(dict(actual, named=True, tablist=True), step(op)["expect"])
                     address.pointer.assert_called_once_with(client, self.url, "partial-menu" if partial else "menu")
                     self.assertEqual(client.script.call_args_list[2].args[2:], tuple(expected))

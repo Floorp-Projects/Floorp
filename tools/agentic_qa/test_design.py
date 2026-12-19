@@ -282,7 +282,16 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
 
     def test_model_schema_requires_exact_measurements_for_each_command(self):
         schema = design._schema("design", ["1"])
-        union = schema["properties"]["cases"]["items"]["properties"]["steps"]["items"]["oneOf"]
+        ordinary, address = schema["properties"]["cases"]["items"]["properties"]["steps"]["oneOf"]
+        prefix = address["properties"]["prefix"]
+        terminal = address["properties"]["terminal"]
+        def ops(choice):
+            return {op for row in choice["oneOf"] for op in row["properties"]["op"]["enum"]}
+        self.assertEqual(ops(prefix["items"]), set(design.ADDRESS_PREFIX))
+        self.assertEqual(ops(terminal), set(design.ADDRESS_OPS))
+        self.assertFalse(ops(ordinary["items"]) & set(design.ADDRESS_OPS))
+        self.assertEqual((prefix["minItems"], prefix["maxItems"]), (1, 11))
+        union = ordinary["items"]["oneOf"] + terminal["oneOf"]
         seen = set()
         for branch in union:
             fields = branch["properties"]["expect"]
@@ -294,6 +303,34 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({key: f["enum"] for key, f in fields["properties"].items()},
                                  design.SCHEMA[op])
         self.assertEqual(seen, set(design.SCHEMA))
+
+    async def test_address_transport_is_flattened_before_review_and_signature(self):
+        def step(op):
+            return dict(op=op, expect={k: v[0] for k, v in design.SCHEMA[op].items()})
+
+        def peer_for(steps):
+            def edit(role, answer):
+                if role == "design":
+                    answer["cases"][0]["steps"] = steps
+                return answer
+            return Peer(edit=edit)
+
+        for op in design.ADDRESS_OPS:
+            prefix, terminal = [step("navigate_last")], step(op)
+            peer = peer_for(dict(prefix=prefix, terminal=terminal))
+            result = await self.run_plan(peer)
+            self.assertEqual(result["cases"][0]["steps"], prefix + [terminal])
+            self.assertEqual(peer.calls[-1][1]["proposal"]["cases"], result["cases"])
+            validate_design(result, [CHANGE])
+            for malformed in ([*prefix, terminal], dict(prefix=[], terminal=terminal),
+                              dict(prefix=prefix, terminal=step("restart")),
+                              dict(prefix=[terminal], terminal=terminal),
+                              dict(prefix=[step("tab_new")], terminal=terminal),
+                              dict(prefix=prefix, terminal=terminal, extra=True)):
+                peer = peer_for(malformed)
+                with self.subTest(steps=malformed), self.assertRaises(ValueError):
+                    await self.run_plan(peer)
+                self.assertEqual(len(peer.calls), 1)
 
     async def test_inconclusive_is_terminal_without_redesign(self):
         def uncertain(role, answer):

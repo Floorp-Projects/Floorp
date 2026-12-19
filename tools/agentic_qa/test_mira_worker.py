@@ -524,6 +524,32 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         edited = dict(row, body=row["body"].replace(worker.DAYLIGHT_UNAFFECTED, ""))
         self.assertIsNone(audit.receipt_verdict(edited, 9, BASE, HEAD, CHANGES))
 
+    async def test_device_assessment_uses_only_complete_head_sources_and_device_matrix(self):
+        from unittest.mock import Mock
+        matrix = ".github/daylight/_qa/cases.yaml"
+        evidence = {matrix: "id: update-route", "ui.ts": "new"}
+        answer = self.impact()
+        model = AsyncMock()
+        model.complete_with_tools.return_value = json.dumps(answer)
+        factory, current = Mock(return_value=model), AsyncMock(return_value=True)
+
+        async def assess(sources):
+            with patch("daylight_scope.isolated_from_daylight", return_value=True):
+                return await worker.daylight_assessment(factory, None, CHANGES, BASE, HEAD, current,
+                                                        sources=sources)
+
+        for bad in ({}, {"ui.ts": "only"}, {matrix: "only"}, evidence | {"ui.ts": "  "},
+                    evidence | {"ui.ts": "X"*120000}, evidence | {"ui.ts": 'password="example"'}):
+            self.assertIsNone(await assess(bad))
+        factory.assert_not_called()
+        self.assertEqual(await assess(evidence | {"unrelated.ts": "ignored"}), answer["reason"])
+        messages, _ = model.complete_with_tools.call_args.args
+        self.assertEqual(json.loads(messages[1]["content"]),
+                         dict(base=BASE, head=HEAD, changes=CHANGES, files_at_head=evidence))
+        model.complete_with_tools.return_value = json.dumps(answer | {"dependencies": "unknown"})
+        self.assertIsNone(await assess(evidence))
+        self.assertEqual(factory.call_count, 2)
+
     async def test_uncertain_daylight_evidence_keeps_full_scope_without_retry(self):
         answer = self.impact()
         normal = self.model.complete_with_tools.return_value
