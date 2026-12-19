@@ -40,7 +40,7 @@ _DESIGN_FAILURES = frozenset("design-" + suffix for suffix in (
     "diff-limit", "line-limit", "portion-limit", "turn-limit", "superseded", "answer-size",
     "fields", "coverage", "impact", "report", "missing-reference", "verdict", "missing-case",
     "description", "comparison", "audit-inconclusive", "unexpressible", "unchanged", "rejected",
-    "invalid-shape", "invalid-observations", "invalid-value", "invalid-diff-anchor",
+    "invalid-address-sequence", "invalid-shape", "invalid-observations", "invalid-value", "invalid-diff-anchor",
 ))
 
 
