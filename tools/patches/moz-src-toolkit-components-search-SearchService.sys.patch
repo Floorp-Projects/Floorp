@@ -1,11 +1,19 @@
 diff --git a/moz-src/toolkit/components/search/SearchService.sys.mjs b/moz-src/toolkit/components/search/SearchService.sys.mjs
---- ./moz-src/toolkit/components/search/SearchService.sys.mjs
-+++ ./moz-src/toolkit/components/search/SearchService.sys.mjs
-@@ -2798,6 +2798,193 @@ export class SearchService {
+index 9547781..7c2dd85 100644
+--- a/moz-src/toolkit/components/search/SearchService.sys.mjs
++++ b/moz-src/toolkit/components/search/SearchService.sys.mjs
+@@ -2884,9 +2884,197 @@ export const SearchService = new (class SearchService {
        this._settings.setMetaDataAttribute(key, value);
      }
-
+ 
+-    return this.#engineSelector.fetchEngineConfiguration(
+-      searchEngineSelectorProperties
+-    );
 +    /*@nora:inject:start*/
++    // Fixed engine list instead of the Remote Settings selector. This
++    // return replaces the selector call that used to follow the
++    // injected block; leaving that call in place made it unreachable
++    // and produced a parse warning on every startup.
 +    return {
 +      engines: [
 +        {
@@ -192,6 +200,6 @@ diff --git a/moz-src/toolkit/components/search/SearchService.sys.mjs b/moz-src/t
 +      appDefaultEngineId: "google",
 +    };
 +    /*@nora:inject:end*/
-     return this.#engineSelector.fetchEngineConfiguration(
-       searchEngineSelectorProperties
-     );
+   }
+ 
+   #setDefaultFromSelector(refinedConfig) {

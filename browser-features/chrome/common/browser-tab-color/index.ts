@@ -67,11 +67,22 @@ export default class BrowserTabColor extends NoraComponentBase {
     getManifest().then((res) => {
       document?.getElementById("floorp-toolbar-bgcolor")?.remove();
       if (res != null) {
+        const textColor = getTextColor(res.theme_color);
+        if (!textColor) {
+          // Sites ship missing/unparseable theme_color values. That
+          // means "no tab tint for this tab", not an error worth a
+          // thrown JS error on every TabSelect/location change.
+          console.debug(
+            "[nora@browser-tab-color] ignoring invalid theme_color in manifest:",
+            res.theme_color,
+          );
+          return;
+        }
         const elem = document!.createElement("style");
         const styleSheet = `
           :root {
               --floorp-tab-panel-bg-color: ${res.theme_color};
-              --floorp-tab-panel-fg-color: ${getTextColor(res.theme_color)};
+              --floorp-tab-panel-fg-color: ${textColor};
               --floorp-navigator-toolbox-bg-color: var(--floorp-tab-panel-bg-color);
               --floorp-tab-label-fg-color: var(--floorp-tab-panel-fg-color);
               --floorp-tabs-icons-fg-color: var(--floorp-tab-panel-fg-color);
@@ -95,6 +106,14 @@ export default class BrowserTabColor extends NoraComponentBase {
         elem.id = "floorp-toolbar-bgcolor";
         document?.head?.appendChild(elem);
       }
+    }).catch((error) => {
+      // Manifest obtain rejects for error pages, offline tabs, and
+      // browsers torn down mid-navigation. All are routine tab churn;
+      // leaving the rejection unhandled surfaced it as a JS error.
+      console.debug(
+        "[nora@browser-tab-color] could not obtain manifest for tab color:",
+        error,
+      );
     });
   }
 }
@@ -106,12 +125,12 @@ async function getManifest() {
   }
   return await ManifestObtainer.browserObtainManifest(gBrowser.selectedBrowser);
 }
-function getTextColor(backgroundColor: string) {
+function getTextColor(backgroundColor: string): string | null {
+  // Return null for invalid input instead of throwing: callers run on
+  // every tab change, and a site-controlled manifest value must not be
+  // able to raise a JS error in chrome code.
   if (chroma.valid(backgroundColor)) {
     return chroma(backgroundColor).luminance() >= 0.5 ? "black" : "white";
-  } else {
-    throw Error(
-      "[nora@browser-tab-color] theme_color in manifest is not valid",
-    );
   }
+  return null;
 }
