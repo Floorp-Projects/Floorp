@@ -1,7 +1,7 @@
-name: Offline screenshot diagnostic
+name: Verified matrix screenshot transport
 on:
   push:
-    branches: [qa/vision-pixel-diagnostic]
+    branches: [qa/vision-matrix-diagnostic]
 permissions:
   actions: read
   contents: read
@@ -9,9 +9,18 @@ jobs:
   pixels:
     if: github.repository == 'Floorp-Projects/Floorp' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 32
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [windows-x64, macos-arm64]
+    outputs:
+      windows-x64: ${{ steps.bind.outputs.windows-x64 }}
+      macos-arm64: ${{ steps.bind.outputs.macos-arm64 }}
+      linux-x64: ${{ steps.bind.outputs.linux-x64 }}
     env:
       PYTHONPATH: tools/agentic_qa
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -25,7 +34,10 @@ jobs:
           from pathlib import Path
           import transport
           path=Path("samples.zip")
-          transport.download("actions/artifacts/17286245715/zip",path,"79e55058a3a356905714bf468e1a7e6dfc37e277b38e3626da681061d51be28a",16000000)
+          import os
+          aid,sha={"windows-x64":(17285693258,"760ae2ffb13fbbb55511a564cbc9c024099cd3be735227f9c5e59d78fcb112e7"),
+                   "macos-arm64":(17285314455,"ce10c4cc47f98200ecd56725e6252a9e1f2b5a0dd17a8497073c26e128457c9a")}[os.environ["TARGET"]]
+          transport.download(f"actions/artifacts/{aid}/zip",path,sha,16000000)
           Path("samples").mkdir()
           transport.unpack(path,Path("samples"),64000000)
           PY
@@ -36,7 +48,8 @@ jobs:
           import vision_report, visual, contract
           root=Path('samples')
           plan=contract.read_json(root/'trial.json')
-          target='linux-x64'
+          import os
+          target=os.environ['TARGET']
           turns=visual.image_turns(visual.frames(plan,root,target))
           print(len(turns),len(vision_report.panel_states(plan,target,root)))
           import vision_runtime, time
@@ -50,12 +63,42 @@ jobs:
                   return result
               engine.inspect=timed
               report=vision_report.describe(engine,plan,target,root,turns)
-              Path('observations.json').write_bytes(contract.canonical(report))
+              Path(target+'.json').write_bytes(contract.canonical(report))
               vision_report.validate(report,plan,target,root,turns)
           PY
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always() && hashFiles('observations.json') != ''
+      - id: upload
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: diagnostic-observations
-          path: observations.json
+          name: qa-pixels-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: ${{ matrix.target }}.json
+          if-no-files-found: error
           retention-days: 2
+      - id: bind
+        env:
+          ID: ${{ steps.upload.outputs.artifact-id }}
+          SHA: ${{ steps.upload.outputs.artifact-digest }}
+        run: echo "$TARGET=$ID:$SHA" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: pixels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - env:
+          PYTHONPATH: tools/agentic_qa
+          GH_TOKEN: ${{ github.token }}
+          QA_VISION_RECEIPTS: ${{ toJSON(needs.pixels.outputs) }}
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import os,json,vision_report,contract
+          plan=dict(feedback={},candidates={"windows-x64":{},"macos-arm64":{}})
+          vision_report.fetch(plan,Path("proof"),json.loads(os.environ["QA_VISION_RECEIPTS"]))
+          for t in plan["candidates"]:
+              report=contract.read_json(Path("proof")/(t+".json"))
+              assert report["target"]==t and len(report["frames"])==14
+          PY
