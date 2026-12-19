@@ -6,6 +6,7 @@ import logging
 import re
 from time import monotonic
 
+from design_context import matrix_specs
 from dynamic_schema import ADDRESS_OPS, ADDRESS_PREFIX
 from design_schema import AXES, SCHEMA, TARGETS, validate, validate_design
 
@@ -310,7 +311,16 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
                    "case IDs or steps into report. Use Inconclusive if this cannot be done faithfully.")
     messages = [dict(role="system", content=system), dict(role="user", content=_dump(data))]
     tools = [dict(function=dict(name="qa_" + role, parameters=schema))]
+    if "reference_matrices" in data:
+        messages[0]["content"] += (" Use reference_matrices only as context for assigned specs. "
+                                   "Inspect and cite only assigned inputs.")
     size = _size([messages, tools])
+    if size > LIMIT and "reference_matrices" in data:
+        # Prefer direct diff evidence to supplemental copies of the matrix.
+        messages[0]["content"] = system
+        data = {k: v for k, v in data.items() if k != "reference_matrices"}
+        messages[1]["content"] = _dump(data)
+        size = _size([messages, tools])
     if size > LIMIT and "reference_changes" in data:
         # Drop only the optional duplicate diff, never an assigned input.
         messages[1]["content"] = _dump({k: v for k, v in data.items() if k != "reference_changes"})
@@ -402,6 +412,29 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
     return answer
 
 
+def _reference_matrices(files, part):
+    # Only duplicate already loaded HEAD matrices. Never resolve paths from
+    # source text or extend the assignment, allowed citations or reviewed IDs.
+    assigned = {item["filename"] for item in part if item["kind"] == "source"}
+    return {path: text for path, text in files.items()
+            if path not in assigned and (path.split("/")[-2:-1] == ["_qa"] and path.endswith(".yaml"))
+            and any(spec in assigned for spec in matrix_specs(text))}
+
+
+def _revision_input(proposal):
+    # Only the designer speaks the transport format. Keep validated sequences
+    # flat for independent review, execution comparisons and signing.
+    if not proposal:
+        return {}
+    cases = []
+    for case in proposal["cases"]:
+        steps = case["steps"]
+        if steps[-1]["op"] in ADDRESS_OPS:
+            case = dict(case, steps=dict(prefix=steps[:-1], terminal=steps[-1]))
+        cases.append(case)
+    return dict(proposal, cases=cases)
+
+
 def _execution(cases):
     # Renaming, reordering, or rewriting the rationale for existing cases
     # alone cannot repair a gap in the executable plan.
@@ -438,6 +471,8 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
             if combined and not any(item["kind"] == "patch" for item in part) and (
                     _size(changes) + _size(data) <= 115000):
                 data["reference_changes"] = changes
+            if combined and (matrices := _reference_matrices(files, part)):
+                data["reference_matrices"] = matrices
         if role == "design":
             # Nested patches include two independent diff markers. Supply
             # complete literal choices so a designer can cite the outer diff.
@@ -477,7 +512,7 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
         for round_number in (1, 2):
             proposal = await ask("design", DESIGN, None if combined else parts[0], notes=notes,
                                  portion=0 if combined else 1, round_number=round_number,
-                                 previous=previous, findings=findings)
+                                 previous=_revision_input(previous), findings=findings)
             if not proposal["cases"]:
                 raise ValueError("design-unexpressible")
             validate(proposal["cases"], changes)
