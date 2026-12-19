@@ -117,6 +117,30 @@ def _operations():
     return [dict(ops=ops, expect=json.loads(encoded)) for encoded, ops in groups.items()]
 
 
+def _line_examples(anchors):
+    # The complete inventory still goes to inspection and independent
+    # review. Give synthesis literal citations even if the diff does not fit.
+    # Prefer one per path before adding a second. Never cut a line.
+    examples = {}
+    remaining = 12000 - _size({})
+    pending = {path: iter(lines) for path, lines in anchors.items()}
+    while pending:
+        for path in list(pending):
+            line = next(pending[path], None)
+            if line is None:
+                del pending[path]
+                continue
+            # Existing array: comma and string. New entry: exclude braces.
+            cost = (_size(line) + 1 if path in examples
+                    else _size({path: [line]}) - 2 + int(bool(examples)))
+            if cost <= remaining:
+                examples.setdefault(path, []).append(line)
+                remaining -= cost
+            if remaining < 5:
+                return examples
+    return examples
+
+
 def _schema(role, ids, *, paths=(), case_ids=()):
     reviewed = dict(type="array", uniqueItems=True, items=dict(enum=ids), minItems=len(ids), maxItems=len(ids))
     if role in REPORT_LIMIT:
@@ -130,6 +154,15 @@ def _schema(role, ids, *, paths=(), case_ids=()):
             reserved += max(map(len, case_ids)) + len(": ")
         available = REPORT_LIMIT[role] - reserved
         _check(available >= 24, "report")
+        if role == "inspect":
+            # Three explicit observations instead of an unbounded file-by-file
+            # narrative. Reserve two spaces when joining them for synthesis.
+            width, extra = divmod(available - 2, 3)
+            _check(width >= 8, "report")
+            return _object(**fields, report=_object(**{
+                key: _string(8, width + int(index < extra))
+                for index, key in enumerate(("effect", "coverage", "gap"))
+            }))
         return _object(**fields, report=_string(24, available))
     # A union of all fields lets a syntactically valid proposal omit a
     # measurement or attach one belonging to a different command. Require
@@ -238,8 +271,9 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
     schema["description"] = (
         "Return one compact object. Inspect every assignment. In reviewed use each string in "
         "reviewed.items.enum exactly once, only if inspected. " +
-        {"inspect": "Copy the exact relevant filename into path. In report explain its effect. "
-                    "Include a relevant changed line where present. Do not list every file in prose.",
+        {"inspect": "Copy the exact relevant filename into path. Use a report object with exactly "
+                    "effect, coverage and gap. One short plain sentence each for the entire portion. "
+                    "Do not repeat paths, enumerate files or include code blocks.",
          "review": "Copy the relevant exact filename into path and a proposed ID into case_id. "
                    "In report give one short sentence identifying the deciding evidence or necessary correction. "
                    "Do not repeat the checklist. If material gaps cannot be conveyed, use Inconclusive.",
@@ -254,16 +288,21 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
     # Repeat only the trusted output keys after the long browser reference.
     system += ("\nReturn a single JSON object with exactly these top-level keys: "
                + ", ".join(schema["properties"]) + ". No wrapper or additional properties.")
-    if role != "design":
+    if role == "inspect":
+        cap = min(field["maxLength"] for field in schema["properties"]["report"]["properties"].values())
+        system += (f' Return report as {{"effect":"...","coverage":"...","gap":"..."}}. '
+                   f'Each field: one sentence, 8 to {cap} characters, aim for {min(cap, 120)}. '
+                   'Summarize user impact and dependencies, existing checks, then the remaining risk. '
+                   'Use plain prose without markdown. Escape embedded quotes and backslashes.')
+    elif role == "review":
         cap = schema["properties"]["report"]["maxLength"]
-        goal = min(cap, 600 if role == "inspect" else 105)
+        goal = min(cap, 105)
         system += (f" Use one report string of 24 to {cap} characters, aiming for {goal}. "
                    "Write a concise explanation without padding or repeating the reference fields. "
                    "Escape embedded quotes. Keep each assigned ID unique.")
-        if role == "review":
-            system += (" Keep the full analysis internal. Write only 8-18 words in report. "
-                       "Name the decisive behavior or gap. Do not copy the checklist, filenames, "
-                       "case IDs or steps into report. Use Inconclusive if this cannot be done faithfully.")
+        system += (" Keep the full analysis internal. Write only 8-18 words in report. "
+                   "Name the decisive behavior or gap. Do not copy the checklist, filenames, "
+                   "case IDs or steps into report. Use Inconclusive if this cannot be done faithfully.")
     messages = [dict(role="system", content=system), dict(role="user", content=_dump(data))]
     tools = [dict(function=dict(name="qa_" + role, parameters=schema))]
     size = _size([messages, tools])
@@ -331,8 +370,18 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
                        for v in impact.values()), "impact")
     else:
         report = answer["report"]
-        _check(type(report) is str and 24 <= len(report.strip()) <= len(report)
-               <= schema["properties"]["report"]["maxLength"], "report")
+        spec = schema["properties"]["report"]
+        if role == "inspect":
+            fields = spec["properties"]
+            _check(type(report) is dict and report.keys() == fields.keys(), "report")
+            for key, limits in fields.items():
+                text = report[key]
+                _check(type(text) is str and limits["minLength"] <= len(text.strip())
+                       <= len(text) <= limits["maxLength"], "report")
+            report = " ".join(report[key] for key in fields)
+        else:
+            _check(type(report) is str and 24 <= len(report.strip()) <= len(report)
+                   <= spec["maxLength"], "report")
         path = answer.pop("path")
         _check(type(path) is str and path in paths, "missing-reference")
         references = [path]
@@ -394,6 +443,11 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
                 data["line_choices"] = anchors
                 task += (" Copy path and a corresponding line exactly from line_choices, "
                          "including both leading signs in nested patches and every space.")
+            elif combined and "changes" not in data:
+                data["line_examples"] = _line_examples(anchors)
+                task += (" line_examples are non-exhaustive literal citations, not evidence of coverage. "
+                         "Use only an exact changed line relevant to the tested behavior. "
+                         "Return no cases if the supplied evidence is insufficient.")
         response = await _turn(create_llm, cfg_llm, current, role, task, data, ids,
                                portion=portion, portions=len(parts), round_number=round_number,
                                deadline=start + PLAN_SECONDS)
@@ -409,10 +463,9 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
             for i, part in enumerate(parts, 1):
                 analysis = await ask("inspect", (
                     "As the test designer, trace user impact, failure modes, existing tests and "
-                    "uncovered behavior in this portion. Cite an exact assigned filename in path. For patches "
-                    "quote actionable nonblank changed lines including their leading +/- and "
-                    "whitespace alongside each filename. Preserve expected outcomes, dependencies "
-                    "and interactions for the design synthesis. No pass or fail judgment."
+                    "uncovered behavior in this portion. Cite an exact assigned filename in path. "
+                    "Preserve expected outcomes, dependencies and interactions for the design synthesis. "
+                    "No pass or fail judgment. Do not copy code or filenames into the report."
                 ), part, portion=i)
                 notes.append(dict(portion=str(i), report=analysis["report"]))
         previous, findings = {}, []
