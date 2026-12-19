@@ -6,6 +6,7 @@ import logging
 import re
 from time import monotonic
 
+from dynamic_schema import ADDRESS_OPS, ADDRESS_PREFIX
 from design_schema import AXES, SCHEMA, TARGETS, validate, validate_design
 
 
@@ -133,15 +134,22 @@ def _schema(role, ids, *, paths=(), case_ids=()):
     # A union of all fields lets a syntactically valid proposal omit a
     # measurement or attach one belonging to a different command. Require
     # the exact per-operation shape at transport and again at intake.
-    step = {"oneOf": [
-        _object(op=dict(enum=group["ops"]), expect=_object(**{
-            key: dict(enum=values) for key, values in group["expect"].items()
-        })) for group in _operations()
-    ]}
+    def choices(allowed):
+        return {"oneOf": [
+            _object(op=dict(enum=ops), expect=_object(**{
+                key: dict(enum=values) for key, values in group["expect"].items()
+            })) for group in _operations() if (ops := [op for op in group["ops"] if op in allowed])
+        ]}
+
+    # Model transport only. The signed and independently reviewed format
+    # remains a flat sequence. A terminal operation cannot occur in a prefix.
+    ordinary = dict(type="array", minItems=2, maxItems=12, items=choices(set(SCHEMA) - set(ADDRESS_OPS)))
+    address = _object(prefix=dict(type="array", minItems=1, maxItems=11, items=choices(ADDRESS_PREFIX)),
+                      terminal=choices(ADDRESS_OPS))
     case = _object(id=dict(type="string", pattern="^[a-z][a-z0-9-]{0,39}$"),
                    rationale=_string(1, 500), path=dict(type="string"), line=_string(2, 512),
                    targets=dict(type="array", uniqueItems=True, minItems=1, items=dict(enum=sorted(TARGETS))),
-                   steps=dict(type="array", minItems=2, maxItems=12, items=step))
+                   steps={"oneOf": [ordinary, address]})
     return _object(reviewed=reviewed, impact=_object(**{axis: _string(12, 400) for axis in AXES}),
                    cases=dict(type="array", maxItems=3, items=case))
 
@@ -237,7 +245,9 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
                    "Do not repeat the checklist. If material gaps cannot be conveyed, use Inconclusive.",
          "design": 'For each case quote one exact changed line (with +/- and indentation). '
                    'Use concise impact strings of 20-120 characters. Prefer one focused 4-8 step test if it can exercise the risk. Do not duplicate JSON keys. '
-                   'For each op use exactly the required expect fields in its steps.items.oneOf branch.'}[role])
+                   'Use exact expect fields. For Web App address cases steps MUST be an object with '
+                   'prefix (1-11 ordinary allowed steps) and terminal (one PWA copy step). '
+                   'Use separate cases for full and partial copy. Otherwise steps is an array without PWA ops.'}[role])
     system = RULES + task + "\n" + BROWSER
     if role != "design":
         system += "Allowed operations grouped by identical required outcomes: " + _dump(_operations())
@@ -303,6 +313,18 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
     _check(type(reviewed) is list and all(type(x) is str for x in reviewed)
            and sorted(reviewed) == sorted(ids), "coverage")
     if role == "design":
+        _check(type(answer["cases"]) is list, "cases")
+        for case in answer["cases"]:
+            _check(type(case) is dict, "case")
+            steps = case.get("steps")
+            if type(steps) is dict:
+                _check(set(steps) == {"prefix", "terminal"} and type(steps["prefix"]) is list
+                       and 1 <= len(steps["prefix"]) <= 11 and type(steps["terminal"]) is dict
+                       and steps["terminal"].get("op") in ADDRESS_OPS, "address-shape")
+                case["steps"] = [*steps["prefix"], steps["terminal"]]
+            elif type(steps) is list:
+                _check(not any(type(step) is dict and step.get("op") in ADDRESS_OPS for step in steps),
+                       "address-shape")
         impact = answer["impact"]
         _check(type(impact) is dict and set(impact) == set(AXES)
                and all(isinstance(v, str) and 12 <= len(v.strip()) <= len(v) <= 400

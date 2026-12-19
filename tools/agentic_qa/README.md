@@ -508,6 +508,14 @@ restart. The source window must be the sole normal window. Measure its named
 controls and tab list immediately before opening the seeded loopback app.
 Restart before this operation does not prove persistence of the Web App.
 
+For the design tool only, emit an address case's `steps` as an object with
+`prefix` (1–11 allowed steps) and `terminal` (one address step). Use separate
+cases for the two copy gestures. Ordinary cases remain arrays. The worker
+flattens the object before validation and independent review. Signed cases
+and measured follow-ups retain the flat format and identical sequence rules.
+On Windows the generated launch checks the source page measured just before
+launch. Fixed settings and Web App cases still require the First fixture.
+
 The first operation variant opens the native menu from a collapsed caret.
 The second opens it inside a real drag selection. Both require a trusted
 menu event, the exact range at command activation, and a trusted paste matching

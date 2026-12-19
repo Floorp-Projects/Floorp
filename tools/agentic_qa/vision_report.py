@@ -42,13 +42,23 @@ def panel_states(plan, target, root):
     return states
 
 
+def screen_text(text):
+    # The installed rows and warning badges follow the navigation and settings
+    # text. Keep both edges of a dense page and make any omission explicit.
+    text = " ".join(text.split())
+    return text if len(text) <= 1200 else text[:395] + " ... " + text[-800:]
+
+
 def describe(engine, plan, target, root, turns):
     states = panel_states(plan, target, root)
+    fixed = {c["key"] for c in batch(plan, target) if c["automation"] != "generated"}
     rows = []
     for turn in turns:
         for label, pixels in turn:
             row = dict(label=label, sha256=hashlib.sha256(pixels).hexdigest(),
                        screen=_text(engine.inspect(pixels, FULL)))
+            if label.partition("/")[0] in fixed:
+                row["ocr"] = screen_text(engine.read_text(pixels))
             if label in states:
                 edge = vision_edge.strip(pixels, 40)
                 row.update(bands=vision_edge.contrast_bands(edge), right=_text(engine.inspect(edge, EDGE)),
@@ -73,8 +83,13 @@ def validate(report, plan, target, root, turns):
     rows = report["frames"]
     ordered = [pair for turn in turns for pair in turn]
     require(type(rows) is list and len(rows) == len(ordered) > 0, "Missing pixel observations")
+    fixed = {c["key"] for c in batch(plan, target) if c["automation"] != "generated"}
     for row, (label, pixels) in zip(rows, ordered):
         fields = {"label", "sha256", "screen"}
+        if label.partition("/")[0] in fixed:
+            fields.add("ocr")
+            require(type(row.get("ocr")) is str and len(row["ocr"]) <= 1200 and
+                    all(ch.isprintable() for ch in row["ocr"]), "Invalid screenshot text")
         if label in states:
             fields.update({"right", "uniform", "bands"})
             require(set(row) == fields, "Invalid panel frame")
