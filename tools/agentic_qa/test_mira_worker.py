@@ -35,7 +35,7 @@ class DesignSourcesTest(unittest.TestCase):
         from mira_worker import design_sources
         a, b = "browser-features/panel/", "browser-features/other/"
         files = {"_qa/cases.yaml": " spec: global.md", "global.md": "restart",
-                 a+"_qa/cases.yaml": "  spec: external.ts", "external.ts": "spec",
+                 a+"_qa/cases.yaml": "  spec: external.ts # context", "external.ts": "spec",
                  b+"_qa/cases.yaml": "spec: unrelated.ts", "unrelated.ts": "other"}
         enriched = {**files, a+"source.ts": "source", a+"test.ts": "test"}
         row = dict(filename=a+"source.ts")
@@ -754,7 +754,8 @@ class Intake(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(worker.event(headers, raw, b"test"))
 
     async def test_sources_require_complete_tracked_matrix_and_spec(self):
-        files = {"_qa/cases.yaml": "spec: ui.ts", "ui.ts": "content"}
+        files = {"_qa/cases.yaml": 'items:\n  - id: first\n    spec: ui.ts\n  - id: second\n'
+                                   '    spec: "ui.ts" # source file', "ui.ts": "content"}
         nodes = [dict(path=k, mode="100644", type="blob", sha=str(i)*40, size=len(v))
                  for i, (k, v) in enumerate(files.items())]
         blobs = [dict(sha=n["sha"], content=base64.b64encode(files[n["path"]].encode()).decode())

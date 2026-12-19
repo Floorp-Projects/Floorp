@@ -6,6 +6,7 @@ import logging
 import re
 from time import monotonic
 
+from design_context import matrix_specs
 from dynamic_schema import ADDRESS_OPS, ADDRESS_PREFIX
 from design_schema import AXES, SCHEMA, TARGETS, validate, validate_design
 
@@ -416,8 +417,8 @@ def _reference_matrices(files, part):
     # source text or extend the assignment, allowed citations or reviewed IDs.
     assigned = {item["filename"] for item in part if item["kind"] == "source"}
     return {path: text for path, text in files.items()
-            if path not in assigned and (path == "_qa/cases.yaml" or path.endswith("/_qa/cases.yaml"))
-            and any(spec in assigned for spec in re.findall(r"(?m)^[ \t]*spec:[ \t]*([^\r\n]+)", text))}
+            if path not in assigned and (path.split("/")[-2:-1] == ["_qa"] and path.endswith(".yaml"))
+            and any(spec in assigned for spec in matrix_specs(text))}
 
 
 def _revision_input(proposal):

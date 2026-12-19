@@ -482,6 +482,14 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(design._size(p) <= 72000 for p in split("abc\n" * 45000)))
         self.assertEqual(len(split(("x" * 999 + "\n") * 980)), 9)
 
+    def test_only_loaded_matrix_paths_match_quoted_or_commented_specs(self):
+        part = [dict(kind="source", filename="tabs #1.test.ts")]
+        for value in ('"tabs #1.test.ts" # note', "'tabs #1.test.ts'", '"tabs #1.test.ts"  '):
+            files = {"ui/_qa/restart.yaml": "  spec: " + value}
+            self.assertEqual(design._reference_matrices(files, part), files)
+        files = {"_qa/cases.yaml": "spec: other.ts # tabs #1.test.ts", "notes.md": 'spec: "tabs #1.test.ts"'}
+        self.assertEqual(design._reference_matrices(files, part), {})
+
     async def test_remote_spec_gets_matrix_without_expanding_assignment(self):
         files = dict(FILES, **{"a.ts": "x\n"*22000, "b.ts": "y\n"*22000,
                                "tabs.test.ts": "z\n"*19000})
