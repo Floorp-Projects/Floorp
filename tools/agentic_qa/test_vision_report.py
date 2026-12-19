@@ -87,10 +87,23 @@ class ReportTest(unittest.TestCase):
                 self.validate(dict(self.report, frames=order))
         # A non-panel frame has no edge fields. Substitution must fail closed
         # even when the two screenshots are byte-identical.
-        with self.assertRaises((ValueError, KeyError)):
+        with self.assertRaises(ValueError):
             self.validate(dict(self.report, frames=[a, c, b]))
         with self.assertRaises(ValueError):
             report.validate(dict(self.report, frames=[]), self.plan, self.target, self.root, [])
+
+    def test_explicit_absence_cannot_support_a_visible_panel(self):
+        frame = deepcopy(self.report)
+        answer = "There are no visible shapes in the image."
+        frame["frames"][1]["right"] = answer
+        self.validate(frame)
+        frame["frames"][1]["right"] = answer + " A star is visible."
+        with self.assertRaises(ValueError):
+            self.validate(frame)
+        frame["frames"][0]["right"] = answer
+        frame["frames"][1]["right"] = "EMPTY"
+        with self.assertRaises(ValueError):
+            self.validate(frame)
 
     def test_unknown_observations_missing_fields_and_contradictions(self):
         for i, change in ((0, {"right": "EMPTY!"}), (1, {"right": "Star icon"}),
@@ -170,3 +183,23 @@ class ReportTest(unittest.TestCase):
             session, rows = review()
             self.assertEqual(session, "independent")
             self.assertEqual([r["pixels"] for r in rows], self.report["frames"])
+
+    def test_fetch_exact_protected_matrix_receipts(self):
+        import zipfile
+        plan = dict(self.plan, feedback={}, candidates={self.target: {}})
+        receipt = {self.target: "123:" + "a" * 64, "macos-x64": ""}
+        folder = self.base / "output"
+
+        def archive(endpoint, path, sha, limit):
+            self.assertEqual((endpoint, sha), ("actions/artifacts/123/zip", "a" * 64))
+            with zipfile.ZipFile(path, "w") as bundle:
+                bundle.writestr(self.target + ".json", contract.canonical(self.report))
+
+        with patch("transport.download", side_effect=archive) as download:
+            for i, invalid in enumerate(({}, {self.target: "123"}, {**receipt, "extra": "unexpected"})):
+                with self.assertRaises(ValueError):
+                    report.fetch(plan, self.base / ("bad" + str(i)), invalid)
+            download.assert_not_called()
+            report.fetch(plan, folder, receipt)
+            download.assert_called_once()
+        self.assertEqual(contract.read_json(folder / (self.target + ".json")), self.report)

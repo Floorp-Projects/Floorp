@@ -155,11 +155,64 @@ jobs:
       plan_id: ${{ needs.adapt.outputs.plan_id }}
       plan_sha: ${{ needs.adapt.outputs.plan_sha }}
 
-  gate:
-    name: Verify every required observation
+  pixels:
+    name: Read screenshots / ${{ matrix.target }}
     needs: [plan, adapt, execute]
     runs-on: ubuntu-24.04
-    timeout-minutes: 127
+    timeout-minutes: 100
+    env:
+      QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
+      QA_PLAN_SHA: ${{ needs.adapt.outputs.plan_sha }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    outputs:
+      linux-x64: ${{ steps.bind.outputs.linux-x64 }}
+      windows-x64: ${{ steps.bind.outputs.windows-x64 }}
+      macos-arm64: ${{ steps.bind.outputs.macos-arm64 }}
+      linux-arm64: ${{ steps.bind.outputs.linux-arm64 }}
+      macos-x64: ${{ steps.bind.outputs.macos-x64 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.adapt.outputs.plan_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa/report
+      - name: Verify result matrix and evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/agentic_qa/controller.py collect
+      - name: Inspect verified pixels offline without credentials
+        timeout-minutes: 90
+        env:
+          QA_VISION_TARGET: ${{ matrix.target }}
+        run: python3 -B tools/agentic_qa/vision_report.py
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-pixels-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: _dist/agentic-qa/vision
+          if-no-files-found: error
+          retention-days: 2
+      - id: bind
+        env:
+          TARGET: ${{ matrix.target }}
+          ID: ${{ steps.upload.outputs.artifact-id }}
+          SHA: ${{ steps.upload.outputs.artifact-digest }}
+        run: echo "$TARGET=$ID:$SHA" >> "$GITHUB_OUTPUT"
+
+  gate:
+    name: Verify every required observation
+    needs: [plan, adapt, execute, pixels]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 37
     environment: agentic-qa-controller
     env:
       QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
@@ -182,9 +235,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B tools/agentic_qa/controller.py collect
-      - name: Inspect verified pixels offline without credentials
-        timeout-minutes: 90
-        run: python3 -B tools/agentic_qa/vision_report.py
+      - name: Fetch the exact protected pixel reports
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_VISION_RECEIPTS: ${{ toJSON(needs.pixels.outputs) }}
+        run: python3 -B tools/agentic_qa/vision_report.py fetch
       - run: python3 -B tools/agentic_qa/devin.py install
       - name: Inspect verified observations
         # The final deterministic gate and artifact uploads do not need this key.

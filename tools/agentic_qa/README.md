@@ -331,8 +331,12 @@ will fit, or that a provider has remaining quota.
   and audited follow-up. Stable can propose up to twelve additions within
   the case limit. PR packaging allows three concurrent jobs of 90 minutes each.
   Product jobs run at most three at once, 25 minutes each. Controller jobs
-  allow 49 minutes for planning, 38 for adaptation and 127 for verification.
-  This includes separate pixel steps capped at 16 and 90 minutes respectively.
+  allow 49 minutes for planning, 38 for adaptation and 37 for verification.
+  The probe includes 16 minutes for pixel inference. A separate matrix
+  reads each target in parallel (up to three jobs at once), with 90 minutes
+  of inference per job and a 100 minute job limit. The gate rechecks
+  all original evidence and requires every protected job's exact output
+  artifact ID and SHA-256 before independent visual assessment.
   Product timing assertions and ACP budgets are unchanged.
   Builds and Mira run in parallel. Planning waits up to 25 minutes for
   a missing receipt, rechecking the PR and main every 30 seconds. A signed

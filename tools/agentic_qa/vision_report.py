@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 """Local pixel observations, bound to one protected plan before any ACP review."""
 import hashlib
+import json
 import os
+import re
+import sys
 from pathlib import Path
 
 from cases import require
@@ -53,6 +56,15 @@ def describe(engine, plan, target, root, turns):
     return dict(model=MODEL, plan=digest(plan), target=target, frames=rows)
 
 
+def empty_edge(value):
+    # Whole answers only. A negation embedded in a longer description may
+    # refer to just one icon, or be followed by a conflicting observation.
+    return _text(value).strip().upper().rstrip(".!") in {
+        "EMPTY", "THERE ARE NO VISIBLE SHAPES IN THE IMAGE",
+        "THERE ARE NO VISIBLE ICONS IN THE IMAGE",
+    }
+
+
 def validate(report, plan, target, root, turns):
     states = panel_states(plan, target, root)
     require(report["model"] == MODEL and report["plan"] == digest(plan) and report["target"] == target,
@@ -66,9 +78,9 @@ def validate(report, plan, target, root, turns):
             fields.update({"right", "uniform"})
             require(set(row) == fields, "Invalid panel frame")
             empty = vision_edge.uniform(vision_edge.strip(pixels))
-            detail = _text(row["right"]).strip().upper().rstrip(".!")
-            require(row["uniform"] is empty and (not empty or detail == "EMPTY")
-                    and (not states[label] or (not empty and detail != "EMPTY")),
+            no_icons = empty_edge(row["right"])
+            require(row["uniform"] is empty and (not empty or no_icons)
+                    and (not states[label] or (not empty and not no_icons)),
                     "Panel pixels disagree with observation")
         require(set(row) == fields and row["label"] == label
                 and row["sha256"] == hashlib.sha256(pixels).hexdigest()
@@ -83,6 +95,10 @@ def generate(plan, results, destination):
     require(not any(os.getenv(k) for k in ("GH_TOKEN", "GITHUB_TOKEN", "WINDSURF_API_KEY")),
             "Vision step must be uncredentialed")
     targets = plan["candidates"] if "feedback" in plan else plan["probe"]["targets"]
+    if "feedback" in plan:
+        requested = os.environ["QA_VISION_TARGET"]
+        require(requested in targets, "Unexpected screenshot target")
+        targets = [requested]
     destination.mkdir(parents=True, exist_ok=False)
     with vision_runtime.Engine() as engine:
         for target in targets:
@@ -93,10 +109,30 @@ def generate(plan, results, destination):
             (destination / (target + ".json")).write_bytes(canonical(report))
 
 
+def fetch(plan, destination, receipts):
+    # Consume only immutable IDs and digests emitted by the protected matrix.
+    # Browser jobs cannot choose the vision artifact by uploading a similar name.
+    import transport
+    require("feedback" in plan and type(receipts) is dict and
+            {k for k, v in receipts.items() if v} == set(plan["candidates"]),
+            "Missing pixel receipt")
+    destination.mkdir(parents=True, exist_ok=False)
+    for target in plan["candidates"]:
+        match = re.fullmatch(r"([1-9][0-9]*):([0-9a-f]{64})", receipts[target])
+        require(match, "Invalid pixel receipt")
+        archive = destination / (target + ".zip")
+        transport.download(f"actions/artifacts/{match[1]}/zip", archive, match[2], 1024**2)
+        transport.unpack(archive, destination, 1024**2, target + ".json")
+
+
 if __name__ == "__main__":
     from contract import check_plan
     work = Path("_dist/agentic-qa")
     current = read_json(work / "report" / "plan.json")
     check_plan(current, os.environ["QA_PLAN_SHA"], int(os.environ["GITHUB_RUN_ID"]),
                int(os.environ["GITHUB_RUN_ATTEMPT"]))
-    generate(current, work / "results", work / "vision")
+    if sys.argv[1:] == ["fetch"]:
+        fetch(current, work / "vision", json.loads(os.environ["QA_VISION_RECEIPTS"]))
+    else:
+        require(len(sys.argv) == 1, "Invalid vision phase")
+        generate(current, work / "results", work / "vision")
