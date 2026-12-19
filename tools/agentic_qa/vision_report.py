@@ -50,10 +50,19 @@ def describe(engine, plan, target, root, turns):
             row = dict(label=label, sha256=hashlib.sha256(pixels).hexdigest(),
                        screen=_text(engine.inspect(pixels, FULL)))
             if label in states:
-                edge = vision_edge.strip(pixels)
-                row.update(right=_text(engine.inspect(edge, EDGE)), uniform=vision_edge.uniform(edge))
+                edge = vision_edge.strip(pixels, 40)
+                row.update(bands=vision_edge.contrast_bands(edge), right=_text(engine.inspect(edge, EDGE)), uniform=vision_edge.uniform(edge))
             rows.append(row)
     return dict(model=MODEL, plan=digest(plan), target=target, frames=rows)
+
+
+def empty_edge(value):
+    # Whole answers only. A negation embedded in a longer description may
+    # refer to just one icon, or be followed by a conflicting observation.
+    return _text(value).strip().upper().rstrip(".!") in {
+        "EMPTY", "THERE ARE NO VISIBLE SHAPES IN THE IMAGE",
+        "THERE ARE NO VISIBLE ICONS IN THE IMAGE", "THERE ARE NO ICONS VISIBLE IN THE IMAGE",
+    }
 
 
 def validate(report, plan, target, root, turns):
@@ -66,12 +75,15 @@ def validate(report, plan, target, root, turns):
     for row, (label, pixels) in zip(rows, ordered):
         fields = {"label", "sha256", "screen"}
         if label in states:
-            fields.update({"right", "uniform"})
+            fields.update({"right", "uniform", "bands"})
             require(set(row) == fields, "Invalid panel frame")
-            empty = vision_edge.uniform(vision_edge.strip(pixels))
-            detail = _text(row["right"]).strip().upper().rstrip(".!")
-            require(row["uniform"] is empty and (not empty or detail == "EMPTY")
-                    and (not states[label] or (not empty and detail != "EMPTY")),
+            edge = vision_edge.strip(pixels, 40)
+            empty = vision_edge.uniform(edge)
+            bands = vision_edge.contrast_bands(edge)
+            require(type(row["bands"]) is int and row["bands"] == bands, "Invalid contrast measurement")
+            no_icons = empty_edge(row["right"])
+            require(row["uniform"] is empty and (not empty or no_icons)
+                    and (not states[label] or (bands >= 3 and not empty and not no_icons)),
                     "Panel pixels disagree with observation")
         require(set(row) == fields and row["label"] == label
                 and row["sha256"] == hashlib.sha256(pixels).hexdigest()

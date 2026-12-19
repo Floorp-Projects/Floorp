@@ -90,10 +90,12 @@ def _chunk(kind, payload):
     return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
 
 
-def strip(png_bytes: bytes) -> bytes:
-    """Return the rightmost 128 pixels below the top fifth, excluding the bottom two rows."""
+def strip(png_bytes: bytes, columns=128) -> bytes:
+    """Return the rightmost columns below the top fifth, excluding the bottom two rows."""
     width, height, color, channels, transparency, raw = _decode(png_bytes)
-    keep = min(width, 128)
+    if columns not in (40, 128):
+        raise ValueError("Unsupported edge width")
+    keep = min(width, columns)
     top = height // 5
     stop = max(top + 1, height - 2)
     header = struct.pack(">2I5B", keep, stop - top, 8, color, 0, 0, 0)
@@ -112,3 +114,21 @@ def uniform(png_bytes: bytes) -> bool:
     rows = _rows(raw, width, channels, width)
     first = next(rows)
     return first == first[:channels] * width and all(row == first for row in rows)
+
+
+def contrast_bands(png_bytes):
+    """Count vertically separate, high-contrast marks in the captured rail.
+
+    A single border, speck, or continuous color gradient is insufficient.
+    This is a necessary condition only. A photo may also have many edges.
+    """
+    width, _, _, channels, _, raw = _decode(png_bytes)
+    length = count = 0
+    for row in _rows(raw, width, channels, width):
+        colors = (row[i::channels] for i in range(1 if channels < 3 else 3))
+        if any(max(values) - min(values) >= 72 for values in colors):
+            length += 1
+            count += int(length == 3)
+        else:
+            length = 0
+    return count

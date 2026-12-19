@@ -9,11 +9,11 @@ jobs:
   pixels:
     if: github.repository == 'Floorp-Projects/Floorp' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 32
     strategy:
       fail-fast: false
       matrix:
-        target: [windows-x64, macos-arm64]
+        target: [windows-x64, macos-arm64, linux-x64]
     outputs:
       windows-x64: ${{ steps.bind.outputs.windows-x64 }}
       macos-arm64: ${{ steps.bind.outputs.macos-arm64 }}
@@ -35,7 +35,8 @@ jobs:
           import transport
           path=Path("samples.zip")
           import os
-          aid,sha={"windows-x64":(17285693258,"760ae2ffb13fbbb55511a564cbc9c024099cd3be735227f9c5e59d78fcb112e7"),
+          aid,sha={"linux-x64":(17286245715,"79e55058a3a356905714bf468e1a7e6dfc37e277b38e3626da681061d51be28a"),
+                   "windows-x64":(17285693258,"760ae2ffb13fbbb55511a564cbc9c024099cd3be735227f9c5e59d78fcb112e7"),
                    "macos-arm64":(17285314455,"ce10c4cc47f98200ecd56725e6252a9e1f2b5a0dd17a8497073c26e128457c9a")}[os.environ["TARGET"]]
           transport.download(f"actions/artifacts/{aid}/zip",path,sha,16000000)
           Path("samples").mkdir()
@@ -96,9 +97,9 @@ jobs:
           python3 -B - <<'PY'
           from pathlib import Path
           import os,json,vision_report,contract
-          plan=dict(feedback={},candidates={"windows-x64":{},"macos-arm64":{}})
+          plan=dict(feedback={},candidates={"linux-x64":{},"windows-x64":{},"macos-arm64":{}})
           vision_report.fetch(plan,Path("proof"),json.loads(os.environ["QA_VISION_RECEIPTS"]))
           for t in plan["candidates"]:
               report=contract.read_json(Path("proof")/(t+".json"))
-              assert report["target"]==t and len(report["frames"])==14
+              assert report["target"]==t and len(report["frames"])==(26 if t=="linux-x64" else 14)
           PY
