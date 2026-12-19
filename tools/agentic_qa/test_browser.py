@@ -140,6 +140,37 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(log["binding"], "a" * 64)
         self.assertEqual(log["screens"], {"0-2.png": hashlib.sha256((self.root / "0-2.png").read_bytes()).hexdigest()})
 
+    def test_first_and_restored_session_timeouts_are_distinct_and_terminal(self):
+        for events, label in (([], "startup"), ([{"exit": 0}], "restart")):
+            with self.subTest(label=label), patch.object(browser.native, "Marionette",
+                    side_effect=TimeoutError("private path")) as connect:
+                with self.assertRaisesRegex(browser.ControlUnavailable,
+                                            "^" + label + "-marionette-session-timeout$"):
+                    with browser._browser(self.root / "floorp", self.root, 1255, PACKAGE, events):
+                        self.fail("No usable session")
+                connect.assert_called_once()
+                self.assertNotIn("private", str(events))
+
+    def test_case_timeout_does_not_become_a_startup_failure(self):
+        with self.assertRaises(TimeoutError):
+            with browser._browser(self.root / "floorp", self.root, 1256, PACKAGE, []):
+                raise TimeoutError("case")
+
+    def test_settings_requires_the_ordinary_page_with_its_own_receipt(self):
+        starter = browser.local_pages.Pages("http://127.0.0.1/first", "", "", [])
+        with patch.object(browser, "_bind_start_tab") as bind:
+            self.client.script.return_value = True
+            with self.assertRaisesRegex(browser.Mismatch, "^wrong-settings-starter$"):
+                browser._bind_settings_tab(self.client, starter)
+            bind.assert_called_once()
+            starter.visits.append(starter.first)
+            self.client.script.return_value = False
+            with self.assertRaisesRegex(browser.Mismatch, "^wrong-settings-starter$"):
+                browser._bind_settings_tab(self.client, starter)
+            self.client.script.return_value = True
+            browser._bind_settings_tab(self.client, starter)
+            self.assertEqual(bind.call_count, 3)
+
     def test_wrong_build_does_not_operate(self):
         self.client.script.return_value["platform_id"] = "20261208175452"
         self.assertEqual(self.run_case()["status"], "blocked")

@@ -7,6 +7,7 @@ import platform
 import time
 from urllib.parse import urljoin
 
+import local_pages
 import pwa
 from settings_ui import ControlUnavailable, Mismatch, controls
 
@@ -229,11 +230,22 @@ def stored(path, *expected):
     return identities(path.read_bytes(), *expected)
 
 
-def start_settings(client):
+def prepare_guest(ctx):
+    ctx.prefs.update(pwa.edit_preferences())
+    if platform.system() == "Windows":
+        # A fresh guest's default start tab can remain a remote browser
+        # without a current document. Give the ordinary browser its own
+        # offline page at profile creation, never the Web App's start URL.
+        ctx.prefs.update(local_pages.settings_home(ctx.pages))
+
+
+def start_settings(ctx, client):
     from browser import _bind_settings_tab
 
     client.context("chrome")
     _bind_settings_tab(client)
+    if platform.system() == "Windows":
+        require(local_pages.settings_ready(client, ctx.pages), "wrong-web-app-starter")
     require(client.script("""
         const {PwaContainerExperiment} = ChromeUtils.importESModule(
             "resource://noraneko/modules/pwa/PwaContainerExperiment.sys.mjs");
@@ -502,7 +514,7 @@ def viewport(client, width):
 
 def confirm(ctx, store, stages):
     with ctx.launch() as client:
-        start_settings(client)
+        start_settings(ctx, client)
         viewport(client, 1480)
         open_apps(client)
         rows, _ = listed(client, BLUE, pwa.URL, 1, "existing")
@@ -528,7 +540,7 @@ def confirm(ctx, store, stages):
         stages[label] = [key, ident, container]
         if label == "before_restart":
             with ctx.launch() as client:
-                start_settings(client)
+                start_settings(ctx, client)
                 viewport(client, 880)
                 open_apps(client)
                 rows, _ = listed(client, None, pwa.URL, 1, "existing")
@@ -673,7 +685,7 @@ def observe_rename(client):
 
 def reset(ctx, store, initial, stages):
     with ctx.launch() as client:
-        start_settings(client)
+        start_settings(ctx, client)
         viewport(client, 1480)
         contact(ctx, client)
         menu(ctx, client, initial)
@@ -722,7 +734,7 @@ def reset(ctx, store, initial, stages):
         client.context("chrome")
     stored(store, OCEAN, RED_URL, 0)
     with ctx.launch() as client:
-        start_settings(client)
+        start_settings(ctx, client)
         viewport(client, 880)
         open_apps(client)
         rows, stages["restarted_warning"] = listed(client, OCEAN, RED_URL, 0)
@@ -740,7 +752,7 @@ def run(ctx):
     if getattr(ctx, "isolated_guest", False) is not True:
         raise ControlUnavailable("disposable-offline-guest-required")
     uninstall = ctx.key == "pwa.confirm-removal"
-    ctx.prefs.update(pwa.edit_preferences())
+    prepare_guest(ctx)
     if not uninstall:
         # Gecko otherwise permits shortcut writes to report success without
         # doing file I/O under automation. Only enable them in the guest.
