@@ -20,6 +20,16 @@ CHANGE = dict(filename="ui.ts", status="modified", additions=1, deletions=1,
 CHANGES = [CHANGE]
 
 
+class DesignFailureTest(unittest.TestCase):
+    def test_only_known_design_failures_are_disclosed(self):
+        for reason in ("design-unexpressible", "design-invalid-diff-anchor", "design-coverage",
+                       "design-audit-inconclusive", "design-missing-reference"):
+            self.assertEqual(worker.failure(ValueError(reason)), reason)
+        for args in ((), ("design-private",), ("design-coverage\nprivate",),
+                     ("design-coverage", "private"), ({"private": True},)):
+            self.assertEqual(worker.failure(ValueError(*args)), "ValueError")
+
+
 class DesignSourcesTest(unittest.TestCase):
     def test_scoped_context_preserves_referenced_tests_and_shared_contracts(self):
         from mira_worker import design_sources
