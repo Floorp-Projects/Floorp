@@ -79,6 +79,15 @@ function containersEqual(
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function snapshotsEquivalent(
+  left: ContextMenuCatalogSnapshot,
+  right: ContextMenuCatalogSnapshot,
+): boolean {
+  return left.schemaVersion === right.schemaVersion &&
+    left.locale === right.locale &&
+    JSON.stringify(left.surfaces) === JSON.stringify(right.surfaces);
+}
+
 function buildContainerSequences(
   snapshot: ContextMenuCatalogSnapshot,
   previous: OwnerCatalogSnapshot | undefined,
@@ -164,6 +173,9 @@ export class ContextMenuCatalogStore implements ContextMenuCatalogServiceType {
 
     const clonedSnapshot = cloneSerializable(snapshot);
     const previous = this.#owners.get(ownerId);
+    if (previous && snapshotsEquivalent(previous.snapshot, clonedSnapshot)) {
+      return;
+    }
     const sequence = ++this.#sequence;
     this.#owners.set(ownerId, {
       sequence,

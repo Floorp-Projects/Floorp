@@ -25,7 +25,6 @@ import {
   CONTEXT_MENU_CONFIG_PREF,
   CONTEXT_MENU_ENABLED_PREF,
   type ContextMenuCatalogReporter,
-  type ContextMenuCatalogSnapshot,
 } from "../types.ts";
 
 const POLICY_PREF = "floorp.experiments.participationPolicy";
@@ -112,11 +111,9 @@ class Catalog extends ContextMenuCatalogBuilder {
     this.seeds++;
     return super.seed(surface);
   }
-  override record(
-    surface: ResolvedContextMenuSurface,
-  ): ContextMenuCatalogSnapshot {
+  override capture(surface: ResolvedContextMenuSurface): boolean {
     this.records++;
-    return super.record(surface);
+    return super.capture(surface);
   }
 }
 
