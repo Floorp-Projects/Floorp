@@ -1,4 +1,4 @@
-name: Isolated session comparison
+name: Daily full cohort diagnostic
 on:
   push:
     branches: [qa/paired-session-diagnostic]
@@ -9,7 +9,7 @@ jobs:
   paired:
     if: github.repository == 'Floorp-Projects/Floorp' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 120
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       EVIDENCE: ${{ github.workspace }}/evidence
@@ -67,7 +67,7 @@ jobs:
             --floorp-source floorp --product-archive "$(ls product-package/floorp-*.tar.xz)" \
             --product-root product/floorp --output "$EVIDENCE/provenance.json"
 
-      - name: Compare two original batches on both products
+      - name: Verify identical libxul and run all 289 cases in original order on Daily
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
@@ -76,24 +76,11 @@ jobs:
           # Audio tab tests need a sound server, as on Mozilla's Linux test workers.
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink
-          python3 - <<'PY'
-          from pathlib import Path
-          src = Path("floorp/tools/firefox-product-tests/run_product_cohort.py")
-          code = src.read_text()
-          mark = '    planned = sum(len(j["cases"]) for j in jobs)'
-          assert code.count(mark) == 1
-          src.with_name("diagnostic.py").write_text(code.replace(mark,
-              '    jobs = [j for j in jobs if j["id"] in ("sessionstore-001","sessionstore-oldformat-002")]\n'
-              '    assert len(jobs) == 2\n' + mark))
-          PY
-          rc=0
-          for variant in daily-control product; do
-            xvfb-run -a -s "-screen 0 1600x1200x24" bash -c 'openbox & sleep 2; exec "$@"' _ \
-              venv/bin/python -B floorp/tools/firefox-product-tests/diagnostic.py \
-              --source runtime --support support --python venv/bin/python \
-              --floorp "$variant/floorp/floorp" --output "$EVIDENCE/$variant" || rc=1
-          done
-          exit "$rc"
+          cmp product/floorp/libxul.so daily-control/floorp/libxul.so
+          xvfb-run -a -s "-screen 0 1600x1200x24" bash -c 'openbox & sleep 2; exec "$@"' _ \
+            venv/bin/python -B floorp/tools/firefox-product-tests/run_product_cohort.py \
+            --source runtime --support support --python venv/bin/python \
+            --floorp daily-control/floorp/floorp --output "$EVIDENCE/daily"
 
       - name: Preserve evidence
         if: always()
