@@ -174,7 +174,17 @@ function check() {
   if (tab.hasAttribute("pending")) return "pending";
   const bc = gb.selectedBrowser?.browsingContext;
   if (!bc?.isActive) return "inactive";
-  if (!bc.currentWindowGlobal) return "no-document";
+  if (!bc.currentWindowGlobal) {
+    // Do not navigate, restore or replace the failed starter. Keep the last
+    // readiness state observable without exposing its URL or profile details.
+    const browser = gb.selectedBrowser;
+    if (!browser.isConnected) return "no-document-detached";
+    if (tab.hasAttribute("crashed")) return "no-document-crashed";
+    if (window.wrappedJSObject.gBrowserInit?.delayedStartupFinished === false)
+      return "no-document-startup";
+    if (browser.webProgress?.isLoadingDocument) return "no-document-loading";
+    return browser.isRemoteBrowser ? "no-document-remote" : "no-document-local";
+  }
   if (!bc.currentWindowGlobal?.isCurrentGlobal) return "stale";
   return gb.selectedBrowser.webProgress.isLoadingDocument ? "loading" : true;
 }
@@ -192,18 +202,27 @@ def _bind_start_tab(client):
         while time.monotonic() < deadline:
             state = client.script(START_TAB + "return check();")
             if state is True:
-                break
-            reason = state if state in ("unlinked", "hidden", "pending", "inactive", "no-document", "stale", "loading") else "unknown"
+                # Startup can replace the document between the two probes.
+                # Keep readiness and handle capture in the original budget.
+                # A malformed binding still fails immediately, without input.
+                tab = client.script(START_TAB + """
+                    const state = check();
+                    if (state !== true) return {notReady: state};
+                    const {NavigableManager} = ChromeUtils.importESModule(
+                        "chrome://remote/content/shared/NavigableManager.sys.mjs");
+                    return [tab.linkedPanel, NavigableManager.getIdForBrowser(gb.selectedBrowser)];
+                """)
+                if not isinstance(tab, dict) or set(tab) != {"notReady"}:
+                    break
+                state = tab["notReady"]
+            reason = state if state in (
+                "unlinked", "hidden", "pending", "inactive", "no-document", "stale", "loading",
+                "no-document-detached", "no-document-crashed", "no-document-startup",
+                "no-document-loading", "no-document-remote", "no-document-local",
+            ) else "unknown"
             time.sleep(0.15)
         else:
             raise Mismatch("missing-idle-start-tab-" + reason)
-        # Startup can replace the initial WebDriver tab. Recheck at binding.
-        tab = client.script(START_TAB + """
-            if (check() !== true) return null;
-            const {NavigableManager} = ChromeUtils.importESModule(
-                "chrome://remote/content/shared/NavigableManager.sys.mjs");
-            return [tab.linkedPanel, NavigableManager.getIdForBrowser(gb.selectedBrowser)];
-        """)
         if not isinstance(tab, list) or len(tab) != 2 or not all(isinstance(v, str) and v for v in tab):
             raise Mismatch("missing-start-tab")
         panel, handle = tab
@@ -377,6 +396,7 @@ def scenario_module(key):
     import auto_history
     import auto_layout
     import auto_apps
+    import auto_address
     return {
         "workspaces.reopen-recent-backup": auto_history,
         "workspaces.upgrade-workspace-backup": auto_history,
@@ -385,6 +405,7 @@ def scenario_module(key):
         "workspaces.reopen-layout": auto_layout,
         "workspaces.restored-sidebar-workspaces": auto_layout,
         "common.two-window-restart": auto_apps,
+        "pwa.readonly-address": auto_address,
         "pwa.confirm-removal": auto_apps,
         "pwa.reset-deleted-container": auto_apps,
     }[key]

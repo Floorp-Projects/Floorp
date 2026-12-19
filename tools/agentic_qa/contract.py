@@ -272,7 +272,7 @@ def check_proof(row, item, root, used, builds, identity):
         if item["fixture"] == "previous-stable":
             boot(build["previous"])
             require(canonical(next(events, None)) == b'{"exit":0}', "Previous quit failed")
-        restart = key in {"common.two-window-restart", "pwa.confirm-removal", "pwa.reset-deleted-container",
+        restart = key in {"pwa.readonly-address", "common.two-window-restart", "pwa.confirm-removal", "pwa.reset-deleted-container",
                           "workspaces.restored-sidebar-workspaces", "workspaces.upgrade-workspace-backup"}
         for _ in range(2 if restart else 1):
             boot(build)
@@ -362,6 +362,12 @@ def history_checkpoints(data, key):
 # The values are observed before each transition, not reconstructed from
 # the final state. The independent observer also checks the PNGs.
 CHECKPOINTS = {
+    "pwa.readonly-address": {
+        phase + "_" + observation: True
+        for phase in ("initial", "restarted")
+        for observation in ("readonly", "styles", "double_click", "selection",
+                            "copied", "unchanged", "stationary", "moved")
+    },
     "workspaces.archive-history": dict(archived=["B"], remaining=[], restored=["B"], tabs=2,
         selected=1, containers=[1, 1, 1, 2, 2, 2], positions=[2, 1, 2, 2, 1, 2],
         sequence=["Last", "First", "Last"] * 2, back=[True, False, True] * 2,
@@ -396,6 +402,7 @@ CHECKPOINTS = {
 
 # Keep the main build/contact sheet and the named transition images separate.
 CHECKPOINT_VIEWS = {
+    "pwa.readonly-address": "initial_selection initial_paste restarted_selection restarted_paste",
     "workspaces.archive-history": "before archived restored back forward activated second_back second_forward removed other",
     "workspaces.container-history": "last back_first blank forward_first forward_last",
     "pwa.confirm-removal": "initial dialog immediate reloaded restarted menu",

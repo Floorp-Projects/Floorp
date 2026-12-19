@@ -56,3 +56,22 @@ items:
       criterion: The dialog closes without error and Blue disappears immediately before navigation. Red remains visible exactly once. After reload and restart only QA Red App is listed. Both saved stores contain only https://example.invalid/floorp-qa:1 with the original Red ID qa-sample-1, URL and container 1. Blue never reappears.
     observation: Record the build and target. Capture the initial rows, dialog, immediate list, restarted list and menu in a single annotated PNG. Record the before and after store keys, IDs, URLs and containers. A missing bridge response, stale Blue row or missing Red row fails.
     cleanup: Quit and destroy the entire VM including guest launcher changes. Never run on a shared desktop.
+  - id: readonly-address
+    spec: browser-features/chrome/common/pwa/test/readonly-address.md
+    purpose: Select and copy a Web App address without editing it or losing toolbar window dragging.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: browser
+    fixture: fresh
+    steps:
+      - In an isolated offline guest seed one default-container Web App for the disposable loopback address page. Start the candidate and capture the app menu.
+      - Launch QA Blue App from Web Apps. Check the taskbartab window, exact page URL, read-only flags, input hit target, computed pointer and text styles and overlay.
+      - Double-click a word and drag-select a distinct range. Capture the selection and check that the window did not move.
+      - Select the complete address and right-click Copy. Paste into the empty fixture textarea and capture the result. Select the address and type x. Drag the surrounding toolbar.
+      - Quit normally, restart with the same profile at a different window width and repeat the Web App checks with a fresh copy and paste.
+    expect:
+      criterion: Both launches show readOnly and aria-readonly true, pointer-events auto on the field and none on the overlay, user-select text and no-drag on the input. Selection leaves the window still, the pasted text equals the complete URL, typing neither edits nor navigates and a toolbar drag moves the window at least 12 CSS pixels.
+    observation: Require contact, initial_selection, initial_paste, restarted_selection and restarted_paste images, two successful application exits and the eight named observations for each launch in readonly-address.md. Missing events, repeated images or a non-app window block acceptance.
+    cleanup: Quit the browser and Web App, stop the loopback server and guest window manager, discard the temporary profile and destroy the guest and its clipboard.
