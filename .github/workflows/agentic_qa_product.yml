@@ -87,6 +87,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python -B tools/agentic_qa/product.py fetch
+      # agentic_qa.yml passes the adapted PR or Stable plan to this same gate job.
+      # Both Linux architectures need native input under Xvfb.
+      - name: Install guest window manager and pointer for native PWA drag checks
+        if: runner.os == 'Linux'
+        run: |
+          grep -Fq '"pwa.readonly-address"' _dist/agentic-qa/plan.json || exit 0
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openbox xdotool
       - name: Exercise isolated Floorp profiles
         shell: bash
         env:

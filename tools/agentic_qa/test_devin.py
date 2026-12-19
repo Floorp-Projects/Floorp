@@ -88,6 +88,17 @@ class ImageDialogueTest(unittest.IsolatedAsyncioTestCase):
             await self.exchange(support, images * 7)
         self.assertEqual(len(self.sent), 2)
 
+    async def test_rejection_reveals_only_fixed_stage_and_known_code(self):
+        for code, reason in [(-32013, "rpc-32013"), ("secret", "rpc-error"), (954, "rpc-error")]:
+            process = Mock()
+            process.stdin.drain = AsyncMock()
+            process.stdout.readline = AsyncMock(return_value=json.dumps(dict(
+                jsonrpc="2.0", id=3, error=dict(code=code, message="secret"))).encode())
+            with self.assertRaises(devin._Rejected) as exc:
+                await devin._exchange(process, 3, "session/prompt",
+                                      {"prompt": [{"type": "image", "data": "secret"}]})
+            self.assertEqual(str(exc.exception), "image-prompt/" + reason)
+
     async def test_text_dialogue_needs_no_image_capability(self):
         self.assertEqual(await self.exchange({}, ()), ("abc", {"ok": True}))
         self.assertEqual(self.sent[2]["params"]["prompt"], devin._prompt("Compare tabs", {"case": "tabs"}))

@@ -7,6 +7,7 @@ import platform
 import time
 from urllib.parse import urljoin
 
+import local_pages
 import pwa
 from settings_ui import ControlUnavailable, Mismatch, controls
 
@@ -112,6 +113,79 @@ def capture_windows(ctx, client, label, pages):
         ctx.capture(label + suffix)
 
 
+WINDOW_SEED = """
+const [urls, done] = arguments;
+const w = window.wrappedJSObject;
+let stage = "a-startup";
+async function wait(check) {
+    for (let i = 0; i < 100; i++) {
+        if (check()) return;
+        await new Promise(r => w.setTimeout(r, 100));
+    }
+    throw new Error();
+}
+function ready(tab, selected) {
+    const browser = tab?.linkedBrowser;
+    const context = browser?.browsingContext;
+    return tab?.linkedPanel && !tab.hidden && !tab.closing &&
+        !tab.hasAttribute("pending") && !tab.hasAttribute("busy") &&
+        browser?.isConnected && context?.currentWindowGlobal?.isCurrentGlobal &&
+        (!selected || context.isActive) && browser.webProgress?.isLoadingDocument === false;
+}
+async function seed(win, id, pair, titles, active) {
+    stage = id + "-startup";
+    let g, old;
+    await wait(() => {
+        g = win.gBrowser;
+        if (!win.gBrowserInit?.delayedStartupFinished || !ready(g?.selectedTab, true) ||
+            g.selectedBrowser !== g.selectedTab.linkedBrowser) return false;
+        old = Array.from(g.tabs);
+        return true;
+    });
+    stage = id + "-add";
+    const tabs = pair.map(url => g.addTab(url, {
+        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+        skipAnimation: true
+    }));
+    stage = id + "-select";
+    g.selectedTab = tabs[active];
+    // A URL may change before the new document and its label have committed.
+    // Do not discard the starter until both pages are actually present.
+    await wait(() => {
+        stage = id + "-select";
+        if (g.selectedTab !== tabs[active] || g.selectedBrowser !== tabs[active].linkedBrowser)
+            return false;
+        return tabs.every((tab, i) => {
+            stage = id + "-load-" + i;
+            const b = tab.linkedBrowser;
+            return ready(tab, i === active) && b.currentURI.spec === pair[i] &&
+                b.contentTitle === titles[i] && tab.label === titles[i];
+        });
+    });
+    stage = id + "-remove";
+    for (const tab of old) g.removeTab(tab, {animate: false});
+}
+(async () => {
+    await seed(w, "a", urls.slice(0, 2), ["First", "Last"], 1);
+    stage = "b-open";
+    await seed(w.OpenBrowserWindow(), "b", urls.slice(2), ["One", "Two"], 0);
+})().then(() => done(true), () => done(stage));
+"""
+_SEED_STAGES = {"b-open"} | {
+    window + "-" + stage for window in ("a", "b")
+    for stage in ("startup", "add", "select", "load-0", "load-1", "remove")
+}
+
+
+def seed_windows(client, pages, urls):
+    result = client.command("WebDriver:ExecuteAsyncScript", {"args": [urls], "script": WINDOW_SEED})["value"]
+    if result is not True:
+        label = result if type(result) is str and result in _SEED_STAGES else "invalid"
+        raise Mismatch("two-window-seed-" + label)
+    for url, title in zip(urls, ("first", "last", "one", "two"), strict=True):
+        require(url in pages.visits, "two-window-seed-missing-" + title)
+
+
 def two_windows(ctx):
     from browser import _session_bytes, session
 
@@ -123,36 +197,7 @@ def two_windows(ctx):
         with ctx.launch() as client:
             client.context("chrome")
             if label == "before":
-                result = client.command("WebDriver:ExecuteAsyncScript", {"args": [urls], "script": """
-                    const [urls, done] = arguments;
-                    const w = window.wrappedJSObject;
-                    const wait = async check => {
-                        for (let i=0; i<100; i++) {
-                            if (check()) return;
-                            await new Promise(r => w.setTimeout(r,100));
-                        }
-                        throw new Error();
-                    };
-                    async function seed(win, pair, active) {
-                        await wait(() => win.gBrowserInit?.delayedStartupFinished &&
-                            win.gBrowser?.selectedTab && !win.gBrowser.selectedBrowser.webProgress.isLoadingDocument);
-                        const g = win.gBrowser;
-                        const old = Array.from(g.tabs);
-                        const tabs = pair.map(url => g.addTab(url, {
-                            triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
-                            skipAnimation: true
-                        }));
-                        g.selectedTab = tabs[active];
-                        await wait(() => tabs.every((t,i) => t.linkedBrowser.currentURI.spec === pair[i] &&
-                            !t.linkedBrowser.webProgress.isLoadingDocument));
-                        for (const t of old) g.removeTab(t, {animate:false});
-                    }
-                    (async () => {
-                        await seed(w, urls.slice(0,2), 1);
-                        await seed(w.OpenBrowserWindow(), urls.slice(2), 0);
-                    })().then(() => done(true), () => done(false));
-                """})["value"]
-                require(result is True and set(ctx.pages.visits) >= set(urls), "two-window-seed")
+                seed_windows(client, ctx.pages, urls)
             observed = until("two-window-state", lambda: window_rows(client.script(WINDOWS), ctx.pages))
             stages[label] = observed
             require(observed == [["First", "Last", "Last"], ["One", "Two", "One"]], "wrong-window-state")
@@ -229,11 +274,22 @@ def stored(path, *expected):
     return identities(path.read_bytes(), *expected)
 
 
-def start_settings(client):
+def prepare_guest(ctx):
+    ctx.prefs.update(pwa.edit_preferences())
+    if platform.system() == "Windows":
+        # A fresh guest's default start tab can remain a remote browser
+        # without a current document. Give the ordinary browser its own
+        # offline page at profile creation, never the Web App's start URL.
+        ctx.prefs.update(local_pages.settings_home(ctx.pages))
+
+
+def start_settings(ctx, client):
     from browser import _bind_settings_tab
 
     client.context("chrome")
     _bind_settings_tab(client)
+    if platform.system() == "Windows":
+        require(local_pages.settings_ready(client, ctx.pages), "wrong-web-app-starter")
     require(client.script("""
         const {PwaContainerExperiment} = ChromeUtils.importESModule(
             "resource://noraneko/modules/pwa/PwaContainerExperiment.sys.mjs");
@@ -254,31 +310,47 @@ def open_apps(client):
 OCEAN_PIN = "9e5114d089200898f1d18c12cef3557b524f9165d6415e4263ba2eb7edc0f822"
 
 
-def decline_ocean_pin(desktop, mouse):
+def decline_ocean_pin(desktop, mouse, observed=None):
     primary = desktop.monitors[1]
     if any(primary[k] != v for k, v in dict(left=0, top=0, width=1024, height=768).items()):
+        if observed is not None:
+            observed.add("geometry")
         return False
-    for _ in range(2):
+    for index in range(2):
         shot = desktop.grab(dict(left=650, top=540, width=350, height=158))
         if hashlib.sha256(shot.rgb).hexdigest() != OCEAN_PIN:
+            if observed is not None:
+                observed.add("changed" if index else "unmatched")
             return False
     # Centre of "No, thanks" in the verified toast. No keyboard fallback.
     if not mouse.SetCursorPos(910, 675):
+        if observed is not None:
+            observed.add("position")
         return False
-    mouse.mouse_event(2, 0, 0, 0, 0)
-    mouse.mouse_event(4, 0, 0, 0, 0)
+    # Keep the pointer on the verified button while Windows processes the
+    # press and release. Never send another click if the dialog stays open.
+    try:
+        mouse.mouse_event(2, 0, 0, 0, 0)
+        time.sleep(.04)
+    finally:
+        mouse.mouse_event(4, 0, 0, 0, 0)
+    time.sleep(.05)
     mouse.SetCursorPos(512, 320)
     return True
 
 
-def guest_pin_prompt():
+def guest_pin_prompt(observed=None):
     if not (os.environ.get("QA_OFFLINE") == "Windows" and os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and platform.system() == "Windows"):
         return False
     import ctypes
     import mss
     with mss.mss() as desktop:
-        return decline_ocean_pin(desktop, ctypes.windll.user32)
+        return decline_ocean_pin(desktop, ctypes.windll.user32, observed)
+
+
+# Only fixed labels leave the guest. Never export desktop pixels or digests.
+PIN_FAILURES = ("position", "changed", "geometry", "unmatched")
 
 
 def listed(client, blue, red_url, red_container, badge=None):
@@ -286,10 +358,11 @@ def listed(client, blue, red_url, red_container, badge=None):
     # independently persisted identities. Neither step reloads or focuses it.
     names = ([blue] if blue else []) + [RED]
 
-    declined = False
+    pin_state = None
+    observed = set()
 
     def read():
-        nonlocal declined
+        nonlocal pin_state
         rows = client.script("""
             const visible = """ + VISIBLE + """;
             const alert = document.querySelector('[role=alert]');
@@ -321,10 +394,10 @@ def listed(client, blue, red_url, red_container, badge=None):
             # Never export arbitrary alert text from the product.
             code = rows if rows in {"rename", "container", "native", "uninstall"} else "unknown"
             raise Mismatch("web-app-alert-" + code)
-        if not rows and blue == OCEAN and red_container == 1 and not declined and platform.system() == "Windows":
+        if not rows and blue == OCEAN and red_container == 1 and pin_state != "sent" and platform.system() == "Windows":
             if client.script("""return document.querySelector(
                 '[role=dialog] input[aria-label="Enter new name"]')?.value === "QA Ocean";""") is True:
-                declined = guest_pin_prompt()
+                pin_state = "sent" if guest_pin_prompt(observed) else "unconfirmed"
         if not rows or sorted(row["name"] for row in rows) != sorted(names):
             return None
         for row in rows:
@@ -342,7 +415,14 @@ def listed(client, blue, red_url, red_container, badge=None):
                 return None
         return rows
 
-    rows = until("web-app-list", read)
+    try:
+        rows = until("web-app-list", read)
+    except Mismatch as exc:
+        if str(exc) == "web-app-list" and pin_state:
+            if pin_state == "unconfirmed":
+                pin_state = next((k for k in PIN_FAILURES if k in observed), pin_state)
+            raise Mismatch("web-app-list-pin-" + pin_state) from None
+        raise
     raw = client.command("WebDriver:ExecuteAsyncScript", {"args": [], "script": """
         const done = arguments[0];
         const w = window.wrappedJSObject;
@@ -478,7 +558,7 @@ def viewport(client, width):
 
 def confirm(ctx, store, stages):
     with ctx.launch() as client:
-        start_settings(client)
+        start_settings(ctx, client)
         viewport(client, 1480)
         open_apps(client)
         rows, _ = listed(client, BLUE, pwa.URL, 1, "existing")
@@ -504,7 +584,7 @@ def confirm(ctx, store, stages):
         stages[label] = [key, ident, container]
         if label == "before_restart":
             with ctx.launch() as client:
-                start_settings(client)
+                start_settings(ctx, client)
                 viewport(client, 880)
                 open_apps(client)
                 rows, _ = listed(client, None, pwa.URL, 1, "existing")
@@ -559,7 +639,9 @@ def observe_rename(client):
         return listed(client, OCEAN, RED_URL, 1, "existing")
     except Mismatch as error:
         label = str(error)
-        if label == "web-app-list":
+        if label == "web-app-list" or label in {
+                "web-app-list-pin-" + state for state in ("sent", "unconfirmed", *PIN_FAILURES)}:
+            pin = label.removeprefix("web-app-list")
             # Sample the dialog before switching away from the content context.
             try:
                 dialog_state = client.script("""
@@ -571,7 +653,7 @@ def observe_rename(client):
                 dialog_state = None
             if dialog_state not in ("open", "closed", "other"):
                 dialog_state = "unknown"
-            label = "web-app-list-after-rename-dialog-" + dialog_state
+            label = "web-app-list-after-rename-dialog-" + dialog_state + pin
         elif label != "web-app-alert-rename":
             raise
         # WindowsSupport recreates the app directory, icon and shortcut in
@@ -647,7 +729,7 @@ def observe_rename(client):
 
 def reset(ctx, store, initial, stages):
     with ctx.launch() as client:
-        start_settings(client)
+        start_settings(ctx, client)
         viewport(client, 1480)
         contact(ctx, client)
         menu(ctx, client, initial)
@@ -696,7 +778,7 @@ def reset(ctx, store, initial, stages):
         client.context("chrome")
     stored(store, OCEAN, RED_URL, 0)
     with ctx.launch() as client:
-        start_settings(client)
+        start_settings(ctx, client)
         viewport(client, 880)
         open_apps(client)
         rows, stages["restarted_warning"] = listed(client, OCEAN, RED_URL, 0)
@@ -714,7 +796,7 @@ def run(ctx):
     if getattr(ctx, "isolated_guest", False) is not True:
         raise ControlUnavailable("disposable-offline-guest-required")
     uninstall = ctx.key == "pwa.confirm-removal"
-    ctx.prefs.update(pwa.edit_preferences())
+    prepare_guest(ctx)
     if not uninstall:
         # Gecko otherwise permits shortcut writes to report success without
         # doing file I/O under automation. Only enable them in the guest.

@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -18,6 +19,135 @@ def validate(key, stages):
 
 
 class TwoWindows(unittest.TestCase):
+    def test_seed_requires_exact_success_and_all_four_server_visits(self):
+        urls = ["http://localhost/" + name for name in ("first", "last", "one", "two")]
+        client = Mock()
+        client.command.return_value = {"value": True}
+        apps.seed_windows(client, SimpleNamespace(visits=urls[::-1]), urls)
+        client.command.assert_called_once_with("WebDriver:ExecuteAsyncScript",
+                                               {"args": [urls], "script": apps.WINDOW_SEED})
+        for i, name in enumerate(("first", "last", "one", "two")):
+            client.reset_mock()
+            visits = urls[:i] + urls[i+1:] + [urls[(i+1) % 4]]
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    apps.Mismatch, "^two-window-seed-missing-" + name + "$"):
+                apps.seed_windows(client, SimpleNamespace(visits=visits), urls)
+            client.command.assert_called_once()
+
+    def test_seed_failure_labels_are_bounded_and_precede_missing_visits(self):
+        urls = ["http://localhost/" + name for name in ("first", "last", "one", "two")]
+        stages = [window + "-" + action for window in ("a", "b")
+                  for action in ("startup", "add", "select", "load-0", "load-1", "remove")] + ["b-open"]
+        for value in [*stages, "a-open", "a-load-2", "private path", "b-open\n", 1, False, None, [], {}]:
+            client = Mock()
+            client.command.return_value = {"value": value}
+            with self.subTest(value=value), self.assertRaises(apps.Mismatch) as exc:
+                apps.seed_windows(client, SimpleNamespace(visits=[]), urls)
+            self.assertEqual(str(exc.exception), "two-window-seed-" + (value if value in stages else "invalid"))
+            client.command.assert_called_once()
+
+    def test_seed_waits_for_document_and_both_titles_without_repeating_operations(self):
+        js = """
+        const assert = require("node:assert/strict");
+        const seed = new Function(""" + json.dumps(apps.WINDOW_SEED) + """);
+        const titles = ["First", "Last", "One", "Two"];
+        const urls = titles.map(x => "http://localhost/" + x.toLowerCase());
+        globalThis.Services = {scriptSecurityManager:{getSystemPrincipal:()=>({})}};
+        async function exercise(failure) {
+            const adds = [], removes = [], selections = [], early = [];
+            let opens = 0, ticks = 0;
+            const current = {isCurrentGlobal:true};
+            function tab(url) {
+                const title = titles[urls.indexOf(url)] || "New Tab";
+                return {label:title, linkedPanel:"panel", hidden:false, closing:false,
+                    hasAttribute:name=>name==="pending" && failure==="pending" && url===urls[2],
+                    linkedBrowser:{isConnected:true,currentURI:{spec:url},contentTitle:title,
+                        browsingContext:{currentWindowGlobal:current,isActive:false},
+                        webProgress:{isLoadingDocument:false}}};
+            }
+            function makeWindow(id) {
+                const starter = tab("about:blank");
+                let selected = starter;
+                starter.linkedBrowser.browsingContext.isActive = true;
+                const g = {
+                    tabs:[starter],
+                    get selectedBrowser(){return selected.linkedBrowser},
+                    get selectedTab(){return selected},
+                    set selectedTab(t){
+                        selected.linkedBrowser.browsingContext.isActive=false;
+                        selected=t;
+                        t.linkedBrowser.browsingContext.isActive=true;
+                        selections.push(t.label);
+                    },
+                    addTab(url) {
+                        if (!starter.linkedBrowser.browsingContext.currentWindowGlobal) early.push("add");
+                        adds.push(url);
+                        const t = tab(url);
+                        if (url===urls[0]) t.linkedBrowser.contentTitle="";
+                        if (failure==="label" && url===urls[3]) t.label="Loading";
+                        this.tabs.push(t);
+                        return t;
+                    },
+                    removeTab(t) {
+                        if (t!==starter || this.tabs.some(x=>!x.linkedBrowser.contentTitle)) early.push("remove");
+                        removes.push(id);
+                        this.tabs.splice(this.tabs.indexOf(t),1);
+                    }
+                };
+                return {gBrowser:g, gBrowserInit:{delayedStartupFinished:true}};
+            }
+            const a=makeWindow("a"), b=makeWindow("b");
+            const initial=a.gBrowser.selectedBrowser.browsingContext;
+            initial.currentWindowGlobal=null;
+            a.OpenBrowserWindow=()=>{
+                opens++;
+                if (failure==="open") throw Error("private details");
+                return b;
+            };
+            a.setTimeout=b.setTimeout=(callback,ms)=>{
+                assert.equal(ms,100);
+                ticks++;
+                if (failure!=="startup") initial.currentWindowGlobal=current;
+                const first=a.gBrowser.tabs.find(t=>t.label==="First");
+                if (first) first.linkedBrowser.contentTitle="First";
+                queueMicrotask(callback);
+            };
+            globalThis.window={wrappedJSObject:a};
+            const result=await new Promise(done=>seed(urls,done));
+            assert.deepEqual(early,[]);
+            if (failure==="startup") {
+                assert.equal(result,"a-startup");
+                assert.ok(ticks>=99 && ticks<=100);
+                assert.deepEqual(adds,[]);
+                assert.equal(opens,0);
+                return;
+            }
+            assert.equal(opens,1);
+            if (failure==="open") {
+                assert.equal(result,"b-open");
+                assert.deepEqual(adds,urls.slice(0,2));
+                return;
+            }
+            assert.deepEqual(adds,urls);
+            assert.deepEqual(selections,["Last","One"]);
+            if (failure==="pending" || failure==="label") {
+                assert.equal(result,failure==="pending" ? "b-load-0" : "b-load-1");
+                assert.deepEqual(removes,["a"]);
+                assert.ok(ticks>=101 && ticks<=102);
+            } else {
+                assert.equal(result,true);
+                assert.deepEqual(removes,["a","b"]);
+            }
+        }
+        // An unresolved Promise alone would let Node exit successfully.
+        process.exitCode=1;
+        (async()=>{
+            for (const failure of [null,"startup","open","pending","label"]) await exercise(failure);
+            process.exitCode=0;
+        })().catch(error=>{console.error(error);process.exitCode=1});
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
+
     def test_compact_mac_window_keeps_width_and_right_aligns_menu(self):
         client = Mock()
         with patch.object(apps.platform, "system", return_value="Darwin"):
@@ -69,6 +199,45 @@ class WebApps(unittest.TestCase):
     def setUp(self):
         self.profile = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = self.profile / "ssb" / "ssb.json"
+        self.pages = SimpleNamespace(first="http://127.0.0.1:9090/token/first", visits=[])
+
+    @patch("auto_apps.platform.system", return_value="Windows")
+    def test_management_profiles_set_offline_home_before_launch(self, system):
+        for key in ("pwa.confirm-removal", "pwa.reset-deleted-container"):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                ctx = SimpleNamespace(key=key, isolated_guest=True, prefs={}, pages=self.pages,
+                                      profile=Path(tmp), launch=Mock(side_effect=apps.Mismatch("stop")))
+                with self.assertRaisesRegex(apps.Mismatch, "^stop$"):
+                    apps.run(ctx)
+                ctx.launch.assert_called_once_with()
+                self.assertEqual(ctx.prefs["browser.startup.homepage"], self.pages.first)
+                self.assertEqual(ctx.prefs["browser.startup.page"], 1)
+                self.assertIs(ctx.prefs["floorp.browser.ssb.enabled"], True)
+
+    @patch("auto_apps.platform.system", return_value="Windows")
+    @patch("browser._bind_settings_tab")
+    def test_starter_requires_binding_real_document_request_and_experiment(self, bind, system):
+        ctx = SimpleNamespace(pages=self.pages)
+        client = Mock()
+        bind.side_effect = apps.Mismatch("missing-idle-start-tab-no-document-remote")
+        with self.assertRaisesRegex(apps.Mismatch, "^missing-idle-start-tab-no-document-remote$"):
+            apps.start_settings(ctx, client)
+        client.script.assert_not_called()
+        bind.side_effect = None
+        for document, visits, error in (
+            (True, [], "wrong-web-app-starter"),
+            (False, [self.pages.first], "wrong-web-app-starter"),
+            (True, [self.pages.first], "missing-web-app-experiment"),
+        ):
+            self.pages.visits = visits
+            client.script.side_effect = [document, False]
+            with self.assertRaisesRegex(apps.Mismatch, "^" + error + "$"):
+                apps.start_settings(ctx, client)
+        client.script.side_effect = [True, True]
+        apps.start_settings(ctx, client)
+        self.assertEqual(client.script.call_args_list[-2].args[1], self.pages.first)
+        client.navigate.assert_not_called()
+        client.command.assert_not_called()
 
     def test_only_exact_guest_toast_receives_decline(self):
         desktop, mouse = Mock(), Mock()
@@ -89,6 +258,44 @@ class WebApps(unittest.TestCase):
             with patch.dict(apps.os.environ, {key: ""}):
                 self.assertFalse(apps.guest_pin_prompt())
 
+    def test_unknown_or_changing_prompt_never_clicks_or_exports_pixels(self):
+        desktop, mouse = Mock(), Mock()
+        desktop.monitors = [{}, dict(left=0, top=0, width=1024, height=768)]
+        with patch.object(apps.hashlib, "sha256") as sha:
+            for digests, expected in ((["private"], "unmatched"),
+                                      ([apps.OCEAN_PIN, "private"], "changed")):
+                sha.return_value.hexdigest.side_effect = digests
+                observed = set()
+                self.assertFalse(apps.decline_ocean_pin(desktop, mouse, observed))
+                self.assertEqual(observed, {expected})
+        mouse.SetCursorPos.assert_not_called()
+        mouse.mouse_event.assert_not_called()
+
+    @patch("auto_apps.time.sleep")
+    def test_guest_pin_releases_button_if_press_delivery_is_uncertain(self, sleep):
+        desktop, mouse = Mock(), Mock()
+        desktop.monitors = [{}, dict(left=0, top=0, width=1024, height=768)]
+        with patch.object(apps.hashlib, "sha256") as sha:
+            sha.return_value.hexdigest.return_value = apps.OCEAN_PIN
+            mouse.mouse_event.side_effect = [OSError(), None]
+            with self.assertRaises(OSError):
+                apps.decline_ocean_pin(desktop, mouse)
+            self.assertEqual([c.args[0] for c in mouse.mouse_event.call_args_list], [2, 4])
+
+    @patch("auto_apps.platform.system", return_value="Windows")
+    @patch("auto_apps.time.sleep")
+    def test_stalled_rename_reports_pin_delivery_and_never_clicks_twice(self, sleep, system):
+        for sent, label in ((True, "sent"), (False, "unconfirmed")):
+            client = Mock()
+            client.script.side_effect = [None, True, None] + ([] if sent else [True]) + ["open", "shortcut-present"]
+            with patch.object(apps, "guest_pin_prompt", return_value=sent) as prompt, \
+                    patch.object(apps.time, "monotonic", side_effect=[0, 1, 19, 20]), \
+                    self.assertRaisesRegex(apps.Mismatch,
+                        f"^web-app-list-after-rename-dialog-open-pin-{label}-win-shortcut-present$"):
+                apps.observe_rename(client)
+            self.assertEqual(prompt.call_count, 1 if sent else 2)
+            client.command.assert_not_called()
+
     def test_block_before_fixture_creation_without_isolated_guest(self):
         for key in ("pwa.confirm-removal", "pwa.reset-deleted-container"):
             for guest in (False, None, 1, "yes"):
@@ -105,7 +312,7 @@ class WebApps(unittest.TestCase):
         import zlib
 
         ctx = SimpleNamespace(key="pwa.reset-deleted-container", isolated_guest=True,
-                              profile=self.profile, prefs={})
+                              profile=self.profile, prefs={}, pages=self.pages)
         with patch.object(apps, "reset") as reset:
             apps.run(ctx)
         reset.assert_called_once()
@@ -229,7 +436,7 @@ class WebApps(unittest.TestCase):
             yield client
 
         ctx = SimpleNamespace(key=key, prefs={}, profile=self.profile, isolated_guest=True,
-                              launch=launch, capture=self.labels.append)
+                              launch=launch, capture=self.labels.append, pages=self.pages)
         for func in ("start_settings", "dialog", "open_apps", "remove_disposable", "viewport", "uninstall"):
             self.enterContext(patch.object(apps, func))
         self.enterContext(patch.object(apps, "controls", return_value=(Mock(), Mock(), Mock(), Mock())))

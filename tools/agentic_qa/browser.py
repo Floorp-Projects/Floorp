@@ -2,7 +2,7 @@
 """Product runner. Install one immutable package and use one isolated profile per case."""
 
 import base64
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import importlib.util
 import json
@@ -121,6 +121,7 @@ def _browser(binary, profile, port, expected, events):
         # A command-line URL requests a competing navigation on every launch.
         host = native.HostProcess(binary, binary, profile, profile.parent, log, env=_env(), open_blank=False)
     client = None
+    stage = "marionette-session"
     try:
         def connect():
             code = host.poll()
@@ -134,8 +135,11 @@ def _browser(binary, profile, port, expected, events):
                 return None
 
         client = native.wait_for("product startup", connect, 60)
+        stage = "verify-session"
         host.verify_session(client.session)
+        stage = "chrome-context"
         client.context("chrome")
+        stage = "product-identity"
         identity = client.script("""
             const {NoranekoConstants:N} = ChromeUtils.importESModule(
               "resource://noraneko/modules/NoranekoConstants.sys.mjs");
@@ -151,12 +155,19 @@ def _browser(binary, profile, port, expected, events):
                 or ("build_id2" in expected and identity["build_id2"] != expected["build_id2"])):
             raise ValueError("Unexpected running product")
         events.append({"boot": identity})
+        stage = None
         yield client, identity
         client.script("window.setTimeout(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit), 300);")
         host.wait(timeout=30)
         if host.returncode != 0:
             raise Regression("unclean-exit")
         events.append({"exit": host.returncode})
+    except TimeoutError:
+        # Do not mislabel a case or shutdown timeout as a startup failure.
+        if stage is None:
+            raise
+        phase = "restart" if any("exit" in event for event in events) else "startup"
+        raise ControlUnavailable(f"{phase}-{stage}-timeout") from None
     finally:
         try:
             if client:
@@ -174,7 +185,17 @@ function check() {
   if (tab.hasAttribute("pending")) return "pending";
   const bc = gb.selectedBrowser?.browsingContext;
   if (!bc?.isActive) return "inactive";
-  if (!bc.currentWindowGlobal) return "no-document";
+  if (!bc.currentWindowGlobal) {
+    // Do not navigate, restore or replace the failed starter. Keep the last
+    // readiness state observable without exposing its URL or profile details.
+    const browser = gb.selectedBrowser;
+    if (!browser.isConnected) return "no-document-detached";
+    if (tab.hasAttribute("crashed")) return "no-document-crashed";
+    if (window.wrappedJSObject.gBrowserInit?.delayedStartupFinished === false)
+      return "no-document-startup";
+    if (browser.webProgress?.isLoadingDocument) return "no-document-loading";
+    return browser.isRemoteBrowser ? "no-document-remote" : "no-document-local";
+  }
   if (!bc.currentWindowGlobal?.isCurrentGlobal) return "stale";
   return gb.selectedBrowser.webProgress.isLoadingDocument ? "loading" : true;
 }
@@ -192,18 +213,27 @@ def _bind_start_tab(client):
         while time.monotonic() < deadline:
             state = client.script(START_TAB + "return check();")
             if state is True:
-                break
-            reason = state if state in ("unlinked", "hidden", "pending", "inactive", "no-document", "stale", "loading") else "unknown"
+                # Startup can replace the document between the two probes.
+                # Keep readiness and handle capture in the original budget.
+                # A malformed binding still fails immediately, without input.
+                tab = client.script(START_TAB + """
+                    const state = check();
+                    if (state !== true) return {notReady: state};
+                    const {NavigableManager} = ChromeUtils.importESModule(
+                        "chrome://remote/content/shared/NavigableManager.sys.mjs");
+                    return [tab.linkedPanel, NavigableManager.getIdForBrowser(gb.selectedBrowser)];
+                """)
+                if not isinstance(tab, dict) or set(tab) != {"notReady"}:
+                    break
+                state = tab["notReady"]
+            reason = state if state in (
+                "unlinked", "hidden", "pending", "inactive", "no-document", "stale", "loading",
+                "no-document-detached", "no-document-crashed", "no-document-startup",
+                "no-document-loading", "no-document-remote", "no-document-local",
+            ) else "unknown"
             time.sleep(0.15)
         else:
             raise Mismatch("missing-idle-start-tab-" + reason)
-        # Startup can replace the initial WebDriver tab. Recheck at binding.
-        tab = client.script(START_TAB + """
-            if (check() !== true) return null;
-            const {NavigableManager} = ChromeUtils.importESModule(
-                "chrome://remote/content/shared/NavigableManager.sys.mjs");
-            return [tab.linkedPanel, NavigableManager.getIdForBrowser(gb.selectedBrowser)];
-        """)
         if not isinstance(tab, list) or len(tab) != 2 or not all(isinstance(v, str) and v for v in tab):
             raise Mismatch("missing-start-tab")
         panel, handle = tab
@@ -227,12 +257,14 @@ def _bind_start_tab(client):
         raise ControlUnavailable(stage) from None
 
 
-def _bind_settings_tab(client):
+def _bind_settings_tab(client, starter=None):
     # Settings adapters first check chrome preferences, then enter content.
     try:
         _bind_start_tab(client)
     finally:
         client.context("chrome")
+    if starter is not None and not local_pages.settings_ready(client, starter):
+        raise Mismatch("wrong-settings-starter")
 
 
 def _navigate(client):
@@ -377,6 +409,7 @@ def scenario_module(key):
     import auto_history
     import auto_layout
     import auto_apps
+    import auto_address
     return {
         "workspaces.reopen-recent-backup": auto_history,
         "workspaces.upgrade-workspace-backup": auto_history,
@@ -385,6 +418,7 @@ def scenario_module(key):
         "workspaces.reopen-layout": auto_layout,
         "workspaces.restored-sidebar-workspaces": auto_layout,
         "common.two-window-restart": auto_apps,
+        "pwa.readonly-address": auto_address,
         "pwa.confirm-removal": auto_apps,
         "pwa.reset-deleted-container": auto_apps,
     }[key]
@@ -420,7 +454,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
 
     steps = case["steps"]
     marker = "about:robots#agentic-" + secrets.token_hex(12)
-    with _temporary_directory() as directory:
+    with _temporary_directory() as directory, ExitStack() as servers:
         profile = Path(directory).resolve()
         port = native.unused_port()
         prefs = {"marionette.port": port, "browser.shell.checkDefaultBrowser": False,
@@ -442,6 +476,12 @@ def _case(index, case, candidate, binary, previous, output, proof):
             if steps != ["startup", "recent-backup"] or case["fixture"] != "fresh":
                 raise ValueError("Backup settings need a separate profile")
             prefs.update(backup.PREFS)
+        starter = None
+        if platform.system() == "Windows" and ("recent-backup" in steps or "pwa-cancel" in steps):
+            # Never prime the backup history or the app URL. The settings
+            # tab uses a separate server, origin and request ledger.
+            starter = servers.enter_context(local_pages.serve())
+            prefs.update(local_pages.settings_home(starter))
         (profile / "user.js").write_text("".join(
             f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
         ), encoding="utf-8")
@@ -463,10 +503,14 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         raise ValueError("Unexpected upgrade order")
                     expected = candidate["previous"] if previous else candidate
                     executable = prior_binary if previous else candidate_binary
+                    # Keep the restored profile and session, but bind a fresh
+                    # transport endpoint after each verified shutdown.
+                    if events:
+                        prefs["marionette.port"] = native.unused_port()
                     (profile / "user.js").write_text("".join(
                         f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
                     ), encoding="utf-8")
-                    with _browser(executable, profile, port, expected, events) as (client, identity):
+                    with _browser(executable, profile, prefs["marionette.port"], expected, events) as (client, identity):
                         if not previous:
                             row.update(version=identity["version"], build_id=identity["build_id"])
                         if not _act(client, "startup", marker).get("ready"):
@@ -515,10 +559,10 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         elif step == "update":
                             values = {"updated": events[0]["boot"]["build_id2"] != identity["build_id2"]}
                         elif step == "pwa-cancel":
-                            _bind_settings_tab(client)
+                            _bind_settings_tab(client, starter)
                             values = pwa.cancel(client, capture_prompt)
                         elif step == "recent-backup":
-                            _bind_settings_tab(client)
+                            _bind_settings_tab(client, starter)
                             with local_pages.serve() as pages:
                                 record, delay_ms = backup.save(client, pages, capture_page)
                             if delay_ms > backup.CLICK_WINDOW_MS:
