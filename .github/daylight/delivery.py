@@ -116,8 +116,30 @@ def prepare(tmp):
         print("\n```\n" + raw.decode() + "\napprove-daylight-mar-v1 " + sha(raw) + "\n```", file=out)
 
 
+def release_notes(key, commit, files):
+    return ("Experimental Daylight build. Manual downloads only. Apple platform passkeys "
+             "are temporarily unavailable on macOS.\n\nDaylight approval `" + key + "` for `" + commit + "`\n\n" +
+             "\n".join(f"- `{name}` {digest}" for name, (_, digest) in sorted(files.items())))
+
+
+def reconcile(last):
+    # The public immutable notes are written and compared before the PATCH.
+    # Check them even when the publishing runner never received its response.
+    body = last.get("body") or ""
+    if "Daylight approval `" not in body:
+        return
+    marker = re.search(r"Daylight approval `([a-f0-9]{64})` for `([a-f0-9]{40})`", body)
+    require(marker and last["target_commitish"] == marker[2], "Unexpected public target")
+    files = {name: row[1:] for name, row in release.inventory(last).items()}
+    require(last["name"] == "Floorp Daylight " + last["tag_name"][1:] and
+            body == release_notes(marker[1], marker[2], files) and
+            release.api("git/ref/tags/" + last["tag_name"])["object"]["sha"] == marker[2] and
+            release.stable()[0] != last["id"], "Public Daylight release mismatch")
+
+
 def lookup(tmp):
     last, due = release.previous()
+    reconcile(last)
     if datetime.now(timezone.utc) < due:
         return
     run = cycle.previous_build(due)
@@ -134,9 +156,7 @@ def lookup(tmp):
 
 def stage(last, tag, commit, key, root):
     files = inventory(root)
-    notes = ("Experimental Daylight build. Manual downloads only. Apple platform passkeys "
-             "are temporarily unavailable on macOS.\n\nApproval ID `" + key + "`\n\n" +
-             "\n".join(f"- `{name}` {digest}" for name, (_, digest) in files.items()))
+    notes = release_notes(key, commit, files)
     fields = dict(tag_name=tag, target_commitish=commit, name="Floorp Daylight " + tag[1:],
                   body=notes, prerelease=True, draft=True)
     drafts = []

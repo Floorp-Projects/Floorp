@@ -46,7 +46,11 @@ To pause, disable both scheduled workflows and inspect any in-flight jobs.
 Withhold signatures while investigating. An interrupted build, expired input
 or rejected signature needs operator review. Do not delete runs or rerun
 signing to bypass the reservation. For a transient delivery error leave the
-verified draft intact for the next poll. On conflicting bytes stop delivery.
+verified draft intact for the next poll. Empty starter assets or conflicting
+bytes need operator inspection. Stop delivery before correcting a failed
+upload. Never overwrite an asset or retry signing. Later polls reconcile
+immutable notes, checksums, tag and non-Latest status even after a lost PATCH
+response. They cannot recreate an interrupted pre-publication Stable snapshot.
 For manual recovery disable both workflows, clear the opt-in variable and
 use the reviewed procedure below with a fresh candidate after resolving any
 pending requests or drafts. Never replace an immutable release.

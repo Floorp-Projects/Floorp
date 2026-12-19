@@ -104,11 +104,17 @@ def exact(run, entries, name):
 
 def previous_build(due):
     # Reserve once per release interval, including a failed or interrupted build.
-    page = release.api("actions/workflows/daylight-cycle.yml/runs?event=schedule"
-                       f"&created=%3E%3D{due.strftime('%Y-%m-%d')}&per_page=100")
-    require(page["total_count"] == len(page["workflow_runs"]), "Incomplete cycle history")
+    runs = []
+    for number in range(1, 11):
+        page = release.api("actions/workflows/daylight-cycle.yml/runs?event=schedule"
+                           f"&created=%3E%3D{due.strftime('%Y-%m-%d')}&per_page=100&page={number}")
+        runs.extend(page["workflow_runs"])
+        if len(runs) >= page["total_count"] or len(page["workflow_runs"]) < 100:
+            break
+    require(page["total_count"] == len(runs) == len({r["id"] for r in runs}),
+            "Incomplete cycle history")
     matches = []
-    for run in page["workflow_runs"]:
+    for run in runs:
         if (str(run["id"]) == os.environ.get("GITHUB_RUN_ID") or
                 datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) < due):
             continue

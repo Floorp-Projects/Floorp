@@ -157,3 +157,53 @@ class Cycle(unittest.TestCase):
         cycle.plan()
         emit.assert_called_once()
         preflight.assert_called_once()
+
+    def test_long_inactive_history(self):
+        due = d.datetime(2027, 1, 2, tzinfo=d.timezone.utc)
+        items = [dict(id=n, created_at=due.isoformat()) for n in range(101, 202)]
+        inactive = dict(total_count=1, jobs=[dict(name="reserve", conclusion="skipped")])
+        reserved = dict(total_count=1, jobs=[dict(name="reserve", conclusion="success")])
+        pages = [dict(total_count=101, workflow_runs=items[:100]),
+                 dict(total_count=101, workflow_runs=items[100:])]
+        with patch.dict(os.environ, GITHUB_RUN_ID="99"), patch.object(release, "api") as api:
+            api.side_effect = pages + [inactive]*100 + [reserved]
+            self.assertEqual(cycle.previous_build(due), items[-1])
+            self.assertTrue(api.call_args_list[1].args[0].endswith("&page=2"))
+            api.side_effect = pages + [inactive]*99 + [reserved]*2
+            with self.assertRaisesRegex(ValueError, "Multiple cycles"):
+                cycle.previous_build(due)
+
+    def test_immutable_reconciliation(self):
+        files = d.inventory(self.root)
+        commit = "a"*40
+        published = dict(id=11, name="Floorp Daylight "+self.version,
+                         body=d.release_notes("c"*64, commit, files), tag_name="v"+self.version,
+                         target_commitish=commit, assets=[
+                             dict(id=i, name=name, size=size, digest=digest, state="uploaded")
+                             for i, (name, (size, digest)) in enumerate(files.items(), 1)])
+        with patch.object(release, "api", return_value={"object": {"sha": commit}}), \
+                patch.object(release, "stable", return_value=(12,)):
+            d.reconcile(published)
+            published["assets"][0]["digest"] = "sha256:"+"f"*64
+            with self.assertRaises(ValueError):
+                d.reconcile(published)
+
+    def test_workflow_routing(self):
+        folder = Path(__file__).resolve().parents[1] / "workflows"
+        prepare = (folder / "daylight-cycle.yml").read_text()
+        deliver = (folder / "daylight-deliver.yml").read_text()
+        self.assertIn("if: github.event_name == 'schedule' && needs.plan.outputs.sequence != ''", prepare)
+        self.assertIn("needs: [plan, reserve]", prepare)
+        self.assertIn("platform: [windows, linux, macos]", prepare)
+        self.assertIn("target: ${{ matrix.platform }}", prepare)
+        self.assertNotIn("contents: write", prepare)
+        self.assertNotIn("workflow_dispatch", deliver)
+        self.assertIn("if: steps.receipt.outputs.ready == 'true'", deliver)
+        for name in ("candidate", "os-signing"):
+            called = (folder / f"daylight-{name}.yml").read_text()
+            self.assertIn("github.workflow_ref == 'Floorp-Projects/Floorp/" +
+                          cycle.WORKFLOW + "@refs/heads/main'", called)
+        for target in ("macos", "windows"):
+            self.assertIn(f"mode: {target}", prepare)
+            self.assertIn("artifact: ${{ needs.pins.outputs." + target + " }}", prepare)
+            self.assertIn("sha256: ${{ needs.pins.outputs." + target + "_sha }}", prepare)

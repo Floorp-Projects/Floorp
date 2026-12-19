@@ -497,8 +497,19 @@ LINUX_UPDATE_CHANNELS = {
 }
 
 
+DELIVERY_COUNTS = {
+    "eligible": {"reservations": 1},
+    "failure": {"rebuilds": 0},
+    "resume": {"uploads": 5, "replacements": 0},
+    "published": {"patches": 1, "downloads": 6, "assets": 6, "latest_changes": 0},
+}
+
+
 def daylight_fields(key, target, name):
     fields = set("status artifact input_sha256 before after log_sha256".split())
+    if key == "daylight.scheduled-delivery":
+        fields.add("source_head")
+        fields.update(DELIVERY_COUNTS.get(name, {}))
     if (key == "daylight.signed-full-update" and target == "linux-x64"
             and name in LINUX_UPDATE_CHANNELS):
         fields.update(("channel", "profile_before", "profile_after",
@@ -537,6 +548,12 @@ def daylight_proof(key, data):
                     isinstance(row[k], str) and re.fullmatch("[0-9a-f]{64}", row[k])
                     for k in ("input_sha256", "before", "after", "log_sha256")),
                 "Missing Daylight artifact or hashes")
+        if key == "daylight.scheduled-delivery":
+            require(row["source_head"] == data.get("head") and
+                    isinstance(row["source_head"], str) and re.fullmatch("[a-f0-9]{40}", row["source_head"]),
+                    "Wrong scheduled test revision")
+            for field, count in DELIVERY_COUNTS.get(name, {}).items():
+                require(type(row[field]) is int and row[field] == count, "Wrong delivery API count")
         # Only the Mac harness may demonstrate a channel-specific earlier rejection.
         early = (key == "daylight.macos-channel" and status == "UPDATE_SETTINGS_FILE_CHANNEL"
                  and row["status"] == "early-channel-rejection")

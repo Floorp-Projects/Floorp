@@ -141,5 +141,5 @@ items:
       - With the approved fixture simulate upload interruption after one file. Resume and verify all six downloads. Repeat the publication check after the successful PATCH and inspect tag, immutable state, Stable assets and feed hashes.
     expect:
       criterion: Manual and early runs are read-only. One eligible reservation, no rebuild after failure, no publication for busy, replayed, altered, missing or invalid inputs. Resume adds five files without replacement and publishes one immutable non-Latest Daylight prerelease. Stable and feeds are unchanged.
-    observation: Compare the independent clock, recorded API calls, file digests, before and after release inventory, and distinct logs per stage. Exclude any live authorization values.
+    observation: Record source_head for every stage against the planned SHA, reservations, rebuilds, uploads, replacements, patches, downloads, assets and latest_changes as integer counts in the applicable logs. Compare the independent clock, recorded API calls, file digests, before and after release inventory, and distinct logs per stage. Exclude any live authorization values.
     cleanup: Destroy the offline snapshot and all simulated drafts.

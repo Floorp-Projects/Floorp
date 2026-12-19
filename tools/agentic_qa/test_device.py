@@ -51,6 +51,8 @@ class Device(unittest.TestCase):
         for name, status in contract.daylight_checks(key, target).items():
             row = dict(status=status, artifact=77, input_sha256=sha(b"input"), before=sha(b"before"),
                        after=sha(b"updated" if status == "updated-once" else b"before"))
+            if key == "daylight.scheduled-delivery":
+                row.update(source_head=self.plan["head"], **contract.DELIVERY_COUNTS.get(name, {}))
             if "channel" in contract.daylight_fields(key, target, name):
                 channel = contract.LINUX_UPDATE_CHANNELS[name]
                 launched = channel == "floorp-daylight"
