@@ -22,7 +22,15 @@ settings, persistence and restart, OS differences, realistic user flows and
 latent defects. The changed implementation may itself be wrong. Derive the
 expected behavior from evidence, not a prediction of the buggy output.
 """
-BROWSER = """Each case starts in a fresh profile with one normal window, one
+BROWSER = """Optional final step only: pwa_copy_address or pwa_copy_selection. Precede it
+only with navigate_first, navigate_last, inspect_active, inspect_accessibility or restart.
+These open the seeded Web App from the normal window. named and tablist are
+measured on that source window just before launch. In the read-only address,
+right click with a collapsed caret must expand to the whole URL, or a dragged
+partial selection must be preserved. Native Copy must paste exactly that text.
+Use only for relevant Web App changes. Restart before launch restores the
+normal session, not a previously opened Web App.
+Each case starts in a fresh profile with one normal window, one
 blank tab, restore enabled, vertical tabs off and panel rail enabled. named means
 the selected tab and browser menu have accessible labels. tablist checks the
 visible multiselectable tab strip. navigate_first and navigate_last load the
