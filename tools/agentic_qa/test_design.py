@@ -203,6 +203,55 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 await self.run_plan(peer, current=AsyncMock(side_effect=[True]*completed + [False]))
             self.assertEqual(len(peer.calls), completed)
 
+    def test_compact_portions_preserve_every_byte_and_keep_large_lines(self):
+        files = {f"src{i}.ts": ("界abc\r\n" * 5000) for i in range(4)}
+        rows = design._inventory([CHANGE], files)
+        original = design._pack(rows, 110000 - design._size({}))
+        compact = design._partition({}, rows)
+        self.assertLess(max(map(design._size, compact)), max(map(design._size, original)))
+        self.assertLessEqual(len(compact), min(6, len(original) + 2))
+        for metadata, source in rows:
+            pieces = [item for part in compact for item in part if item["filename"] == metadata["filename"]]
+            self.assertEqual("".join(item["text"] for item in pieces), source)
+        large = design._inventory([CHANGE], {"long.ts": "x"*70000, "other.ts": "y"*70000})
+        self.assertEqual(design._partition({}, large), design._pack(large, 110000 - design._size({})))
+
+    async def test_keep_original_when_escaping_would_increase_peak(self):
+        files = {"a.ts": "x"*66000, "b.ts": "\\"*15500, "c.ts": "\\"*23000}
+        peer = Peer()
+        await self.run_plan(peer, files=files)
+        self.assertEqual(len(peer.calls), 6)
+
+    def test_keep_original_split_when_more_sessions_would_exhaust_budget(self):
+        rows = design._inventory([CHANGE], {f"file{i}.ts": "x\n"*15000 for i in range(16)})
+        self.assertEqual(design._partition({}, rows), design._pack(rows, 110000 - design._size({})))
+
+    async def test_escaped_reference_cannot_crowd_out_mandatory_inputs(self):
+        patch = CHANGE["patch"] + ("\n+" + "\\"*10 + "x"*25)*1000
+        changes = [dict(CHANGE, patch=patch, additions=1001)]
+        files = {"big.ts": "x\n"*21000, "next.ts": "x\n"*11500}
+        peer = Peer()
+        await self.run_plan(peer, changes=changes, files=files)
+        inspected = [data for role, data in peer.calls if role == "inspect"]
+        self.assertTrue(any("reference_changes" not in data and
+                            all(row["kind"] == "source" for row in data["inputs"])
+                            for data in inspected))
+        for path, text in {**files, CHANGE["filename"]: patch}.items():
+            self.assertEqual("".join(row["text"] for data in inspected
+                                     for row in data["inputs"] if row["filename"] == path), text)
+
+    async def test_timeout_log_identifies_role_without_evidence(self):
+        def fail(*args):
+            raise TimeoutError("private-text")
+
+        peer = Peer(edit=fail)
+        with self.assertLogs(design.LOG, "INFO") as logs, self.assertRaises(TimeoutError):
+            await self.run_plan(peer, files={"private-file.ts": "content\n"*18000})
+        self.assertEqual(len(peer.calls), 1)
+        self.assertEqual(len(logs.output), 1)
+        self.assertRegex(logs.output[0], r"role=inspect inputs=\d+ bytes=\d+ elapsed_ms=\d+ outcome=timeout$")
+        self.assertNotIn("private", logs.output[0])
+
     async def test_no_transport_retry_or_truncated_design(self):
         def timeout(*args):
             raise TimeoutError()
