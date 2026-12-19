@@ -201,12 +201,29 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(design._dump(design.SCHEMA), system + schema["description"])
                 self.assertEqual(system.count(design._dump(groups)), int(role != "design"))
                 if role == "review":
-                    self.assertEqual(schema["properties"]["report"]["maxLength"], 400)
+                    fields = schema["properties"]
+                    reserved = sum(max(map(len, fields[key]["enum"])) + 2 for key in ("path", "case_id"))
+                    self.assertEqual(fields["report"]["maxLength"] + reserved, 400)
+
+    def test_schema_reserves_citations_before_model_call(self):
+        paths = ["a.ts", "browser-features/chrome/common/panel-sidebar/data/data.ts"]
+        cases = ["panel", "panel-pref-cross-window"]
+        for role, limit in (("review", 400), ("inspect", 1800)):
+            fields = design._schema(role, ["1.1"], paths=paths, case_ids=cases)["properties"]
+            budget = fields["report"]["maxLength"]
+            prefixes = [[path, case] for path in paths for case in cases] if role == "review" else [
+                [path] for path in paths]
+            sizes = [len(": ".join([*prefix, "界" * budget])) for prefix in prefixes]
+            self.assertEqual(max(sizes), limit)
+            self.assertEqual(fields["report"]["minLength"], 24)
+        with self.assertRaisesRegex(ValueError, "^design-report$"):
+            design._schema("review", ["1.1"], paths=["f" * 373], case_ids=["a"])
 
     async def test_review_length_limit_rejects_instead_of_clipping_or_retrying(self):
         for length in (400, 401):
             def edit(role, answer):
                 if role == "review":
+                    answer["path"] = max(FILES, key=len)
                     prefix = len(answer["path"]) + len(answer["case_id"]) + 4
                     answer["report"] = answer["report"].ljust(length - prefix, "x")
                 return answer
@@ -394,6 +411,69 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "superseded"):
                 await self.run_plan(peer, current=AsyncMock(side_effect=[True]*completed + [False]))
             self.assertEqual(len(peer.calls), completed)
+
+    def test_compact_portions_preserve_every_byte_and_keep_large_lines(self):
+        files = {f"src{i}.ts": ("界abc\r\n" * 5000) for i in range(4)}
+        rows = design._inventory([CHANGE], files)
+        original = design._pack(rows, 110000 - design._size({}))
+        compact = design._partition({}, rows)
+        self.assertLess(max(map(design._size, compact)), max(map(design._size, original)))
+        self.assertLessEqual(len(compact), min(6, len(original) + 2))
+        for metadata, source in rows:
+            pieces = [item for part in compact for item in part if item["filename"] == metadata["filename"]]
+            self.assertEqual("".join(item["text"] for item in pieces), source)
+        large = design._inventory([CHANGE], {"long.ts": "x"*70000, "other.ts": "y"*70000})
+        self.assertEqual(design._partition({}, large), design._pack(large, 110000 - design._size({})))
+
+    async def test_seven_escaped_sources_fit_without_combining_oversized_pairs(self):
+        files = {f"{i}.ts": "\\"*24500 for i in range(7)}
+        peer = Peer()
+        await self.run_plan(peer, files=files)
+        inspected = [data for role, data in peer.calls if role == "inspect"]
+        self.assertEqual(len(inspected), 7)
+        self.assertEqual({row["filename"]: row["text"] for data in inspected
+                          for row in data["inputs"] if row["kind"] == "source"}, files)
+
+    async def test_keep_original_when_escaping_would_increase_peak(self):
+        # The compact layout groups both escaped files into one message.
+        files = {"a.ts": "x"*66000, "b.ts": "\\"*15000, "c.ts": "\\"*20000}
+        peer = Peer()
+        await self.run_plan(peer, files=files)
+        self.assertEqual(len(peer.calls), 6)
+        first = peer.calls[0][1]["inputs"]
+        self.assertEqual([row["filename"] for row in first if row["kind"] == "source"],
+                         ["a.ts", "b.ts"])
+
+    def test_keep_original_split_when_more_sessions_would_exhaust_budget(self):
+        rows = design._inventory([CHANGE], {f"file{i}.ts": "x\n"*15000 for i in range(16)})
+        self.assertEqual(design._partition({}, rows), design._pack(rows, 110000 - design._size({})))
+
+    async def test_escaped_reference_cannot_crowd_out_mandatory_inputs(self):
+        patch = CHANGE["patch"] + ("\n+" + "\\"*10 + "x"*25)*1000
+        changes = [dict(CHANGE, patch=patch, additions=1001)]
+        files = {"big.ts": "x\n"*21000, "next.ts": "x\n"*11500}
+        peer = Peer()
+        await self.run_plan(peer, changes=changes, files=files)
+        inspected = [data for role, data in peer.calls if role == "inspect"]
+        self.assertTrue(any("reference_changes" not in data and
+                            all(row["kind"] == "source" for row in data["inputs"])
+                            for data in inspected))
+        for path, text in {**files, CHANGE["filename"]: patch}.items():
+            self.assertEqual("".join(row["text"] for data in inspected
+                                     for row in data["inputs"] if row["filename"] == path), text)
+
+    async def test_timeout_log_identifies_role_without_evidence(self):
+        def fail(*args):
+            raise TimeoutError("private-text")
+
+        peer = Peer(edit=fail)
+        with self.assertLogs(design.LOG, "INFO") as logs, self.assertRaises(TimeoutError):
+            await self.run_plan(peer, files={"private-file.ts": "content\n"*18000})
+        self.assertEqual(len(peer.calls), 1)
+        self.assertEqual(len(logs.output), 2)
+        self.assertIn('state=start', logs.output[0])
+        self.assertRegex(logs.output[-1], r"role=inspect round=0 portion=1/\d+ assigned=\d+ bytes=\d+ turn_limit_s=120 state=turn-timeout elapsed_ms=\d+$")
+        self.assertNotIn("private", str(logs.output))
 
     async def test_no_transport_retry_or_truncated_design(self):
         def timeout(*args):

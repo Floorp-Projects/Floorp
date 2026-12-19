@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -18,6 +19,135 @@ def validate(key, stages):
 
 
 class TwoWindows(unittest.TestCase):
+    def test_seed_requires_exact_success_and_all_four_server_visits(self):
+        urls = ["http://localhost/" + name for name in ("first", "last", "one", "two")]
+        client = Mock()
+        client.command.return_value = {"value": True}
+        apps.seed_windows(client, SimpleNamespace(visits=urls[::-1]), urls)
+        client.command.assert_called_once_with("WebDriver:ExecuteAsyncScript",
+                                               {"args": [urls], "script": apps.WINDOW_SEED})
+        for i, name in enumerate(("first", "last", "one", "two")):
+            client.reset_mock()
+            visits = urls[:i] + urls[i+1:] + [urls[(i+1) % 4]]
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    apps.Mismatch, "^two-window-seed-missing-" + name + "$"):
+                apps.seed_windows(client, SimpleNamespace(visits=visits), urls)
+            client.command.assert_called_once()
+
+    def test_seed_failure_labels_are_bounded_and_precede_missing_visits(self):
+        urls = ["http://localhost/" + name for name in ("first", "last", "one", "two")]
+        stages = [window + "-" + action for window in ("a", "b")
+                  for action in ("startup", "add", "select", "load-0", "load-1", "remove")] + ["b-open"]
+        for value in [*stages, "a-open", "a-load-2", "private path", "b-open\n", 1, False, None, [], {}]:
+            client = Mock()
+            client.command.return_value = {"value": value}
+            with self.subTest(value=value), self.assertRaises(apps.Mismatch) as exc:
+                apps.seed_windows(client, SimpleNamespace(visits=[]), urls)
+            self.assertEqual(str(exc.exception), "two-window-seed-" + (value if value in stages else "invalid"))
+            client.command.assert_called_once()
+
+    def test_seed_waits_for_document_and_both_titles_without_repeating_operations(self):
+        js = """
+        const assert = require("node:assert/strict");
+        const seed = new Function(""" + json.dumps(apps.WINDOW_SEED) + """);
+        const titles = ["First", "Last", "One", "Two"];
+        const urls = titles.map(x => "http://localhost/" + x.toLowerCase());
+        globalThis.Services = {scriptSecurityManager:{getSystemPrincipal:()=>({})}};
+        async function exercise(failure) {
+            const adds = [], removes = [], selections = [], early = [];
+            let opens = 0, ticks = 0;
+            const current = {isCurrentGlobal:true};
+            function tab(url) {
+                const title = titles[urls.indexOf(url)] || "New Tab";
+                return {label:title, linkedPanel:"panel", hidden:false, closing:false,
+                    hasAttribute:name=>name==="pending" && failure==="pending" && url===urls[2],
+                    linkedBrowser:{isConnected:true,currentURI:{spec:url},contentTitle:title,
+                        browsingContext:{currentWindowGlobal:current,isActive:false},
+                        webProgress:{isLoadingDocument:false}}};
+            }
+            function makeWindow(id) {
+                const starter = tab("about:blank");
+                let selected = starter;
+                starter.linkedBrowser.browsingContext.isActive = true;
+                const g = {
+                    tabs:[starter],
+                    get selectedBrowser(){return selected.linkedBrowser},
+                    get selectedTab(){return selected},
+                    set selectedTab(t){
+                        selected.linkedBrowser.browsingContext.isActive=false;
+                        selected=t;
+                        t.linkedBrowser.browsingContext.isActive=true;
+                        selections.push(t.label);
+                    },
+                    addTab(url) {
+                        if (!starter.linkedBrowser.browsingContext.currentWindowGlobal) early.push("add");
+                        adds.push(url);
+                        const t = tab(url);
+                        if (url===urls[0]) t.linkedBrowser.contentTitle="";
+                        if (failure==="label" && url===urls[3]) t.label="Loading";
+                        this.tabs.push(t);
+                        return t;
+                    },
+                    removeTab(t) {
+                        if (t!==starter || this.tabs.some(x=>!x.linkedBrowser.contentTitle)) early.push("remove");
+                        removes.push(id);
+                        this.tabs.splice(this.tabs.indexOf(t),1);
+                    }
+                };
+                return {gBrowser:g, gBrowserInit:{delayedStartupFinished:true}};
+            }
+            const a=makeWindow("a"), b=makeWindow("b");
+            const initial=a.gBrowser.selectedBrowser.browsingContext;
+            initial.currentWindowGlobal=null;
+            a.OpenBrowserWindow=()=>{
+                opens++;
+                if (failure==="open") throw Error("private details");
+                return b;
+            };
+            a.setTimeout=b.setTimeout=(callback,ms)=>{
+                assert.equal(ms,100);
+                ticks++;
+                if (failure!=="startup") initial.currentWindowGlobal=current;
+                const first=a.gBrowser.tabs.find(t=>t.label==="First");
+                if (first) first.linkedBrowser.contentTitle="First";
+                queueMicrotask(callback);
+            };
+            globalThis.window={wrappedJSObject:a};
+            const result=await new Promise(done=>seed(urls,done));
+            assert.deepEqual(early,[]);
+            if (failure==="startup") {
+                assert.equal(result,"a-startup");
+                assert.ok(ticks>=99 && ticks<=100);
+                assert.deepEqual(adds,[]);
+                assert.equal(opens,0);
+                return;
+            }
+            assert.equal(opens,1);
+            if (failure==="open") {
+                assert.equal(result,"b-open");
+                assert.deepEqual(adds,urls.slice(0,2));
+                return;
+            }
+            assert.deepEqual(adds,urls);
+            assert.deepEqual(selections,["Last","One"]);
+            if (failure==="pending" || failure==="label") {
+                assert.equal(result,failure==="pending" ? "b-load-0" : "b-load-1");
+                assert.deepEqual(removes,["a"]);
+                assert.ok(ticks>=101 && ticks<=102);
+            } else {
+                assert.equal(result,true);
+                assert.deepEqual(removes,["a","b"]);
+            }
+        }
+        // An unresolved Promise alone would let Node exit successfully.
+        process.exitCode=1;
+        (async()=>{
+            for (const failure of [null,"startup","open","pending","label"]) await exercise(failure);
+            process.exitCode=0;
+        })().catch(error=>{console.error(error);process.exitCode=1});
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
+
     def test_compact_mac_window_keeps_width_and_right_aligns_menu(self):
         client = Mock()
         with patch.object(apps.platform, "system", return_value="Darwin"):
