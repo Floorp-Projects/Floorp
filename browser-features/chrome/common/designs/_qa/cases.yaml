@@ -20,9 +20,12 @@ items:
       narrow_tabs_clipped: true
       close_hidden_when_off: true
       close_collapsed_before_hover: true
+      close_not_hit_before_hover: true
       close_visible_on_hover: true
+      close_hit_on_hover: true
       layout_stable_on_hover: true
+      label_stable_on_hover: true
       pinned_close_hidden: true
       close_collapsed_after_hover: true
-    observation: Compare deterministic chrome observations for the native off state, enabled collapsed state, pseudo-hover state, pinned exclusion, and layout geometry with the audited expectation.
+    observation: Compare deterministic chrome observations for the native off state, enabled collapsed state, hit testing, pseudo-hover state, pinned exclusion, and tab/label geometry with the audited expectation.
     cleanup: Remove the disposable profile and packaged-browser install after the run.

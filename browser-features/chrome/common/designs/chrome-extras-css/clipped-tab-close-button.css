@@ -5,7 +5,7 @@
 /* Floorp chrome-extras: clippedTabCloseButtonOnHover.
  * Firefox hides background close buttons in clipped tabs with display:none.
  * Restore the box, then use visibility so hover does not move the tab layout.
- * hiddenTabCloseButton is concatenated later and remains authoritative. */
+ * hiddenTabCloseButton suppresses this sheet and remains authoritative. */
 #TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"]:not([orient="vertical"]):not([movingtab]):not([floorp-icon-only-tabs]) .tabbrowser-tab:not([pinned]) .tab-close-button {
   display: inline-flex !important;
   display: -moz-inline-box !important;

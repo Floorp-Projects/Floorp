@@ -118,6 +118,17 @@ const [step, marker, done] = arguments;
       };
       const closeButton = tab => tab?.querySelector(".tab-close-button");
       const style = node => win.getComputedStyle(node);
+      const sameBox = (before, after) => before && after &&
+        ["x", "y", "width", "height"].every(key =>
+          Math.abs(before[key] - after[key]) < 0.5);
+      const hitAtCenter = node => {
+        const rect = node.getBoundingClientRect();
+        if (!rect.width || !rect.height) return null;
+        return win.document.elementFromPoint(
+          rect.x + rect.width / 2,
+          rect.y + rect.height / 2,
+        );
+      };
       const tabContainer = gb.tabContainer;
 
       setClippedCloseHover(false);
@@ -134,14 +145,18 @@ const [step, marker, done] = arguments;
       const background = Array.from(gb.tabs).find(tab =>
         tab !== gb.selectedTab && !tab.pinned && !tab.hidden && closeButton(tab));
       const button = closeButton(background);
+      const label = background?.querySelector(".tab-label");
       const pinnedButton = closeButton(pinnedTab);
-      if (!background || !button || !pinnedButton) {
+      if (!background || !button || !label || !pinnedButton) {
         return {
           narrow_tabs_clipped: false,
           close_hidden_when_off: false,
           close_collapsed_before_hover: false,
+          close_not_hit_before_hover: false,
           close_visible_on_hover: false,
+          close_hit_on_hover: false,
           layout_stable_on_hover: false,
+          label_stable_on_hover: false,
           pinned_close_hidden: false,
           close_collapsed_after_hover: false,
         };
@@ -151,14 +166,16 @@ const [step, marker, done] = arguments;
       setClippedCloseHover(true);
       const collapsedBeforeHover = await wait(() =>
         style(button).display !== "none" && style(button).visibility === "collapse");
+      const hitBeforeHover = hitAtCenter(button);
       const before = background.getBoundingClientRect();
+      const beforeLabel = label.getBoundingClientRect();
       InspectorUtils.addPseudoClassLock(background, ":hover");
       await frame();
       const hoverStyle = style(button);
       const during = background.getBoundingClientRect();
+      const duringLabel = label.getBoundingClientRect();
       const visibleOnHover = hoverStyle.visibility === "visible" && hoverStyle.opacity === "1";
-      const layoutStable = Math.abs(before.width - during.width) < 0.5 &&
-        Math.abs(before.left - during.left) < 0.5;
+      const hitOnHover = hitAtCenter(button);
       InspectorUtils.removePseudoClassLock(background, ":hover");
       await frame();
       const collapsedAfterHover = style(button).visibility === "collapse";
@@ -166,8 +183,11 @@ const [step, marker, done] = arguments;
         narrow_tabs_clipped: clipped,
         close_hidden_when_off: hiddenWhenOff,
         close_collapsed_before_hover: collapsedBeforeHover,
+        close_not_hit_before_hover: hitBeforeHover !== button,
         close_visible_on_hover: visibleOnHover,
-        layout_stable_on_hover: layoutStable,
+        close_hit_on_hover: hitOnHover === button,
+        layout_stable_on_hover: sameBox(before, during),
+        label_stable_on_hover: sameBox(beforeLabel, duringLabel),
         pinned_close_hidden: style(pinnedButton).display === "none",
         close_collapsed_after_hover: collapsedAfterHover,
       };
