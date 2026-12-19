@@ -1,7 +1,7 @@
 name: Check fixed screenshot text in isolation
 on:
   push:
-    branches: [qa/ocr-frame-diagnostic]
+    branches: [qa/webapp-text-check]
 permissions:
   actions: read
   contents: read
@@ -35,13 +35,11 @@ jobs:
           import transport
           path=Path("samples.zip")
           import os
-          aid,sha={"linux-x64":(17304628752,"7814dded1e7e98971ee33fefe89568ad859e7e70bf429d872af1ae66af533e2a"),
-                   "windows-x64":(17304039727,"82f1e7ed06ebf807056a97b7800a4d078ae9daeb04a550fd5d9719dad806ec35"),
-                   "macos-arm64":(17304763610,"7df05171d675463077097947428b658db11d874d3f3371bf6e2cb1bdbea053fd")}[os.environ["TARGET"]]
+          aid,sha={'macos-arm64': (17307785938, 'bed2fbb39fff920b22eaa46fe406c50fae02cf5543079a411b60f05fb917757a'), 'windows-x64': (17307083851, '84b90134095a92606827e93794ae5ec94f43aaf52c902fd4367c3c67516fe81f'), 'linux-x64': (17306544132, '828d50e0db263f6b0aa490a23b2e6c323f8fa8fa176726ca7f71473f5836e590')}[os.environ["TARGET"]]
           transport.download(f"actions/artifacts/{aid}/zip",path,sha,16000000)
           Path("samples").mkdir()
           transport.unpack(path,Path("samples"),64000000)
-          aid,sha={'linux-x64': (17306290609, '2055e1257afabfcaf616784045369ed06c0231ea932b727246bed602e673db0e'), 'windows-x64': (17305980935, '095417284cacc0b63adbefa202e2c757aa7db0e78ac64ca4de5319306eb6be68'), 'macos-arm64': (17305269555, '32d60130d252f471760f3baec619d33d4725d4b4dedf9bb136dedb025027c230')}[os.environ["TARGET"]]
+          aid,sha={'linux-x64': (17307975593, '05235d63804c49ebea9fba760fd680f5f3163ad1edbe2df3a152f09b21cdbdb5'), 'windows-x64': (17307637257, 'a23d730cd831beed80e1a2c422e30fe082f900ab602e1fab47b95eebab26d08b'), 'macos-arm64': (17307223322, '665931cbdee7e7aef002b20575a79c743949c10f1faaa9da68407408b3de0068')}[os.environ["TARGET"]]
           path=Path("captions.zip")
           transport.download(f"actions/artifacts/{aid}/zip",path,sha,1048576)
           Path("original").mkdir()
@@ -65,7 +63,7 @@ jobs:
           with vision_runtime.Engine() as engine:
               for row,(label,pixels) in zip(report["frames"],[frame for turn in turns for frame in turn],strict=True):
                   if label.partition("/")[0] in fixed:
-                      row["ocr"]=" ".join(engine.read_text(pixels).split())[:600]
+                      row["ocr"]=vision_report.screen_text(engine.read_text(pixels))
               vision_report.validate(report,plan,target,root,turns)
               Path(target+'.json').write_bytes(contract.canonical(report))
           PY
@@ -103,5 +101,5 @@ jobs:
           vision_report.fetch(plan,Path("proof"),json.loads(os.environ["QA_VISION_RECEIPTS"]))
           for t in plan["candidates"]:
               report=contract.read_json(Path("proof")/(t+".json"))
-              assert report["target"]==t and len(report["frames"])==74
+              assert report["target"]==t and len(report["frames"])==12
           PY
