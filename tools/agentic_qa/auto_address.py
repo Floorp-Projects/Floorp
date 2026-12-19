@@ -111,7 +111,9 @@ def pointer(client, url, gesture):
     points = client.script(FIELD + """
         if (!ready) return false;
         const kind = arguments[1];
-        const r = field.getBoundingClientRect(), x = Math.round(r.x + 16);
+        const r = field.getBoundingClientRect();
+        // Hit inside the previous 105px drag, never at a selection boundary.
+        const x = Math.round(r.x + 16 + (kind === "partial-menu" ? 52 : 0));
         const y = Math.round(r.y + r.height / 2);
         // Quartz uses screen points, X11 and Win32 use device pixels.
         const scale = arguments[2] === "Darwin" ? 1 : window.devicePixelRatio;
@@ -146,7 +148,7 @@ def pointer(client, url, gesture):
         points = caption_point(*points)
     require(points and len(points) == 3 and all(type(p) is int and p >= 0 for p in points),
             "missing-pointer-target-" + gesture)
-    native_gesture(*points, gesture)
+    native_gesture(*points, "menu" if gesture == "partial-menu" else gesture)
 
 
 def caption_point(pid, candidates):
@@ -293,7 +295,7 @@ def selection(client, url, read, gesture):
             return [field.selectionStart, field.selectionEnd];
         """)
         if current and current == previous and current[1] > current[0]:
-            return current[1] - current[0]
+            return current
         previous = current
         return None
 
@@ -323,6 +325,42 @@ def driver_step(label):
                 label += "-" + code.replace(" ", "-")
                 break
         raise ControlUnavailable(label) from None
+
+
+def check_partial_menu(client, url, read, selected):
+    with driver_step("check-partial-menu"):
+        bounds = read("""
+            if (field.value !== arguments[0]) return null;
+            return [field.selectionStart, field.selectionEnd];
+        """)
+        require(isinstance(bounds, list) and len(bounds) == 2 and
+                all(type(n) is int for n in bounds) and 0 <= bounds[0] < bounds[1] <= len(url)
+                and bounds == selected and bounds != [0, len(url)], "lost-drag-selection")
+        pointer(client, url, "partial-menu")
+        # Inspect before dismissal. Do not restore the selection or run Copy
+        # here: the separate full-address test owns the clipboard.
+        observed = until("partial-menu", lambda: client.script("""
+            const doc = window.wrappedJSObject.document;
+            const popup = doc.getElementById("textbox-contextmenu");
+            if (popup?.state !== "open") return null;
+            const field = doc.getElementById("urlbar-input");
+            const item = doc.getElementById("edit-contextmenu-copy");
+            const ok = field?.readOnly && field.value === arguments[0] &&
+                doc.commandDispatcher.focusedElement === field &&
+                item && popup.contains(item) && item.getAttribute("command") === "cmd_copy" &&
+                !item.disabled && !item.hidden && !item.collapsed;
+            const range = ok ? [field.selectionStart, field.selectionEnd] : [];
+            popup.hidePopup();
+            return {range};
+        """, url))
+        require(observed["range"] == bounds, "changed-partial-selection")
+        wait_menu_closed(client)
+
+
+def wait_menu_closed(client):
+    until("copy-menu-open", lambda: client.script("""
+        return window.wrappedJSObject.document.getElementById("textbox-contextmenu")?.state === "closed";
+    """))
 
 
 def activate_copy(client, stage):
@@ -387,9 +425,7 @@ def copy_address(client, url, stage, read):
         pointer(client, url, "menu")
     with driver_step("activate-address-copy"):
         until("copy-menu", lambda: activate_copy(client, stage))
-        until("copy-menu-open", lambda: client.script("""
-                return window.wrappedJSObject.document.getElementById("textbox-contextmenu")?.state === "closed";
-            """))
+        wait_menu_closed(client)
 
 
 def bind_address_content(client, url):
@@ -416,14 +452,17 @@ def exercise(ctx, client, url, stage):
     """)
     check_address(flags)
     original = position(client)
-    double = selection(client, url, read, "double")
+    start, end = selection(client, url, read, "double")
+    double = end - start
     require(0 < double < len(url), "double-click-range")
     time.sleep(.75)
-    drag = selection(client, url, read, "select")
+    selected = selection(client, url, read, "select")
+    drag = selected[1] - selected[0]
     require(double < drag < len(url), "drag-range")
     ctx.capture(stage + "_selection")
     with driver_step("check-selection-position"):
         stationary = position(client) == original
+    check_partial_menu(client, url, read, selected)
     copy_address(client, url, stage, read)
     with driver_step("bind-address-content"):
         bind_address_content(client, url)

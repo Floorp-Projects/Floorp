@@ -32,7 +32,9 @@ with both initial_ and restarted_ prefixes. Each must be true.
 - readonly and styles show both read-only flags, a selectable no-drag input
   receiving pointer events and a transparent pointer target on the overlay.
 - double_click and selection require completed, trusted mouse actions with
-  stable, distinct nonempty selection ranges.
+  stable, distinct nonempty selection ranges. On both launches right-click
+  inside the dragged range and verify both offsets while the native menu
+  is open with Copy enabled. Dismiss it before the separate full URL test.
 - copied requires a fresh context-menu copy and a trusted paste into an empty
   textarea matching the loopback URL. Select all on the first launch. After
   restart, collapse the selection before opening the context menu. The product

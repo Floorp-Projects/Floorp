@@ -314,6 +314,27 @@ class Address(unittest.TestCase):
                         address.copy_address(client, url, "restarted", read)
                     self.assertEqual(events, ["reset", "collapsed", "menu", "refused"])
 
+    def test_partial_menu_preserves_exact_drag_and_requires_copy(self):
+        url = "http://127.0.0.1/sample/address"
+        for result in ([2, 14], [0, len(url)], [3, 15], [2, 2], []):
+            client = Mock()
+            client.script.side_effect = [{"range": result}, True]
+            with self.subTest(result=result), patch.object(address, "pointer") as pointer:
+                expected = nullcontext() if result == [2, 14] else self.assertRaisesRegex(
+                    Mismatch, "^changed-partial-selection$")
+                with expected:
+                    address.check_partial_menu(client, url, Mock(return_value=[2, 14]), [2, 14])
+                pointer.assert_called_once_with(client, url, "partial-menu")
+                self.assertEqual(client.script.call_count, 2 if result == [2, 14] else 1)
+
+    def test_partial_menu_stops_before_input_if_drag_lost(self):
+        for changed in ([2, 2], [3, 15], None):
+            with self.subTest(changed=changed), patch.object(address, "pointer") as pointer:
+                with self.assertRaisesRegex(Mismatch, "^lost-drag-selection$"):
+                    address.check_partial_menu(Mock(), "http://127.0.0.1/sample/address",
+                                               Mock(return_value=changed), [2, 14])
+                pointer.assert_not_called()
+
     def test_copy_activation_error_stops_before_paste(self):
         client = Mock()
         def script(source, *args):
@@ -327,7 +348,8 @@ class Address(unittest.TestCase):
                 raise RuntimeError("WebDriver:ExecuteScript: {'error': 'javascript error', 'message': 'private'}")
             self.fail("unexpected browser operation")
         client.script.side_effect = script
-        with patch.object(address, "selection", side_effect=[3, 12]), patch.object(address, "pointer"), \
+        with patch.object(address, "check_partial_menu"), patch.object(address, "selection", side_effect=[[0, 3], [2, 14]]), \
+                patch.object(address, "pointer"), \
                 patch.object(address.time, "sleep"), self.assertRaisesRegex(
                     ControlUnavailable, "^activate-address-copy-javascript-error$"):
             address.exercise(Mock(), client, "http://127.0.0.1/sample/address", "initial")
@@ -337,7 +359,7 @@ class Address(unittest.TestCase):
     def test_waits_for_completed_stable_selection(self):
         read = Mock(side_effect=[None, None, [1, 2], [1, 5], [1, 5]])
         with patch.object(address, "pointer"), patch.object(address.time, "sleep"):
-            self.assertEqual(address.selection(None, "url", read, "select"), 4)
+            self.assertEqual(address.selection(None, "url", read, "select"), [1, 5])
         self.assertEqual(read.call_count, 5)
 
     def test_each_observation_required_on_both_launches(self):
