@@ -10,6 +10,38 @@ permissions:
   pull-requests: read
 
 jobs:
+  capabilities:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 -B -c 'import sys;sys.path.insert(0,"tools/agentic_qa");import devin;devin.install()'
+      - shell: python3 {0}
+        run: |
+          import json, os, subprocess, tempfile, shutil
+          req = dict(jsonrpc="2.0", id=1, method="initialize", params=dict(
+              protocolVersion=1, clientCapabilities={}, clientInfo=dict(name="floorp-qa",version="1")))
+          with tempfile.TemporaryDirectory() as temp:
+              with subprocess.Popen([shutil.which("devin"),"acp","--process-model","in-process","--model","swe-2-flash-medium"],
+                      cwd=temp, env={"PATH":os.defpath,"HOME":temp}, text=True,
+                      stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
+                  try:
+                      proc.stdin.write(json.dumps(req)+"\n")
+                      proc.stdin.flush()
+                      for line in proc.stdout:
+                          res=json.loads(line)
+                          if res.get("id")==1:
+                              print("initialized", "result" in res, "image", res.get("result",{}).get(
+                                  "agentCapabilities",{}).get("promptCapabilities",{}).get("image") is True)
+                              break
+                  finally:
+                      proc.kill()
+
   prepare:
     if: github.repository == 'Floorp-Projects/Floorp' && github.ref == 'refs/heads/qa/rail-live-verification'
     runs-on: ubuntu-24.04
