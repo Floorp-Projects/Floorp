@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Packaged Workspaces exercises. Selectors and commands are trusted constants."""
 import json
+import platform
 import time
 from urllib.parse import urljoin
 
@@ -31,6 +32,11 @@ def _prefs(key):
         "floorp.panelSidebar.enabled": True, "sidebar.verticalTabs": vertical,
         "privacy.userContext.enabled": True, "privacy.userContext.ui.enabled": True,
     })
+    if key == "workspaces.archive-history" and platform.system() == "Windows":
+        # The workspace service opens the homepage in both empty workspaces.
+        # Use a real built-in document without visiting the measured origin.
+        prefs.update({"browser.startup.page": 1, "browser.startup.homepage": "about:robots",
+                      "startup.homepage_welcome_url": "", "startup.homepage_welcome_url.additional": ""})
     if vertical:
         prefs["browser.startup.page"] = 3
     return prefs
