@@ -1,0 +1,105 @@
+name: Verified matrix screenshot transport
+on:
+  push:
+    branches: [qa/full-capture-diagnostic]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  pixels:
+    if: github.repository == 'Floorp-Projects/Floorp' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [windows-x64, macos-arm64, linux-x64]
+    outputs:
+      windows-x64: ${{ steps.bind.outputs.windows-x64 }}
+      macos-arm64: ${{ steps.bind.outputs.macos-arm64 }}
+      linux-x64: ${{ steps.bind.outputs.linux-x64 }}
+    env:
+      PYTHONPATH: tools/agentic_qa
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Fetch verified screenshot set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import transport
+          path=Path("samples.zip")
+          import os
+          aid,sha={"linux-x64":(17304628752,"7814dded1e7e98971ee33fefe89568ad859e7e70bf429d872af1ae66af533e2a"),
+                   "windows-x64":(17304039727,"82f1e7ed06ebf807056a97b7800a4d078ae9daeb04a550fd5d9719dad806ec35"),
+                   "macos-arm64":(17304763610,"7df05171d675463077097947428b658db11d874d3f3371bf6e2cb1bdbea053fd")}[os.environ["TARGET"]]
+          transport.download(f"actions/artifacts/{aid}/zip",path,sha,16000000)
+          Path("samples").mkdir()
+          transport.unpack(path,Path("samples"),64000000)
+          PY
+      - name: Inspect every image in an isolated CPU process
+        run: |
+          python3 -Bu - <<'PY'
+          from pathlib import Path
+          import vision_report, visual, contract
+          root=Path('samples')
+          plan=contract.read_json(root/'trial.json')
+          import os
+          target=os.environ['TARGET']
+          turns=visual.image_turns(visual.frames(plan,root,target))
+          print(len(turns),len(vision_report.panel_states(plan,target,root)))
+          import vision_runtime, time
+          with vision_runtime.Engine() as engine:
+              print("verified")
+              original=engine.inspect
+              def timed(data,prompt):
+                  now=time.monotonic()
+                  result=original(data,prompt)
+                  print(len(data),round(time.monotonic()-now,2))
+                  return result
+              engine.inspect=timed
+              report=vision_report.describe(engine,plan,target,root,turns)
+              Path(target+'.json').write_bytes(contract.canonical(report))
+              vision_report.validate(report,plan,target,root,turns)
+          PY
+      - id: upload
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-pixels-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: ${{ matrix.target }}.json
+          if-no-files-found: error
+          retention-days: 2
+      - id: bind
+        env:
+          ID: ${{ steps.upload.outputs.artifact-id }}
+          SHA: ${{ steps.upload.outputs.artifact-digest }}
+        run: echo "$TARGET=$ID:$SHA" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: pixels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - env:
+          PYTHONPATH: tools/agentic_qa
+          GH_TOKEN: ${{ github.token }}
+          QA_VISION_RECEIPTS: ${{ toJSON(needs.pixels.outputs) }}
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import os,json,vision_report,contract
+          plan=dict(feedback={},candidates={"linux-x64":{},"windows-x64":{},"macos-arm64":{}})
+          vision_report.fetch(plan,Path("proof"),json.loads(os.environ["QA_VISION_RECEIPTS"]))
+          for t in plan["candidates"]:
+              report=contract.read_json(Path("proof")/(t+".json"))
+              assert report["target"]==t and len(report["frames"])==74
+          PY
