@@ -283,13 +283,13 @@ def prepare_guest(ctx):
         ctx.prefs.update(local_pages.settings_home(ctx.pages))
 
 
-def start_settings(ctx, client):
+def start_settings(ctx, client, *, source_page="first"):
     from browser import _bind_settings_tab
 
     client.context("chrome")
     _bind_settings_tab(client)
     if platform.system() == "Windows":
-        require(local_pages.settings_ready(client, ctx.pages), "wrong-web-app-starter")
+        require(local_pages.settings_ready(client, ctx.pages, source_page), "wrong-web-app-starter")
     require(client.script("""
         const {PwaContainerExperiment} = ChromeUtils.importESModule(
             "resource://noraneko/modules/pwa/PwaContainerExperiment.sys.mjs");

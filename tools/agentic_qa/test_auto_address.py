@@ -114,7 +114,7 @@ class Address(unittest.TestCase):
                 else:
                     address.launch_app(ctx, client, "address", True)
                     ready.assert_called_once_with(client, "address", True, visits, 1)
-                start.assert_called_once_with(ctx, client)
+                start.assert_called_once_with(ctx, client, source_page="first")
                 self.assertEqual(visits, ["starter", "address"])
                 client.navigate.assert_not_called()
 
