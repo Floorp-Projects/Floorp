@@ -7,8 +7,8 @@ import platform
 import time
 
 import browser
-from auto_apps import contact, open_menu, require, reset_store, start_settings, until
-from pwa import URL, edit_preferences
+from auto_apps import contact, open_menu, prepare_guest, require, reset_store, start_settings, until
+from pwa import URL
 from settings_ui import ControlUnavailable, Mismatch, controls
 
 
@@ -26,7 +26,7 @@ def seed(ctx):
     app.update(id=ADDRESS_ID, start_url=url, scope=url)
     if platform.system() == "Windows":
         app["pinPromptShown"] = True
-    ctx.prefs.update(edit_preferences())
+    prepare_guest(ctx)
     ctx.prefs.update({"browser.urlbar.trimURLs": False, "browser.startup.page": 1})
     folder = ctx.profile / "ssb"
     folder.mkdir(mode=0o700)
@@ -60,7 +60,7 @@ const ready = checks.every(Boolean);
 """
 
 
-def wait_for_app(client, url, first):
+def wait_for_app(client, url, first, visits, before):
     # Report only fixed labels from the final snapshot, never a URL or page text.
     names = ("window", "init", "document", "navigation", "loading", "focus", "width", "address")
     failures = ["unknown"]
@@ -79,11 +79,13 @@ def wait_for_app(client, url, first):
         if str(exc) != "wrong-app":
             raise
         stage = "initial" if first else "restarted"
-        raise Mismatch("wrong-app-" + stage + "-" + "-".join(failures)) from None
+        requests = visits[before:].count(url)
+        receipt = ("none", "one", "multiple")[min(requests, 2)]
+        raise Mismatch("wrong-app-" + stage + "-" + "-".join(failures) + "-requests-" + receipt) from None
 
 
 def launch_app(ctx, client, url, first):
-    start_settings(client)
+    start_settings(ctx, client)
     if first:
         contact(ctx, client)
     existing = set(client.handles())
@@ -91,13 +93,15 @@ def launch_app(ctx, client, url, first):
     _, wait, click, _ = controls(client)
     click("open-web-apps", '//*[@id="appMenu-ssb-button"]')
     wait("missing-app", f'document.getElementById("ssb-{ADDRESS_ID}")?.getClientRects().length')
+    before = len(ctx.pages.visits)
+    require(not first or url not in ctx.pages.visits, "premature-web-app-request")
     click("launch-app", f'//*[@id="ssb-{ADDRESS_ID}"]')
     opened = until("missing-web-app", lambda: set(client.handles()) - existing)
     require(len(opened) == 1, "ambiguous-web-app")
     client.command("WebDriver:SwitchToWindow", {"handle": opened.pop(), "focus": True})
     client.context("chrome")
     client.command("WebDriver:SetWindowRect", {"width": 940 if first else 880, "height": 650, "x": 60, "y": 60})
-    wait_for_app(client, url, first)
+    wait_for_app(client, url, first, ctx.pages.visits, before)
 
 
 def position(client):
@@ -111,7 +115,9 @@ def pointer(client, url, gesture):
     points = client.script(FIELD + """
         if (!ready) return false;
         const kind = arguments[1];
-        const r = field.getBoundingClientRect(), x = Math.round(r.x + 16);
+        const r = field.getBoundingClientRect();
+        // Hit inside the previous 105px drag, never at a selection boundary.
+        const x = Math.round(r.x + 16 + (kind === "partial-menu" ? 52 : 0));
         const y = Math.round(r.y + r.height / 2);
         // Quartz uses screen points, X11 and Win32 use device pixels.
         const scale = arguments[2] === "Darwin" ? 1 : window.devicePixelRatio;
@@ -146,7 +152,7 @@ def pointer(client, url, gesture):
         points = caption_point(*points)
     require(points and len(points) == 3 and all(type(p) is int and p >= 0 for p in points),
             "missing-pointer-target-" + gesture)
-    native_gesture(*points, gesture)
+    native_gesture(*points, "menu" if gesture == "partial-menu" else gesture)
 
 
 def caption_point(pid, candidates):
@@ -293,7 +299,7 @@ def selection(client, url, read, gesture):
             return [field.selectionStart, field.selectionEnd];
         """)
         if current and current == previous and current[1] > current[0]:
-            return current[1] - current[0]
+            return current
         previous = current
         return None
 
@@ -368,10 +374,12 @@ def exercise(ctx, client, url, stage):
     """)
     check_address(flags)
     original = position(client)
-    double = selection(client, url, read, "double")
+    start, end = selection(client, url, read, "double")
+    double = end - start
     require(0 < double < len(url), "double-click-range")
     time.sleep(.75)
-    drag = selection(client, url, read, "select")
+    selected = selection(client, url, read, "select")
+    drag = selected[1] - selected[0]
     require(double < drag < len(url), "drag-range")
     ctx.capture(stage + "_selection")
     with driver_step("check-selection-position"):

@@ -58,7 +58,10 @@ class Address(unittest.TestCase):
                 self.assertNotIn("pinPromptShown", management)
                 if system == "Windows":
                     self.assertIs(app["pinPromptShown"], True)
+                    self.assertEqual(ctx.prefs["browser.startup.homepage"], ctx.pages.first)
+                    self.assertNotEqual(ctx.pages.first, app["start_url"])
                 else:
+                    self.assertNotIn("browser.startup.homepage", ctx.prefs)
                     self.assertNotIn("pinPromptShown", app)
 
     @patch("auto_address.preserve_windows_cursor", return_value=nullcontext())
@@ -87,21 +90,48 @@ class Address(unittest.TestCase):
     def test_app_readiness_keeps_all_checks_on_one_snapshot(self, sleep):
         client = Mock()
         client.script.side_effect = [[True] * 7 + [False], [False] + [True] * 7, [True] * 8]
-        address.wait_for_app(client, "url", True)
+        address.wait_for_app(client, "url", True, ["url"], 0)
         self.assertEqual(client.script.call_count, 3)
         self.assertIn("field?.value === arguments[0]", client.script.call_args.args[0])
+
+    def test_menu_launch_separates_starter_from_app_and_rejects_preloading(self):
+        for premature in (True, False):
+            client = Mock()
+            client.handles.side_effect = [["browser"], ["browser", "app"]]
+            visits = ["starter", "address"] if premature else ["starter"]
+            ctx = SimpleNamespace(pages=SimpleNamespace(visits=visits))
+            def click(action, xpath):
+                if action == "launch-app":
+                    visits.append("address")
+            with patch.object(address, "start_settings") as start, patch.object(address, "contact"), \
+                    patch.object(address, "open_menu"), patch.object(address, "controls",
+                    return_value=(None, Mock(), click, None)), patch.object(address, "wait_for_app") as ready:
+                if premature:
+                    with self.assertRaisesRegex(Mismatch, "^premature-web-app-request$"):
+                        address.launch_app(ctx, client, "address", True)
+                    ready.assert_not_called()
+                    client.command.assert_not_called()
+                else:
+                    address.launch_app(ctx, client, "address", True)
+                    ready.assert_called_once_with(client, "address", True, visits, 1)
+                start.assert_called_once_with(ctx, client)
+                self.assertEqual(visits, ["starter", "address"])
+                client.navigate.assert_not_called()
 
     @patch("auto_apps.time.sleep")
     def test_app_timeout_identifies_launch_and_final_conditions_without_browser_data(self, sleep):
         client = Mock()
-        for first, stage in ((True, "initial"), (False, "restarted")):
+        for first, stage, count, label in ((True, "initial", 0, "none"), (False, "restarted", 1, "one"),
+                                           (False, "restarted", 3, "multiple")):
             client.script.side_effect = [[False] * 8, [True, True, False, False, True, False, True, True]]
             with patch("auto_apps.time.monotonic", side_effect=[0, 1, 19, 20]), self.assertRaisesRegex(
-                    Mismatch, "^wrong-app-" + stage + "-document-navigation-focus$"):
-                address.wait_for_app(client, "private", first)
+                    Mismatch, "^wrong-app-" + stage + "-document-navigation-focus-requests-" + label + "$"):
+                address.wait_for_app(client, "private", first, ["private", "starter"] + ["private"] * count, 1)
         client.script.side_effect = [[True] * 7 + ["private"]]
         with self.assertRaisesRegex(Mismatch, "^invalid-app-snapshot$"):
-            address.wait_for_app(client, "private", True)
+            address.wait_for_app(client, "private", True, [], 0)
+        client.navigate.assert_not_called()
+        client.command.assert_not_called()
 
     @patch("auto_address.platform.system", return_value="Windows")
     @patch("ctypes.windll", create=True)
@@ -288,7 +318,7 @@ class Address(unittest.TestCase):
                 raise RuntimeError("WebDriver:ExecuteScript: {'error': 'javascript error', 'message': 'private'}")
             self.fail("unexpected browser operation")
         client.script.side_effect = script
-        with patch.object(address, "selection", side_effect=[3, 12]), patch.object(address, "pointer"), \
+        with patch.object(address, "selection", side_effect=[[0, 3], [2, 14]]), patch.object(address, "pointer"), \
                 patch.object(address.time, "sleep"), self.assertRaisesRegex(
                     ControlUnavailable, "^activate-address-copy-javascript-error$"):
             address.exercise(Mock(), client, "http://127.0.0.1/sample/address", "initial")
@@ -298,7 +328,7 @@ class Address(unittest.TestCase):
     def test_waits_for_completed_stable_selection(self):
         read = Mock(side_effect=[None, None, [1, 2], [1, 5], [1, 5]])
         with patch.object(address, "pointer"), patch.object(address.time, "sleep"):
-            self.assertEqual(address.selection(None, "url", read, "select"), 4)
+            self.assertEqual(address.selection(None, "url", read, "select"), [1, 5])
         self.assertEqual(read.call_count, 5)
 
     def test_each_observation_required_on_both_launches(self):

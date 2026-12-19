@@ -58,7 +58,7 @@ def _require_model(state: dict) -> None:
     if "models" in state:
         selected.append(state["models"]["currentModelId"])
     if not selected or any(value != MODEL for value in selected):
-        raise ValueError("ACP did not confirm the required model")
+        raise _Rejected("ACP did not confirm the required model")
 
 
 def _unique(pairs: list) -> dict:
@@ -66,6 +66,10 @@ def _unique(pairs: list) -> dict:
     if len(record) != len(pairs):
         raise ValueError("Duplicate JSON key")
     return record
+
+
+class _Rejected(ValueError):
+    """Only fixed categories may leave the credentialed process."""
 
 
 async def _exchange(process, request_id: int, method: str, params: dict) -> dict:
@@ -80,8 +84,16 @@ async def _exchange(process, request_id: int, method: str, params: dict) -> dict
         if remaining < 0:
             raise ValueError("ACP stream exceeded budget")
         message = json.loads(line, object_pairs_hook=_unique)
-        if message["jsonrpc"] != "2.0" or "error" in message:
+        if message["jsonrpc"] != "2.0":
             raise ValueError("ACP error")
+        if "error" in message:
+            stage = {"initialize": "initialize", "session/new": "session"}.get(method, "prompt")
+            if stage == "prompt" and any(b.get("type") == "image" for b in params.get("prompt", [])):
+                stage = "image-prompt"
+            error = message["error"]
+            code = error.get("code") if isinstance(error, dict) else None
+            reason = "rpc-32013" if type(code) is int and code == -32013 else "rpc-error"
+            raise _Rejected(stage + "/" + reason)
         if "id" in message:
             if "method" in message or type(message["id"]) is not int or message["id"] != request_id:
                 raise ValueError("Unexpected ACP request or reply")
@@ -91,7 +103,7 @@ async def _exchange(process, request_id: int, method: str, params: dict) -> dict
             if method != "session/prompt":
                 return result
             if result["stopReason"] != "end_turn":
-                raise ValueError("Incomplete ACP turn")
+                raise _Rejected("Incomplete ACP turn")
             answer = json.loads("".join(text), object_pairs_hook=_unique)
             if not isinstance(answer, dict):
                 raise ValueError("Expected a JSON object")
@@ -104,7 +116,7 @@ async def _exchange(process, request_id: int, method: str, params: dict) -> dict
         update = event["update"]
         kind = update["sessionUpdate"]
         if kind in ("tool_call", "tool_call_update"):
-            raise ValueError("ACP tools are disabled")
+            raise _Rejected("ACP tools are disabled")
         if method == "session/prompt":
             if event["sessionId"] != params["sessionId"]:
                 raise ValueError("Wrong ACP session")
@@ -112,7 +124,7 @@ async def _exchange(process, request_id: int, method: str, params: dict) -> dict
                 _require_model(update)
             if kind == "agent_message_chunk" and update["content"]["type"] == "text":
                 text.append(update["content"]["text"])
-    raise ValueError("ACP disconnected")
+    raise _Rejected("ACP disconnected")
 
 
 async def _turn(binary: str, root: Path, key: str, prompt: list, dialogue=None) -> tuple[str, dict]:
@@ -152,7 +164,7 @@ async def _turn(binary: str, root: Path, key: str, prompt: list, dialogue=None) 
             async def send(instructions, data, images=()):
                 nonlocal request_id
                 if images and init.get("agentCapabilities", {}).get("promptCapabilities", {}).get("image") is not True:
-                    raise ValueError("Image input unavailable")
+                    raise _Rejected("Image input unavailable")
                 request_id += 1
                 if request_id > 11:
                     raise ValueError("Too many ACP turns")
@@ -184,7 +196,7 @@ def _prompt(instructions, data, images=()):
     if sum(len(block["text"].encode()) for block in prompt) > 256 * 1024:
         raise ValueError("ACP input exceeds 256 KiB")
     if len(images) > 12 or sum(map(len, images)) > 8 * 1024**2:
-        raise ValueError("Visual evidence exceeds turn budget")
+        raise _Rejected("Visual evidence exceeds turn budget")
     for image in images:
         prompt.append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(image).decode()})
     return prompt
@@ -204,6 +216,12 @@ def ask(instructions: str, data: object, *, dialogue=None) -> tuple[str, dict]:
         with tempfile.TemporaryDirectory(prefix="floorp-qa-") as directory:
             turn = _turn(binary, Path(directory), key, prompt, dialogue)
             return asyncio.run(asyncio.wait_for(turn, timeout=360 if dialogue else TURN_SECONDS))
+    except _Rejected as exc:
+        raise ValueError(f"Devin ACP blocked. {exc}") from None
+    except TimeoutError:
+        raise ValueError("Devin ACP blocked. Session or turn timed out.") from None
+    except json.JSONDecodeError:
+        raise ValueError("Devin ACP blocked. Invalid JSON response.") from None
     except (OSError, LookupError, ValueError, TypeError, AttributeError, RecursionError):
         # Protocol errors can contain credentials, PR text, or model output.
         raise ValueError("Devin ACP blocked. Check authentication, model, timeout and response format.") from None
