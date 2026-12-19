@@ -6,26 +6,33 @@ export const FIREFOX_IP_PROTECTION_ENABLED_PREF =
 export const FIREFOX_IP_PROTECTION_BLOCK_CALLOUTS_PREF =
   "browser.ipProtection.blockIPProtectionCallouts";
 
+type FloorpIPProtectionEnrollment = {
+  variantId: string | null;
+  disabled: boolean;
+  optedOut: boolean;
+};
+
 type ExperimentsLike = {
-  getVariant(experimentId: string): string | null;
+  getCachedEnrollment(experimentId: string): FloorpIPProtectionEnrollment;
 };
 
 type PrefsLike = {
   setBoolPref(prefName: string, value: boolean): void;
 };
 
-export function isFloorpIPProtectionVariantEnabled(
-  variant: string | null,
+export function isFloorpIPProtectionEnrollmentEnabled(
+  enrollment: FloorpIPProtectionEnrollment,
 ): boolean {
-  return variant === "enabled";
+  return enrollment.variantId === "enabled" && !enrollment.disabled &&
+    !enrollment.optedOut;
 }
 
 export function shouldEnableFloorpIPProtection(
   experiments: ExperimentsLike,
 ): boolean {
   try {
-    return isFloorpIPProtectionVariantEnabled(
-      experiments.getVariant(FLOORP_IP_PROTECTION_EXPERIMENT),
+    return isFloorpIPProtectionEnrollmentEnabled(
+      experiments.getCachedEnrollment(FLOORP_IP_PROTECTION_EXPERIMENT),
     );
   } catch (error) {
     console.error(
