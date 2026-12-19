@@ -529,7 +529,7 @@ def main():
         require("probe" in plan and ("feedback" in plan) == (command in {"collect", "observe", "final", "publish"}),
                 "Incorrect execution phase")
         if command == "publish":
-            verify_publication(plan, read_json(summary, REPORT_LIMIT), read_json(observation),
+            verify_publication(plan, read_json(summary, REPORT_LIMIT), read_json(observation, REPORT_LIMIT),
                                read_json(ARTIFACT / "verdict.json", REPORT_LIMIT), os.environ["QA_VERDICT_SHA"])
             artifact_id = os.environ["QA_VERDICT_ID"]
             require(re.fullmatch("[1-9][0-9]*", artifact_id), "Missing verdict artifact identity")
@@ -547,7 +547,7 @@ def main():
         elif command == "observe":
             observation.write_bytes(canonical(observe(plan, read_json(summary, REPORT_LIMIT))))
         else:
-            finalize(plan, read_json(summary, REPORT_LIMIT), read_json(observation))
+            finalize(plan, read_json(summary, REPORT_LIMIT), read_json(observation, REPORT_LIMIT))
     else:
         raise ValueError("Unknown controller phase")
 
