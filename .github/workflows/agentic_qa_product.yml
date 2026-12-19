@@ -92,7 +92,7 @@ jobs:
       - name: Install guest window manager and pointer for native PWA drag checks
         if: runner.os == 'Linux'
         run: |
-          grep -Eq '"(pwa[.]readonly-address|pwa_copy_address|pwa_copy_selection)"' _dist/agentic-qa/plan.json || exit 0
+          grep -Fq '"pwa.readonly-address"' _dist/agentic-qa/plan.json || exit 0
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends openbox xdotool
       - name: Exercise isolated Floorp profiles

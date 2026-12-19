@@ -193,6 +193,16 @@ class Controller(unittest.TestCase):
             self.ask.return_value = "operator", dict(order=[i["key"] for i in items] + ["generated.navigate"], explore=[])
             plan = ci.instructions(prepared)
             ci.recheck(plan)
+            # The protected Linux workflow installs pointer dependencies from
+            # the complete serialized plan, including during the probe.
+            path = ci.ARTIFACT / "plan.json"
+            for snapshot in (plan, with_feedback(deepcopy(plan))):
+                ci.write_plan(path, snapshot)
+                self.assertIn(b'"pwa.readonly-address"', path.read_bytes())
+                case, = [item for item in read_json(path)["cases"]
+                         if item["key"] == "pwa.readonly-address"]
+                self.assertIn("linux-x64", case["targets"])
+                self.assertIs(case["required"], True)
             receipt("<pre>")
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
