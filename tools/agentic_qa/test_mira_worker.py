@@ -68,6 +68,25 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             llm.complete_with_tools.return_value = json.dumps(dict(verdict=result, report="ui.ts: check changed UI behavior", reviewed=["1.1"]))
             self.assertEqual((await worker.assess(llm, changes, files, BASE, HEAD))[0], expected)
 
+    async def test_generated_plan_is_additive_and_visible_to_every_reviewer(self):
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Failed" if i == 0 else "Passed",
+                            report="ui.ts, a and b: case live-toggle misses false", reviewed=ids))
+            for i, ids in enumerate((["1.1"], ["2.1", "2.2"], ["1", "2"]))]
+        proposal = {"cases": [{"id": "live-toggle", "rationale": "untrusted-plan-text"}]}
+        files = {"_qa/cases.yaml": "mandatory", "a": "x"*90000, "b": "y"*90000}
+        verdict, _ = await worker.assess(llm, CHANGES, files, BASE, HEAD, proposal=proposal)
+        self.assertEqual(verdict, "Failed")
+        self.assertEqual(llm.complete_with_tools.call_count, 3)
+        for call in llm.complete_with_tools.call_args_list:
+            system, user = call.args[0]
+            self.assertNotIn("untrusted-plan-text", system["content"])
+            self.assertIn("never replace", system["content"])
+            data = json.loads(user["content"])
+            self.assertEqual(data["generated_plan"], proposal)
+            self.assertEqual(data["matrix"], {"_qa/cases.yaml": "mandatory"})
+
     async def test_all_portions_and_summary_include_revision_and_mode_policy(self):
         llm = AsyncMock()
         llm.complete_with_tools.side_effect = [

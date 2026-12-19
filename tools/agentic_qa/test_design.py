@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 """Scripted model responses check control flow only. No live Mira claims."""
+import asyncio
 from copy import deepcopy
 import json
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import design
 from design_schema import AXES, validate_design
@@ -84,6 +85,72 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                     current=AsyncMock(return_value=True))
         return await design.generate(peer, "fixture", **dict(args, **overrides))
 
+    async def test_diagnostics_only_expose_fixed_labels_and_aggregate_counts(self):
+        files = dict(FILES, **{"sensitive-name.ts": "追跡対象\n"*11000})
+        peer = Peer(revise={(1, False)})
+        with self.assertLogs(design.LOG, level="INFO") as captured:
+            result = await self.run_plan(peer, files=files)
+        self.assertEqual(result["rounds"], 2)
+        self.assertEqual(len(captured.records), 2 * len(peer.calls))
+        portions = sum(role == "inspect" for role, _ in peer.calls)
+        self.assertGreater(portions, 1)
+        round_number = 0
+        for i, (role, data) in enumerate(peer.calls):
+            if role == "design":
+                round_number += 1
+            portion = int(data["inputs"][0]["id"].split(".")[0]) if "inputs" in data else 0
+            count = len(data["inputs"]) if portion else portions
+            for entry, state in zip(captured.records[i*2:i*2+2], ("start", "received"), strict=True):
+                self.assertRegex(entry.getMessage(),
+                    rf"^QA design role={role} round={round_number} portion={portion}/{portions} "
+                    rf"assigned={count} bytes=[1-9][0-9]* turn_limit_s=120 state={state} elapsed_ms=[0-9]+$")
+                self.assertIsNone(entry.exc_info)
+
+    async def test_turn_timeout_and_model_error_are_sanitized_and_not_retried(self):
+        for error, state in ((TimeoutError, "turn-timeout"), (RuntimeError, "model-error")):
+            def fail(*args):
+                raise error("private peer response")
+
+            peer = Peer(edit=fail)
+            with self.assertLogs(design.LOG, level="INFO") as captured, self.assertRaises(error):
+                await self.run_plan(peer)
+            self.assertEqual(len(peer.calls), 1)
+            self.assertEqual(len(captured.records), 2)
+            self.assertIn("role=design round=1 portion=1/1", captured.output[-1])
+            self.assertIn("state=" + state, captured.output[-1])
+            self.assertNotIn("private peer response", str(captured.output))
+            self.assertIsNone(captured.records[-1].exc_info)
+
+    async def test_plan_deadline_is_distinct_from_a_turn_timeout_or_external_cancellation(self):
+        for error, state in ((TimeoutError, "plan-timeout"), (asyncio.CancelledError, "plan-cancelled")):
+            started = asyncio.Event()
+            limits = []
+
+            async def wait_for(awaitable, timeout):
+                limits.append(timeout)
+                if timeout == 120:
+                    started.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        awaitable.close()
+                task = asyncio.create_task(awaitable)
+                await asyncio.sleep(0)
+                self.assertTrue(started.is_set())
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                raise error("private cancellation")
+
+            with patch.object(design.asyncio, "wait_for", wait_for), \
+                    self.assertLogs(design.LOG, level="INFO") as captured, self.assertRaises(error):
+                await self.run_plan(Peer())
+            self.assertEqual(limits, [1200, 120])
+            self.assertEqual(len(captured.records), 3)
+            self.assertIn("state=cancelled", captured.output[1])
+            self.assertIn("plan_limit_s=1200 state=" + state, captured.output[-1])
+            self.assertNotIn("private cancellation", str(captured.output))
+
     def test_model_schema_requires_exact_measurements_for_each_command(self):
         schema = design._schema("design", ["1"])
         union = schema["properties"]["cases"]["items"]["properties"]["steps"]["items"]["oneOf"]
@@ -133,6 +200,19 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["rounds"], 2)
         self.assertEqual(peer.calls[-1][1]["proposal"], proposal(True))
         validate_design(result, [CHANGE])
+
+    def test_smaller_turns_preserve_single_requests_long_lines_and_total_capacity(self):
+        def split(text):
+            rows = [({"kind": "source", "filename": "a"}, text)]
+            parts = design._partition({}, rows)
+            self.assertEqual("".join(i["text"] for part in parts for i in part), text)
+            self.assertLessEqual(len(parts), design.PARTS)
+            return parts
+
+        self.assertEqual(len(split("x" * 90000)), 1)
+        self.assertEqual(len(split(("x" * 90000 + "\n") * 2)), 2)
+        self.assertTrue(all(design._size(p) <= 72000 for p in split("abc\n" * 45000)))
+        self.assertEqual(len(split(("x" * 999 + "\n") * 980)), 9)
 
     async def test_partition_exact_coverage_and_final_reconciliation(self):
         files = dict(FILES, **{"long.ts": "追跡対象\n"*11000})
