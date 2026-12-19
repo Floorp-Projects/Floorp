@@ -25,6 +25,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # GitHub marks an all-skipped run as skipped. The protected controller
+  # requires a successful event AND a separate successful package run.
+  description:
+    if: github.event.action == 'edited' && (github.event.changes.title || github.event.changes.body)
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: echo 'Recheck current description on protected main'
+
   package:
     if: >-
       github.repository == 'Floorp-Projects/Floorp' &&
