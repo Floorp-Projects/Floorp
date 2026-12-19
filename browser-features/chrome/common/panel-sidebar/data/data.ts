@@ -210,36 +210,24 @@ export function isPanelSidebarVisible(): boolean {
 }
 
 function createIsPanelSidebarEnabled(): [Accessor<boolean>, Setter<boolean>] {
-  const [isPanelSidebarEnabled, setIsPanelSidebarEnabled] = createSignal<
-    boolean
-  >(
-    Services.prefs.getBoolPref(
-      PanelSidebarStaticNames.panelSidebarEnabledPrefName,
-      defaultEnabled,
-    ),
+  const pref = PanelSidebarStaticNames.panelSidebarEnabledPrefName;
+  const readEnabled = () => Services.prefs.getBoolPref(pref, defaultEnabled);
+  const initial = readEnabled();
+  const [isPanelSidebarEnabled, setIsPanelSidebarEnabled] = createSignal(
+    initial,
   );
   createEffect(() => {
-    Services.prefs.setBoolPref(
-      PanelSidebarStaticNames.panelSidebarEnabledPrefName,
-      isPanelSidebarEnabled(),
-    );
+    Services.prefs.setBoolPref(pref, isPanelSidebarEnabled());
   });
-  const observer = () =>
-    setIsPanelSidebarEnabled(
-      Services.prefs.getBoolPref(
-        PanelSidebarStaticNames.panelSidebarEnabledPrefName,
-        defaultEnabled,
-      ),
-    );
-  Services.prefs.addObserver(
-    PanelSidebarStaticNames.panelSidebarEnabledPrefName,
-    observer,
-  );
+  const observer = () => {
+    const next = readEnabled();
+    if (next !== isPanelSidebarEnabled()) {
+      setIsPanelSidebarEnabled(next);
+    }
+  };
+  Services.prefs.addObserver(pref, observer);
   onCleanup(() => {
-    Services.prefs.removeObserver(
-      PanelSidebarStaticNames.panelSidebarEnabledPrefName,
-      observer,
-    );
+    Services.prefs.removeObserver(pref, observer);
   });
 
   return [isPanelSidebarEnabled, setIsPanelSidebarEnabled];
