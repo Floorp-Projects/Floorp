@@ -33,6 +33,15 @@ def encode(color, channels, rows, filters, extra=b""):
 
 
 class EdgeTest(unittest.TestCase):
+    def test_violet_location_distinguishes_rail_and_page_and_excludes_transparency(self):
+        source = [bytearray([255, 255, 255, 255] * 16) for _ in range(16)]
+        source[0][:4] = bytes([220, 200, 255, 255])
+        source[8][32:36] = bytes([140, 70, 255, 255])
+        source[12][:4] = bytes([220, 200, 255, 0])
+        expected = [[1, 0, 0, 0], [0]*4, [0, 0, 1, 0], [0]*4]
+        for modes in ((1,), (0, 1, 2, 3, 4)):
+            self.assertEqual(vision_edge.violet_grid(encode(6, 4, source, modes)), expected)
+
     def test_exact_right_edge_all_channels_and_filter_dependencies(self):
         for color, channels in ((0, 1), (2, 3), (4, 2), (6, 4)):
             rows = [bytes((x * (13+y) + y*y) % 256 for x in range(173 * channels)) for y in range(86)]

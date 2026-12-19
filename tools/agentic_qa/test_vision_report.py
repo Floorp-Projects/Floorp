@@ -73,6 +73,22 @@ class ReportTest(unittest.TestCase):
         self.assertIs(rows[1]["uniform"], True)
         self.assertEqual(set(rows[2]), {"label", "sha256", "screen"})
 
+    def test_fixed_frames_require_separate_bounded_text_readings(self):
+        self.plan["probe"]["automation"] = "auto"
+        self.engine.inspect.side_effect = None
+        self.engine.inspect.return_value = "Browser with page heading"
+        self.engine.read_text.side_effect = ["First\n\nLast", "", "X" * 601]
+        data = report.describe(self.engine, self.plan, self.target, self.root, self.turns)
+        self.assertEqual([r["ocr"] for r in self.validate(data)], ["First Last", "", "X" * 600])
+        self.assertEqual(self.engine.read_text.call_args_list, [call(img) for _, img in self.frames])
+        for invalid in (None, 1, "X" * 601, "bad\0text"):
+            data["frames"][0]["ocr"] = invalid
+            with self.assertRaises(ValueError):
+                self.validate(data)
+        del data["frames"][0]["ocr"]
+        with self.assertRaises(ValueError):
+            self.validate(data)
+
     def test_wrong_binding_or_changed_pixels(self):
         for field, value in (("plan", contract.digest(dict(self.plan, run=124))),
                              ("target", "windows-x64"), ("model", "unverified")):

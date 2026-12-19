@@ -92,6 +92,22 @@ class Runtime(unittest.TestCase):
             self.enterContext(patch.object(Path, "chmod"))
         return engine
 
+    def test_text_reader_is_isolated_and_cannot_replace_visual_inference(self):
+        engine = self.engine()
+        with patch.object(vr.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(engine.read_text(PNG), "")
+            argv = run.call_args.args[0]
+            self.assertIn("--net", argv)
+            self.assertIn("--userspec=65534:65534", argv[-3])
+            self.assertIn("/usr/bin/tesseract /work/input.png", argv[-3])
+            self.assertNotIn("LD_LIBRARY_PATH", argv[-3])
+            with self.assertRaises(ValueError):
+                engine.inspect(PNG, "ocr")
+            run.return_value.returncode = 1
+            with self.assertRaises(ValueError):
+                engine.read_text(PNG)
+        self.assertFalse((self.root / "work/input.png").exists())
+
     def test_one_image_no_shell_interpolation_or_credentials(self):
         engine = self.engine()
         prompt = "Describe $(echo untrusted) and 'quotes'"
