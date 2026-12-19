@@ -73,6 +73,23 @@ class ReportTest(unittest.TestCase):
         self.assertIs(rows[1]["uniform"], True)
         self.assertEqual(set(rows[2]), {"label", "sha256", "screen"})
 
+    def test_fixed_frames_require_separate_bounded_text_readings(self):
+        self.plan["probe"]["automation"] = "auto"
+        self.engine.inspect.side_effect = None
+        self.engine.inspect.return_value = "Browser with page heading"
+        self.engine.read_text.side_effect = ["First\n\nLast", "", "X" * 1201 + " Reset"]
+        data = report.describe(self.engine, self.plan, self.target, self.root, self.turns)
+        self.assertEqual([r["ocr"] for r in self.validate(data)],
+                         ["First Last", "", "X"*395 + " ... " + "X"*794 + " Reset"])
+        self.assertEqual(self.engine.read_text.call_args_list, [call(img) for _, img in self.frames])
+        for invalid in (None, 1, "X" * 1201, "bad\0text"):
+            data["frames"][0]["ocr"] = invalid
+            with self.assertRaises(ValueError):
+                self.validate(data)
+        del data["frames"][0]["ocr"]
+        with self.assertRaises(ValueError):
+            self.validate(data)
+
     def test_wrong_binding_or_changed_pixels(self):
         for field, value in (("plan", contract.digest(dict(self.plan, run=124))),
                              ("target", "windows-x64"), ("model", "unverified")):
@@ -148,6 +165,19 @@ class ReportTest(unittest.TestCase):
                 report.generate(self.plan, self.base, self.base / "bad")
             self.assertFalse((self.base / "bad" / name).exists())
 
+    def test_capture_operations_are_case_and_stage_specific(self):
+        op = visual.capture_context
+        for key in ("common.two-window-restart", "pwa.confirm-removal",
+                    "pwa.readonly-address", "pwa.reset-deleted-container"):
+            self.assertIn("popup", op(key + "/12-contact.png"))
+            self.assertIsNone(op(key + "/12-initial.png"))
+        self.assertIn("backup confirmation", op("workspaces.reopen-layout/2-contact.png"))
+        self.assertIn("address", op("workspaces.container-history/9-contact.png"))
+        self.assertIn("vertical tabs", op("panel-sidebar.vertical-tabs/5-4.png"))
+        self.assertIn("uninstallation", op("pwa.cancel-removal/6-prompt.png"))
+        self.assertIsNone(op("generated.example/0-contact.png"))
+        self.assertIsNone(op("pwa.confirm-removal/7-not-contact.png"))
+
     def test_protected_review_requires_verified_sidecar_and_independent_agreement(self):
         root = self.base / "results" / self.target
         root.parent.mkdir()
@@ -158,6 +188,7 @@ class ReportTest(unittest.TestCase):
         async def send(instructions, data, images):
             self.assertEqual(images, ())
             self.assertEqual(data["pixel_observations"], self.report["frames"])
+            self.assertEqual(data["capture_operations"], {})
             self.assertEqual(data["observations"], observations)
             calls.append(data)
             return {"images": [dict(label=name, seen="White page with browser controls",

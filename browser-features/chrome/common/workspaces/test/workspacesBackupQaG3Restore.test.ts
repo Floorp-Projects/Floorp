@@ -1091,7 +1091,7 @@ async function testPreRestoreLimit(): Promise<void> {
 }
 
 // J-06
-async function testFreshPreRestoreGrace(): Promise<void> {
+async function testFreshPreRestoreGrace(page: string): Promise<void> {
   await inWindow(async (win) => {
     const { backup } = apis(win);
     Services.prefs.setStringPref(
@@ -1107,10 +1107,13 @@ async function testFreshPreRestoreGrace(): Promise<void> {
     );
     await settle();
     const [aged] = await writeAged("pre-restore", 1, 20 * 60_000);
-    openTab(win, `${PREFIX}/grace/a`);
+    openTab(win, page + "?case=grace");
     await settle();
+    await waitForStableTabs(win);
     const saved = await backup.backupNow();
     for (const round of [1, 2]) {
+      // As in F-21, the safety copy must not race the previous navigation.
+      await waitForStableTabs(win);
       const result = await backup.restoreBackup(saved.fileName);
       assert(
         result.success,
@@ -1325,7 +1328,10 @@ export async function runAllTests(): Promise<void> {
       fn: testFocusedWindowSelectedTabWins,
     },
     { name: "J-05/J-07/J-08 pre-restore limit", fn: testPreRestoreLimit },
-    { name: "J-06 fresh pre-restore grace", fn: testFreshPreRestoreGrace },
+    {
+      name: "J-06 fresh pre-restore grace",
+      fn: () => withLocalHistoryPages(testFreshPreRestoreGrace),
+    },
     {
       name: "workspace created during backup load survives",
       fn: testConcurrentWorkspaceDuringLoad,
