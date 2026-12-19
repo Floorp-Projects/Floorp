@@ -31,7 +31,7 @@ class Cycle(unittest.TestCase):
                         head_branch="main", status="completed", conclusion="success")
         self.artifact = dict(id=8, digest="sha256:"+"b"*64)
         self.enterContext(patch.dict(os.environ, dict(EXECUTOR=d.sha(b"a"*40), REVISION="a"*40,
-            RECEIPT_REPO="Floorp-Projects/fixture", RECEIPT_READER="fixture", GH_TOKEN="fixture")))
+            RECEIPT_REPO="fixture", RECEIPT_READER="fixture", GH_TOKEN="fixture")))
         for name in release.FILES:
             (self.root / name).write_bytes(mar(name.encode()))
         meta = dict(channel="daylight", commit="a"*40, product=dict(product_commit="a"*40, sequence="2"),
@@ -128,3 +128,32 @@ class Cycle(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.stage(*args)
         self.assertEqual(conn.request.call_count, 6)
+
+    def test_boundary_and_failed_reservation(self):
+        due = d.datetime(2027, 1, 2, 6, 5, 10, tzinfo=d.timezone.utc)
+        run = self.run | dict(created_at=due.isoformat())
+        self.enterContext(patch.object(release, "previous", return_value=(self.last, due)))
+        clock = self.enterContext(patch.object(cycle, "datetime", wraps=d.datetime))
+        self.enterContext(patch.object(cycle, "current", return_value=run))
+        preflight = self.enterContext(patch.object(release, "preflight"))
+        emit = self.enterContext(patch.object(cycle, "emit"))
+        api = self.enterContext(patch.object(release, "api"))
+        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch",
+                                    GITHUB_RUN_ID="42"))
+        clock.now.return_value = due
+        cycle.plan()
+        os.environ["GITHUB_EVENT_NAME"] = "schedule"
+        clock.now.return_value = due.replace(second=9)
+        cycle.plan()
+        api.assert_not_called()
+        emit.assert_not_called()
+        clock.now.return_value = due
+        api.return_value = dict(total_count=0, workflow_runs=[])
+        cycle.plan()
+        emit.assert_called_once()
+        preflight.assert_called_once()
+        api.side_effect = [dict(total_count=1, workflow_runs=[run | dict(id=41, conclusion="failure")]),
+                           dict(total_count=1, jobs=[dict(name="reserve", conclusion="success")])]
+        cycle.plan()
+        emit.assert_called_once()
+        preflight.assert_called_once()

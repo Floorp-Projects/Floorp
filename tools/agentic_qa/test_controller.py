@@ -184,7 +184,7 @@ class Controller(unittest.TestCase):
             def receipt(text):
                 row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
             receipt("<pre>" + marker)
-            check_counts(self.pr_input()["context"]["cases"], 38)
+            check_counts(self.pr_input()["context"]["cases"], 39)
             receipt(marker + "<pre>")
             prepared = self.pr_input()
             items = prepared["context"]["cases"]
@@ -212,7 +212,7 @@ class Controller(unittest.TestCase):
                 self.pr_input()
             signature.return_value = True
             self.changes[0]["filename"] = ".github/workflows/package.yml"
-            check_counts(self.pr_input()["context"]["cases"], 38)
+            check_counts(self.pr_input()["context"]["cases"], 39)
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
 

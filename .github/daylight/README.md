@@ -4,9 +4,14 @@
 
 Set up once on protected main. Leave publication.json empty. Use a
 main-branch-only Environment named `daylight-receipts`. Store the dedicated
-private repository slug, its reviewed 40-character main revision and a reader
-scoped to Checks read there as `DAYLIGHT_RECEIPT_REPO`,
-`DAYLIGHT_RECEIPT_REVISION` and `DAYLIGHT_RECEIPT_READER` respectively.
+private repository name without owner, its reviewed 40-character main revision
+and the client ID of a private organization GitHub App as `DAYLIGHT_RECEIPT_REPO`,
+`DAYLIGHT_RECEIPT_REVISION` and `DAYLIGHT_RECEIPT_CLIENT` respectively.
+Use an App installed only on the signer with Checks read and no write grants.
+Configure Actions OIDC trust only for this repository, protected main,
+daylight-receipts and the scheduled daylight-cycle and daylight-deliver
+workflows. The pinned token action requests a temporary reader with no App
+private key on the runner.
 Keep signing material on the private executor. Restrict its write access to
 authorized signers, audit all refs, and allow only local actions with the
 member-dispatched signing workflow. Verify the executor revision, reader,

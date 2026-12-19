@@ -37,6 +37,7 @@ jobs:
     timeout-minutes: 45
     environment: daylight-receipts
     permissions:
+      id-token: write
       actions: read
       contents: write
     env:
@@ -46,10 +47,22 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
+      - name: Check dedicated reader configuration
+        env:
+          CLIENT: ${{ secrets.DAYLIGHT_RECEIPT_CLIENT }}
+          REPO: ${{ secrets.DAYLIGHT_RECEIPT_REPO }}
+        run: '[[ -n "$CLIENT" && "$REPO" =~ ^[A-Za-z0-9_-]+$ ]]'
+      - id: reader
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
+        with:
+          client-id: ${{ secrets.DAYLIGHT_RECEIPT_CLIENT }}
+          owner: Floorp-Projects
+          repositories: ${{ secrets.DAYLIGHT_RECEIPT_REPO }}
+          permission-checks: read
       - id: receipt
         run: python3 -B .github/daylight/delivery.py receipt
         env:
-          RECEIPT_READER: ${{ secrets.DAYLIGHT_RECEIPT_READER }}
+          RECEIPT_READER: ${{ steps.reader.outputs.token }}
           REVISION: ${{ secrets.DAYLIGHT_RECEIPT_REVISION }}
           RECEIPT_REPO: ${{ secrets.DAYLIGHT_RECEIPT_REPO }}
       - if: steps.receipt.outputs.ready == 'true'

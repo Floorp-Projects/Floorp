@@ -120,7 +120,7 @@ class Device(unittest.TestCase):
                     for k, value in self.manifest["binding"].items():
                         self.assertEqual(row[k], value)
                     count += 1
-        self.assertEqual(count, 14)
+        self.assertEqual(count, 15)
 
     def test_pin_and_subprocess_isolation(self):
         with patch.dict(os.environ, {"GH_TOKEN": "synthetic-token"}), patch.object(

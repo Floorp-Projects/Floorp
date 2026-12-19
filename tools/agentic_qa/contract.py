@@ -433,6 +433,12 @@ DAYLIGHT = {
         **dict.fromkeys("missing_file missing_key empty stable multiple".split(), "UPDATE_SETTINGS_FILE_CHANNEL"),
         "valid": "updated-once",
     },
+    "daylight.scheduled-delivery": {
+        "manual": "read-only", "early": "read-only", "eligible": "reserved-once",
+        "failure": "no-rebuild", "resume": "five-added", "published": "immutable-non-latest",
+        "stable": "unchanged", "feeds": "unchanged",
+        **dict.fromkeys("busy replay altered missing invalid".split(), "no-publication"),
+    },
     "daylight.full-mar-package": {
         "receipt_match": "matched",
         **dict.fromkeys(("signer_revision", "tree_digest", "helper_mode",
@@ -471,7 +477,7 @@ def daylight_checks(key, target):
                       usb_sign_in="server-verified", platform_prompt="absent")
     system = {"linux-x64": "Linux", "windows-x64": "WINNT", "macos-arm64": "Darwin"}[target]
     cpus = ["x86_64", "aarch64"] if system == "Darwin" else ["x86_64"]
-    if key == "daylight.full-mar-package":
+    if key in {"daylight.full-mar-package", "daylight.scheduled-delivery"}:
         return checks
     expected = {}
     for cpu in cpus:

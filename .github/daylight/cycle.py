@@ -38,7 +38,7 @@ def sequence(previous, base):
 
 def receipt(key):
     executor = os.environ["REVISION"]
-    repo = os.environ["RECEIPT_REPO"]
+    repo = "Floorp-Projects/" + os.environ["RECEIPT_REPO"]
     require(re.fullmatch(r"Floorp-Projects/[A-Za-z0-9_-]+", repo) and
             hashlib.sha256(executor.encode()).hexdigest() == os.environ["EXECUTOR"],
             "Wrong receipt source")
