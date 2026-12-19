@@ -77,11 +77,12 @@ class ReportTest(unittest.TestCase):
         self.plan["probe"]["automation"] = "auto"
         self.engine.inspect.side_effect = None
         self.engine.inspect.return_value = "Browser with page heading"
-        self.engine.read_text.side_effect = ["First\n\nLast", "", "X" * 601]
+        self.engine.read_text.side_effect = ["First\n\nLast", "", "X" * 1201 + " Reset"]
         data = report.describe(self.engine, self.plan, self.target, self.root, self.turns)
-        self.assertEqual([r["ocr"] for r in self.validate(data)], ["First Last", "", "X" * 600])
+        self.assertEqual([r["ocr"] for r in self.validate(data)],
+                         ["First Last", "", "X"*395 + " ... " + "X"*794 + " Reset"])
         self.assertEqual(self.engine.read_text.call_args_list, [call(img) for _, img in self.frames])
-        for invalid in (None, 1, "X" * 601, "bad\0text"):
+        for invalid in (None, 1, "X" * 1201, "bad\0text"):
             data["frames"][0]["ocr"] = invalid
             with self.assertRaises(ValueError):
                 self.validate(data)
