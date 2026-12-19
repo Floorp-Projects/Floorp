@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Loopback pages for packaged Floorp checks and the manual upgrade exercise."""
+"""Loopback pages for packaged Floorp checks and the upgrade exercise."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -55,9 +55,9 @@ def serve():
             worker.join()
 
 
-def container_profile(pages):
+def container_profile(pages, profile=None):
     """Mirror the H-26 history in a new, separate packaged-browser profile."""
-    profile = Path(tempfile.mkdtemp(prefix="floorp-history-"))
+    profile = profile or Path(tempfile.mkdtemp(prefix="floorp-history-"))
     folder = profile / "workspaces" / "backup"
     folder.mkdir(parents=True)
     (profile / "user.js").write_text(

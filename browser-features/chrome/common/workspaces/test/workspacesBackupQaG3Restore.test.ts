@@ -2,13 +2,19 @@
 // @colocated-env browser
 // QA group g3: workspace-mode replace restore (F-*) and pre-restore safety
 // copies (J-*).
+import { withLocalHistoryPages } from "./workspace-history-pages.ts";
 import {
   assert,
   assertEquals,
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import { createRoot } from "solid-js";
-import { settle, withWindows } from "./workspace-last-tab-test-utils.ts";
+import {
+  settle,
+  waitFor,
+  waitForStableTabs,
+  withWindows,
+} from "./workspace-last-tab-test-utils.ts";
 import {
   WORKSPACE_BACKUP_CONFIG_PREF_NAME,
   WORKSPACE_BACKUP_LAST_RUN_PREF_NAME,
@@ -337,7 +343,7 @@ const inWindow = (
     }, workspaceEnabled)
   );
 
-function threeWorkspaceFile(tag: string): {
+function threeWorkspaceFile(tag: string, prefix = PREFIX): {
   file: WorkspaceBackupFile;
   ids: string[];
   names: string[];
@@ -367,11 +373,11 @@ function threeWorkspaceFile(tag: string): {
       },
     ],
     [
-      { url: `${PREFIX}/${tag}/a1`, workspaceId: ids[0] },
-      { url: `${PREFIX}/${tag}/a2`, workspaceId: ids[0], selected: true },
-      { url: `${PREFIX}/${tag}/b1`, workspaceId: ids[1] },
-      { url: `${PREFIX}/${tag}/b2`, workspaceId: ids[1], lastShown: ids[1] },
-      { url: `${PREFIX}/${tag}/c1`, workspaceId: ids[2] },
+      { url: `${prefix}/${tag}/a1`, workspaceId: ids[0] },
+      { url: `${prefix}/${tag}/a2`, workspaceId: ids[0], selected: true },
+      { url: `${prefix}/${tag}/b1`, workspaceId: ids[1] },
+      { url: `${prefix}/${tag}/b2`, workspaceId: ids[1], lastShown: ids[1] },
+      { url: `${prefix}/${tag}/c1`, workspaceId: ids[2] },
     ],
     ids[1],
   );
@@ -610,7 +616,10 @@ function lastTabCase(closeWithLastTab: boolean, exitWorkspace: boolean) {
           only,
           JSON.stringify(tabState(`${PREFIX}/last/only`)),
         );
-        await settle();
+        await waitFor(() =>
+          win.gBrowser.selectedBrowser.currentURI?.spec ===
+            `${PREFIX}/last/only`, "last tab reaches its restored location");
+        await waitForStableTabs(win);
         const saved = await backup.backupNow();
         const expected = expectedTabCount(win, saved);
         const result = await backup.restoreBackup(saved.fileName);
@@ -631,12 +640,15 @@ function lastTabCase(closeWithLastTab: boolean, exitWorkspace: boolean) {
 }
 
 // F-21
-async function testRestoreTwice(): Promise<void> {
+async function testRestoreTwice(page: string): Promise<void> {
+  const prefix = page + "?case=";
   await inWindow(async (win) => {
     const { backup } = apis(win);
-    const { file, names } = threeWorkspaceFile("twice");
+    const { file, names } = threeWorkspaceFile("twice", prefix);
     const fileName = await writeFile(file);
     for (const round of [1, 2]) {
+      // A second restore starts with a safety capture of the first round.
+      await waitForStableTabs(win);
       const result = await backup.restoreBackup(fileName);
       assert(
         result.success,
@@ -647,7 +659,7 @@ async function testRestoreTwice(): Promise<void> {
       names.forEach(workspaceIdByName);
       for (const suffix of ["a1", "a2", "b1", "b2", "c1"]) {
         assertEquals(
-          tabsWith(win, `${PREFIX}/twice/${suffix}`).length,
+          tabsWith(win, `${prefix}/twice/${suffix}`).length,
           1,
           `round ${round}: ${suffix} is not duplicated`,
         );
@@ -669,6 +681,7 @@ async function testSingleWorkspace(): Promise<void> {
       [{ url: `${PREFIX}/single/a`, workspaceId: id, selected: true }],
       id,
     ));
+    await waitForStableTabs(win);
     const result = await backup.restoreBackup(fileName);
     assert(result.success, `restore succeeds (${result.error ?? ""})`);
     const restored = workspaceIdByName("single-A");
@@ -1288,7 +1301,10 @@ export async function runAllTests(): Promise<void> {
     { name: "F-17 last tab", fn: lastTabCase(false, false) },
     { name: "F-18 closeWindowWithLastTab", fn: lastTabCase(true, false) },
     { name: "F-19 exit workspace with last tab", fn: lastTabCase(false, true) },
-    { name: "F-21 restore twice", fn: testRestoreTwice },
+    {
+      name: "F-21 restore twice",
+      fn: () => withLocalHistoryPages(testRestoreTwice),
+    },
     { name: "F-22 single workspace", fn: testSingleWorkspace },
     { name: "F-23 tabs mode into workspaces", fn: testTabsModeIntoWorkspaces },
     {

@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
+import base64
+import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -44,6 +47,29 @@ class Receipt(unittest.TestCase):
                 self.assertEqual(matched(row), verdict)
                 with self.assertRaises(ValueError):
                     audit.verify(9, BASE, HEAD, CHANGES, lambda _: [row])
+
+    def test_only_valid_outdated_description_is_a_refresh_signal(self):
+        from test_design import proposal
+        pr = dict(title="Tab selection", body="Last tab")
+        payload = dict(design=dict(proposal(), rounds=1, findings=[]),
+                       description=hashlib.sha256(b"Tab selection\nLast tab").hexdigest())
+
+        def receipt(data):
+            raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+            marker = "\nQA_DESIGN_V1=" + base64.b64encode(raw).decode()
+            return dict(self.row, body=self.row["body"].replace("</pre>", marker + "</pre>"))
+
+        valid = receipt(payload)
+        self.assertTrue(audit.description_matches(valid, pr))
+        self.assertFalse(audit.description_matches(valid, dict(pr, title="Updated")))
+        self.assertFalse(audit.description_matches(valid, dict(pr, body=None)))
+        for row in (self.row, receipt({}), receipt(dict(payload, design={})),
+                    receipt(dict(payload, description="wrong")), receipt(dict(payload, description=None)),
+                    receipt(dict(payload, extra="untrusted")),
+                    dict(valid, body=valid["body"].replace("QA_DESIGN_V1=", "QA_DESIGN_V1=??")),
+                    dict(valid, body=valid["body"].replace("<pre>", "<pre>\nQA_DESIGN_V1=duplicate"))):
+            with self.assertRaises(ValueError):
+                audit.description_matches(row, pr)
 
     def test_paginated_and_bound(self):
         pages = {"pulls/9/reviews?per_page=100&page=1": [dict(self.row, body="Normal")] * 100,

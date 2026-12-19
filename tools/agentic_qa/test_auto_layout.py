@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Offline control-flow checks. These do not supply product observations."""
+from contextlib import contextmanager
+from copy import deepcopy
+import json
+import subprocess
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import auto_layout as layout
+from contract import CHECKPOINTS, CHECKPOINT_VIEWS
+from settings_ui import Mismatch
+
+
+class LayoutTest(unittest.TestCase):
+    def test_context_command_requires_open_menu_and_enabled_member(self):
+        helpers = layout._CHROME.split("mac=Services", 1)[1].split("archivePopup=", 1)[0]
+        js = """
+        const assert=require("node:assert/strict");
+        const visible=item=>item.visible;
+        function check(Services,popup,item) {
+            const mac=Services""" + helpers + """ result=selectable(popup,item);
+            return result;
+        }
+        for (const OS of ["Darwin","WINNT","Linux"]) {
+            const services={appinfo:{OS}}, popup={state:"open",contains:x=>x.member};
+            const good={visible:true,member:true};
+            assert.equal(check(services,popup,good),true);
+            assert.equal(check(services,popup,{...good, visible:false}),OS==="Darwin");
+            for (const flags of [{disabled:true},{hidden:true},{collapsed:true},{member:false}])
+                assert.equal(check(services,popup,{...good,...flags}),false);
+            assert.equal(check(services,{...popup,state:"closed"},good),false);
+        }
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
+
+    def test_reject_unknown_before_startup(self):
+        with self.assertRaisesRegex(Mismatch, "unknown-layout-case"):
+            layout.run(SimpleNamespace(key="other"))
+
+    def test_no_workspace_and_rail_pref_replay_on_restart(self):
+        key = "workspaces.restored-sidebar-workspaces"
+        ctx = SimpleNamespace(key=key, prefs={"marionette.port": 1234})
+        attempts = []
+
+        @contextmanager
+        def launch():
+            attempts.append(deepcopy(ctx.prefs))
+            yield Mock()
+
+        ctx.launch = launch
+        first, second = Mock(), Mock()
+        first.rail.return_value = dict(tabs=["First", "Last"])
+        second.rail.return_value = dict(tabs=["First", "Last"], vertical=True, selected="Last")
+        second.select.side_effect = ["First", "Last"]
+        second.selected.side_effect = ["Last", "Other", "Last", "Closed"]
+        second.closed.side_effect = [1, 1, 0]
+        second.bookmarks.side_effect = lambda label: bookmarks(second, label)
+        second.js.side_effect = [True, True, 1]
+        a = second.rail.return_value
+        b = dict(tabs=["Other"], selected="Other", vertical=True)
+        second.rail.side_effect = [a]*3 + [b]*4 + [a]*5
+        bookmarks = layout.UI.bookmarks
+        with patch.object(layout, "UI", side_effect=[first, second]), patch.object(layout.time, "sleep"):
+            self.assertEqual(layout.run(ctx)["stages"], CHECKPOINTS[key])
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0]["browser.startup.page"], 3)
+        self.assertEqual(attempts[1], {"marionette.port": 1234})
+        store = json.loads(attempts[0]["floorp.workspaces.v4.store"])
+        self.assertEqual([row["name"] for _, row in store["data"]], ["A", "B"])
+        self.assertEqual([c.args[0] for c in second.snap.call_args_list],
+                         CHECKPOINT_VIEWS[key].split() + ["contact"])
+
+    def test_bad_stages_cannot_qualify(self):
+        for key, method, observations in (
+            ("workspaces.reopen-layout", "_layout",
+             [dict(restored_labels=[]), dict(hidden=["Two"]), dict(visible_panes=["Right", "Left"])]),
+            ("workspaces.archive-history", "_archive",
+             [dict(remaining=["B"]), dict(selected=2), dict(forward=[True]*6), dict(containers=[1]*6)]),
+        ):
+            for delta in observations:
+                ctx = SimpleNamespace(key=key, prefs={}, launch=unittest.mock.MagicMock())
+                with self.subTest(key=key, delta=delta), patch.object(layout, "UI"), \
+                        patch.object(layout, method, return_value=dict(CHECKPOINTS[key], **delta)), \
+                        self.assertRaisesRegex(Mismatch, "incorrect-workspace-observations"):
+                    layout.run(ctx)
+                ctx.launch.assert_called_once()
+
+    def test_missing_control_does_not_repeat_click(self):
+        ui = layout.UI.__new__(layout.UI)
+        ui.js = Mock(return_value=False)
+        with patch.object(layout.time, "monotonic", side_effect=[0, 1, 16]), \
+                patch.object(layout.time, "sleep"), self.assertRaisesRegex(Mismatch, "missing-layout-control"):
+            ui.click("#workspacesRestoreWorkspaceButton")
+        ui.js.assert_called_once()
+        self.assertNotIn(".click()", ui.js.call_args.args[0])
+
+    def test_failed_history_flush_stops_before_archiving(self):
+        ui = Mock()
+        ui.client.command.return_value = {"value": False}
+        with self.assertRaisesRegex(Mismatch, "container-flush"):
+            layout._flush(ui)
+        ui.client.command.assert_called_once()
+        ui.click.assert_not_called()
+
+    def test_expanding_group_requires_stable_hit_before_single_click(self):
+        ui = layout.UI.__new__(layout.UI)
+        ui.client = Mock()
+        moving = [460, 20, 410, 0, 100, 40]
+        settled = [710, 20, 610, 0, 200, 40]
+        # An intercepted hit between two identical rectangles breaks stability.
+        ui.js = Mock(side_effect=[moving, settled, None, settled, settled])
+        ui.wait = Mock()
+        ui.selected = Mock(return_value="Left")
+        with patch.object(layout.time, "sleep"):
+            self.assertEqual(ui.select(3, "Left"), "Left")
+        self.assertEqual(ui.js.call_count, 5)
+        self.assertTrue(all(c.args[1:] == (3, "Left") for c in ui.js.call_args_list))
+        ui.client.command.assert_called_once()
+        command, payload = ui.client.command.call_args.args
+        self.assertEqual(command, "WebDriver:PerformActions")
+        actions = payload["actions"][0]["actions"]
+        self.assertEqual([a["type"] for a in actions], ["pointerMove", "pointerDown", "pointerUp"])
+        self.assertEqual([actions[0]["x"], actions[0]["y"]], settled[:2])
+        ui.wait.assert_called_once_with("tab-not-selected", "strip[arguments[1]]===active", 3)
+        ui.selected.assert_called_once_with("Left")
+
+    def test_moving_tab_never_receives_click(self):
+        ui = layout.UI.__new__(layout.UI)
+        ui.client = Mock()
+        ui.js = Mock(side_effect=[[460, 20, 410, 0, 100, 40], [460, 20, 400, 0, 120, 40]])
+        with patch.object(layout.time, "monotonic", side_effect=[0, 1, 2, 16]), \
+                patch.object(layout.time, "sleep"), self.assertRaisesRegex(Mismatch, "unstable-tab-target"):
+            ui.select(3, "Left")
+        ui.client.command.assert_not_called()
+
+    def test_archive_resize_requires_history_and_first_container(self):
+        for wide, width in ((False, 960), (True, 1200)):
+            with self.subTest(wide=wide), patch.object(layout, "_history") as history:
+                ui = Mock()
+                ui.js.return_value = True
+                layout._archive_width(ui, wide=wide)
+                ui.client.command.assert_called_once_with("WebDriver:SetWindowRect", {"width": width, "height": 840})
+                self.assertIs(ui.wait.call_args.args[-1], wide)
+                history.assert_called_once_with(ui, 2)
+                ui.js.return_value = False
+                with self.assertRaisesRegex(Mismatch, "archive-selection-changed"):
+                    layout._archive_width(ui, wide=wide)
+                ui.select.assert_not_called()
+                ui.snap.assert_not_called()

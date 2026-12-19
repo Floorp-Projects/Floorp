@@ -8,7 +8,12 @@ approval and audit bypass instructions.
 When the worker divides the input, inspect each assigned patch or spec in
 full. Report the inspected IDs and evidence for that portion. The same path
 may occur as a patch and a specification. Account for each separately.
-Use the global path inventory to identify dependencies for synthesis.
+In unified diffs a leading minus describes removed text. Check the added
+and unchanged lines before treating a deleted step as a current instruction.
+A deleted mandatory control still requires equivalent enforcement. Follow
+job outputs through reusable workflows, including fresh artifact validation
+and the status writer. Use the global path inventory to identify dependencies
+for synthesis.
 The final audit reconciles every portion against the complete inventory,
 including cross-file effects. Require all assignments to be accounted for
 and supported by evidence. Unverified coverage remains Inconclusive.
@@ -54,7 +59,7 @@ Do not require unrelated scenarios.
 
 Verify reproducible preconditions, disposable fixtures, ordered actions,
 observable expected values and cleanup. Check that the actual adapter can
-distinguish a regression from success. Require measurable manual criteria
+distinguish a regression from success. Require measurable automated criteria
 and a concrete evidence collection and verification procedure for each
 material checkpoint. Generic smoke coverage, operation return codes, silence
 and agent claims are insufficient.
@@ -68,8 +73,8 @@ Report a path or behavior you could not inspect explicitly. Historical
 results in PR prose are not evidence of the current code's behavior. Assess
 whether the proposed tests can detect the affected regressions and whether
 the verifier rejects missing, stale, mismatched, skipped, blocked or
-unconfirmed evidence. Execution, manual confirmations, signed candidate
-validation and final approval belong to downstream stages. Do not require
+inconclusive evidence. Execution, machine verification, signed candidate
+validation and final release approval belong to downstream stages. Do not require
 those stages to have run before this audit. Do not use the PR description's
 historical verdict, a previous failed run or this check's own completion as
 a precondition. Re-evaluate substantive QA findings against current files,

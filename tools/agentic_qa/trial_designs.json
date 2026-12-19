@@ -1,0 +1,181 @@
+[
+  {
+    "pr": 3182,
+    "head": "b5999bff66a89bf13c9e31071e5cbcb23b5e032c",
+    "base": "645df6e3c752af2b6c28c1a60241716d308ad717",
+    "case": {
+      "id": "post-restart-selected-shell",
+      "rationale": "Restores a two-tab First/Last session, then inspects the restored selected Last tab before switching; this directly verifies the restart/shell gap and the preserved loaded branch on tab_first.",
+      "path": ".github/patches/floorp-runtime/common/reactivate-cached-tab.patch",
+      "line": "++      (state == this.STATE_LOADED ||",
+      "targets": [
+        "linux-x64",
+        "macos-arm64"
+      ],
+      "steps": [
+        {
+          "op": "navigate_first",
+          "expect": {
+            "named": true,
+            "page": "first",
+            "private": false,
+            "tablist": true
+          }
+        },
+        {
+          "op": "tab_new",
+          "expect": {
+            "named": true,
+            "page": "blank",
+            "selected": 2,
+            "tablist": true,
+            "tabs": 2
+          }
+        },
+        {
+          "op": "navigate_last",
+          "expect": {
+            "named": true,
+            "page": "last",
+            "private": false,
+            "tablist": true
+          }
+        },
+        {
+          "op": "restart",
+          "expect": {
+            "named": true,
+            "page": "last",
+            "private": false,
+            "selected": 2,
+            "tablist": true,
+            "tabs": 2,
+            "vertical": false,
+            "windows": 1
+          }
+        },
+        {
+          "op": "inspect_active",
+          "expect": {
+            "active": true,
+            "docShellIsActive": true,
+            "label": "Last",
+            "linkedPanel": true,
+            "loaded": true,
+            "named": true,
+            "page": "last",
+            "tablist": true
+          }
+        },
+        {
+          "op": "tab_first",
+          "expect": {
+            "named": true,
+            "page": "first",
+            "selected": 1,
+            "tablist": true,
+            "tabs": 2
+          }
+        },
+        {
+          "op": "inspect_active",
+          "expect": {
+            "active": true,
+            "docShellIsActive": true,
+            "label": "First",
+            "linkedPanel": true,
+            "loaded": true,
+            "named": true,
+            "page": "first",
+            "tablist": true
+          }
+        }
+      ]
+    }
+  },
+  {
+    "pr": 3191,
+    "head": "03592a7589834d427d966243ea3854c4a375b9e2",
+    "base": "73aede4d976efb4c836c43d427110c1bf0b61577",
+    "case": {
+      "id": "vertical-toggle-sync-restart",
+      "rationale": "Exercises the new pref observer in both directions and proves the synced style survives session restore via the configs.ts registration and guarded write-back; linux-x64 suffices because the logic is platform-independent pref handling.",
+      "path": "browser-features/chrome/common/designs/configs.ts",
+      "line": "+    const removeVerticalTabsObserver = addVerticalTabsObserver(",
+      "targets": [
+        "linux-x64"
+      ],
+      "steps": [
+        {
+          "op": "inspect_tab_style",
+          "expect": {
+            "named": true,
+            "tablist": true,
+            "tabbarStyle": "horizontal",
+            "vertical": false,
+            "revamp": true
+          }
+        },
+        {
+          "op": "vertical_on",
+          "expect": {
+            "named": true,
+            "tablist": true,
+            "vertical": true
+          }
+        },
+        {
+          "op": "inspect_tab_style",
+          "expect": {
+            "named": true,
+            "tablist": true,
+            "tabbarStyle": "vertical",
+            "vertical": true,
+            "revamp": true
+          }
+        },
+        {
+          "op": "vertical_off",
+          "expect": {
+            "named": true,
+            "tablist": true,
+            "vertical": false
+          }
+        },
+        {
+          "op": "inspect_tab_style",
+          "expect": {
+            "named": true,
+            "tablist": true,
+            "tabbarStyle": "horizontal",
+            "vertical": false,
+            "revamp": true
+          }
+        },
+        {
+          "op": "restart",
+          "expect": {
+            "named": true,
+            "page": "blank",
+            "private": false,
+            "selected": 1,
+            "tablist": true,
+            "tabs": 1,
+            "vertical": false,
+            "windows": 1
+          }
+        },
+        {
+          "op": "inspect_tab_style",
+          "expect": {
+            "named": true,
+            "tablist": true,
+            "tabbarStyle": "horizontal",
+            "vertical": false,
+            "revamp": true
+          }
+        }
+      ]
+    }
+  }
+]

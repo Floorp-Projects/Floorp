@@ -188,10 +188,14 @@ def proof_file(root, name):
 
 
 def batch(plan, target):
+    if "probe" in plan and "feedback" not in plan:
+        return [plan["probe"]] if target in plan["probe"]["targets"] else []
     items = {c["key"]: c for c in plan["cases"]}
     ordered = [items[k] for k in plan.get("order", items)]
     if "exploration" in plan:
         ordered.append(plan["exploration"])
+    if "feedback" in plan:
+        ordered.append(plan["feedback"]["action"])
     return [item for item in ordered if target in item["targets"]]
 
 
@@ -201,10 +205,6 @@ def record(plan, target, rows, root):
         item = items[row["key"]]
         row.update(binding(plan, target, item))
         row["evidence"] = {name: proof_file(root, name) for name in row["evidence"]}
-    for item in items.values():
-        if item["automation"] == "manual":
-            rows.append(dict(binding(plan, target, item), status="manual-required",
-                             observed={}, duration_ms=0, evidence={}))
     (root / "results.json").write_bytes(canonical(rows))
 
 
@@ -252,6 +252,35 @@ def check_proof(row, item, root, used, builds, identity):
                 "Inconsistent Floorp BuildID2")
         return actual["build_id2"]
 
+    if item["automation"] == "generated":
+        from design_schema import validate_steps
+        validate_steps(item["steps"])
+        launches = 1 + sum(s["op"] == "restart" for s in item["steps"])
+        for _ in range(launches):
+            boot(build)
+            require(canonical(next(events, None)) == b'{"exit":0}', "Unclean generated run")
+        labels = row["observed"]["captures"]
+        require(not list(events) and set(labels) == {f"s{i}" for i in range(len(item["steps"]))}
+                and len(labels) == len(pictures) and set(labels.values()) == set(pictures)
+                and all(name.endswith("-" + label + ".png") for label, name in labels.items())
+                and canonical(row["observed"]["trace"]) == canonical([
+                    {"op": s["op"], "actual": s["expect"]} for s in item["steps"]
+                ]), "Generated trace or image coverage mismatch")
+        return
+    if item["automation"] == "browser":
+        key = item["key"]
+        if item["fixture"] == "previous-stable":
+            boot(build["previous"])
+            require(canonical(next(events, None)) == b'{"exit":0}', "Previous quit failed")
+        restart = key in {"common.two-window-restart", "pwa.confirm-removal", "pwa.reset-deleted-container",
+                          "workspaces.restored-sidebar-workspaces", "workspaces.upgrade-workspace-backup"}
+        for _ in range(2 if restart else 1):
+            boot(build)
+            require(canonical(next(events, None)) == b'{"exit":0}', "Candidate quit failed")
+        require(list(events) == [], "Unexpected browser events")
+        scenario_evidence(key, row["observed"], pictures, root)
+        return
+
     first = boot(build["previous"] if "update" in item["steps"] else build)
     expected_screens, saved, backup = 1, None, None
     for step in item["steps"]:
@@ -297,35 +326,6 @@ def check_proof(row, item, root, used, builds, identity):
             "Incomplete shutdown or session consumption evidence")
 
 
-def check_unstarted(row, item, root, used, identity):
-    """A partial or failed product run is never a display outage."""
-    require(row.get("observed") == {}, "Product observations cannot be superseded")
-    if item["automation"] == "manual":
-        require(row["status"] == "manual-required" and row["evidence"] == {}
-                and type(row["duration_ms"]) is int and row["duration_ms"] == 0,
-                "Invalid planned manual row")
-        return
-    require(row["status"] == "blocked" and row["target"].startswith("linux-")
-            and row.get("reason") == "environment" and row.get("version") == row.get("build_id") == ""
-            and positive(row["duration_ms"]), "No manual override for ambiguous execution")
-    log, pictures = check_log(row, item, root, used, identity)
-    require(not pictures and log.get("reason") == "environment"
-            and log["events"] == [{"blocked": "no-display"}], "Missing prelaunch display evidence")
-
-
-class MissingConfirmation(ValueError):
-    """A maintainer has not yet submitted a result for this binding."""
-
-
-def manual_obligation(item):
-    # A screenshot cannot replace proof of which build consumed a saved
-    # session or the byte-level checks performed after a clean shutdown.
-    if item["automation"] == "auto":
-        require(not {"restore", "recent-backup", "pwa-cancel"}.intersection(item["steps"]),
-                "This case requires automated evidence on a working display")
-    return item
-
-
 REOPEN_STAGES = {
     "tabs": [["Settings", page] for page in ("Last", "First", "Last")],
     "selected": ["Last", "First", "Last"], "index": [2, 1, 2],
@@ -335,7 +335,7 @@ REOPEN_STAGES = {
 
 
 def history_checkpoints(data, key):
-    """Require a bound record and three screenshots for a manual reopen."""
+    """Require a bound record and three screenshots for a backup reopen."""
     fields = data.get("history")
     require(isinstance(fields, tuple), "Missing reopen checkpoints")
     result = unique(fields)
@@ -360,7 +360,7 @@ def history_checkpoints(data, key):
 
 
 # The values are observed before each transition, not reconstructed from
-# the final state. A maintainer still checks the labeled PNG against them.
+# the final state. The independent observer also checks the PNGs.
 CHECKPOINTS = {
     "workspaces.archive-history": dict(archived=["B"], remaining=[], restored=["B"], tabs=2,
         selected=1, containers=[1, 1, 1, 2, 2, 2], positions=[2, 1, 2, 2, 1, 2],
@@ -403,7 +403,7 @@ CHECKPOINT_VIEWS = {
     "workspaces.restored-sidebar-workspaces": "initial first last other returned",
     "workspaces.upgrade-workspace-backup": "initial reset reopened",
     "workspaces.reopen-layout": "initial cleared reopened collapsed expanded panes",
-    "common.two-window-restart": "before after",
+    "common.two-window-restart": "before before_b after after_b",
 }
 
 
@@ -427,6 +427,9 @@ DAYLIGHT = {
         "valid": "updated-once",
     },
     "daylight.full-mar-package": {
+        "receipt_match": "matched",
+        **dict.fromkeys(("signer_revision", "tree_digest", "helper_mode",
+                         "candidate_digest", "missing_receipt"), "no-handoff"),
         **dict.fromkeys("digest commit companion platform sequence machine_version header".split(), "no-handoff"),
         "retention": "approved", "unsigned": "rejected-unpublished", "metadata": "matched",
         **dict.fromkeys(["linux", "windows", "universal"], "MAR1/0/floorp-daylight/163.0"),
@@ -563,7 +566,7 @@ def check_views(key, data):
 
 
 def check_stages(key, fields):
-    require(isinstance(fields, tuple), "Missing manual checkpoints")
+    require(isinstance(fields, tuple), "Missing scenario checkpoints")
     stages = unique(fields)
     expected = CHECKPOINTS[key]
     if key == "workspaces.container-history":
@@ -574,96 +577,38 @@ def check_stages(key, fields):
         created = stages.get("created_container")
         require(positive(created) and created != 1, "Expected a new temporary container")
         expected = dict(expected, created_container=created, saved_container=created)
-    require(canonical(stages) == canonical(expected), "Incorrect manual checkpoints")
+    require(canonical(stages) == canonical(expected), "Incorrect scenario checkpoints")
     return stages
 
 
-def check_running_build(plan, item, proof, data):
-    target = data.get("target")
-    require(isinstance(target, str) and target in plan["candidates"] and target in item["targets"]
-            and digest(binding(plan, target, item)) == proof, "Wrong manual target")
-    build = plan["candidates"][target]
-    identities = {}
-    for field, expected in [("running", build)] + (
-            [("previous_running", build["previous"])] if item["fixture"] == "previous-stable" else []):
-        fields = data.get(field)
-        require(isinstance(fields, tuple), "Missing manual build identity")
-        actual = unique(fields)
-        expected_fields = dict(version=expected["version"], floorp_version=expected["floorp_version"],
-                               build_id=expected["build_id"], platform_id=expected["build_id"],
-                               abi="aarch64" if target.endswith("arm64") else "x86_64",
-                               sha256=expected.get("sha256", expected.get("digest")))
-        require(all(actual.get(k) == v for k, v in expected_fields.items())
-                and isinstance(actual.get("build_id2"), str)
-                and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", actual["build_id2"])
-                and ("build_id2" not in expected or actual["build_id2"] == expected["build_id2"]),
-                "Manual build differs from candidate")
-        identities[field] = actual
-    return dict(target=target, **identities)
-
-
-def manual_confirmations(plan, pending, comments, maintainers):
-    """Resolve each pending binding from GitHub metadata, independent of the runner."""
-    if not pending:
-        return []
-    required, matches = set(pending), {}
-    require(isinstance(pending, dict), "Missing measured expectations")
-    launches = {}
-    for comment in comments:
-        user = comment.get("user") or {}
-        if (not positive(user.get("id")) or user["id"] not in maintainers or user["type"] != "User"
-                or comment["commit_id"] != plan["head"] or not comment["body"].startswith(("floorp-qa-v1\n", "floorp-qa-v1\r\n"))):
-            continue
-        raw = comment["body"].split("\n", 1)[1]
-        # An earlier attempt on this commit can have malformed proof. Check
-        # *all* binding fields before enforcing uniqueness on this attempt.
-        try:
-            fields = json.loads(raw, object_pairs_hook=tuple)
-        except (ValueError, RecursionError):
-            require(not any(proof in raw for proof in required), "Invalid manual confirmation")
-            continue
-        if not isinstance(fields, tuple) or not any(
-            k == "binding" and isinstance(v, str) and v in required for k, v in fields
-        ):
-            continue
-        data = unique(fields)
-        require(data["binding"] not in matches, "Ambiguous maintainer confirmation")
-        require(positive(comment["id"]) and comment["created_at"] == comment["updated_at"]
-                and data["status"] == "pass"
-                and isinstance(data["observed"], str) and 12 <= len(data["observed"].strip()) <= 2048,
-                "Invalid manual observation")
-        item = pending[data["binding"]]
-        measured = data.get("measured")
-        require(isinstance(measured, tuple) and
-                canonical(unique(measured)) == canonical(item["expect"]),
-                "Manual measurements differ from the audited expectation")
-        data["measured"] = dict(measured)
-        png(base64.b64decode(data["screenshot"], validate=True))
-        matches[data["binding"]] = {"user": user["id"], "comment": comment["id"], **{
-            k: data[k] for k in ("binding", "measured", "observed", "screenshot")
-        }}
-        identity = check_running_build(plan, item, data["binding"], data)
-        instance = identity["running"]["build_id2"]
-        require(launches.setdefault(identity["target"], instance) == instance, "Inconsistent manual build")
-        matches[data["binding"]].update(identity)
-        if item["key"] in CHECKPOINTS:
-            matches[data["binding"]]["stages"] = check_stages(item["key"], data.get("stages"))
-        if item["key"] in {"workspaces.reopen-recent-backup", "workspaces.upgrade-workspace-backup"}:
-            matches[data["binding"]]["history"] = history_checkpoints(data, item["key"])
-        if item["key"].startswith("daylight."):
-            require(item["key"] in DAYLIGHT, "Unknown Daylight proof contract")
-            matches[data["binding"]]["stages"] = daylight_proof(item["key"], data)
-        if item["key"] in CHECKPOINTS or item["key"] in DAYLIGHT:
-            matches[data["binding"]]["views"] = check_views(item["key"], data)
-    if matches.keys() != required:
-        raise MissingConfirmation("Missing maintainer confirmation")
-    return [matches[proof] for proof in pending]
+def scenario_evidence(key, measured, pictures, root):
+    """Recompute all transition oracles against files in the bound action log."""
+    labels = measured["captures"]
+    require(set(labels.values()) == set(pictures) and len(labels) == len(pictures),
+            "Unbound scenario images")
+    def image(name):
+        return base64.b64encode((root / labels[name]).read_bytes()).decode()
+    data = dict(screenshot=image("contact"), stages=tuple(measured["stages"].items()))
+    expected = {"contact"}
+    if key in {"workspaces.reopen-recent-backup", "workspaces.upgrade-workspace-backup"}:
+        expected.update(("back", "forward"))
+        data["history"] = tuple(dict(measured["history"], back=image("back"), forward=image("forward")).items())
+        history_checkpoints(data, key)
+    if key in CHECKPOINTS:
+        check_stages(key, data["stages"])
+        views = CHECKPOINT_VIEWS[key].split()
+        expected.update(views)
+        data["views"] = tuple((name, image(name)) for name in views)
+        check_views(key, data)
+    require(expected == set(labels), "Unexpected scenario image")
 
 
 def inspect_results(plan, roots):
-    """Check every product result before asking for any missing human proof."""
-    require(set(roots) == set(plan["candidates"]), "Incomplete runner set")
-    summary, pending = {"results": [], "investigate": []}, {}
+    """Require complete machine evidence for every applicable target."""
+    expected = set(plan["probe"]["targets"]) if "probe" in plan and "feedback" not in plan else set(plan["candidates"])
+    require(set(roots) == expected, "Incomplete runner set")
+    device_logs = set()
+    summary = {"results": [], "investigate": []}
     for target, root in roots.items():
         todo = {case["key"]: case for case in batch(plan, target)}
         build = plan["candidates"][target]
@@ -675,30 +620,37 @@ def inspect_results(plan, roots):
             require(all(canonical(row[k]) == canonical(v) for k, v in identity.items()),
                     "Result does not match frozen identity")
             status = row["status"]
-            require(status in {"blocked", "manual-required", "fail", "pass"}, "Unknown result")
+            require(status in {"blocked", "fail", "pass"}, "Unknown result")
             if status == "fail":
                 raise ValueError("Product failure requires correction and a new run")
             if status == "pass":
-                require(item["automation"] == "auto" and positive(row["duration_ms"])
+                require(item["automation"] in {"auto", "browser", "generated"} and positive(row["duration_ms"])
                         and (row["version"], row["build_id"]) == (build["version"], build["build_id"])
-                        and canonical(row["observed"]) == canonical(item["expect"]),
+                        and (item["automation"] in {"browser", "generated"} or canonical(row["observed"]) == canonical(item["expect"])),
                         "Measured values differ from the audited expectation")
                 check_proof(row, item, root, used, builds, identity)
             elif item["required"]:
-                check_unstarted(row, item, root, used, identity)
-                proof = digest(identity)
-                require(proof not in pending, "Duplicate manual obligation")
-                pending[proof] = manual_obligation(item)
+                raise ValueError(f"Required case blocked on {target}: {item['key']}")
             else:
                 summary["investigate"].append([target, item["key"], status])
             summary["results"].append({
                 k: row[k] for k in ("target", "key", "duration_ms", "status", "observed")
             })
+        # Device rows cannot come from the PR product. Only separate signed
+        # lab bundles for the final plan can discharge those obligations.
+        for key, item in list(todo.items()):
+            if (item["automation"] != "device" or key not in DAYLIGHT or
+                    plan["mode"] != "pr" or "feedback" not in plan):
+                continue
+            import device
+            import device_delivery
+            verified = device.verify(plan, target, item, root / key, device_delivery.key(), used=device_logs)
+            summary["results"].append({k: verified[k] for k in (
+                "target", "key", "duration_ms", "status", "observed")})
+            del todo[key]
         require(not todo, "Missing planned results")
-    return summary, pending
+    return summary
 
 
-def aggregate(plan, roots, comments=(), maintainers=()):
-    """Check the entire Cartesian obligation set against a previously verified plan."""
-    summary, pending = inspect_results(plan, roots)
-    return dict(summary, manual=manual_confirmations(plan, pending, comments, maintainers))
+def aggregate(plan, roots):
+    return inspect_results(plan, roots)

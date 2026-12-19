@@ -26,7 +26,7 @@ class FullReview(unittest.TestCase):
 
     def ask(self, prompt, payload, *, dialogue=None):
         if not dialogue:
-            return "executor", dict(order=[c["key"] for c in payload["cases"]], explore=[])
+            return "executor", dict(order=[c["key"] for c in payload["cases"]], explore=[], probe=['startup','tabs'])
         stage = "create" if not self.calls else "audit"
 
         async def send(instructions, data):

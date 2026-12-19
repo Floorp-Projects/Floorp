@@ -27,6 +27,24 @@ class Workflows(unittest.TestCase):
         self.assertEqual(checkout["persist-credentials"], "false")
         self.assertNotIn("fetch-depth", jobs["gate"]["steps"][0]["with"])
 
+    def test_macos_native_sandbox_and_lab_key_boundaries(self):
+        product = workflow("agentic_qa_product")
+        self.assertIn("bash tools/agentic_qa/offline-macos.sh", str(product))
+        self.assertNotIn("QA_DEVICE_PUBLIC_KEY", str(product))
+        for job in ("gate", "verify"):
+            self.assertIn("vars.AGENTIC_QA_DEVICE_PUBLIC_KEY", str(workflow("agentic_qa")["jobs"][job]))
+        wrapper = (ROOT / "tools/agentic_qa/offline-macos.sh").read_text(encoding="utf8")
+        self.assertLess(wrapper.index("github-hosted"), wrapper.index("/usr/bin/dscl"))
+        self.assertIn("out quick on ! lo0 proto { tcp udp } from any to any group", wrapper)
+        self.assertLess(wrapper.index("Status: Enabled"), wrapper.index("product.py run"))
+        self.assertNotIn("sudo -n -u", wrapper)
+        guards = ["GroupMembership", "checkmembership", "Status: Enabled",
+                  "exec /usr/bin/newgrp", 'id -g)" = 49123 ] || exit 70',
+                  'id -u)" != 0 ] || exit 70', "exec /usr/bin/env -i", "product.py run"]
+        offsets = [wrapper.index(guard) for guard in guards]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertNotIn("sandbox-exec", wrapper)
+
     def test_products_cannot_use_controller_environment_or_mutate_status(self):
         product = workflow("agentic_qa_product")
         self.assertEqual(product["permissions"], {"actions": "read", "contents": "read"})
@@ -45,6 +63,8 @@ class Workflows(unittest.TestCase):
     def test_only_xvfb_startup_failure_uses_the_display_outage_path(self):
         steps = workflow("agentic_qa_product")["jobs"]["product"]["steps"]
         script = next(s["run"] for s in steps if "xvfb-run" in s.get("run", ""))
+        self.assertIn("bash tools/agentic_qa/offline.sh", script)
+        script = script.replace("bash tools/agentic_qa/offline.sh", "python -B tools/agentic_qa/product.py run")
         wrapper = """
         python() {
           echo "$3 ${DISPLAY-unset} ${MOZ_HEADLESS-unset}"
@@ -69,7 +89,7 @@ class Workflows(unittest.TestCase):
         ]:
             with self.subTest(display=display, product=product):
                 proc = subprocess.run(["bash", "-e", "-c", wrapper + script],
-                    env=dict(RUNNER_OS="Linux", DISPLAY=":1", MOZ_HEADLESS="1",
+                    env=dict(QA_HOST="github-hosted", RUNNER_OS="Linux", DISPLAY=":1", MOZ_HEADLESS="1",
                              product_status=str(product), display_status=str(display)),
                     capture_output=True, text=True, timeout=5)
                 self.assertEqual((proc.returncode, proc.stdout.strip()), (code, event), proc.stderr)
@@ -109,10 +129,10 @@ class Workflows(unittest.TestCase):
         self.assertEqual(jobs["plan"]["if"].split("((")[0].strip(),
                          "github.repository == 'Floorp-Projects/Floorp' && github.ref == 'refs/heads/main' && github.ref_protected &&")
         self.assertIn("refs/heads/main", jobs["plan"]["if"])
-        self.assertEqual(jobs["execute"]["needs"], "plan")
+        self.assertEqual(jobs["execute"]["needs"], ["plan", "adapt"])
         self.assertNotIn("secrets", jobs["execute"])
-        self.assertEqual(jobs["gate"]["needs"], ["plan", "execute"])
-        for name, command in (("plan", "plan"), ("gate", "observe")):
+        self.assertEqual(jobs["gate"]["needs"], ["plan", "adapt", "execute"])
+        for name, command in (("plan", "plan"), ("adapt", "adapt"), ("gate", "observe")):
             job = jobs[name]
             self.assertEqual(job["environment"], "agentic-qa-controller")
             self.assertEqual(job["runs-on"], "ubuntu-24.04")
@@ -124,10 +144,17 @@ class Workflows(unittest.TestCase):
             self.assertTrue(turns[0]["run"].endswith("controller.py " + command))
             self.assertEqual(job["steps"][0]["with"]["ref"], "${{ github.sha }}")
         self.assertEqual(jobs["gate"]["steps"][-2]["id"], "final")
-        self.assertIn("QA_MAINTAINERS", jobs["gate"]["steps"][-2]["env"])
+        self.assertNotIn("QA_MAINTAINERS", jobs["gate"]["steps"][-2]["env"])
         self.assertEqual(jobs["gate"]["outputs"]["verdict_id"], "${{ steps.upload.outputs.artifact-id }}")
         self.assertEqual(jobs["gate"]["steps"][-1]["id"], "upload")
         outputs = workflow("agentic_qa")["on"]["workflow_call"]["outputs"]
+        self.assertIn("jobs.verify.outputs.verdict", outputs["verdict"]["value"])
+        verify = jobs["verify"]
+        self.assertEqual(verify["needs"], ["adapt", "gate"])
+        self.assertNotIn("environment", verify)
+        self.assertNotIn("secrets.", str(verify))
+        self.assertIn("needs.gate.outputs.verdict_id", verify["steps"][-2]["with"]["artifact-ids"])
+        self.assertIn("needs.gate.outputs.verdict_sha", verify["steps"][-1]["env"]["QA_VERDICT_SHA"])
         self.assertEqual(outputs["verdict_id"]["value"], "${{ jobs.gate.outputs.verdict_id }}")
 
     def test_status_writer_never_runs_product_or_accepts_shadow_for_enforcement(self):
@@ -139,15 +166,24 @@ class Workflows(unittest.TestCase):
         writer = trigger["jobs"]["status"]
         self.assertEqual(writer["permissions"], {"statuses": "write", "pull-requests": "read"})
         self.assertEqual(len(writer["steps"]), 1)
-        self.assertIn("needs.independent-review.result == 'success'", writer["steps"][0]["env"]["VERIFIED"])
+        self.assertIn("needs.qa.outputs.verdict_id != ''", writer["steps"][0]["env"]["VERIFIED"])
+        binding = writer["steps"][0]["env"]["VERIFIED"]
+        self.assertIn("needs.qa.outputs.verified_binding ==", binding)
+        self.assertIn("needs.qa.outputs.verdict_id, needs.qa.outputs.plan_sha,", binding)
+        self.assertIn("github.event.workflow_run.head_sha", binding)
+        qa = workflow("agentic_qa")
+        self.assertEqual(qa["on"]["workflow_call"]["outputs"]["verified_binding"]["value"],
+                         "${{ jobs.verify.outputs.verified_binding }}")
+        self.assertEqual(qa["jobs"]["verify"]["outputs"]["verified_binding"],
+                         "${{ steps.publish.outputs.verified_binding }}")
         script = writer["steps"][0]["with"]["script"]
         self.assertIn("workflow_run.head_sha", trigger["concurrency"]["group"])
         self.assertIn("pr.head.sha !== source.head_sha", script)
         self.assertIn("const ok = pr.base.sha === context.sha", script)
         self.assertIn("Floorp / Agentic QA (shadow)", script)
         self.assertIn("Floorp / Agentic QA", script)
-        download = trigger["jobs"]["independent-review"]["steps"][-2]
-        self.assertEqual(download["with"]["artifact-ids"], "${{ needs.qa.outputs.verdict_id }}")
+        self.assertNotIn("independent-review", trigger["jobs"])
+        self.assertIn("needs.qa.result == 'success'", writer["steps"][0]["env"]["VERIFIED"])
 
     def test_status_uses_only_the_merge_binding_from_protected_intake(self):
         qa = workflow("agentic_qa")
@@ -160,21 +196,24 @@ class Workflows(unittest.TestCase):
         const assert = require("node:assert/strict");
         const main = "a".repeat(40), head = "b".repeat(40), old = "c".repeat(40), merge = "d".repeat(40);
         const proof = [main, old, merge].join(":");
-        async function check(expected, base, binding, revision = merge, verified = "true", result = "success", rollout = "shadow") {
+        async function check(expected, base, binding, revision = merge, verified = "true", result = "success", rollout = "shadow", title = "Original") {
           const source = {event:"pull_request", pull_requests:[{number:9}], head_sha:head,
                           head_repository:{id:1}, path:".github/workflows/pr_qa_candidate.yml", conclusion:result};
-          const context = {sha:main, repo:{}, payload:{workflow_run:source}};
-          const env = {VERIFIED:verified, MERGE_BINDING:binding, ROLLOUT:rollout};
-          const data = {state:"open", head:{sha:head, repo:{id:1}}, base:{ref:"main", sha:base},
+          const context = {sha:main, repo:{}, payload:{workflow_run:source, action:expected === "pending" ? "requested" : "completed"}};
+          const env = {DESCRIPTION_SHA:require("node:crypto").createHash("sha256").update("Original\\n").digest("hex"),
+                       VERIFIED:verified, MERGE_BINDING:binding, ROLLOUT:rollout};
+          const data = {title,state:"open", head:{sha:head, repo:{id:1}}, base:{ref:"main", sha:base},
                         merge_commit_sha:revision};
           const writes = [], errors = [];
           const rest = {pulls:{get:async () => ({data})}, repos:{createCommitStatus:async x => writes.push(x)}};
           await report(context, {rest}, {setFailed:e => errors.push(e)}, {env});
           assert.deepEqual(writes.map(w => [w.sha, w.state]), [[head, expected]]);
           assert.equal(writes[0].context, rollout === "shadow" ? "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA");
-          assert.equal(errors.length, expected === "success" ? 0 : 1);
+          assert.equal(errors.length, expected === "failure" ? 1 : 0);
         }
         (async () => {
+          await check("pending", main, "");
+          await check("failure", main, "", merge, "true", "success", "shadow", "Edited");
           await check("success", main, "");
           await check("success", main, "", merge, "true", "success", "enforce");
           await check("success", old, proof);
@@ -189,29 +228,15 @@ class Workflows(unittest.TestCase):
         script = "async function report(context, github, core, process) {\n" + step["with"]["script"] + "}"
         subprocess.run(["node", "-e", script + harness], check=True, timeout=15)
 
-    @patch.dict(os.environ, QA_MAINTAINERS="73892113,42,567,10,56")
-    @patch("controller.recheck_evidence")
-    def test_enforcement_requires_exact_personal_review_even_for_owner_authored_pr(self, recheck):
-        plan = plan_for()
-        plan["pr_author"] = 73892113
-        verdict = dict(plan=controller.digest(plan), verdict="pass", manual=[{"user": 73892113}])
-        fingerprint = controller.digest(verdict)
-        approval = dict(state="approved", user=dict(id=73892113, type="User"), comment=fingerprint,
-                        environments=[dict(name="agentic-qa-pr-evidence")])
-        for entries in ([], [approval, approval], [dict(approval, state="rejected")],
-                        [dict(approval, user=dict(id=1, type="User"))],
-                        [dict(approval, user=dict(id=567, type="User"))],
-                        [dict(approval, user=dict(id=10, type="User"))],
-                        [dict(approval, user=dict(id=56, type="User"))],
-                        [dict(approval, user=dict(id=73892113, type="Bot"))],
-                        [dict(approval, comment="b" * 64)], [dict(approval, environments=[])]):
-            with self.assertRaises(ValueError):
-                controller.confirm_pr(plan, verdict, fingerprint, entries, 10)
-        for change in ({"plan": "0" * 64}, {"manual": []}, {"verdict": "fail"}):
-            with self.assertRaises(ValueError):
-                controller.confirm_pr(plan, dict(verdict, **change), fingerprint, [approval], 10)
-        with patch.dict(os.environ, QA_MAINTAINERS="42"), self.assertRaises(ValueError):
-            controller.confirm_pr(plan, verdict, fingerprint, [approval], 73892113)
-        recheck.assert_not_called()
-        controller.confirm_pr(plan, verdict, fingerprint, [approval], 73892113)
-        recheck.assert_called_once_with(plan, verdict)
+    def test_no_obsolete_manual_helper_in_current_documentation(self):
+        docs = (ROOT / "tools/agentic_qa/README.md").read_text(encoding="utf8")
+        for obsolete in ("manual_form.py", "Prepare a manual comment offline", "QA_MAINTAINERS"):
+            self.assertNotIn(obsolete, docs)
+        self.assertIn("device_delivery.py", docs)
+        self.assertIn("AGENTIC_QA_DEVICE_PUBLIC_KEY", docs)
+
+    def test_no_human_qa_path(self):
+        for name in ("agentic_qa", "agentic_qa_pr", "agentic_qa_product"):
+            for forbidden in ("QA_MAINTAINERS", "agentic-qa-pr-evidence", "fingerprint", "controller.py confirm"):
+                self.assertNotIn(forbidden, str(workflow(name)))
+        self.assertNotIn("secrets", workflow("agentic_qa")["jobs"]["probe"])

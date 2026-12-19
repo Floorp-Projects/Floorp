@@ -399,12 +399,13 @@ async function testTabProperties(): Promise<void> {
 async function testUrlAllowlist(): Promise<void> {
   await withWorkspaceWindow(async (win) => {
     const { backup } = api(win);
-    const blank = win.gBrowser.addTab("about:blank", {
+    // Only refused URLs may carry MARK. Gecko can preserve the label of
+    // this allowed tab in the backup, even after the initial page load.
+    win.gBrowser.addTab("about:blank", {
       triggeringPrincipal: Services.scriptSecurityManager
         .getSystemPrincipal(),
       inBackground: true,
-    }) as XULElement;
-    blank.setAttribute("label", `${MARK}-blank`);
+    });
     urlTab(win, ["about:newtab"]);
     urlTab(win, ["about:home"]);
     const refused: Record<string, string> = {
@@ -448,9 +449,6 @@ async function testUrlAllowlist(): Promise<void> {
       win.gBrowser.tabs.length - refusedTabs,
       "only refused tabs are left out",
     );
-    const blankTab = window.tabs.find((tab) => tab.title === `${MARK}-blank`);
-    // The title would contain MARK, so it is checked by position instead.
-    assert(!blankTab, "label check is done through the window count");
     assert(
       window.tabs.some((tab) => tab.url === "about:blank"),
       "A-11 about:blank tab is saved",

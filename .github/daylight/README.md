@@ -17,10 +17,21 @@ the diff to current main, including fixes that may require a rebuild.
 Replace the entire set for a new candidate. No dispatch parameter can
 select another product revision. Expired artifacts remain ineligible.
 
-Use one protected main revision containing the reviewed pins for both OS
-signers and MAR collection. Record that workflow revision in the metadata
-commit field and the product source in product.product_commit. If main
-advances between signing jobs, stop before mixing signed outputs.
+By default, both OS signing jobs and MAR collection use one protected main
+revision. If main advances, review the diff for every signer before reuse.
+Commit signed-receipts.json next to candidate.json through a reviewed PR.
+Pin candidate_sha256 to the raw candidate.json SHA-256. For windows and mac,
+record the signing run id and head_sha, plus installer with id and digest
+(sha256: prefix). Include the mac companion with its own id and digest.
+Use the successful first attempt on protected main and verify the original
+dispatch against the candidate. Remove stale receipts when replacing a
+candidate. The collector compares signing workflow, helper, entitlement,
+installer and candidate blobs and modes across revisions. Review changes to
+any indirect dependencies and extend SIGNING_FILES for new signing inputs.
+If signing behavior changes, stop and requalify the affected products.
+Record the collection revision in commit and product source in
+product.product_commit. Keep the receipts with the release record.
+
 Linux and Windows target x86_64. The macOS job requires retain=true because it
 transfers both DMGs using same-run artifacts. Do not start it before artifact
 exposure is approved. Only a first-attempt pair with matching BuildIDs may
