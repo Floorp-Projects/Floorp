@@ -428,6 +428,28 @@ function testClippedCloseButtonAppearsOnHover(): void {
       "leaving hover collapses the button again",
     );
 
+    tabs.setAttribute("tablist-has-focus", "");
+    tab.classList.add("tablist-keyboard-focus");
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "visible",
+      "tab-strip keyboard focus reveals the background close button",
+    );
+    tabs.removeAttribute("tablist-has-focus");
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "collapse",
+      "the keyboard-focus class alone does not reveal the button after focus leaves",
+    );
+    tabs.setAttribute("tablist-has-focus", "");
+    tab.classList.remove("tablist-keyboard-focus");
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "collapse",
+      "tab-strip focus alone does not reveal unrelated background buttons",
+    );
+    tabs.removeAttribute("tablist-has-focus");
+
     assertEquals(
       indicatorStyle(pinnedCloseButton).display,
       "none",

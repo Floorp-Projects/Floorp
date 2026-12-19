@@ -26,7 +26,9 @@ OPERATIONS = {
         "narrow_tabs_clipped", "close_hidden_when_off", "close_collapsed_before_hover",
         "close_not_hit_before_hover", "close_visible_on_hover", "close_hit_on_hover",
         "layout_stable_on_hover", "label_stable_on_hover", "pinned_close_hidden",
-        "close_collapsed_after_hover",
+        "selected_close_visible", "hidden_close_precedence",
+        "close_collapsed_after_hover", "close_visible_on_keyboard_focus",
+        "close_collapsed_after_keyboard_focus",
     ],
 }
 # Mandatory sequences are policy on the controller. A PR cannot remove or

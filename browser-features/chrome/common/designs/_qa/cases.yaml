@@ -2,7 +2,7 @@ area: designs
 items:
   - id: narrow-tab-close-hover
     spec: browser-features/chrome/common/designs/test/chrome-extras.test.ts
-    purpose: In clipped horizontal tabs, a hovered unpinned background tab exposes its close button without moving the tab layout.
+    purpose: In clipped horizontal tabs, a hovered or keyboard-focused unpinned background tab exposes its close button without moving the tab layout.
     modes: [pr]
     targets:
       - linux-x64
@@ -26,6 +26,10 @@ items:
       layout_stable_on_hover: true
       label_stable_on_hover: true
       pinned_close_hidden: true
+      selected_close_visible: true
+      hidden_close_precedence: true
       close_collapsed_after_hover: true
-    observation: Compare deterministic chrome observations for the native off state, enabled collapsed state, hit testing, pseudo-hover state, pinned exclusion, and tab/label geometry with the audited expectation.
+      close_visible_on_keyboard_focus: true
+      close_collapsed_after_keyboard_focus: true
+    observation: Compare deterministic chrome observations for the native off state, enabled collapsed state, hit testing, pseudo-hover and tab-strip keyboard-focus states, pinned exclusion, selected-tab continuity, hidden-close precedence, and tab/label geometry with the audited expectation.
     cleanup: Remove the disposable profile and packaged-browser install after the run.

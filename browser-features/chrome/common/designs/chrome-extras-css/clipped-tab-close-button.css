@@ -18,7 +18,8 @@
 
 #TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"]:not([orient="vertical"]):not([movingtab]):not([floorp-icon-only-tabs]) .tabbrowser-tab:not([pinned]):not([visuallyselected]):hover .tab-close-button,
 #TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"]:not([orient="vertical"]):not([movingtab]):not([floorp-icon-only-tabs]) .tabbrowser-tab:not([pinned]):not([visuallyselected]):focus-visible .tab-close-button,
-#TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"]:not([orient="vertical"]):not([movingtab]):not([floorp-icon-only-tabs]) .tabbrowser-tab:not([pinned]):not([visuallyselected]):focus-within .tab-close-button {
+#TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"]:not([orient="vertical"]):not([movingtab]):not([floorp-icon-only-tabs]) .tabbrowser-tab:not([pinned]):not([visuallyselected]):focus-within .tab-close-button,
+#TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"][tablist-has-focus]:not([orient="vertical"]):not([movingtab]):not([floorp-icon-only-tabs]) .tabbrowser-tab:not([pinned]):not([visuallyselected]).tablist-keyboard-focus .tab-close-button {
   visibility: visible !important;
   opacity: 1;
 }
