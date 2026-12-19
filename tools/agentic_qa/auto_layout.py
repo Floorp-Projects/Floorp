@@ -62,6 +62,23 @@ const w=window.wrappedJSObject, d=w.document, g=w.gBrowser, tabs=[...g.tabs], ac
 """
 
 
+_INITIAL_WORKSPACE = "w.workspacesFuncs && button('A')?.id==='workspace-'+current()"
+_SIDEBAR_READY = """vertical() && strip.includes(active) && ready(active) &&
+    !!current() && active.getAttribute('floorpWorkspaceId')?.replace(/[{}]/g,'')===current()"""
+
+_ADD_FAILURE = """
+    if (!active?.linkedPanel) return "unlinked";
+    if (active.hasAttribute("busy")) return "busy";
+    if (active.linkedBrowser.webProgress.isLoadingDocument) return "loading";
+    if (!active.linkedBrowser.browsingContext?.currentWindowGlobal?.isCurrentGlobal) return "no-current-document";
+    if (name(active)!==arguments[1]) {
+        return tabs.some(t=>t!==active && t.linkedPanel && name(t)===arguments[1])
+            ? "target-in-background" : "wrong-url";
+    }
+    return active.label!==arguments[1] ? "wrong-label" : "ready-after-timeout";
+"""
+
+
 class UI:
     def __init__(self, ctx, client):
         self.ctx, self.client = ctx, client
@@ -69,8 +86,12 @@ class UI:
                      ("First", "Last", "Other", "Closed", "Left", "Right", "One", "Two")}
         self.names = {v: k for k, v in self.urls.items()}
         self.wait("workspaces-startup", "w.gBrowserInit.delayedStartupFinished && ready(active)")
-        if ctx.key != "workspaces.reopen-layout":
-            self.wait("initial-workspace", "w.workspacesFuncs && button('A')?.id==='workspace-'+current()")
+        if ctx.key == "workspaces.restored-sidebar-workspaces":
+            # The workspace button alone does not establish that the selected
+            # tab has been attributed and moved to the rendered vertical strip.
+            self.wait("initial-workspace-rail", _INITIAL_WORKSPACE + " && " + _SIDEBAR_READY)
+        elif ctx.key != "workspaces.reopen-layout":
+            self.wait("initial-workspace", _INITIAL_WORKSPACE)
 
     def js(self, code, *args):
         return self.client.script(_CHROME + code, self.names, *args)
@@ -106,7 +127,20 @@ class UI:
               triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
             g.selectedTab=t;
         """, self.urls[title], container)
-        self.selected(title, "added")
+        try:
+            self.selected(title, "added")
+        except Mismatch as error:
+            if str(error) != "selected-page-" + title + "-added":
+                raise
+            # One read-only sample after timeout. Never retry or export page text.
+            try:
+                state = self.js(_ADD_FAILURE, title)
+            except Exception:
+                state = None
+            if state not in ("unlinked", "busy", "loading", "no-current-document", "target-in-background",
+                             "wrong-url", "wrong-label", "ready-after-timeout"):
+                state = "unknown"
+            raise Mismatch("add-selected-page-" + title + "-" + state) from None
 
     def replace_start(self, title):
         self.wait("expected-empty-workspace", "strip.length===1 && !name(active) && url(active).startsWith('about:')")
@@ -202,6 +236,34 @@ class UI:
         }).length""")
 
 
+def _check_sidebar_session(ctx):
+    # The next launch consumes this file before Marionette can report a boot.
+    # Inspect only the clean exit data, without flushing or rewriting the profile.
+    data = browser._session_bytes(ctx.profile / "sessionstore.jsonlz4")
+    try:
+        windows = browser.session.decode(data)["windows"]
+        _require(isinstance(windows, list) and len(windows) == 1, "sidebar-saved-window")
+        window = windows[0]
+        tabs, selected = window["tabs"], window["selected"]
+        _require(isinstance(tabs, list) and len(tabs) == 3, "sidebar-saved-tab-count")
+        urls = []
+        for tab in tabs:
+            entries = tab["entries"]
+            index = tab.get("index", len(entries))
+            _require(isinstance(entries, list) and type(index) is int and 1 <= index <= len(entries),
+                     "sidebar-saved-history")
+            urls.append(entries[index - 1]["url"])
+    except (ValueError, KeyError, TypeError):
+        raise Mismatch("sidebar-invalid-session") from None
+    # B can be interleaved with A. Its placement is not part of the visible order.
+    pages = ctx.pages
+    _require(urls.count(pages.other) == 1 and
+             [url for url in urls if url != pages.other] == [pages.first, pages.last],
+             "sidebar-saved-pages")
+    _require(type(selected) is int and 1 <= selected <= len(urls) and urls[selected - 1] == pages.last,
+             "sidebar-saved-selection")
+
+
 def _sidebar(ctx, prefs):
     with ctx.launch() as client:
         ui = UI(ctx, client)
@@ -215,6 +277,7 @@ def _sidebar(ctx, prefs):
         ui.switch("A")
         ui.selected("Last")
         _require(ui.rail()["tabs"] == ["First", "Last"], "source-strip")
+    _check_sidebar_session(ctx)
     for key in prefs:
         ctx.prefs.pop(key, None)
     with ctx.launch() as client:

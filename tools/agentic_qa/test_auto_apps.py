@@ -69,6 +69,45 @@ class WebApps(unittest.TestCase):
     def setUp(self):
         self.profile = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.store = self.profile / "ssb" / "ssb.json"
+        self.pages = SimpleNamespace(first="http://127.0.0.1:9090/token/first", visits=[])
+
+    @patch("auto_apps.platform.system", return_value="Windows")
+    def test_management_profiles_set_offline_home_before_launch(self, system):
+        for key in ("pwa.confirm-removal", "pwa.reset-deleted-container"):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                ctx = SimpleNamespace(key=key, isolated_guest=True, prefs={}, pages=self.pages,
+                                      profile=Path(tmp), launch=Mock(side_effect=apps.Mismatch("stop")))
+                with self.assertRaisesRegex(apps.Mismatch, "^stop$"):
+                    apps.run(ctx)
+                ctx.launch.assert_called_once_with()
+                self.assertEqual(ctx.prefs["browser.startup.homepage"], self.pages.first)
+                self.assertEqual(ctx.prefs["browser.startup.page"], 1)
+                self.assertIs(ctx.prefs["floorp.browser.ssb.enabled"], True)
+
+    @patch("auto_apps.platform.system", return_value="Windows")
+    @patch("browser._bind_settings_tab")
+    def test_starter_requires_binding_real_document_request_and_experiment(self, bind, system):
+        ctx = SimpleNamespace(pages=self.pages)
+        client = Mock()
+        bind.side_effect = apps.Mismatch("missing-idle-start-tab-no-document-remote")
+        with self.assertRaisesRegex(apps.Mismatch, "^missing-idle-start-tab-no-document-remote$"):
+            apps.start_settings(ctx, client)
+        client.script.assert_not_called()
+        bind.side_effect = None
+        for document, visits, error in (
+            (True, [], "wrong-web-app-starter"),
+            (False, [self.pages.first], "wrong-web-app-starter"),
+            (True, [self.pages.first], "missing-web-app-experiment"),
+        ):
+            self.pages.visits = visits
+            client.script.side_effect = [document, False]
+            with self.assertRaisesRegex(apps.Mismatch, "^" + error + "$"):
+                apps.start_settings(ctx, client)
+        client.script.side_effect = [True, True]
+        apps.start_settings(ctx, client)
+        self.assertEqual(client.script.call_args_list[-2].args[1], self.pages.first)
+        client.navigate.assert_not_called()
+        client.command.assert_not_called()
 
     def test_only_exact_guest_toast_receives_decline(self):
         desktop, mouse = Mock(), Mock()
@@ -143,7 +182,7 @@ class WebApps(unittest.TestCase):
         import zlib
 
         ctx = SimpleNamespace(key="pwa.reset-deleted-container", isolated_guest=True,
-                              profile=self.profile, prefs={})
+                              profile=self.profile, prefs={}, pages=self.pages)
         with patch.object(apps, "reset") as reset:
             apps.run(ctx)
         reset.assert_called_once()
@@ -267,7 +306,7 @@ class WebApps(unittest.TestCase):
             yield client
 
         ctx = SimpleNamespace(key=key, prefs={}, profile=self.profile, isolated_guest=True,
-                              launch=launch, capture=self.labels.append)
+                              launch=launch, capture=self.labels.append, pages=self.pages)
         for func in ("start_settings", "dialog", "open_apps", "remove_disposable", "viewport", "uninstall"):
             self.enterContext(patch.object(apps, func))
         self.enterContext(patch.object(apps, "controls", return_value=(Mock(), Mock(), Mock(), Mock())))
