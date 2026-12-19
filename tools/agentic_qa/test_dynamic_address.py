@@ -75,6 +75,21 @@ class GeneratedAddressTest(unittest.TestCase):
         self.assertEqual([c.args[0] for c in self.ctx.capture.call_args_list], ["s0", "s1"])
         wm.__exit__.assert_called_once()
 
+    def test_menu_close_timeout_stops_before_paste(self):
+        client = Mock()
+        client.script.side_effect = [True, [0, 0], True, False]
+        with ExitStack() as stack:
+            for name in ("launch_app", "pointer", "bind_address_content", "key"):
+                stack.enter_context(patch.object(address, name))
+            # Copy activates immediately, but the first close probe fails
+            # and the next clock reading is past the deadline.
+            stack.enter_context(patch("auto_apps.time.monotonic", side_effect=[0, 0, 0, 0, 21]))
+            stack.enter_context(patch("auto_apps.time.sleep"))
+            with self.assertRaisesRegex(Mismatch, "^address-menu-still-open$"):
+                app.measure(self.ctx, client, self.url, "pwa_copy_address")
+            address.bind_address_content.assert_not_called()
+            address.key.assert_not_called()
+
     def test_native_menu_and_paste_are_independent_requirements(self):
         for op in ADDRESS_OPS:
             partial = op == "pwa_copy_selection"

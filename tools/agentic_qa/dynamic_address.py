@@ -85,7 +85,7 @@ def measure(ctx, client, url, op):
         return true;
     """, url, start, end))
     require(selected is True, "wrong-address-selection")
-    until("address-menu-open", lambda: client.script("""
+    until("address-menu-still-open", lambda: client.script("""
         return window.wrappedJSObject.document.getElementById("textbox-contextmenu")?.state === "closed";
     """))
     address.bind_address_content(client, url)
