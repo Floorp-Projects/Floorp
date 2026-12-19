@@ -7,8 +7,8 @@ import platform
 import time
 
 import browser
-from auto_apps import contact, open_menu, require, reset_store, start_settings, until
-from pwa import URL, edit_preferences
+from auto_apps import contact, open_menu, prepare_guest, require, reset_store, start_settings, until
+from pwa import URL
 from settings_ui import ControlUnavailable, Mismatch, controls
 
 
@@ -26,7 +26,7 @@ def seed(ctx):
     app.update(id=ADDRESS_ID, start_url=url, scope=url)
     if platform.system() == "Windows":
         app["pinPromptShown"] = True
-    ctx.prefs.update(edit_preferences())
+    prepare_guest(ctx)
     ctx.prefs.update({"browser.urlbar.trimURLs": False, "browser.startup.page": 1})
     folder = ctx.profile / "ssb"
     folder.mkdir(mode=0o700)
@@ -60,7 +60,7 @@ const ready = checks.every(Boolean);
 """
 
 
-def wait_for_app(client, url, first):
+def wait_for_app(client, url, first, visits, before):
     # Report only fixed labels from the final snapshot, never a URL or page text.
     names = ("window", "init", "document", "navigation", "loading", "focus", "width", "address")
     failures = ["unknown"]
@@ -79,11 +79,13 @@ def wait_for_app(client, url, first):
         if str(exc) != "wrong-app":
             raise
         stage = "initial" if first else "restarted"
-        raise Mismatch("wrong-app-" + stage + "-" + "-".join(failures)) from None
+        requests = visits[before:].count(url)
+        receipt = ("none", "one", "multiple")[min(requests, 2)]
+        raise Mismatch("wrong-app-" + stage + "-" + "-".join(failures) + "-requests-" + receipt) from None
 
 
 def launch_app(ctx, client, url, first):
-    start_settings(client)
+    start_settings(ctx, client)
     if first:
         contact(ctx, client)
     existing = set(client.handles())
@@ -91,13 +93,14 @@ def launch_app(ctx, client, url, first):
     _, wait, click, _ = controls(client)
     click("open-web-apps", '//*[@id="appMenu-ssb-button"]')
     wait("missing-app", f'document.getElementById("ssb-{ADDRESS_ID}")?.getClientRects().length')
+    before = len(ctx.pages.visits)
     click("launch-app", f'//*[@id="ssb-{ADDRESS_ID}"]')
     opened = until("missing-web-app", lambda: set(client.handles()) - existing)
     require(len(opened) == 1, "ambiguous-web-app")
     client.command("WebDriver:SwitchToWindow", {"handle": opened.pop(), "focus": True})
     client.context("chrome")
     client.command("WebDriver:SetWindowRect", {"width": 940 if first else 880, "height": 650, "x": 60, "y": 60})
-    wait_for_app(client, url, first)
+    wait_for_app(client, url, first, ctx.pages.visits, before)
 
 
 def position(client):

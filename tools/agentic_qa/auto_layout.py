@@ -236,6 +236,34 @@ class UI:
         }).length""")
 
 
+def _check_sidebar_session(ctx):
+    # The next launch consumes this file before Marionette can report a boot.
+    # Inspect only the clean exit data, without flushing or rewriting the profile.
+    data = browser._session_bytes(ctx.profile / "sessionstore.jsonlz4")
+    try:
+        windows = browser.session.decode(data)["windows"]
+        _require(isinstance(windows, list) and len(windows) == 1, "sidebar-saved-window")
+        window = windows[0]
+        tabs, selected = window["tabs"], window["selected"]
+        _require(isinstance(tabs, list) and len(tabs) == 3, "sidebar-saved-tab-count")
+        urls = []
+        for tab in tabs:
+            entries = tab["entries"]
+            index = tab.get("index", len(entries))
+            _require(isinstance(entries, list) and type(index) is int and 1 <= index <= len(entries),
+                     "sidebar-saved-history")
+            urls.append(entries[index - 1]["url"])
+    except (ValueError, KeyError, TypeError):
+        raise Mismatch("sidebar-invalid-session") from None
+    # B can be interleaved with A. Its placement is not part of the visible order.
+    pages = ctx.pages
+    _require(urls.count(pages.other) == 1 and
+             [url for url in urls if url != pages.other] == [pages.first, pages.last],
+             "sidebar-saved-pages")
+    _require(type(selected) is int and 1 <= selected <= len(urls) and urls[selected - 1] == pages.last,
+             "sidebar-saved-selection")
+
+
 def _sidebar(ctx, prefs):
     with ctx.launch() as client:
         ui = UI(ctx, client)
@@ -249,6 +277,7 @@ def _sidebar(ctx, prefs):
         ui.switch("A")
         ui.selected("Last")
         _require(ui.rail()["tabs"] == ["First", "Last"], "source-strip")
+    _check_sidebar_session(ctx)
     for key in prefs:
         ctx.prefs.pop(key, None)
     with ctx.launch() as client:

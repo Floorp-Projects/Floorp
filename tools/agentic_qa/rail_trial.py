@@ -20,6 +20,11 @@ selected = [c for c in cases.local() if "pr" in c["modes"] and target in c["targ
 active = [c for c in selected if c["automation"] != "device"]
 contract.require({"workspaces.restored-sidebar-workspaces", "pwa.readonly-address"}
                  <= {c["key"] for c in active}, "Missing cases")
+# Diagnostic only. Keep a concise matrix while investigating first-run failures.
+active = [c for c in active if c["key"] in {
+    "pwa.confirm-removal", "pwa.readonly-address", "pwa.reset-deleted-container",
+    "workspaces.restored-sidebar-workspaces"}]
+contract.require(len(active) == 4, "Missing diagnosis")
 plan = dict(mode="pr-trial", run=int(os.environ["GITHUB_RUN_ID"]), attempt=1,
             workflow_head=os.environ["GITHUB_SHA"], head=head, candidates={target: builds[target]},
             cases=active, device_not_run=[

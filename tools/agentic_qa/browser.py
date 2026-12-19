@@ -121,6 +121,7 @@ def _browser(binary, profile, port, expected, events):
         # A command-line URL requests a competing navigation on every launch.
         host = native.HostProcess(binary, binary, profile, profile.parent, log, env=_env(), open_blank=False)
     client = None
+    stage = "marionette-session"
     try:
         def connect():
             code = host.poll()
@@ -134,8 +135,11 @@ def _browser(binary, profile, port, expected, events):
                 return None
 
         client = native.wait_for("product startup", connect, 60)
+        stage = "verify-session"
         host.verify_session(client.session)
+        stage = "chrome-context"
         client.context("chrome")
+        stage = "product-identity"
         identity = client.script("""
             const {NoranekoConstants:N} = ChromeUtils.importESModule(
               "resource://noraneko/modules/NoranekoConstants.sys.mjs");
@@ -151,12 +155,19 @@ def _browser(binary, profile, port, expected, events):
                 or ("build_id2" in expected and identity["build_id2"] != expected["build_id2"])):
             raise ValueError("Unexpected running product")
         events.append({"boot": identity})
+        stage = None
         yield client, identity
         client.script("window.setTimeout(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit), 300);")
         host.wait(timeout=30)
         if host.returncode != 0:
             raise Regression("unclean-exit")
         events.append({"exit": host.returncode})
+    except TimeoutError:
+        # Do not mislabel a case or shutdown timeout as a startup failure.
+        if stage is None:
+            raise
+        phase = "restart" if any("exit" in event for event in events) else "startup"
+        raise ControlUnavailable(f"{phase}-{stage}-timeout") from None
     finally:
         try:
             if client:
@@ -484,10 +495,14 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         raise ValueError("Unexpected upgrade order")
                     expected = candidate["previous"] if previous else candidate
                     executable = prior_binary if previous else candidate_binary
+                    # Keep the restored profile and session, but bind a fresh
+                    # transport endpoint after each verified shutdown.
+                    if events:
+                        prefs["marionette.port"] = native.unused_port()
                     (profile / "user.js").write_text("".join(
                         f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
                     ), encoding="utf-8")
-                    with _browser(executable, profile, port, expected, events) as (client, identity):
+                    with _browser(executable, profile, prefs["marionette.port"], expected, events) as (client, identity):
                         if not previous:
                             row.update(version=identity["version"], build_id=identity["build_id"])
                         if not _act(client, "startup", marker).get("ready"):
