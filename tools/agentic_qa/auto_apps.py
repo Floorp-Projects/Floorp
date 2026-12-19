@@ -575,7 +575,8 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
     done(names.every(visible) && buttons.every(visible) &&
          expected.every(s => names.filter(n => n.innerText.trim() === s).length === 1) &&
          rows.every(row => [...row.querySelectorAll("span,button")]
-             .filter(el => ["Container deleted","Reset"].includes(el.innerText.trim())).every(visible)));
+             .filter(el => el.firstChild?.textContent.trim() === "Container deleted" ||
+                           el.innerText.trim() === "Reset").every(visible)));
 }));
 """
 

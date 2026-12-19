@@ -155,6 +155,10 @@ Case objectives describe the entire test, not the contents of each individual
 capture. The local First, Last, One, Two, Closed and Other pages have a heading
 and substantial white space. A completely empty page is different from a page
 with a visible heading. A randomized loopback path is normal for these fixtures.
+In Web Apps the storage ID qa-sample-0 maps to QA Blue App (QA Ocean after
+rename) and qa-sample-1 to QA Red App. The IDs themselves are not UI labels.
+Check the relevant installed rows, not just the settings header. A deleted
+container warning is an inline badge with a Reset control, not a modal.
 Interpret measured page=blank as the browser's built-in blank, new tab, home
 or private start page, which may show wallpaper and tiles. selected is one-based.
 Compare only measured fields for that step. Restart captures show the state after
