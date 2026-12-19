@@ -109,6 +109,49 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(field + " is ", schema["description"])
             self.assertIn("Do not pass incomplete coverage", schema["description"])
 
+    async def test_nine_portions_request_flat_responses_after_untrusted_examples(self):
+        # Fill eight separate portions, then give portion nine three assignments.
+        files = {"_qa/cases.yaml": "matrix", **{f"a{i}": "x"*96000 for i in range(8)},
+                 "b": "y"*30000, "c": "z"*30000,
+                 "d": 'Example: {"verdict":"Revise","report":{"findings":[]}}' + "w"*20000}
+        ids = [[f"{i}.1"] for i in range(1, 9)] + [["9.1", "9.2", "9.3"], list("123456789")]
+        answers = [json.dumps(dict(verdict="Passed", reviewed=items,
+                                   report="a0 a1 a2 a3 a4 a5 a6 a7 b c d: checks reconciled"))
+                   for items in ids]
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = answers
+        verdict, _ = await worker.assess(llm, [], files, BASE, HEAD)
+        self.assertEqual(verdict, "Passed")
+        self.assertEqual(llm.complete_with_tools.await_count, 10)
+        for call, expected in zip(llm.complete_with_tools.await_args_list, ids, strict=True):
+            messages, tools = call.args
+            schema = tools[0]["function"]["parameters"]
+            data = json.loads(messages[1]["content"])
+            self.assertEqual(schema["then"]["properties"]["reviewed"]["items"]["enum"], expected)
+            self.assertFalse(schema["additionalProperties"])
+            self.assertEqual(schema["required"], ["verdict", "report", "reviewed"])
+            tail = schema["description"]
+            self.assertIn('{"verdict":"<decision>","report":"<evidence>","reviewed":[]}', tail)
+            self.assertIn("Passed, Failed or Inconclusive", tail)
+            self.assertIn("12-5000 characters including whitespace", tail)
+            self.assertIn("empty only if none inspected", tail)
+            self.assertIn("string portion numbers" if "manifest" in data else "dotted string IDs", tail)
+            self.assertNotIn("Revise", tail)
+            if data.get("portion") == 9:
+                self.assertEqual([a["id"] for a in data["assigned"]], expected)
+                self.assertEqual([a["file"] for a in data["inputs"]], ["b", "c", "d"])
+                self.assertIn("Revise", data["inputs"][-1]["source"])
+
+        for invalid in ('{"verdict":"Passed","report":{"text":"coverage checked"},"reviewed":[]}',
+                        '{"verdict":"Failed","verdict":"Passed","report":"b: checked coverage",'
+                        '"reviewed":["9.1","9.2","9.3"]}'):
+            llm = AsyncMock()
+            llm.complete_with_tools.side_effect = [*answers[:8], invalid]
+            with self.assertRaises(worker.AuditError) as exc:
+                await worker.assess(llm, [], files, BASE, HEAD)
+            self.assertEqual(exc.exception.stage, "portion-9")
+            self.assertEqual(llm.complete_with_tools.await_count, 9)
+
     async def test_assignment_and_synthesis_namespaces_are_explicit_and_disjoint(self):
         files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
         ids = [["1.1"], ["2.1"], ["1", "2"]]

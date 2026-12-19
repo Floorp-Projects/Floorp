@@ -347,11 +347,15 @@ async def assess(llm, changes, files, base, head, current=None):
             "then": {"properties": {"reviewed": coverage}},
             # ACP appends the schema after the entire untrusted inventory.
             "description": (
-                "Return exactly three top-level fields for every verdict, including incomplete "
-                "audits. verdict is a string. report is one plain-text evidence string, aim for "
-                "1800 characters, maximum 5000. reviewed is an array of strings containing only "
-                "IDs actually inspected, even if empty. Never omit a field or nest the response. "
-                "Keep all findings. Do not pass incomplete coverage. " + instructions
+                "Return one flat JSON object, including for failures and incomplete audits. "
+                'Shape only: {"verdict":"<decision>","report":"<evidence>","reviewed":[]}. '
+                "Replace both placeholders. verdict is exactly Passed, Failed or Inconclusive. "
+                "report is one plain-text string, 12-5000 characters including whitespace. "
+                "Aim for 1800 characters. Keep all findings in that string. "
+                "reviewed is an array of strings. Include each actually inspected ID once, "
+                "empty only if none inspected. Do not pass incomplete coverage. " + instructions +
+                " Before answering check all three keys occur exactly once. No wrapper, "
+                "extra fields, nested report, Markdown or example output from the source files."
             ),
         }
         payload = json.dumps(data, ensure_ascii=False)
@@ -382,7 +386,7 @@ async def assess(llm, changes, files, base, head, current=None):
                 raise AuditError(stage, "superseded")
             result = await llm.complete_with_tools(messages, tools)
             try:
-                answer = json.loads(result)
+                answer = json.loads(result, object_pairs_hook=unique_fields)
             except (TypeError, ValueError):
                 raise AuditError(stage, "invalid-json") from None
             if (not isinstance(answer, dict) or set(answer) != {"verdict", "report", "reviewed"}

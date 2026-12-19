@@ -14,6 +14,67 @@ from settings_ui import Mismatch
 
 
 class LayoutTest(unittest.TestCase):
+    def test_sidebar_waits_for_attributed_visible_tab_before_add(self):
+        ctx = SimpleNamespace(key="workspaces.restored-sidebar-workspaces",
+                              pages=SimpleNamespace(first="http://localhost/first"))
+        client = Mock()
+        client.script.side_effect = [True, False, True]
+        with patch.object(layout.time, "sleep") as sleep:
+            layout.UI(ctx, client)
+        sleep.assert_called_once_with(.12)
+        script = client.script.call_args.args[0]
+        self.assertIn(layout._INITIAL_WORKSPACE, script)
+        self.assertIn(layout._SIDEBAR_READY, script)
+        self.assertNotIn("g.addTab(", script)
+        js = """
+        const assert = require("node:assert/strict");
+        const current = () => "A", button = () => ({id:"workspace-A"}), w = {workspacesFuncs:{}};
+        function check(id, rail=true, shown=true, loaded=true) {
+            const active={getAttribute:key=>key==="floorpWorkspaceId" ? id : null};
+            const vertical=()=>rail, strip=shown?[active]:[], ready=()=>loaded;
+            return !!(""" + layout._INITIAL_WORKSPACE + " && " + layout._SIDEBAR_READY + """);
+        }
+        assert.equal(check("A"),true);
+        assert.equal(check("{A}"),true);
+        for (const args of [[null],["B"],["A",false],["A",true,false],["A",true,true,false]])
+            assert.equal(check(...args),false);
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
+
+    def test_added_page_failure_states(self):
+        js = """
+        const assert = require("node:assert/strict");
+        const name=t=>t.page;
+        const good={linkedPanel:"panel",page:"First",label:"First",hasAttribute:()=>false,
+                    linkedBrowser:{webProgress:{isLoadingDocument:false},browsingContext:{currentWindowGlobal:{isCurrentGlobal:true}}}};
+        function check(active, title, tabs=[active]) {
+        """ + layout._ADD_FAILURE + """
+        }
+        assert.equal(check({}, "First"), "unlinked");
+        assert.equal(check({...good,hasAttribute:key=>key==="busy"}, "First"), "busy");
+        assert.equal(check({...good,linkedBrowser:{webProgress:{isLoadingDocument:true}}}, "First"), "loading");
+        assert.equal(check({...good,linkedBrowser:{webProgress:{isLoadingDocument:false}}},"First"),"no-current-document");
+        const other={...good,page:"Other"};
+        assert.equal(check(other, "First", [other,good]), "target-in-background");
+        assert.equal(check(other, "First"), "wrong-url");
+        assert.equal(check({...good,label:"Other"}, "First"), "wrong-label");
+        assert.equal(check(good, "First"), "ready-after-timeout");
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
+
+    def test_add_timeout_never_retries_or_accepts_late_success(self):
+        for state, reason in (("wrong-label", "wrong-label"), ("ready-after-timeout", "ready-after-timeout"),
+                              ("private text", "unknown"), (RuntimeError("private path"), "unknown")):
+            ui = layout.UI.__new__(layout.UI)
+            ui.urls = {"First": "http://localhost/first"}
+            ui.js = Mock(side_effect=[None, False, state])
+            with self.subTest(state=state), patch.object(layout.time, "monotonic", side_effect=[0, 1, 15]), \
+                    patch.object(layout.time, "sleep"), \
+                    self.assertRaisesRegex(Mismatch, "^add-selected-page-First-" + reason + "$"):
+                ui.add("First")
+            self.assertEqual(sum("g.addTab(" in c.args[0] for c in ui.js.call_args_list), 1)
+            ui.js.assert_called_with(layout._ADD_FAILURE, "First")
+
     def test_context_command_requires_open_menu_and_enabled_member(self):
         helpers = layout._CHROME.split("mac=Services", 1)[1].split("archivePopup=", 1)[0]
         js = """
