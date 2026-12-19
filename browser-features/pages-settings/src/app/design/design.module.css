@@ -7,9 +7,6 @@
 .section {
   composes: section from "../../components/common/settings-sections.module.css";
 }
-.description {
-  composes: description from "../../components/common/settings-sections.module.css";
-}
 .choiceImage {
   width: 160px;
   max-width: 100%;

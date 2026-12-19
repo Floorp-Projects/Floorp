@@ -24,10 +24,12 @@ export const FLUERIAL_TAB_CORNER_CSS = `
   position: absolute !important;
   z-index: 1 !important;
   margin: 0 !important;
+  background-color: var(--identity-icon-color);
 }
 #tabbrowser-tabs[orient="horizontal"] .tabbrowser-tab[usercontextid] > .tab-stack > .tab-background > .tab-context-line {
   inset-inline: calc(var(--tab-border-radius) / 2) !important;
   inset-block-start: 0 !important;
+  width: auto !important;
   height: 2px !important;
 }
 #tabbrowser-tabs[orient="horizontal"] .tabbrowser-tab[usercontextid]:is([visuallyselected], [multiselected]) > .tab-stack > .tab-background > .tab-context-line {
