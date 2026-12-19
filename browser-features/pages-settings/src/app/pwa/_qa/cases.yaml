@@ -71,6 +71,7 @@ items:
       - Double-click a word and drag-select a distinct range. Capture the selection and check that the window did not move.
       - Select the complete address and right-click Copy. Paste into the empty fixture textarea and capture the result. Select the address and type x. Drag the surrounding toolbar.
       - Quit normally, restart with the same profile at a different window width and repeat the Web App checks with a fresh copy and paste.
+      - For the restarted copy above, start with a collapsed selection. Verify that the trusted context menu event expands it to the entire URL before Copy and that the fresh paste matches the full URL.
     expect:
       criterion: Both launches show readOnly and aria-readonly true, pointer-events auto on the field and none on the overlay, user-select text and no-drag on the input. Selection leaves the window still, the pasted text equals the complete URL, typing neither edits nor navigates and a toolbar drag moves the window at least 12 CSS pixels.
     observation: Require contact, initial_selection, initial_paste, restarted_selection and restarted_paste images, two successful application exits and the eight named observations for each launch in readonly-address.md. Missing events, repeated images or a non-app window block acceptance.

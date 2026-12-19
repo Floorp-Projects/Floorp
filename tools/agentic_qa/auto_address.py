@@ -331,7 +331,43 @@ def driver_step(label):
         raise ControlUnavailable(label) from None
 
 
-def activate_copy(client):
+def check_partial_menu(client, url, read, selected):
+    with driver_step("check-partial-menu"):
+        bounds = read("""
+            if (field.value !== arguments[0]) return null;
+            return [field.selectionStart, field.selectionEnd];
+        """)
+        require(isinstance(bounds, list) and len(bounds) == 2 and
+                all(type(n) is int for n in bounds) and 0 <= bounds[0] < bounds[1] <= len(url)
+                and bounds == selected and bounds != [0, len(url)], "lost-drag-selection")
+        pointer(client, url, "partial-menu")
+        # Inspect before dismissal. Do not restore the selection or run Copy
+        # here: the separate full-address test owns the clipboard.
+        observed = until("partial-menu", lambda: client.script("""
+            const doc = window.wrappedJSObject.document;
+            const popup = doc.getElementById("textbox-contextmenu");
+            if (popup?.state !== "open") return null;
+            const field = doc.getElementById("urlbar-input");
+            const item = doc.getElementById("edit-contextmenu-copy");
+            const ok = field?.readOnly && field.value === arguments[0] &&
+                doc.commandDispatcher.focusedElement === field &&
+                item && popup.contains(item) && item.getAttribute("command") === "cmd_copy" &&
+                !item.disabled && !item.hidden && !item.collapsed;
+            const range = ok ? [field.selectionStart, field.selectionEnd] : [];
+            popup.hidePopup();
+            return {range};
+        """, url))
+        require(observed["range"] == bounds, "changed-partial-selection")
+        wait_menu_closed(client)
+
+
+def wait_menu_closed(client):
+    until("copy-menu-open", lambda: client.script("""
+        return window.wrappedJSObject.document.getElementById("textbox-contextmenu")?.state === "closed";
+    """))
+
+
+def activate_copy(client, stage):
     # A native context menu can take focus from the browser. Check its owner
     # and selected field directly, then let the popup perform normal dismissal.
     return client.script("""
@@ -345,9 +381,55 @@ def activate_copy(client):
             doc.commandDispatcher.focusedElement !== field ||
             field.selectionStart !== 0 || field.selectionEnd !== field.value.length)
             return false;
+        // The product capture handler must have expanded the collapsed range
+        // during the trusted contextmenu event, before the popup processed it.
+        if (arguments[0] === "restarted" && !field.hasAttribute("data-qa-expanded"))
+            return false;
         popup.activateItem(item);
         return true;
-    """)
+    """, stage)
+
+
+def copy_address(client, url, stage, read):
+    # Replace any prior contents before the copy. Do not inspect host clipboard data.
+    with driver_step("prepare-address-copy"):
+        prepared = read("""
+            Components.classes["@mozilla.org/widget/clipboardhelper;1"]
+              .getService(Components.interfaces.nsIClipboardHelper)
+              .copyString("address-not-copied");
+            return true;
+        """)
+        require(prepared is True, "clipboard-not-prepared")
+        if stage == "restarted":
+            # Observe configurePwaAddress's capture listener from a later listener.
+            # Never select text on behalf of the product on this launch.
+            prepared = read("""
+                field.setSelectionRange(0, 0);
+                field.removeAttribute("data-qa-expanded");
+                let collapsedEvent = null;
+                document.addEventListener("contextmenu", e => {
+                    if (e.isTrusted && e.target === field && field.selectionStart === field.selectionEnd)
+                        collapsedEvent = e;
+                }, {once: true, capture: true});
+                field.addEventListener("contextmenu", e => {
+                    if (e === collapsedEvent && field.selectionStart === 0 &&
+                        field.selectionEnd === field.value.length && field.value === arguments[0])
+                        field.setAttribute("data-qa-expanded", "true");
+                }, {once: true});
+                return field.selectionStart === 0 && field.selectionEnd === 0;
+            """)
+        else:
+            require(stage == "initial", "unknown-copy-stage")
+            prepared = read("""
+                field.select();
+                return field.selectionStart === 0 && field.selectionEnd === field.value.length;
+            """)
+    require(prepared is True, "copy-not-prepared")
+    with driver_step("open-address-menu"):
+        pointer(client, url, "menu")
+    with driver_step("activate-address-copy"):
+        until("copy-menu", lambda: activate_copy(client, stage))
+        wait_menu_closed(client)
 
 
 def bind_address_content(client, url):
@@ -384,23 +466,8 @@ def exercise(ctx, client, url, stage):
     ctx.capture(stage + "_selection")
     with driver_step("check-selection-position"):
         stationary = position(client) == original
-    # Replace any prior contents before the copy. Do not inspect host clipboard data.
-    with driver_step("prepare-address-copy"):
-        prepared = read("""
-            Components.classes["@mozilla.org/widget/clipboardhelper;1"]
-              .getService(Components.interfaces.nsIClipboardHelper)
-              .copyString("address-not-copied");
-            field.select();
-            return field.selectionStart === 0 && field.selectionEnd === field.value.length;
-        """)
-    require(prepared is True, "copy-not-prepared")
-    with driver_step("open-address-menu"):
-        pointer(client, url, "menu")
-    with driver_step("activate-address-copy"):
-        until("copy-menu", lambda: activate_copy(client))
-        until("copy-menu-open", lambda: client.script("""
-                return window.wrappedJSObject.document.getElementById("textbox-contextmenu")?.state === "closed";
-            """))
+    check_partial_menu(client, url, read, selected)
+    copy_address(client, url, stage, read)
     with driver_step("bind-address-content"):
         bind_address_content(client, url)
     with driver_step("prepare-address-paste"):
