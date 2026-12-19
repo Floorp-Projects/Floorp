@@ -3,7 +3,7 @@
 function selectForCopy(this: HTMLInputElement): void {
   // Leave an intentional partial selection available to the native Copy command.
   if (
-    this.readOnly && this.value && this.selectionStart === this.selectionEnd
+    this.readOnly && this.value
   ) {
     this.select();
   }
