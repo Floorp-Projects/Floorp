@@ -3,7 +3,7 @@
 import json
 import re
 
-from dynamic_schema import SCHEMA
+from dynamic_schema import SCHEMA, check_address_sequence
 
 AXES = ("normal", "boundary", "regression", "interaction", "persistence", "platform", "user_flow", "risks")
 TARGETS = {"linux-x64", "macos-arm64", "windows-x64"}
@@ -26,6 +26,7 @@ def validate_steps(steps):
             require(any(type(value) is type(choice) and value == choice for choice in SCHEMA[op][name]), "value")
         restarts += op == "restart"
     require(restarts <= 2 and restarts < len(steps))
+    check_address_sequence([step["op"] for step in steps])
 
 
 def validate(cases, changes):

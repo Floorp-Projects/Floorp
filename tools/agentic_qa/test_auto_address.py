@@ -318,7 +318,7 @@ class Address(unittest.TestCase):
                 raise RuntimeError("WebDriver:ExecuteScript: {'error': 'javascript error', 'message': 'private'}")
             self.fail("unexpected browser operation")
         client.script.side_effect = script
-        with patch.object(address, "selection", side_effect=[3, 12]), patch.object(address, "pointer"), \
+        with patch.object(address, "selection", side_effect=[[0, 3], [2, 14]]), patch.object(address, "pointer"), \
                 patch.object(address.time, "sleep"), self.assertRaisesRegex(
                     ControlUnavailable, "^activate-address-copy-javascript-error$"):
             address.exercise(Mock(), client, "http://127.0.0.1/sample/address", "initial")
@@ -328,7 +328,7 @@ class Address(unittest.TestCase):
     def test_waits_for_completed_stable_selection(self):
         read = Mock(side_effect=[None, None, [1, 2], [1, 5], [1, 5]])
         with patch.object(address, "pointer"), patch.object(address.time, "sleep"):
-            self.assertEqual(address.selection(None, "url", read, "select"), 4)
+            self.assertEqual(address.selection(None, "url", read, "select"), [1, 5])
         self.assertEqual(read.call_count, 5)
 
     def test_each_observation_required_on_both_launches(self):

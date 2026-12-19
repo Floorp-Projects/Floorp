@@ -493,6 +493,22 @@ Linux controllers require OpenSSL 3. Use one worker per persistent queue.
 Verify startup identities in the service journal and log only bounded
 stage, revision, portion, size, timing and verdict diagnostics.
 
+### Generated Web App address checks
+
+On an isolated hosted guest only, end a generated case or measured follow-up
+with `pwa_copy_address` or `pwa_copy_selection`. Precede it only with navigation
+to the two fixture pages, active or accessibility inspection, or normal-session
+restart. The source window must be the sole normal window. Measure its named
+controls and tab list immediately before opening the seeded loopback app.
+Restart before this operation does not prove persistence of the Web App.
+
+The first operation variant opens the native menu from a collapsed caret.
+The second opens it inside a real drag selection. Both require a trusted
+menu event, the exact range at command activation, and a trusted paste matching
+the expected full URL or substring in the fixture. No clipboard contents
+are returned. The final step screenshot shows the paste. These operations
+supplement the fixed two-launch regression and do not replace it.
+
 ### Trial and status rollout
 
 - The optional `[QA trial]` title marker on a same-repository PR targeting
