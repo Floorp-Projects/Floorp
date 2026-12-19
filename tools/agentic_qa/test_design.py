@@ -102,7 +102,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 round_number += 1
             portion = int(data["inputs"][0]["id"].split(".")[0]) if "inputs" in data else 0
             count = len(data["inputs"]) if portion else portions
-            limit = 180 if role == "review" else 120
+            limit = 120 if role == "inspect" else 180
             for entry, state in zip(captured.records[i*2:i*2+2], ("start", "received"), strict=True):
                 self.assertRegex(entry.getMessage(),
                     rf"^QA design role={role} round={round_number} portion={portion}/{portions} "
@@ -131,7 +131,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
 
             async def wait_for(awaitable, timeout):
                 limits.append(timeout)
-                if timeout == 120:
+                if timeout == 180:
                     started.set()
                     try:
                         await asyncio.Event().wait()
@@ -148,11 +148,32 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(design.asyncio, "wait_for", wait_for), \
                     self.assertLogs(design.LOG, level="INFO") as captured, self.assertRaises(error):
                 await self.run_plan(Peer())
-            self.assertEqual(limits, [1200, 120])
+            self.assertEqual(limits, [1200, 180])
             self.assertEqual(len(captured.records), 3)
             self.assertIn("state=cancelled", captured.output[1])
             self.assertIn("plan_limit_s=1200 state=" + state, captured.output[-1])
             self.assertNotIn("private cancellation", str(captured.output))
+
+    async def test_revised_design_has_only_remaining_budget_and_requires_complete_plan(self):
+        peer = Peer(revise={(1, True)})
+        clock, limits = [0], []
+
+        async def current():
+            if len(peer.calls) == 2:
+                clock[0] = 1190
+            return True
+
+        async def wait_for(awaitable, timeout):
+            limits.append(timeout)
+            return await awaitable
+
+        with patch.object(design, "monotonic", lambda: clock[0]), \
+                patch.object(design.asyncio, "wait_for", wait_for):
+            result = await self.run_plan(peer, current=current)
+        self.assertEqual(result["rounds"], 2)
+        self.assertEqual(limits, [1200, 180, 180, 10, 10])
+        for (role, _), (system, _) in zip(peer.calls, peer.prompts, strict=True):
+            self.assertEqual("full replacement plan" in system, role == "design")
 
     async def test_remaining_time_after_freshness_check_bounds_review_even_on_revision(self):
         for remaining in (25.5, 0):
@@ -176,7 +197,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     with self.assertRaises(TimeoutError):
                         await self.run_plan(peer, current=current)
-            self.assertEqual(limits, [1200, 120, 180, 120] + ([remaining] if remaining else []))
+            self.assertEqual(limits, [1200, 180, 180, 180] + ([remaining] if remaining else []))
             self.assertEqual(len(peer.calls), len(limits) - 1)
 
     async def test_all_portions_and_joint_review_receive_complete_compact_vocabulary(self):
