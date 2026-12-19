@@ -24,12 +24,13 @@ def prepare(ctx, guest):
     return url
 
 
-def measure(ctx, client, url, op):
+def measure(ctx, client, url, op, source_page):
     guard(ctx)
     require(op in ADDRESS_OPS, "unknown-address-operation")
     partial = op == "pwa_copy_selection"
     # Use the narrow app window without the management case's extra popup capture.
-    address.launch_app(ctx, client, url, False)
+    require(source_page in ("first", "last", "blank"), "unexpected-address-source")
+    address.launch_app(ctx, client, url, False, source_page=source_page)
 
     def read(script, *args):
         return client.script(address.FIELD + "if (!ready) return null;\n" + script, url, *args)

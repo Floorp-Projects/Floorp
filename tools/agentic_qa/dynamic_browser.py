@@ -387,9 +387,11 @@ def run(ctx, steps):
         for index, op in enumerate(operations):
             if op in ADDRESS_OPS:
                 source = settled(ctx, client, op, prior)
-                if source["private"] or source["windows"] != 1:
+                if (source["private"] or source["windows"] != 1 or source["tabs"] != 1
+                        or source["page"] not in ("first", "last", "blank")
+                        or source["page"] != prior["page"] or source["id"] != prior["id"]):
                     raise Mismatch("unexpected-address-source")
-                actual = dynamic_address.measure(ctx, client, url, op)
+                actual = dynamic_address.measure(ctx, client, url, op, source["page"])
                 actual.update(named=source["named"], tablist=source["tablist"])
                 ctx.capture(f"s{index}")
                 trace.append(dict(op=op, actual=actual))
