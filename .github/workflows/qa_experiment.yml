@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
-name: Panel citation diagnostic (trial only)
+name: Installed Web Apps visibility diagnostic (trial only)
 on:
   push:
-    branches: [qa/reviewed-citation-trial]
+    branches: [qa/webapp-viewport-check]
 
 permissions:
   actions: read
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   prepare:
-    if: github.repository == 'Floorp-Projects/Floorp' && github.ref == 'refs/heads/qa/reviewed-citation-trial'
+    if: github.repository == 'Floorp-Projects/Floorp' && github.ref == 'refs/heads/qa/webapp-viewport-check'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     outputs:

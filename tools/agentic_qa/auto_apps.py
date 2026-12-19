@@ -556,6 +556,36 @@ def viewport(client, width):
     client.command("WebDriver:SetWindowRect", rect)
 
 
+_SHOW_APPS = """
+const [expected, done] = arguments;
+const buttons = [...document.querySelectorAll("button")]
+    .filter(b => b.innerText.trim() === "Uninstall App");
+const rows = buttons.map(b => b.parentElement.parentElement);
+if (rows.length !== expected.length || !rows.length) return done(false);
+rows.at(-1).scrollIntoView({block:"end", behavior:"instant"});
+function visible(node) {
+    if (!node?.isConnected) return false;
+    const r = node.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth &&
+        r.top >= 0 && r.bottom <= innerHeight &&
+        node.contains(document.elementFromPoint(r.left+r.width/2, r.top+r.height/2));
+}
+requestAnimationFrame(() => requestAnimationFrame(() => {
+    const names = rows.map(row => row.querySelector("p"));
+    done(names.every(visible) && buttons.every(visible) &&
+         expected.every(s => names.filter(n => n.innerText.trim() === s).length === 1) &&
+         rows.every(row => [...row.querySelectorAll("span,button")]
+             .filter(el => ["Container deleted","Reset"].includes(el.innerText.trim())).every(visible)));
+}));
+"""
+
+
+def capture_apps(ctx, client, label, names):
+    result = client.command("WebDriver:ExecuteAsyncScript", {"args": [names], "script": _SHOW_APPS})
+    require(result["value"] is True, "web-app-rows-outside-viewport")
+    ctx.capture(label)
+
+
 def confirm(ctx, store, stages):
     with ctx.launch() as client:
         start_settings(ctx, client)
@@ -563,7 +593,7 @@ def confirm(ctx, store, stages):
         open_apps(client)
         rows, _ = listed(client, BLUE, pwa.URL, 1, "existing")
         stages["initial"] = [row[1] for row in rows]
-        ctx.capture("initial")
+        capture_apps(ctx, client, "initial", [BLUE, RED])
         dialog(client, BLUE, "Uninstall App")
         text = client.script("return document.querySelector('[role=dialog]').innerText;")
         require(text.count(BLUE) == 1 and RED not in text, "wrong-uninstall-target")
@@ -576,7 +606,7 @@ def confirm(ctx, store, stages):
                 client.command("WebDriver:Refresh")
             rows, _ = listed(client, None, pwa.URL, 1, "existing")
             stages[label] = [row[1] for row in rows]
-            ctx.capture(label)
+            capture_apps(ctx, client, label, [RED])
         client.context("chrome")
     for label in ("before_restart", "after_restart"):
         records = stored(store, None, pwa.URL, 1)
@@ -589,7 +619,7 @@ def confirm(ctx, store, stages):
                 open_apps(client)
                 rows, _ = listed(client, None, pwa.URL, 1, "existing")
                 stages["restarted"] = [row[1] for row in rows]
-                ctx.capture("restarted")
+                capture_apps(ctx, client, "restarted", [RED])
                 contact(ctx, client)
                 stages["menu"] = menu(ctx, client, records, True)
 
@@ -748,7 +778,7 @@ def reset(ctx, store, initial, stages):
         click("rename-app", DIALOG + '//button[normalize-space(.)="Rename"]')
         rows, _ = observe_rename(client)
         stages["renamed"] = [row[2] for row in sorted(rows, key=lambda item: item[1])]
-        ctx.capture("renamed")
+        capture_apps(ctx, client, "renamed", [OCEAN, RED])
         client.context("chrome")
         created = client.script(CONTAINERS + """
             if (svc.getPublicIdentities().some(c => c.name === arguments[0])) return null;
@@ -771,10 +801,10 @@ def reset(ctx, store, initial, stages):
         remove_disposable(client, created)
         open_apps(client)
         _, stages["deleted_warning"] = listed(client, OCEAN, RED_URL, created, "Container deleted")
-        ctx.capture("deleted_warning")
+        capture_apps(ctx, client, "deleted_warning", [OCEAN, RED])
         click("reset-deleted-container", ROW.format(RED) + '//button[normalize-space(.)="Reset"]')
         _, stages["reset_warning"] = listed(client, OCEAN, RED_URL, 0)
-        ctx.capture("reset")
+        capture_apps(ctx, client, "reset", [OCEAN, RED])
         client.context("chrome")
     stored(store, OCEAN, RED_URL, 0)
     with ctx.launch() as client:
@@ -783,7 +813,7 @@ def reset(ctx, store, initial, stages):
         open_apps(client)
         rows, stages["restarted_warning"] = listed(client, OCEAN, RED_URL, 0)
         stages["restarted"] = [v for row in sorted(rows, key=lambda item: item[1]) for v in row[1:]]
-        ctx.capture("restarted")
+        capture_apps(ctx, client, "restarted", [OCEAN, RED])
         client.context("chrome")
     stored(store, OCEAN, RED_URL, 0)
 
