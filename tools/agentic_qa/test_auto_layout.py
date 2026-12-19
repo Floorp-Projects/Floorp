@@ -15,6 +15,49 @@ from settings_ui import Mismatch
 
 
 class LayoutTest(unittest.TestCase):
+    def test_only_windows_archive_has_a_nonempty_offline_start_document(self):
+        with patch.object(layout.platform, "system", return_value="Windows"):
+            prefs = layout._prefs("workspaces.archive-history")
+            self.assertEqual(prefs["browser.startup.homepage"], "about:robots")
+            self.assertEqual(prefs["browser.startup.page"], 1)
+            for other in ("workspaces.reopen-layout", "workspaces.restored-sidebar-workspaces"):
+                self.assertNotIn("browser.startup.homepage", layout._prefs(other))
+        with patch.object(layout.platform, "system", return_value="Darwin"):
+            self.assertNotIn("browser.startup.homepage", layout._prefs("workspaces.archive-history"))
+
+    def test_archive_fixture_needs_one_active_attributed_document(self):
+        js = """
+        const assert = require("node:assert/strict");
+        const check = (change = {}) => {
+            const current=()=>"A", ready=()=>!change.busy, name=()=>null, url=()=>"about:blank";
+            const active={hasAttribute:()=>false, getAttribute:()=>"{A}",
+                linkedBrowser:{isConnected:true,browsingContext:{isActive:true,
+                    currentWindowGlobal:{isCurrentGlobal:true}}}, ...change};
+            const strip=[change.other ? {} : active];
+            return !!(""" + layout._ARCHIVE_EMPTY + """);
+        };
+        assert.equal(check(),true);
+        for (const fault of [{busy:true},{other:true},{hasAttribute:()=>true},{getAttribute:()=>"B"},
+            {linkedBrowser:{isConnected:false}},{linkedBrowser:{isConnected:true,browsingContext:{isActive:false}}},
+            {linkedBrowser:{isConnected:true,browsingContext:{isActive:true,currentWindowGlobal:{isCurrentGlobal:false}}}}])
+            assert.equal(check(fault),false);
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
+
+    def test_busy_tab_reports_only_fixed_categories_without_repeating_add(self):
+        for detail, hit, expected in [("pending", False, "busy-pending-unvisited"),
+                                      ("current", True, "busy-current-visited"),
+                                      ("private text", True, "busy")]:
+            ui = layout.UI.__new__(layout.UI)
+            ui.urls = {"Other": "http://localhost/other"}
+            ui.ctx = SimpleNamespace(pages=SimpleNamespace(visits=list(ui.urls.values()) if hit else []))
+            ui.js = Mock(side_effect=[None, False, "busy", detail])
+            with patch.object(layout.time, "monotonic", side_effect=[0, 1, 15]), \
+                    patch.object(layout.time, "sleep"), \
+                    self.assertRaisesRegex(Mismatch, "^add-selected-page-Other-" + expected + "$"):
+                ui.add("Other")
+            self.assertEqual(sum("g.addTab(" in c.args[0] for c in ui.js.call_args_list), 1)
+
     def test_sidebar_waits_for_attributed_visible_tab_before_add(self):
         ctx = SimpleNamespace(key="workspaces.restored-sidebar-workspaces",
                               pages=SimpleNamespace(first="http://localhost/first"))
