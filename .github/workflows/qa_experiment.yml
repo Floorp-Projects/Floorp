@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-name: Preference round trip on isolated Floorp builds (trial only)
+name: Corrected preference through restart on all three builds (trial only)
 on:
   push:
     branches: [qa/probe-response-diagnostic]
