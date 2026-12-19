@@ -65,7 +65,8 @@ class Peer:
                     owner.attempts += 1
                     answer = proposal(owner.attempts > 1)
                 elif role == "inspect":
-                    answer = dict(path=path, report="Tests select-last and tab state transitions")
+                    answer = dict(path=path, report=dict(effect="Select last.", coverage="Test tab state.",
+                                                         gap="Check wrap."))
                 elif role == "review":
                     revise = (owner.attempts, "inputs" in data) in owner.revise
                     answer = dict(verdict="Revise" if revise else "Passed", path=path, case_id="select-last",
@@ -231,14 +232,63 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         cases = ["panel", "panel-pref-cross-window"]
         for role, limit in (("review", 400), ("inspect", 1800)):
             fields = design._schema(role, ["1.1"], paths=paths, case_ids=cases)["properties"]
-            budget = fields["report"]["maxLength"]
+            if role == "inspect":
+                parts = fields["report"]["properties"]
+                self.assertEqual(set(parts), {"effect", "coverage", "gap"})
+                self.assertTrue(all(field["minLength"] == 8 for field in parts.values()))
+                budget = sum(field["maxLength"] for field in parts.values()) + 2
+            else:
+                budget = fields["report"]["maxLength"]
+                self.assertEqual(fields["report"]["minLength"], 24)
             prefixes = [[path, case] for path in paths for case in cases] if role == "review" else [
                 [path] for path in paths]
             sizes = [len(": ".join([*prefix, "界" * budget])) for prefix in prefixes]
             self.assertEqual(max(sizes), limit)
-            self.assertEqual(fields["report"]["minLength"], 24)
         with self.assertRaisesRegex(ValueError, "^design-report$"):
             design._schema("review", ["1.1"], paths=["f" * 373], case_ids=["a"])
+
+    async def test_inspect_fields_are_required_and_never_truncated_or_retried(self):
+        files = {"a.ts": "x" * 64000, "b.ts": "y" * 64000}
+        for change in (dict(gap="        "), dict(effect=None), dict(extra="unknown"),
+                       dict(coverage="x" * 1762), dict(effect="x" * 600)):
+            def edit(role, answer):
+                if role == "inspect":
+                    answer["report"].update(change)
+                return answer
+            peer = Peer(edit=edit)
+            with self.subTest(change=tuple(change)), self.assertRaisesRegex(ValueError, "^design-report$"):
+                await self.run_plan(peer, files=files)
+            self.assertEqual(len(peer.calls), 1)
+
+    async def test_inspect_preserves_each_field_and_supplies_literal_changed_lines(self):
+        files = {"a.ts": "x" * 64000, "b.ts": "y" * 64000}
+        def edit(role, answer):
+            if role == "inspect":
+                answer["report"] = dict(gap="Check wrap.", coverage="Existing tab tests.",
+                                        effect="Changes last tab.")
+            return answer
+        peer = Peer(edit=edit)
+        await self.run_plan(peer, files=files)
+        data, = [data for role, data in peer.calls if role == "design"]
+        self.assertIn("+selected = last;", data["line_choices"]["tabs.ts"])
+        self.assertEqual(data["notes"][0]["report"],
+                         "tabs.ts: Changes last tab. Existing tab tests. Check wrap.")
+
+    async def test_large_diff_citations_survive_without_copying_code_into_prose(self):
+        patch = CHANGE["patch"] + ("\n+long " + "界" * 80) * 500
+        other = dict(CHANGE, filename="second.ts", patch="@@ -1 +1 @@\n--nested\n++nested")
+        changes = [dict(CHANGE, patch=patch, additions=501), other]
+        peer = Peer()
+        await self.run_plan(peer, changes=changes)
+        data, = [data for role, data in peer.calls if role == "design"]
+        self.assertNotIn("changes", data)
+        self.assertNotIn("line_choices", data)
+        examples = data["line_examples"]
+        self.assertLessEqual(design._size(examples), 12000)
+        self.assertIn("+selected = last;", examples["tabs.ts"])
+        self.assertEqual(examples["second.ts"], ["--nested", "++nested"])
+        for row in changes:
+            self.assertTrue(set(examples[row["filename"]]) <= set(row["patch"].splitlines()))
 
     async def test_review_length_limit_rejects_instead_of_clipping_or_retrying(self):
         for length in (400, 401):
@@ -268,7 +318,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             fields = schema["properties"]
             if role == "design":
                 self.assertEqual(data["notes"][1]["report"],
-                                 "z.ts: Tests select-last and tab state transitions")
+                                 "z.ts: Select last. Test tab state. Check wrap.")
                 continue
             local = data.get("inputs", data["manifest"])
             self.assertEqual(set(fields["path"]["enum"]), {row["filename"] for row in local})
