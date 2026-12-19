@@ -47,6 +47,24 @@ function assertDeepEquals(
 }
 
 function testLayoutResolution(): void {
+  for (
+    const layout of [
+      "grid-3pane-right-main",
+      "grid-3pane-top-main",
+      "grid-3pane-bottom-main",
+    ] as const
+  ) {
+    assertEquals(
+      getEffectiveSplitViewLayout(layout, 3),
+      layout,
+      "retain the three-pane arrangement",
+    );
+    assertEquals(
+      getEffectiveSplitViewLayout(layout, 2),
+      "horizontal",
+      "restore side by side after losing one pane",
+    );
+  }
   assertEquals(
     getEffectiveSplitViewLayout("horizontal", 2),
     "horizontal",
@@ -223,14 +241,28 @@ function testOrderSplitGroupTabsForRestore(): void {
     ["d", 3],
   ]);
 
-  const withPaneIndex = orderSplitGroupTabsForRestore(group, strip, (tab) =>
-    idx.get(tab),
+  const withPaneIndex = orderSplitGroupTabsForRestore(
+    group,
+    strip,
+    (tab) => idx.get(tab),
   );
   assertDeepEquals(
     withPaneIndex,
     ["a", "b", "c", "d"],
     "pane index should dominate restore ordering",
   );
+
+  const saved = new Map<string, number>([
+    ["d", 0],
+    ["c", 1],
+    ["a", 1],
+  ]);
+  assertDeepEquals(
+    orderSplitGroupTabsForRestore(group, strip, (tab) => saved.get(tab)),
+    ["d", "a", "c", "b"],
+    "saved order overrides the strip, ties use the strip and missing panes come last",
+  );
+  assertDeepEquals(group, ["c", "a", "d", "b"], "preserve the source order");
 
   const stripFallback = orderSplitGroupTabsForRestore(
     ["b", "a", "z"],
@@ -242,6 +274,36 @@ function testOrderSplitGroupTabsForRestore(): void {
     ["a", "b", "z"],
     "missing or non-finite pane indexes should fall back to strip order",
   );
+
+  // Restoring the same page in several panes must preserve tab identity.
+  // JSON comparisons cannot distinguish these otherwise identical tabs.
+  const url = "https://example.invalid/split";
+  const first = { url };
+  const second = { url };
+  const left = { url };
+  const middle = { url };
+  const right = { url };
+  const indexes = new Map([
+    [first, 0],
+    [second, 1],
+    [left, Number.POSITIVE_INFINITY],
+    [middle, Number.NaN],
+    [right, Number.NEGATIVE_INFINITY],
+  ]);
+  const restored = orderSplitGroupTabsForRestore(
+    [right, second, middle, left, first],
+    [left, second, middle, first, right],
+    (tab) => indexes.get(tab),
+  );
+  const expected = [first, second, left, middle, right];
+  assertEquals(restored.length, expected.length, "keep every same-URL tab");
+  expected.forEach((tab, pane) => {
+    assertEquals(
+      restored[pane],
+      tab,
+      `pane ${pane} keeps its tab reference in saved then strip order`,
+    );
+  });
 }
 
 function moveTabBeforeInArray(
