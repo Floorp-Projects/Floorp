@@ -169,11 +169,21 @@ def _partition(context, rows):
     if len(original) == 1:
         return original
     try:
-        return _pack(rows, 72000 - context_size)
+        compact = _pack(rows, 72000 - context_size)
     except ValueError as error:
         if str(error) not in {"design-portion-limit", "design-line-limit"}:
             raise
         return original
+
+    # Count escaping again, as _turn embeds the data in a message.
+    # Keep the smaller peak even if it requires more portions within PARTS:
+    # the alternative may exceed the hard turn limit before inference.
+    def peak(parts):
+        return max(_size(_dump(part)) for part in parts)
+
+    if peak(compact) >= peak(original):
+        return original
+    return compact
 
 
 def _pack(rows, budget):
@@ -235,6 +245,10 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
     messages = [dict(role="system", content=system), dict(role="user", content=_dump(data))]
     tools = [dict(function=dict(name="qa_" + role, parameters=schema))]
     size = _size([messages, tools])
+    if size > LIMIT and "reference_changes" in data:
+        # Drop only the optional duplicate diff, never an assigned input.
+        messages[1]["content"] = _dump({k: v for k, v in data.items() if k != "reference_changes"})
+        size = _size([messages, tools])
     _check(size <= LIMIT, "turn-limit")
     # Only fixed labels and local counters. Portion zero denotes synthesis,
     # round zero the initial inspection. Never log IDs, messages or exceptions.
