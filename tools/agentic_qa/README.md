@@ -109,8 +109,10 @@ operations from applicable affected cases, beginning with startup.
   a specific consistent observation for every submitted image in order.
   [The pixel reader](vision_report.py) examines each complete screenshot
   and additionally reads a right-edge crop for generated panel observations.
-  A uniform crop alone cannot establish presence. The controller rejects
-  a reported visible panel when the crop is uniform or read as empty.
+  Within the outer 40 pixels, a visible rail must have at least three
+  separate bands of contrast (72 levels in a color channel across at least
+  three consecutive rows). A flat crop or explicit absence of icons
+  contradicts a visible rail.
   It verifies the ordered labels, stripped PNG hashes, target, model and
   plan digest before submitting the captions and measurements to ACP.
   Captions are untrusted data. Neither a model's opinion nor a change in

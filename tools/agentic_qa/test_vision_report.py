@@ -23,7 +23,9 @@ def screenshot(mark):
 
     rows = bytearray((b"\0" + b"\xff" * 192) * 100)
     if mark:
-        rows[193 * 50 + 180] = 0
+        for y in (30, 50, 70):
+            for offset in range(5):
+                rows[193 * (y + offset) + 180] = 0
     pixels = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", 192, 100, 8, 0, 0, 0, 0))
               + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
     contract.png(pixels)
@@ -61,7 +63,7 @@ class ReportTest(unittest.TestCase):
         for i, (_, pixels) in enumerate(self.frames):
             expected.append(call(pixels, report.FULL))
             if i < 2:
-                expected.append(call(vision_edge.strip(pixels), report.EDGE))
+                expected.append(call(vision_edge.strip(pixels, 40), report.EDGE))
         self.assertEqual(self.engine.inspect.call_args_list, expected)
         rows = self.validate(self.report)
         self.assertEqual([row["label"] for row in rows], [name for name, _ in self.frames])
@@ -106,7 +108,8 @@ class ReportTest(unittest.TestCase):
             self.validate(frame)
 
     def test_unknown_observations_missing_fields_and_contradictions(self):
-        for i, change in ((0, {"right": "EMPTY!"}), (1, {"right": "Star icon"}),
+        for i, change in ((0, {"right": "EMPTY!"}), (0, {"bands": 1}),
+                          (0, {"right": "There are no icons visible in the image."}), (1, {"right": "Star icon"}),
                           (0, {"uniform": 0}), (1, {"uniform": False}), (2, {"right": "EMPTY"}),
                           (0, {"screen": "UNKNOWN."}), (1, {"screen": "short"}),
                           (2, {"screen": "invalid\x00text"}), (2, {"screen": "x" * 801})):

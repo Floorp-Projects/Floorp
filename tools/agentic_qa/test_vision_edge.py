@@ -80,3 +80,18 @@ class EdgeTest(unittest.TestCase):
             crop = vision_edge.strip(source)
             self.assertEqual(struct.unpack(">2I", crop[16:24]), (width, expected))
             self.assertTrue(vision_edge.uniform(crop))
+
+    def test_narrow_rail_excludes_adjacent_content_and_counts_distinct_marks(self):
+        rows = [bytearray(129) for _ in range(120)]
+        for row in rows:
+            row[60] = 255
+        for y, length, intensity in ((30, 3, 72), (40, 2, 255), (60, 9, 71), (85, 5, 255)):
+            for row in rows[y:y + length]:
+                row[-10] = intensity
+        data = encode(0, 1, rows, (4, 0, 1, 3, 2))
+        rail = vision_edge.strip(data, 40)
+        self.assertEqual(struct.unpack(">2I", rail[16:24]), (40, 94))
+        self.assertEqual(vision_edge.contrast_bands(rail), 2)
+        self.assertEqual(vision_edge.contrast_bands(vision_edge.strip(data)), 1)
+        with self.assertRaises(ValueError):
+            vision_edge.strip(data, 0)
