@@ -1,0 +1,147 @@
+{
+  "id": "panel-notify-both-open-windows",
+  "rationale": "Mark the original window with First. With both normal windows open, disable the panel from the new window, then enable it from the original. Check the preference and the rendered rail in each window after each change while the bookmarks sidebar stays closed. A truthiness guard drops the false notification, leaving a stale rail. The visible checks cannot count internal writes.",
+  "path": "browser-features/chrome/common/panel-sidebar/data/data.ts",
+  "line": "+    if (enabled && enabled !== isPanelSidebarEnabled()) {",
+  "targets": [
+    "linux-x64"
+  ],
+  "steps": [
+    {
+      "op": "navigate_first",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "page": "first",
+        "private": false
+      }
+    },
+    {
+      "op": "inspect_sidebar",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "private": false,
+        "vertical": false,
+        "panel": true,
+        "panelEnabled": true,
+        "sidebar": false,
+        "sidebarOpen": false,
+        "sidebarVisible": false
+      }
+    },
+    {
+      "op": "window_new",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "windows": 2,
+        "private": false
+      }
+    },
+    {
+      "op": "inspect_sidebar",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "private": false,
+        "vertical": false,
+        "panel": true,
+        "panelEnabled": true,
+        "sidebar": false,
+        "sidebarOpen": false,
+        "sidebarVisible": false
+      }
+    },
+    {
+      "op": "panel_off",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "panel": false
+      }
+    },
+    {
+      "op": "inspect_sidebar",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "private": false,
+        "vertical": false,
+        "panel": false,
+        "panelEnabled": false,
+        "sidebar": false,
+        "sidebarOpen": false,
+        "sidebarVisible": false
+      }
+    },
+    {
+      "op": "window_back",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "windows": 2,
+        "private": false
+      }
+    },
+    {
+      "op": "inspect_sidebar",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "private": false,
+        "vertical": false,
+        "panel": false,
+        "panelEnabled": false,
+        "sidebar": false,
+        "sidebarOpen": false,
+        "sidebarVisible": false
+      }
+    },
+    {
+      "op": "panel_on",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "panel": true
+      }
+    },
+    {
+      "op": "inspect_sidebar",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "private": false,
+        "vertical": false,
+        "panel": true,
+        "panelEnabled": true,
+        "sidebar": false,
+        "sidebarOpen": false,
+        "sidebarVisible": false
+      }
+    },
+    {
+      "op": "window_back",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "windows": 2,
+        "private": false
+      }
+    },
+    {
+      "op": "inspect_sidebar",
+      "expect": {
+        "named": true,
+        "tablist": true,
+        "private": false,
+        "vertical": false,
+        "panel": true,
+        "panelEnabled": true,
+        "sidebar": false,
+        "sidebarOpen": false,
+        "sidebarVisible": false
+      }
+    }
+  ]
+}
