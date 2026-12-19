@@ -53,6 +53,10 @@ jobs:
         include:
           - target: linux-x64
             runner: ubuntu-24.04
+          - target: windows-x64
+            runner: windows-2025
+          - target: macos-arm64
+            runner: macos-15
     env:
       QA_TARGET: ${{ matrix.target }}
       QA_KIND: pr-trial
@@ -83,8 +87,12 @@ jobs:
           [[ -z "${GH_TOKEN:-}" && -z "${GITHUB_TOKEN:-}" && -z "${WINDSURF_API_KEY:-}" ]] || exit 70
           export RUNNER_ENVIRONMENT="$QA_HOST"
           [[ "$RUNNER_ENVIRONMENT" == github-hosted ]] || exit 70
-          [[ "$RUNNER_OS" == Linux ]] || exit 70
-          xvfb-run -a bash tools/agentic_qa/offline.sh
+          case "$RUNNER_OS" in
+            Linux) xvfb-run -a bash tools/agentic_qa/offline.sh ;;
+            macOS) bash tools/agentic_qa/offline-macos.sh ;;
+            Windows) python -B tools/agentic_qa/product.py run ;;
+            *) exit 70 ;;
+          esac
       - name: Keep first-run evidence even on failure
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
