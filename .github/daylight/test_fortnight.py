@@ -29,6 +29,8 @@ class Publication(unittest.TestCase):
             self.draft.update(draft=False, immutable=True, published_at=self.now.isoformat())
         if path.startswith("releases?"):
             return [self.draft, self.last]
+        if path == "releases/1":
+            return self.last
         if path == "releases/latest":
             return dict(id=3, tag_name="v12.21.6", prerelease=False, assets=[])
         if path in ("releases/2", "releases/tags/v12.21.6-daylight.2"):
@@ -58,6 +60,29 @@ class Publication(unittest.TestCase):
 
         with patch.object(f, "api", race), self.assertRaisesRegex(ValueError, "Published metadata"):
             f.run(self.now, self.plan, "main", True)
+        self.assertEqual(len(self.writes), 1)
+
+    def test_public_get_race_and_next_check(self):
+        def race(path, body=None):
+            response = self.api(path, body)
+            return response | {"body": "edited"} if path.startswith("releases/tags/") else response
+
+        with patch.object(f, "api", race):
+            for publish in (True, False):
+                with self.assertRaisesRegex(ValueError, "Published metadata"):
+                    f.run(self.now, self.plan, "main", publish)
+        self.assertEqual(len(self.writes), 1)
+
+    def test_lost_response(self):
+        def lost(path, body=None):
+            result = self.api(path, body)
+            if body:
+                raise TimeoutError
+            return result
+
+        with patch.object(f, "api", lost), self.assertRaises(TimeoutError):
+            f.run(self.now, self.plan, "main", True)
+        self.assertIsNone(f.run(self.now, self.plan, "main", True))
         self.assertEqual(len(self.writes), 1)
 
     def test_invalid_drafts(self):

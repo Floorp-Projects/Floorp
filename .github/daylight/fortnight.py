@@ -114,10 +114,25 @@ def preflight(head, plan):
           "Target must be on main")
 
 
+def check_public(last, plan):
+    result = api("releases/tags/" + plan["tag"])
+    check(result["immutable"] and proposal(last, result, published=True) == plan
+          and api("git/ref/tags/" + plan["tag"])["object"]["sha"] == plan["commit"],
+          "Published metadata or assets changed. Inspect the release immediately.")
+
+
 def run(now, plan, head, publish=False):
     last, due = previous()
     print("Previous:", last["tag_name"], "Earliest next publication:", due.isoformat())
-    if not plan or plan.get("release") == last["id"]:
+    if plan and plan.get("release") == last["id"]:
+        # A previous PATCH may have succeeded even if its response was lost.
+        check(type(plan["previous"]) is int and plan["previous"] > 0, "Invalid predecessor")
+        prior = api(f"releases/{plan['previous']}")
+        check(not prior["draft"] and prior["prerelease"] and prior["immutable"], "Invalid history")
+        check_public(prior, plan)
+        stable()
+        plan = None
+    if not plan:
         check(now < due, "Daylight is due but no fresh publication.json is approved")
         return
     rid = plan["release"]
@@ -137,13 +152,9 @@ def run(now, plan, head, publish=False):
     preflight(head, plan)
     check(proposal(last, api(path)) == plan, "Draft changed during verification")
     written = api(path, {"draft": False, "prerelease": True, "make_latest": "false"})
-    result = api("releases/tags/" + plan["tag"])
-    for published in (written, result):
-        check(proposal(last, published, published=True) == plan,
-              "Published metadata or assets changed. Inspect the release immediately.")
-    check(stable() == before and result["immutable"]
-          and api("git/ref/tags/" + plan["tag"])["object"]["sha"] == plan["commit"],
-          "Inspect published release and Stable immediately")
+    check(stable() == before and proposal(last, written, published=True) == plan,
+          "Published metadata or Stable changed. Inspect the release immediately.")
+    check_public(last, plan)
     print("Published", plan["tag"])
 
 

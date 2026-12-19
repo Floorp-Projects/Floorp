@@ -123,7 +123,10 @@ A manual run only reports timing and whether a plan is due.
    schedule recheck. A consumed plan cannot publish again. The workflow
    verifies the public tag, release and Latest after publication. GitHub has
    no atomic lock across release edits and publication. If the final check
-   fails, inspect the live tag and assets before taking any action.
+   fails, inspect the live tag and assets before taking any action. The next
+   check revalidates the public release against the consumed plan, including
+   notes, assets and tag, without repeating the write. It checks current Latest
+   but cannot reconstruct an interrupted run’s pre-publication Stable snapshot.
 5. Disable this workflow to pause and check for an in-flight job. Withhold
    promotion by reverting the plan to `{}`. An immutable public release
    cannot be patched in place. Escalate incidents to the release owner and
