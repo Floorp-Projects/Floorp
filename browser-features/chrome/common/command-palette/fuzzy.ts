@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { segmentJapaneseText, isCJKLocale } from "./utils/budouxSegmenter.ts";
+import { isCJKLocale, segmentJapaneseText } from "./utils/budouxSegmenter.ts";
+import { getJapaneseSearchVariants } from "./utils/sudachiReadings.ts";
 
 export interface FuzzyTarget {
   id: string;
@@ -15,33 +16,108 @@ export interface ScoredResult<T extends FuzzyTarget> {
   score: number;
 }
 
-function singleWordScore(query: string, target: FuzzyTarget): number {
-  const q = query.toLowerCase();
-  const label = target.label.toLowerCase();
-  const desc = target.description.toLowerCase();
+function scoreTextVariants(
+  queryVariants: readonly string[],
+  textVariants: readonly string[],
+): number {
+  let best = 0;
+  for (const q of queryVariants) {
+    if (!q) continue;
+    for (const text of textVariants) {
+      if (!text) continue;
+      if (text.startsWith(q)) {
+        best = Math.max(best, 100 + q.length);
+        continue;
+      }
 
-  if (label.startsWith(q)) return 100 + q.length;
+      const words = text.split(/\s+/);
+      if (words.some((word) => word.startsWith(q))) {
+        best = Math.max(best, 80 + q.length);
+        continue;
+      }
 
-  const words = label.split(/\s+/);
-  if (words.some((w) => w.startsWith(q))) return 80 + q.length;
-
-  if (label.includes(q)) return 60 + q.length;
-
-  if (target.keywords.some((kw) => kw.toLowerCase().includes(q))) return 50 + q.length;
-
-  if (desc.includes(q)) return 30 + q.length;
-
-  let score = 0;
-  let qi = 0;
-  for (let i = 0; i < label.length && qi < q.length; i++) {
-    if (label[i] === q[qi]) {
-      score += 1;
-      qi++;
+      if (text.includes(q)) {
+        best = Math.max(best, 60 + q.length);
+      }
     }
   }
-  if (qi === q.length) return score;
+  return best;
+}
 
-  return 0;
+function scoreSubsequenceVariants(
+  queryVariants: readonly string[],
+  textVariants: readonly string[],
+): number {
+  let best = 0;
+  for (const q of queryVariants) {
+    if (!q) continue;
+    for (const text of textVariants) {
+      let score = 0;
+      let qi = 0;
+      for (let i = 0; i < text.length && qi < q.length; i++) {
+        if (text[i] === q[qi]) {
+          score += 1;
+          qi++;
+        }
+      }
+      if (qi === q.length) {
+        best = Math.max(best, score);
+      }
+    }
+  }
+  return best;
+}
+
+function scoreKeywordVariants(
+  queryVariants: readonly string[],
+  keywords: readonly string[],
+): number {
+  let best = 0;
+  for (const q of queryVariants) {
+    if (!q) continue;
+    const matches = keywords.some((keyword) =>
+      getJapaneseSearchVariants(keyword).some((variant) => variant.includes(q))
+    );
+    if (matches) best = Math.max(best, 50 + q.length);
+  }
+  return best;
+}
+
+function scoreDescriptionVariants(
+  queryVariants: readonly string[],
+  descriptionVariants: readonly string[],
+): number {
+  let best = 0;
+  for (const q of queryVariants) {
+    if (!q) continue;
+    if (descriptionVariants.some((variant) => variant.includes(q))) {
+      best = Math.max(best, 30 + q.length);
+    }
+  }
+  return best;
+}
+
+function singleWordScore(query: string, target: FuzzyTarget): number {
+  const queryVariants = getJapaneseSearchVariants(query);
+  const labelScore = scoreTextVariants(
+    queryVariants,
+    getJapaneseSearchVariants(target.label),
+  );
+  if (labelScore > 0) return labelScore;
+
+  const keywordScore = scoreKeywordVariants(queryVariants, target.keywords);
+  if (keywordScore > 0) return keywordScore;
+
+  const descriptionScore = scoreDescriptionVariants(
+    queryVariants,
+    getJapaneseSearchVariants(target.description),
+  );
+  if (descriptionScore > 0) return descriptionScore;
+
+  return scoreSubsequenceVariants(
+    queryVariants,
+    getJapaneseSearchVariants(target.label),
+  );
 }
 
 /**
@@ -63,6 +139,10 @@ function segmentQuery(query: string): string[] {
   }
 
   return trimmed.split(/\s+/).filter(Boolean);
+}
+
+export function hasMultipleSearchTerms(query: string): boolean {
+  return segmentQuery(query).length > 1;
 }
 
 export function fuzzyScore(query: string, target: FuzzyTarget): number {
