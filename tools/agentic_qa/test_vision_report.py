@@ -148,6 +148,19 @@ class ReportTest(unittest.TestCase):
                 report.generate(self.plan, self.base, self.base / "bad")
             self.assertFalse((self.base / "bad" / name).exists())
 
+    def test_capture_operations_are_case_and_stage_specific(self):
+        op = visual.capture_context
+        for key in ("common.two-window-restart", "pwa.confirm-removal",
+                    "pwa.readonly-address", "pwa.reset-deleted-container"):
+            self.assertIn("popup", op(key + "/12-contact.png"))
+            self.assertIsNone(op(key + "/12-initial.png"))
+        self.assertIn("backup confirmation", op("workspaces.reopen-layout/2-contact.png"))
+        self.assertIn("address", op("workspaces.container-history/9-contact.png"))
+        self.assertIn("vertical tabs", op("panel-sidebar.vertical-tabs/5-4.png"))
+        self.assertIn("uninstallation", op("pwa.cancel-removal/6-prompt.png"))
+        self.assertIsNone(op("generated.example/0-contact.png"))
+        self.assertIsNone(op("pwa.confirm-removal/7-not-contact.png"))
+
     def test_protected_review_requires_verified_sidecar_and_independent_agreement(self):
         root = self.base / "results" / self.target
         root.parent.mkdir()
@@ -158,6 +171,7 @@ class ReportTest(unittest.TestCase):
         async def send(instructions, data, images):
             self.assertEqual(images, ())
             self.assertEqual(data["pixel_observations"], self.report["frames"])
+            self.assertEqual(data["capture_operations"], {})
             self.assertEqual(data["observations"], observations)
             calls.append(data)
             return {"images": [dict(label=name, seen="White page with browser controls",
