@@ -26,6 +26,21 @@ _ALIASES = {".js": (".ts", ".tsx"), ".jsx": (".tsx",), ".mjs": (".mts",),
             ".cjs": (".cts",), "": (".ts", ".tsx", ".js", ".jsx")}
 
 
+def matrix_specs(text):
+    """Decode single-line spec paths, preserving quoted whitespace and hashes."""
+    import yaml
+
+    for raw in re.findall(r"(?m)^[ \t]*spec:[ \t]*([^\r\n]*)", text):
+        try:
+            node = yaml.compose(raw, Loader=yaml.SafeLoader)
+        except (yaml.YAMLError, RecursionError) as error:
+            raise ValueError("Invalid matrix specification") from error
+        if (not isinstance(node, yaml.ScalarNode) or node.tag != "tag:yaml.org,2002:str"
+                or not node.value or node.style in ("|", ">")):
+            raise ValueError("Expected a single-line specification path")
+        yield node.value
+
+
 def _oid(value):
     if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{40}", value):
         raise ValueError("Invalid design context object")

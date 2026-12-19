@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import time
 
+from design_context import matrix_specs
 import mira_audit as audit
 
 LOG = logging.getLogger("mira.qa")
@@ -146,7 +147,7 @@ async def sources(get, head):
             await read(path)
     # Only recognize plain tracked paths. Never follow URLs or filesystem links.
     for text in list(files.values()):
-        for spec in re.findall(r"(?m)^[ \t]*spec:[ \t]*([^\r\n]+)", text):
+        for spec in matrix_specs(text):
             if spec not in files:
                 await read(spec)
     return files
@@ -616,7 +617,7 @@ def design_sources(changes, sources, enriched):
         if path.startswith((area, "_qa/")) or path in paths:
             keep.add(path)
             if "_qa" in path.split("/"):
-                keep.update(re.findall(r"(?m)^[ \t]*spec:[ \t]*([^\r\n]+)", contents))
+                keep.update(matrix_specs(contents))
     return {p: v for p, v in enriched.items() if p in keep}
 
 
