@@ -9,7 +9,7 @@ import { workspacesDataStore } from "./data/data.ts";
 import i18next from "i18next";
 import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 import { onCleanup } from "solid-js";
-import { getWorkspaceMenuAccessKey } from "./utils/menu-accesskey.ts";
+import { updateMenuAccessKey } from "./utils/menu-accesskey.ts";
 
 const translationKeys = {
   moveTabToAnotherWorkspace: "workspaces.menu.moveTabToAnotherWorkspace",
@@ -102,15 +102,10 @@ export class WorkspacesTabContextMenu {
         "label",
         getTranslatedText(translationKeys.moveTabToAnotherWorkspace),
       );
-      const accessKey = getWorkspaceMenuAccessKey(
+      updateMenuAccessKey(
         menuElem,
         getTranslatedText(translationKeys.moveTabToAnotherWorkspaceAccessKey),
       );
-      if (accessKey) {
-        menuElem.setAttribute("accesskey", accessKey);
-      } else {
-        menuElem.removeAttribute("accesskey");
-      }
     }
   }
 

@@ -227,6 +227,7 @@ async function testLinkContextMenuHasLabelAttribute(): Promise<void> {
 async function testLinkContextMenuHasAccessKey(): Promise<void> {
   cleanupDOM();
   createMockContentAreaContextMenu();
+  mockLinkURL("https://example.com");
 
   try {
     const mod = await import("../link-context-menu.tsx");
@@ -236,9 +237,10 @@ async function testLinkContextMenuHasAccessKey(): Promise<void> {
     assertEquals(
       menu?.getAttribute("accesskey"),
       "E",
-      "external-browser menu needs an access key in the native context menu",
+      "visible external-browser menu needs an access key in the native context menu",
     );
   } finally {
+    restoreGContextMenu();
     cleanupDOM();
   }
 }
@@ -475,6 +477,56 @@ async function testLinkContextMenuUpdatesVisibilityOnAttributeChange(): Promise<
         "menu should become hidden after openLink is hidden",
       );
     }
+  } finally {
+    restoreGContextMenu();
+    cleanupDOM();
+  }
+}
+
+async function testHiddenLinkContextMenuDoesNotRewriteAccessKey(): Promise<
+  void
+> {
+  cleanupDOM();
+  const parent = createMockContentAreaContextMenu();
+  mockLinkURL("https://example.com");
+
+  try {
+    const mod = await import("../link-context-menu.tsx");
+    createLinkContextMenu(mod);
+
+    const menu = document!.getElementById(MENU_ID) as HTMLElement | null;
+    const openLink = parent.querySelector(`#${LINK_OPEN_MENU_ID}`) as
+      | HTMLElement
+      | null;
+    assert(menu, "menu should exist");
+    assert(openLink, "openLink should exist");
+    assertEquals(
+      menu.getAttribute("accesskey"),
+      "E",
+      "visible menu should receive the preferred key first",
+    );
+
+    openLink.setAttribute("hidden", "true");
+    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
+    assert(menu.hidden, "menu should become hidden with openLink");
+    menu.setAttribute("accesskey", "1");
+
+    openLink.setAttribute("disabled", "true");
+    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
+    assertEquals(
+      menu.getAttribute("accesskey"),
+      "1",
+      "hidden menu should not rewrite its access key",
+    );
+
+    openLink.removeAttribute("hidden");
+    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
+    assert(!menu.hidden, "menu should become visible again with openLink");
+    assertEquals(
+      menu.getAttribute("accesskey"),
+      "E",
+      "visible menu should reconcile its access key again",
+    );
   } finally {
     restoreGContextMenu();
     cleanupDOM();
@@ -905,6 +957,10 @@ const tests: TestCase[] = [
   {
     name: "link context menu has access key",
     fn: testLinkContextMenuHasAccessKey,
+  },
+  {
+    name: "hidden link context menu does not rewrite access key",
+    fn: testHiddenLinkContextMenuDoesNotRewriteAccessKey,
   },
   {
     name: "link context menu has menupopup child",
