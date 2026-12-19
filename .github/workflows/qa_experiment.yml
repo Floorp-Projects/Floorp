@@ -1,7 +1,7 @@
-name: Verified matrix screenshot transport
+name: Check fixed screenshot text in isolation
 on:
   push:
-    branches: [qa/full-capture-diagnostic]
+    branches: [qa/ocr-frame-diagnostic]
 permissions:
   actions: read
   contents: read
@@ -9,7 +9,7 @@ jobs:
   pixels:
     if: github.repository == 'Floorp-Projects/Floorp' && github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -41,31 +41,33 @@ jobs:
           transport.download(f"actions/artifacts/{aid}/zip",path,sha,16000000)
           Path("samples").mkdir()
           transport.unpack(path,Path("samples"),64000000)
+          aid,sha={'linux-x64': (17306290609, '2055e1257afabfcaf616784045369ed06c0231ea932b727246bed602e673db0e'), 'windows-x64': (17305980935, '095417284cacc0b63adbefa202e2c757aa7db0e78ac64ca4de5319306eb6be68'), 'macos-arm64': (17305269555, '32d60130d252f471760f3baec619d33d4725d4b4dedf9bb136dedb025027c230')}[os.environ["TARGET"]]
+          path=Path("captions.zip")
+          transport.download(f"actions/artifacts/{aid}/zip",path,sha,1048576)
+          Path("original").mkdir()
+          transport.unpack(path,Path("original"),1048576)
           PY
-      - name: Inspect every image in an isolated CPU process
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+      - name: Independently transcribe fixed frames in isolation
         run: |
           python3 -Bu - <<'PY'
           from pathlib import Path
-          import vision_report, visual, contract
-          root=Path('samples')
+          import os,vision_report,vision_runtime,visual,contract
+          root=Path("samples")
           plan=contract.read_json(root/'trial.json')
-          import os
-          target=os.environ['TARGET']
+          target=os.environ["TARGET"]
+          report=contract.read_json(Path("original")/(target+".json"))
           turns=visual.image_turns(visual.frames(plan,root,target))
-          print(len(turns),len(vision_report.panel_states(plan,target,root)))
-          import vision_runtime, time
+          fixed={c["key"] for c in contract.batch(plan,target) if c["automation"]!="generated"}
+          # Diagnostic only. Reuse verified captions, never invoke llama.
+          vision_runtime._download=lambda path:None
+          vision_runtime._unpack=lambda src,dest:None
           with vision_runtime.Engine() as engine:
-              print("verified")
-              original=engine.inspect
-              def timed(data,prompt):
-                  now=time.monotonic()
-                  result=original(data,prompt)
-                  print(len(data),round(time.monotonic()-now,2))
-                  return result
-              engine.inspect=timed
-              report=vision_report.describe(engine,plan,target,root,turns)
-              Path(target+'.json').write_bytes(contract.canonical(report))
+              for row,(label,pixels) in zip(report["frames"],[frame for turn in turns for frame in turn],strict=True):
+                  if label.partition("/")[0] in fixed:
+                      row["ocr"]=" ".join(engine.read_text(pixels).split())[:600]
               vision_report.validate(report,plan,target,root,turns)
+              Path(target+'.json').write_bytes(contract.canonical(report))
           PY
       - id: upload
         if: always()

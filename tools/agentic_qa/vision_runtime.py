@@ -85,7 +85,7 @@ def _unpack(archive, folder):
 # Only system tools run before the UID change. The child sees a read-only
 # runtime, empty home, its own procfs and no host working directory. The
 # prompt is one positional argument, never interpreted as shell source.
-_JAIL = """
+_ISOLATE = """
 ulimit -c 0
 ulimit -f 64
 /usr/bin/mount --bind /usr usr
@@ -94,7 +94,9 @@ ulimit -f 64
 /usr/bin/mount -o remount,bind,ro,nosuid,nodev runtime
 /usr/bin/mount -o remount,ro,nosuid,nodev,noexec proc
 exec /usr/bin/setpriv --no-new-privs /usr/sbin/chroot --userspec=65534:65534 --groups=65534 . \
-    /usr/bin/env -i -C /work HOME=/empty LANG=C.UTF-8 LD_LIBRARY_PATH=/runtime \
+    /usr/bin/env -i -C /work HOME=/empty LANG=C.UTF-8 """
+_OCR = _ISOLATE + "OMP_THREAD_LIMIT=1 /usr/bin/tesseract /work/input.png stdout -l eng --psm 11"
+_JAIL = _ISOLATE + """LD_LIBRARY_PATH=/runtime \
     /runtime/llama-mtmd-cli -m /model.gguf --mmproj /vision.gguf --image /work/input.png \
     -t 4 -c 4096 --temp 0 -n 128 --offline --no-warmup --image-max-tokens 512 -p "$1"
 """
@@ -131,6 +133,12 @@ class Engine:
         self._temp.cleanup()
 
     def inspect(self, png_bytes, prompt):
+        return self._read(png_bytes, prompt, _JAIL)
+
+    def read_text(self, png_bytes):
+        return self._read(png_bytes, "ocr", _OCR)
+
+    def _read(self, png_bytes, prompt, script):
         if (not isinstance(png_bytes, bytes) or not png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
                 or len(png_bytes) > 8 * 1024**2 or not isinstance(prompt, str)
                 or not prompt.strip() or "\0" in prompt or len(prompt.encode()) > 8192):
@@ -148,7 +156,7 @@ class Engine:
                     "/usr/bin/sudo", "-n", "/usr/bin/timeout", "--signal=KILL", "90",
                     "/usr/bin/unshare", "--net", "--ipc", "--pid", "--fork", "--kill-child=KILL",
                     "--mount", "--propagation", "private", "--mount-proc=" + str(jail / "proc"),
-                    "/bin/sh", "-ec", _JAIL, "vision", prompt,
+                    "/bin/sh", "-ec", script, "vision", prompt,
                 ], cwd=jail, env=_ENV, stdin=subprocess.DEVNULL, stdout=output,
                     stderr=subprocess.DEVNULL, timeout=105)
                 output.seek(0)
@@ -156,7 +164,7 @@ class Engine:
             if result.returncode or len(data) > 16384:
                 raise ValueError("Vision inference failed")
             answer = data.decode("utf-8").strip()
-            if not answer or "\0" in answer:
+            if (not answer and script != _OCR) or "\0" in answer:
                 raise ValueError("Invalid vision response")
             return answer
         except (subprocess.SubprocessError, OSError, UnicodeError):
