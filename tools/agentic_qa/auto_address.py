@@ -94,6 +94,7 @@ def launch_app(ctx, client, url, first):
     click("open-web-apps", '//*[@id="appMenu-ssb-button"]')
     wait("missing-app", f'document.getElementById("ssb-{ADDRESS_ID}")?.getClientRects().length')
     before = len(ctx.pages.visits)
+    require(not first or url not in ctx.pages.visits, "premature-web-app-request")
     click("launch-app", f'//*[@id="ssb-{ADDRESS_ID}"]')
     opened = until("missing-web-app", lambda: set(client.handles()) - existing)
     require(len(opened) == 1, "ambiguous-web-app")
