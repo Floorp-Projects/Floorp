@@ -1,0 +1,61 @@
+name: Offline screenshot diagnostic
+on:
+  push:
+    branches: [qa/vision-pixel-diagnostic]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  pixels:
+    if: github.repository == 'Floorp-Projects/Floorp' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    env:
+      PYTHONPATH: tools/agentic_qa
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Fetch verified screenshot set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import transport
+          path=Path("samples.zip")
+          transport.download("actions/artifacts/17286245715/zip",path,"79e55058a3a356905714bf468e1a7e6dfc37e277b38e3626da681061d51be28a",16000000)
+          Path("samples").mkdir()
+          transport.unpack(path,Path("samples"),64000000)
+          PY
+      - name: Inspect every image in an isolated CPU process
+        run: |
+          python3 -Bu - <<'PY'
+          from pathlib import Path
+          import vision_report, visual, contract
+          root=Path('samples')
+          plan=contract.read_json(root/'trial.json')
+          target='linux-x64'
+          turns=visual.image_turns(visual.frames(plan,root,target))
+          print(len(turns),len(vision_report.panel_states(plan,target,root)))
+          import vision_runtime, time
+          with vision_runtime.Engine() as engine:
+              print("verified")
+              original=engine.inspect
+              def timed(data,prompt):
+                  now=time.monotonic()
+                  result=original(data,prompt)
+                  print(len(data),round(time.monotonic()-now,2))
+                  return result
+              engine.inspect=timed
+              report=vision_report.describe(engine,plan,target,root,turns)
+              Path('observations.json').write_bytes(contract.canonical(report))
+              vision_report.validate(report,plan,target,root,turns)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && hashFiles('observations.json') != ''
+        with:
+          name: diagnostic-observations
+          path: observations.json
+          retention-days: 2
