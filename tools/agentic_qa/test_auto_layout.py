@@ -104,6 +104,40 @@ class LayoutTest(unittest.TestCase):
         ui.client.command.assert_called_once()
         ui.click.assert_not_called()
 
+    def test_flush_requires_the_same_tab_and_live_loader_until_completion(self):
+        ui = Mock()
+        ui.client.command.return_value = {"value": True}
+        layout._flush(ui)
+        script = ui.client.command.call_args.args[1]["script"]
+        js = """
+        import assert from "node:assert/strict";
+        import {getEventListeners} from "node:events";
+        const execute=new Function("window", "return function(){" + process.argv[1] + "}");
+        for (const fault of ["missing", "rejected", "false", "tab", "return", "browser", "loader", "ok"]) {
+            const browser={frameLoader:fault==="missing" ? null : {}};
+            const tab={linkedPanel:"test",linkedBrowser:browser};
+            const tabContainer=new EventTarget();
+            const gb={selectedBrowser:browser,selectedTab:tab,tabContainer};
+            let calls=0;
+            global.ChromeUtils={importESModule:()=>({TabStateFlusher:{flush:async b=>{
+                calls++;
+                assert.equal(b,browser);
+                if (fault==="rejected") throw Error("test");
+                if (fault==="tab") gb.selectedTab={};
+                if (fault==="return") tabContainer.dispatchEvent(new Event("TabSelect"));
+                if (fault==="browser") gb.selectedBrowser={};
+                if (fault==="loader") browser.frameLoader={};
+                if (fault==="false") return false;
+            }}})};
+            const result=await new Promise(done=>execute({wrappedJSObject:{gBrowser:gb}})(done));
+            assert.equal(result,fault==="ok");
+            assert.deepEqual(getEventListeners(tabContainer,"TabSelect"),[]);
+            assert.equal(calls,fault==="missing"?0:1);
+        }
+        """
+        subprocess.run(["node", "--input-type=module", "-e", js, script],
+                       check=True, timeout=10)
+
     def test_expanding_group_requires_stable_hit_before_single_click(self):
         ui = layout.UI.__new__(layout.UI)
         ui.client = Mock()
@@ -143,7 +177,7 @@ class LayoutTest(unittest.TestCase):
                 layout._archive_width(ui, wide=wide)
                 ui.client.command.assert_called_once_with("WebDriver:SetWindowRect", {"width": width, "height": 840})
                 self.assertIs(ui.wait.call_args.args[-1], wide)
-                history.assert_called_once_with(ui, 2)
+                history.assert_called_once_with(ui, 2, "wide" if wide else "compact")
                 ui.js.return_value = False
                 with self.assertRaisesRegex(Mismatch, "archive-selection-changed"):
                     layout._archive_width(ui, wide=wide)

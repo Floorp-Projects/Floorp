@@ -167,6 +167,14 @@ class Controller(unittest.TestCase):
         def get(endpoint):
             return row if endpoint == "pulls/9/reviews/111" else self.get(endpoint)
         self.github.side_effect = get
+        def check_counts(items, previous):
+            address = [i for i in items if i["key"] == "pwa.readonly-address"]
+            self.assertEqual(len(address), 1)
+            self.assertEqual(address[0]["automation"], "browser")
+            self.assertIs(address[0]["required"], True)
+            self.assertEqual(count(address), 3)
+            self.assertEqual(count(items), previous + 3)
+
         def count(items):
             return sum(len(set(i["targets"]) & {"linux-x64", "windows-x64", "macos-arm64"})
                        for i in items if i["automation"] != "auto")
@@ -176,11 +184,11 @@ class Controller(unittest.TestCase):
             def receipt(text):
                 row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
             receipt("<pre>" + marker)
-            self.assertEqual(count(self.pr_input()["context"]["cases"]), 38)
+            check_counts(self.pr_input()["context"]["cases"], 38)
             receipt(marker + "<pre>")
             prepared = self.pr_input()
             items = prepared["context"]["cases"]
-            self.assertEqual(count(items), 24)
+            check_counts(items, 24)
             self.assertEqual(prepared["context"]["daylight_excluded"], sorted(ci.DAYLIGHT))
             self.ask.return_value = "operator", dict(order=[i["key"] for i in items] + ["generated.navigate"], explore=[])
             plan = ci.instructions(prepared)
@@ -194,7 +202,7 @@ class Controller(unittest.TestCase):
                 self.pr_input()
             signature.return_value = True
             self.changes[0]["filename"] = ".github/workflows/package.yml"
-            self.assertEqual(count(self.pr_input()["context"]["cases"]), 38)
+            check_counts(self.pr_input()["context"]["cases"], 38)
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
 
@@ -292,6 +300,30 @@ class Controller(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Incomplete Stable patch"):
                 ci.instructions(data)
             self.ask.assert_not_called()
+
+    def test_stable_plan_includes_native_address_on_both_linux_runners(self):
+        inventory = ci.cases.discover(FILES, PATHS) + [deepcopy(TRACKED["pwa.readonly-address"])]
+        with patch("cases.local", return_value=inventory):
+            data = self.stable_input()
+        order = [item["key"] for item in data["context"]["cases"]]
+        self.ask.side_effect = [
+            ("author", {"impact": "Verify native PWA dragging", "additions": []}),
+            ("reviewer", {"approved": True, "findings": []}),
+            ("operator", {"order": order, "explore": [], "probe": ["startup", "tabs"]}),
+        ]
+        path = ci.ARTIFACT / "plan.json"
+        plan = ci.instructions(data)
+        self.assertNotIn("pwa.readonly-address", [c["key"] for c in batch(plan, "linux-x64")])
+        # The gate consumes the adapted plan, after the separate diagnostic probe.
+        ci.write_plan(path, with_feedback(plan))
+        self.assertIn(b'"pwa.readonly-address"', path.read_bytes())
+        plan = read_json(path)
+        self.assertEqual(plan["mode"], "stable")
+        for target in ("linux-x64", "linux-arm64"):
+            self.assertIn(target, plan["candidates"])
+            case, = [c for c in batch(plan, target) if c["key"] == "pwa.readonly-address"]
+            self.assertIs(case["required"], True)
+            self.assertEqual(case["automation"], "browser")
 
     def test_stable_additions_are_reviewed_and_rechecked(self):
         data = self.stable_input()

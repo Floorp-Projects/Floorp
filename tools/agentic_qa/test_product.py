@@ -16,6 +16,8 @@ class Product(unittest.TestCase):
         self.enterContext(patch.object(product, "WORK", self.root))
         self.enterContext(patch.object(product, "OUTPUT", self.root / "evidence"))
         self.enterContext(patch.dict(os.environ, dict(
+            # The trial reads the real tracked inventory with git, including on Windows.
+            PATH=os.environ.get("PATH", os.defpath),
             QA_KIND="gate", GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT=str(ATTEMPT),
             QA_TARGET=TARGET, GITHUB_EVENT_PATH=str(self.root / "event.json")), clear=True))
         self.fetch = self.enterContext(patch.object(product, "fetch_package"))
@@ -43,6 +45,10 @@ class Product(unittest.TestCase):
                     product.trial("pr-trial", RUN, ATTEMPT)
             candidates.assert_called_once()
         selected = [c for c in product.cases.local() if "pr" in c["modes"]]
+        address = [c for c in plan["cases"] if c["key"] == "pwa.readonly-address"]
+        self.assertEqual(len(address), 1)
+        self.assertEqual(address[0]["automation"], "browser")
+        self.assertIs(address[0]["required"], True)
         self.assertEqual(plan["cases"][:-2], [c for c in selected if c["automation"] != "device"])
         self.assertEqual([c["key"] for c in plan["cases"][-2:]], [
             "replay.3182.post-restart-selected-shell", "replay.3191.vertical-toggle-sync-restart"])
