@@ -91,3 +91,44 @@ The result contains three final installers, three unsigned full MARs and
 candidate-metadata.json. Record its ZIP ID and digest for the private Daylight
 MAR approval. Never serve the unsigned MARs. Verify the signed results with
 the actual updater and reject a foreign update before enabling any offer.
+
+## Fortnightly Daylight prereleases
+
+The daily 06:37 UTC schedule waits at least 336 hours from the most recent
+immutable Daylight publication. A delayed release starts a new interval.
+There is no catch-up burst. The first eligible check after the December 19,
+2026 release is January 2, 2027 at 15:37 JST. GitHub may delay scheduled jobs.
+A manual run only reports timing and whether a plan is due.
+
+1. Use the approved build, OS signing and private MAR procedures above.
+   Leave the signing repository disabled outside its authorized window.
+   Keep the independent verification results private. Confirm the native QA
+   and signing receipts for this exact revision. Never use the unsigned MARs.
+2. Prepare a draft prerelease in Floorp-Projects/Floorp at the full main
+   commit SHA. Use a new tag like `v12.21.6-daylight.2` and title
+   `Floorp Daylight 12.21.6-daylight.2`. Include platform restrictions,
+   update availability and installation guidance in the notes. Upload exactly
+   the Windows installer, universal DMG, Linux x64 archive and three signed
+   full MARs using the existing Daylight filenames. Leave the tag uncreated.
+3. With draft access run `python3 -I .github/daylight/fortnight.py --prepare DRAFT_ID`
+   using the numeric draft ID. Compare all six sizes and SHA-256 digests with
+   the independently verified local outputs, check the commit and review the
+   notes. The command snapshots GitHub metadata and cannot establish signer
+   authenticity. Replace `.github/daylight/publication.json` with the JSON
+   in a reviewed PR. Merging this exact plan into protected main authorizes
+   scheduled publication. Do not edit the draft after approval.
+4. Monitor **Daylight fortnightly prerelease**. A due interval without a fresh
+   plan fails the check. A queued Stable job, changed main, existing tag, draft
+   drift or failed download blocks promotion. Fix the cause and let the next
+   schedule recheck. A consumed plan cannot publish again. The workflow
+   verifies the public tag, release and Latest after publication. GitHub has
+   no atomic lock across release edits and publication. If the final check
+   fails, inspect the live tag and assets before taking any action.
+5. Disable this workflow to pause and check for an in-flight job. Withhold
+   promotion by reverting the plan to `{}`. An immutable public release
+   cannot be patched in place. Escalate incidents to the release owner and
+   prepare a reviewed successor. Keep Stable and the five update feeds intact.
+
+This schedule publishes prepared releases only. It has no signing secrets,
+build dispatch, feed write or Starlight job. It does not follow Firefox patch
+events. Never enable update offers through this workflow.
