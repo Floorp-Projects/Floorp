@@ -392,6 +392,8 @@ class GateTest(unittest.TestCase):
         from contract import DAYLIGHT
         if key in DAYLIGHT:
             check_views(key, data)
+            if key == "daylight.scheduled-delivery":
+                data["head"] = self.plan["head"]
             return {"stages": daylight_proof(key, data)}
         proof = {}
         if key in CHECKPOINTS:
@@ -418,6 +420,7 @@ class GateTest(unittest.TestCase):
 
         expected = {
             "update-route": PR, "signed-full-update": PR, "full-mar-package": PR,
+            "scheduled-delivery": {"linux-x64"},
             "product-isolation": PR, "elevated-channel": {"windows-x64"},
             "macos-channel": {"macos-arm64"},
         }
@@ -429,7 +432,7 @@ class GateTest(unittest.TestCase):
             self.assertEqual(set(case["targets"]), targets)
             self.assertTrue(case["required"])
             self.assertEqual(case["automation"], "device")
-        self.assertEqual(sum(map(len, expected.values())), 14)
+        self.assertEqual(sum(map(len, expected.values())), 15)
 
         key = "daylight.signed-full-update"
         common = {"valid", "retry", "same", "older", "mismatch", "stable_mar",
@@ -463,6 +466,13 @@ class GateTest(unittest.TestCase):
                     stages[name] = dict(status=status, artifact=77, input_sha256=digest("input"),
                                         log_sha256=digest(name), before=digest("original"),
                                         after=digest("updated" if status == "updated-once" else "original"))
+                if key == "daylight.scheduled-delivery":
+                    for stage in stages.values():
+                        stage.update(source_head=self.plan["head"])
+                    stages["eligible"].update(reservations=1)
+                    stages["failure"].update(rebuilds=0)
+                    stages["resume"].update(uploads=5, replacements=0)
+                    stages["published"].update(patches=1, downloads=6, assets=6, latest_changes=0)
                 linux_update = key == "daylight.signed-full-update" and target == "linux-x64"
                 if linux_update:
                     for suffix, channel in (("valid", "floorp-daylight"), ("channel_missing", "absent"),
@@ -477,6 +487,11 @@ class GateTest(unittest.TestCase):
                          for i, name in enumerate(("baseline", "results"), 1)}
                 with self.subTest(key=key, target=target):
                     self.assertEqual(verify(stages=stages, views=views)["stages"], stages)
+                    if key == "daylight.scheduled-delivery":
+                        for name, edit in (("manual", {"source_head": "0"*40}),
+                                           ("resume", {"uploads": 6}), ("published", {"patches": True})):
+                            with self.assertRaises(ValueError):
+                                verify(stages=stages | {name: stages[name] | edit}, views=views)
                     if key == "daylight.full-mar-package":
                         for stage in ("receipt_match", "signer_revision", "tree_digest",
                                       "helper_mode", "candidate_digest", "missing_receipt"):
