@@ -7,6 +7,7 @@ import platform
 import time
 from urllib.parse import urljoin
 
+import local_pages
 import pwa
 from settings_ui import ControlUnavailable, Mismatch, controls
 
@@ -235,12 +236,7 @@ def prepare_guest(ctx):
         # A fresh guest's default start tab can remain a remote browser
         # without a current document. Give the ordinary browser its own
         # offline page at profile creation, never the Web App's start URL.
-        ctx.prefs.update({
-            "browser.startup.page": 1,
-            "browser.startup.homepage": ctx.pages.first,
-            "startup.homepage_welcome_url": "",
-            "startup.homepage_welcome_url.additional": "",
-        })
+        ctx.prefs.update(local_pages.settings_home(ctx.pages))
 
 
 def start_settings(ctx, client):
@@ -249,13 +245,7 @@ def start_settings(ctx, client):
     client.context("chrome")
     _bind_settings_tab(client)
     if platform.system() == "Windows":
-        require(client.script("""
-            const b = window.wrappedJSObject.gBrowser.selectedBrowser;
-            return b.currentURI.spec === arguments[0] && b.contentTitle === "First" &&
-                b.browsingContext?.currentWindowGlobal?.isCurrentGlobal === true &&
-                b.webProgress.isLoadingDocument === false;
-        """, ctx.pages.first) is True and ctx.pages.first in ctx.pages.visits,
-                "wrong-web-app-starter")
+        require(local_pages.settings_ready(client, ctx.pages), "wrong-web-app-starter")
     require(client.script("""
         const {PwaContainerExperiment} = ChromeUtils.importESModule(
             "resource://noraneko/modules/pwa/PwaContainerExperiment.sys.mjs");

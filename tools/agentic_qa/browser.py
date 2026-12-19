@@ -2,7 +2,7 @@
 """Product runner. Install one immutable package and use one isolated profile per case."""
 
 import base64
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import importlib.util
 import json
@@ -257,12 +257,14 @@ def _bind_start_tab(client):
         raise ControlUnavailable(stage) from None
 
 
-def _bind_settings_tab(client):
+def _bind_settings_tab(client, starter=None):
     # Settings adapters first check chrome preferences, then enter content.
     try:
         _bind_start_tab(client)
     finally:
         client.context("chrome")
+    if starter is not None and not local_pages.settings_ready(client, starter):
+        raise Mismatch("wrong-settings-starter")
 
 
 def _navigate(client):
@@ -452,7 +454,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
 
     steps = case["steps"]
     marker = "about:robots#agentic-" + secrets.token_hex(12)
-    with _temporary_directory() as directory:
+    with _temporary_directory() as directory, ExitStack() as servers:
         profile = Path(directory).resolve()
         port = native.unused_port()
         prefs = {"marionette.port": port, "browser.shell.checkDefaultBrowser": False,
@@ -474,6 +476,12 @@ def _case(index, case, candidate, binary, previous, output, proof):
             if steps != ["startup", "recent-backup"] or case["fixture"] != "fresh":
                 raise ValueError("Backup settings need a separate profile")
             prefs.update(backup.PREFS)
+        starter = None
+        if platform.system() == "Windows" and ("recent-backup" in steps or "pwa-cancel" in steps):
+            # Never prime the backup history or the app URL. The settings
+            # tab uses a separate server, origin and request ledger.
+            starter = servers.enter_context(local_pages.serve())
+            prefs.update(local_pages.settings_home(starter))
         (profile / "user.js").write_text("".join(
             f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
         ), encoding="utf-8")
@@ -551,10 +559,10 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         elif step == "update":
                             values = {"updated": events[0]["boot"]["build_id2"] != identity["build_id2"]}
                         elif step == "pwa-cancel":
-                            _bind_settings_tab(client)
+                            _bind_settings_tab(client, starter)
                             values = pwa.cancel(client, capture_prompt)
                         elif step == "recent-backup":
-                            _bind_settings_tab(client)
+                            _bind_settings_tab(client, starter)
                             with local_pages.serve() as pages:
                                 record, delay_ms = backup.save(client, pages, capture_page)
                             if delay_ms > backup.CLICK_WINDOW_MS:
