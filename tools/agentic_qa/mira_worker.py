@@ -684,6 +684,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
         changes = []
         head_blobs = {}
         design_block = ""
+        keep_review = False
         stage = "inventory"
         try:
             count = pr["changed_files"]
@@ -729,7 +730,10 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                         LOG.info("QA #%d keeping signed %s review=%d", number, verdict, rid)
                         return
                     prefix = audit.header(number, base, head, changes, verdict)
-                    signed_scope = row["body"].replace("\r\n", "\n").startswith(prefix + "DAYLIGHT_SCOPE=")
+                    body = row["body"].replace("\r\n", "\n")
+                    signed_scope = body.startswith(prefix + "DAYLIGHT_SCOPE=")
+                    # Description edits refresh the design, not a completed unknown decision.
+                    keep_review = body.startswith(prefix + "DAYLIGHT_SCOPE=REVIEW\n")
                     if row is latest and ("\nQA_DESIGN_V1=" not in row["body"]
                                           or (signed_scope and audit.description_matches(row, pr))):
                         LOG.info("QA #%d deduplicated review=%d", number, rid)
@@ -788,7 +792,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
         scope = ""
         if len(safe) > 58000:
             safe = safe[:58000] + "\n[Additional portion notes omitted from display.]"
-        elif verdict == "Passed":
+        elif verdict == "Passed" and not keep_review:
             affected = []
             reason = await daylight_assessment(create_llm, cfg.llm, changes, base, head, current,
                                                sources=enriched if proposal is not None else None,
@@ -804,7 +808,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                 return
         if verdict == "Passed" and proposal is not None and not scope:
             from daylight_scope import ALL, floor
-            if floor(changes) == ALL:
+            if not keep_review and floor(changes) == ALL:
                 scope = "DAYLIGHT_SCOPE=FULL\n"
                 safe = "Product or delivery changes require the full device matrix.\n\n" + safe
             else:

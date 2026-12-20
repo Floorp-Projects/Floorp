@@ -42,7 +42,7 @@ def _complete(change: dict, *, scan=True, product=False) -> bool:
     if (type(added) is not int or type(removed) is not int or min(added, removed) < 0
             or not 0 < added + removed <= (30000 if product else 500) or not isinstance(patch, str)
             or not 0 < len(patch) <= (1048576 if product else 64000) or not patch.startswith("@@ ")
-            or "\x00" in patch or "\r" in patch):
+            or any(c in patch for c in "\x00\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")):
         return False
     # The worker projects GitHub rows to additions/deletions without changes.
     count = change.get("changes", added + removed)
@@ -108,7 +108,7 @@ def _local(row, paths):
     path = row["filename"]
     if path in _ISOLATED:
         return (row["status"] == "modified" and _complete(row)
-                and not any(_critical(line) for line in row["patch"].splitlines()
+                and not any(_critical(line) for line in row["patch"].split("\n")
                             if line.startswith(("+", "-"))))
     ui, test = _UI.fullmatch(path), _TEST.fullmatch(path)
     adapter, matrix = _ADAPTER.fullmatch(path), _MATRIX.fullmatch(path)
@@ -122,9 +122,9 @@ def _local(row, paths):
     # Check removals too. Only static, local bindings to another reviewed file
     # (or the fixed browser test harness) may extend the dependency graph.
     for side in "+-":
-        text = "\n".join(line[1:] for line in row["patch"].splitlines() if line.startswith(side))
+        text = "\n".join(line[1:] for line in row["patch"].split("\n") if line.startswith(side))
         if matrix and text and (side == "-" or not all(
-                re.fullmatch(r"      - [A-Za-z0-9][^:\n]*", line) for line in text.splitlines())):
+                re.fullmatch(r"      - [A-Za-z0-9][^:\n]*", line) for line in text.split("\n"))):
             return False
         if path.endswith(".md"):
             text = re.sub(r"\b[Rr]equire (?=[a-z])", "", text)
@@ -132,10 +132,10 @@ def _local(row, paths):
             # Moving an unchanged privileged call inside a hosted scenario
             # does not introduce a dependency. Compare both sides as multisets.
             opposite = "-" if side == "+" else "+"
-            prior = [line[1:].strip() for line in row["patch"].splitlines()
+            prior = [line[1:].strip() for line in row["patch"].split("\n")
                      if line.startswith(opposite)]
             retained = []
-            for line in text.splitlines():
+            for line in text.split("\n"):
                 if _critical(line) and line.strip() in prior:
                     prior.remove(line.strip())
                 else:
@@ -193,7 +193,7 @@ def isolated_from_daylight(changes: list[dict]) -> bool:
         if row["status"] == "added" and _UI.fullmatch(path):
             if not any(other["status"] == "modified" and _UI.fullmatch(other["filename"])
                        and any(posixpath.normpath(posixpath.join(posixpath.dirname(other["filename"]), m[1])) == path
-                               for m in _IMPORT.finditer("\n".join(line[1:] for line in other["patch"].splitlines()
+                               for m in _IMPORT.finditer("\n".join(line[1:] for line in other["patch"].split("\n")
                                                                   if line.startswith("+"))))
                        for other in changes):
                 return False

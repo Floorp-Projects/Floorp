@@ -14,6 +14,7 @@ import re
 
 MAX_FILES = 8
 MAX_FILE_BYTES = 48 * 1024
+MAX_CHANGED_UI_BYTES = 64 * 1024
 MAX_BYTES = 96 * 1024
 _PATH = re.compile(r"(?:browser-features|bridge|libs|tools|native|static)/(?:[A-Za-z0-9_@-][A-Za-z0-9_.@-]*/)*"
                    r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:[cm]?[jt]sx?|py|rs|css|md|mdx|html|cpp|h)")
@@ -76,10 +77,10 @@ def _eligible(path):
     return isinstance(path, str) and len(path) <= 260 and _PATH.fullmatch(path) and not _PRIVATE.search(path)
 
 
-def _candidate(path, nodes):
+def _candidate(path, nodes, limit=MAX_FILE_BYTES):
     item = nodes.get(path, {})
     return (_eligible(path) and item.get("type") == "blob" and item.get("mode") == "100644"
-            and type(item.get("size")) is int and 0 < item["size"] <= MAX_FILE_BYTES)
+            and type(item.get("size")) is int and 0 < item["size"] <= limit)
 
 
 def _matches(raw, node):
@@ -106,6 +107,12 @@ def _imports(path, text):
 def _inventory(changes, files, nodes, verified):
     # Rank direct relative imports, tests and their source counterparts ahead
     # of nearby files. Interleave roles so one layer cannot consume all slots.
+    changed = {row["filename"] for row in changes if _eligible(row.get("filename"))}
+    def limit(path):
+        if path in changed and path.startswith("browser-features/chrome/common/"):
+            return MAX_CHANGED_UI_BYTES
+        return MAX_FILE_BYTES
+
     anchors = {}
     for row in changes:
         for path in (row.get("filename"), row.get("previous_filename")):
@@ -116,7 +123,7 @@ def _inventory(changes, files, nodes, verified):
             anchors.setdefault(_area(path), []).append((path, _kind(path), _words(path), imports))
     ranked = {"source": [], "test": [], "spec": []}
     for path in nodes:
-        if path in files or not _candidate(path, nodes) or _area(path) not in anchors:
+        if path in files or not _candidate(path, nodes, limit(path)) or _area(path) not in anchors:
             continue
         kind, words = _kind(path), _words(path)
         weights = []
@@ -144,12 +151,11 @@ def _inventory(changes, files, nodes, verified):
     # After a changed blob is verified, promote unchanged imports even when
     # their folder was outside the original neighbourhood. Never recurse into
     # dependencies or spend another read on a previously considered path.
-    changed = {row["filename"] for row in changes if _eligible(row.get("filename"))}
     seen = set(files)
 
     def promote(path):
         text = verified.get(path)
-        if not text or not _candidate(path, nodes) or len(text) > MAX_FILE_BYTES or _SENSITIVE.search(text):
+        if not text or not _candidate(path, nodes, limit(path)) or len(text) > limit(path) or _SENSITIVE.search(text):
             return
         # An existing tracked spec may itself be the changed implementation.
         # It can inform ranking only when its full bytes match the HEAD blob.
@@ -208,7 +214,7 @@ async def enrich(get, changes, files, head):
         sha = _oid(node["sha"])
         blob = await get("git/blobs/" + sha)
         if (blob["sha"] != sha or blob["encoding"] != "base64" or blob["size"] != node["size"]
-                or len(blob["content"]) > 2 * MAX_FILE_BYTES):
+                or len(blob["content"]) > 2 * MAX_CHANGED_UI_BYTES):
             raise ValueError("Invalid design context metadata")
         raw = base64.b64decode(blob["content"].replace("\n", ""), validate=True)
         if not _matches(raw, node):

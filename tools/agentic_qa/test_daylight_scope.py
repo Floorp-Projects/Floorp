@@ -98,6 +98,15 @@ class DaylightScope(unittest.TestCase):
             self.assertFalse(isolated_from_daylight([ui, helper, dict(adapter, patch="@@ -5,0 +6 @@\n+import sys")]))
             self.assertFalse(isolated_from_daylight([ui, helper, dict(ui, filename=folder + "other.ts", patch=None)]))
 
+    def test_patch_line_boundaries(self):
+        for separator in ("\u2028", "\u2029", "\f", "\v", "\x85"):
+            for side in ("+", "-"):
+                change = dict(EDIT, filename=ROOT + "pwa/address.ts",
+                              additions=int(side == "+"), deletions=int(side == "-"))
+                hunk = "@@ -1,0 +1 @@" if side == "+" else "@@ -1 +1,0 @@"
+                change["patch"] = hunk + "\n" + side + "text" + separator + "Services.prefs"
+                self.assertFalse(isolated_from_daylight([change]))
+
     def test_full_only_product_changes(self):
         from daylight_scope import ALL, floor
         renamed = dict(EDIT, status="renamed", previous_filename="native/old.cpp", filename="native/new.cpp")

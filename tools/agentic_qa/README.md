@@ -328,7 +328,11 @@ will fit, or that a provider has remaining quota.
 
 - PR design accepts up to 300 changed files, 30,000 additions plus deletions
   and 12,000 characters of title and body combined. Additional related
-  context is limited to eight files, 48 KiB each and 96 KiB total.
+  context is limited to eight files and 96 KiB total. Changed files in
+  `browser-features/chrome/common/` allow 64 KiB each, all others 48 KiB.
+  If any required source is unavailable or exceeds the budget, the device
+  decision requires review. A description edit can refresh the design but
+  cannot reopen an unresolved decision on the same code.
   At most 12 portions, two proposals, 24 portion reviews and two combined
   reviews fit within the **1,200 second** design deadline. Inspection turns allow
   120 seconds. Design and independent review turns allow 180 seconds, each with 160,000 input bytes and 32,768 answer bytes.

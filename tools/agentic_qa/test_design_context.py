@@ -42,6 +42,15 @@ class Context(unittest.IsolatedAsyncioTestCase):
             return self.tree
         return self.blobs[endpoint]
 
+    async def test_changed_ui_source_budget(self):
+        name = "browser-features/chrome/common/tab-stacks/index.ts"
+        neighbour = name.replace("index", "helper")
+        self.add(name, b"x"*51319)
+        self.add(neighbour, b"y"*51319)
+        result = await context.enrich(self.get, [dict(filename=name)], {}, HEAD)
+        self.assertEqual(set(result), {name})
+        self.assertEqual(len(result[name]), 51319)
+
     async def test_changed_sources_before_optional_neighbours(self):
         names = [ROOT + f"utils/part{n}.ts" for n in range(context.MAX_FILES)]
         for name in [*names, SPEC, TEST]:

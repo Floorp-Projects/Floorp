@@ -499,8 +499,16 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 await worker.review(*self.args)
                 await worker.review(*self.args)
                 self.assertEqual(len(self.rows), 2)
+                if expected is None:
+                    attempts = independent.complete_with_tools.await_count
+                    self.pr["title"] = "Reword the description"
+                    await worker.review(*self.args)
+                    self.assertEqual(independent.complete_with_tools.await_count, attempts)
+                    self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
+                    self.assertTrue(self.rows[-1]["body"].startswith(prefix + "DAYLIGHT_SCOPE=REVIEW\n"))
+                    self.pr.pop("title")
             with patch.object(controller, "github_api", return_value=self.rows[-1]):
-                args = list(TRACKED.values()), 9, BASE, HEAD, self.files, 2
+                args = list(TRACKED.values()), 9, BASE, HEAD, self.files, self.rows[-1]['id']
                 if expected is None:
                     with self.assertRaisesRegex(ValueError, "manual review"):
                         controller.pr_cases(*args)
