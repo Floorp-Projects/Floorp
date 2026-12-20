@@ -114,8 +114,38 @@ def _install(package, root, expected, *, native_shortcuts=False):
     return binary
 
 
+def _windows_guest_idle():
+    """Do not overlap a fresh launch with content processes from the previous one."""
+    if not (platform.system() == "Windows" and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("QA_OFFLINE") == "Windows"):
+        return
+    # The verified launcher and parent can exit before Gecko's helpers.
+    # Observe only the process count on this disposable single-product guest.
+    # No process is terminated, and no browser operation is retried.
+    script = """
+        $ErrorActionPreference = "Stop"
+        $elapsed = [Diagnostics.Stopwatch]::StartNew()
+        $count = 0
+        do {
+            $live = @(Get-Process | Where-Object ProcessName -eq 'floorp').Count
+            if ($live -eq 0) { Write-Output $count; exit 0 }
+            $count++
+            Start-Sleep -Milliseconds 100
+        } while ($elapsed.ElapsedMilliseconds -lt 5000)
+        exit 1
+    """
+    result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                            env=_env(), timeout=10)
+    if result.returncode or not re.fullmatch(rb"[0-9]{1,2}", result.stdout.strip()):
+        raise ControlUnavailable("windows-guest-busy")
+    print("Windows prelaunch busy samples:", int(result.stdout), flush=True)
+
+
 @contextmanager
 def _browser(binary, profile, port, expected, events):
+    _windows_guest_idle()
     with open(os.devnull, "wb") as log:
         # Let the product choose the startup document and restore the selection.
         # A command-line URL requests a competing navigation on every launch.
