@@ -176,3 +176,30 @@ def dark_marks(png_bytes):
             box[3] = y
             box[4] += len(xs)
     return dict(size=[width, height], bands=marks[:16], truncated=len(marks) > 16)
+
+
+def text_regions(png_bytes):
+    """Enlarge adjacent areas independently so sparse text retains its position."""
+    width, height, _, channels, transparency, raw = _decode(png_bytes)
+    if width <= 250 or transparency:
+        raise ValueError("Unsupported text regions")
+    bottom = min(height, 330)
+    regions = [(0, 250), (250, min(width, 650))]
+    buffers = [bytearray(), bytearray()]
+    for y, row in enumerate(_rows(raw, width, channels, width)):
+        if y >= bottom:
+            break
+        for (left, right), buf in zip(regions, buffers):
+            line = bytearray([0])
+            for x in range(left, right):
+                i = x * channels
+                alpha = row[i+channels-1] if channels in (2, 4) else 255
+                # Green separates low-contrast violet labels from their background.
+                level = row[i + int(channels >= 3)]
+                value = 255 - ((255 - level) * alpha // 255)
+                line.extend(bytes([max(0, min(255, 3 * value - 300))]) * 3)
+            buf.extend(line * 3)
+    for (left, right), buf in zip(regions, buffers):
+        header = struct.pack(">2I5B", (right-left)*3, bottom*3, 8, 0, 0, 0, 0)
+        yield [left, 0, right, bottom], (_PNG + _chunk(b"IHDR", header)
+              + _chunk(b"IDAT", zlib.compress(buf)) + _chunk(b"IEND", b""))
