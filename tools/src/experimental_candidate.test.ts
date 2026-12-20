@@ -348,3 +348,32 @@ Deno.test("Gecko 163 session restore sanitizes the parsed root before restoring 
   );
   assertEquals(calls[1].includes("// Restore closed windows if any."), true);
 });
+
+Deno.test("Daylight selects only the matching major's patch overrides", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const name = "browser-modules-BrowserGlue.sys.patch";
+    for (const folder of ["patches", "preview-patches/164"]) {
+      await Deno.mkdir(`${root}/${folder}`, { recursive: true });
+      await Deno.writeTextFile(`${root}/${folder}/${name}`, "");
+    }
+    const base = new URL(
+      "file:///" + root.replaceAll("\\", "/").replace(/^\//, "") + "/",
+    );
+    for (
+      const [version, daylight, expected] of [
+        ["164.0", true, "preview-patches/164"],
+        ["164.0", false, "patches"],
+        ["165.0", true, "patches"],
+      ] as const
+    ) {
+      const files = await previewPatchPaths(base, version, daylight);
+      assertEquals(
+        files[0].replaceAll("\\", "/").endsWith(`/${expected}/${name}`),
+        true,
+      );
+    }
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});

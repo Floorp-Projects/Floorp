@@ -36,7 +36,7 @@ ac_add_options --enable-unverified-updates
             "FLOORP_RUNTIME_SNAPSHOT_MAR": "floorp-daylight",
             "MOZ_APP_PROFILE": "Floorp-Daylight",
             "MOZ_APP_REMOTINGNAME": "floorp-daylight",
-            "MOZ_APP_VERSION_DISPLAY": "163.0b5",
+            "MOZ_APP_VERSION_DISPLAY": native.PIN["display"],
             "TARGET_CPU": "x86_64",
             "OS_TARGET": "WINNT",
             "MOZ_UPDATER": True,
