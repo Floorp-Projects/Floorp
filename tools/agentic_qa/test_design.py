@@ -82,6 +82,81 @@ class Peer:
         return Client()
 
 
+class FormatTests(unittest.IsolatedAsyncioTestCase):
+    async def complete(self, raw, issues, repaired, budget=None, current=None):
+        schema = design._schema("review", ["1"], paths=["tabs.ts"], case_ids=["test"])
+        tools = [dict(function=dict(name="qa_review", parameters=schema))]
+        self.calls = []
+        calls = self.calls
+
+        class Provider:
+            async def complete_qa_candidate(self, messages, tools):
+                calls.append(messages)
+                return (raw, issues) if len(calls) == 1 else (json.dumps(repaired), [])
+
+        return await (budget or design.FormatBudget()).complete(
+            Provider(), [], tools, ["1"], current or AsyncMock(return_value=True))
+
+    async def test_format_only_and_one_budget_across_turns(self):
+        good = dict(reviewed=["1"], verdict="Passed", path="tabs.ts", case_id="test",
+                    report="Selection has all expected transitions.")
+        budget = design.FormatBudget()
+        raw = json.dumps(dict(good, reviewed=["1", "1"]))
+        issues = [("maxItems", "reviewed"), ("uniqueItems", "reviewed")]
+        self.assertEqual(json.loads(await self.complete(raw, issues, good, budget)), good)
+        self.assertEqual(len(self.calls), 2)
+        self.assertNotIn("tabs.ts", self.calls[1][0]["content"])
+        with self.assertRaises(ValueError):
+            await self.complete(raw, issues, good, budget)
+        self.assertEqual(len(self.calls), 1)
+        with self.assertRaises(ValueError):
+            await self.complete(raw, issues, dict(good, report="Different statement about tabs."))
+
+        syntax = json.dumps(good)[:-1] + ",}"
+        self.assertEqual(json.loads(await self.complete(syntax, [("invalid-json", "other")], good)), good)
+        long = json.dumps(dict(good, report=" " * 400 + good["report"]))
+        self.assertEqual(json.loads(await self.complete(long, [("maxLength", "report")], good)), good)
+
+    async def test_proposal_can_shorten_only_over_budget_prose(self):
+        good = dict(proposal(), reviewed=["1"])
+        original = deepcopy(good)
+        original["cases"][0]["rationale"] *= 12
+        original["impact"][AXES[0]] *= 20
+        tools = [dict(function=dict(name="qa_design", parameters=design._schema("design", ["1"])))]
+
+        class Provider:
+            async def complete_qa_candidate(self, messages, tools):
+                if not messages:
+                    return json.dumps(original), [("maxLength", "impact"), ("maxLength", "rationale")]
+                return json.dumps(after), []
+
+        async def complete():
+            return await design.FormatBudget().complete(Provider(), [], tools, ["1"], AsyncMock(return_value=True))
+
+        after = deepcopy(good)
+        self.assertEqual(json.loads(await complete()), good)
+        after["cases"][0]["steps"][0]["expect"]["named"] = 1
+        with self.assertRaisesRegex(ValueError, "fields"):
+            await complete()
+
+    async def test_no_reassessment_of_unknown_missing_or_rejected_evidence(self):
+        good = dict(reviewed=["1"], verdict="Passed", path="tabs.ts", case_id="test",
+                    report="Selection has all expected transitions.")
+        for change in (dict(verdict="Revise"), dict(verdict="Inconclusive"), dict(reviewed=[]),
+                       dict(reviewed=["2", "2"]), dict(reviewed=["1", "2"])):
+            raw = json.dumps(dict(dict(good, reviewed=["1", "1"]), **change))
+            with self.assertRaises(ValueError):
+                await self.complete(raw, [("uniqueItems", "reviewed")], good)
+            self.assertEqual(len(self.calls), 1)
+        with self.assertRaises(ValueError):
+            await self.complete('{"verdict":"Failed",', [("invalid-json", "other")], good)
+        self.assertEqual(len(self.calls), 1)
+        with self.assertRaises(ValueError):
+            await self.complete(json.dumps(dict(good, reviewed=["1", "1"])), [("uniqueItems", "reviewed")],
+                                good, current=AsyncMock(return_value=False))
+        self.assertEqual(len(self.calls), 1)
+
+
 class DesignTests(unittest.IsolatedAsyncioTestCase):
     async def run_plan(self, peer, **overrides):
         args = dict(changes=[CHANGE], files=FILES, description=DESCRIPTION, base=BASE, head=HEAD,
