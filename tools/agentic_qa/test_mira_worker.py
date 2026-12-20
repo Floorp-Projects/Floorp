@@ -433,6 +433,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))):
             await worker.review(*self.args)
         row, = self.rows
+        self.assertIn("DAYLIGHT_SCOPE=REVIEW\n<pre>", row["body"])
         def verify(pr, receipt=row):
             return audit.signed_design(receipt, 9, BASE, HEAD, CHANGES, pr, None)
         self.assertEqual(await asyncio.to_thread(verify, self.pr), plan)
@@ -552,6 +553,15 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         model.complete_with_tools.return_value = json.dumps(answer | {"dependencies": "unknown"})
         self.assertIsNone(await assess(evidence))
         self.assertEqual(factory.call_count, 2)
+        for dependency, expected in (("unknown", []), ("unaffected", ["branding"])):
+            model.complete_with_tools.return_value = json.dumps(
+                answer | {"branding": "affected", "dependencies": dependency})
+            affected = []
+            with patch("daylight_scope.isolated_from_daylight", return_value=True):
+                reason = await worker.daylight_assessment(factory, None, CHANGES, BASE, HEAD, current,
+                                                          sources=evidence, affected=affected)
+            self.assertEqual(affected, expected)
+            self.assertEqual(reason, answer["reason"] if expected else None)
 
     async def test_uncertain_daylight_evidence_keeps_full_scope_without_retry(self):
         answer = self.impact()

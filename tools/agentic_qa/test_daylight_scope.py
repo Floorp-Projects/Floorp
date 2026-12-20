@@ -72,3 +72,48 @@ class DaylightScope(unittest.TestCase):
                 change = dict(filename=ui, status="modified", changes=4, additions=2, deletions=2,
                               patch="@@ -2 +2 @@\n-old\n+new\n@@ -9 +9 @@\n-" + before + "\n+" + after)
                 self.assertIs(isolated_from_daylight([EDIT, change]), safe)
+
+    def test_local_feature_with_helper_tests_and_hosted_steps(self):
+        def add(path, line):
+            return dict(EDIT, filename=path, status="added", patch="@@ -0,0 +1 @@\n+" + line)
+        for feature in ("pwa", "split-view", "workspaces"):
+            folder = ROOT + feature + "/"
+            ui = dict(EDIT, filename=folder + "window.tsx",
+                      patch='@@ -1,0 +2 @@\n+import { select } from "./field.ts";')
+            helper = add(folder + "field.ts", "export function select() { input.select(); }")
+            test = add(folder + "test/field.test.ts", 'import { select } from "../field.ts";')
+            matrix = dict(EDIT, filename=f"browser-features/pages-settings/src/app/{feature}/_qa/cases.yaml",
+                          patch="@@ -5,0 +6 @@\n+      - Verify selection on restart.")
+            adapter = dict(EDIT, filename="tools/agentic_qa/auto_layout.py",
+                           patch='@@ -6,0 +7 @@\n+    require(selected, "selection")')
+            rows = [ui, helper, test, matrix, adapter]
+            self.assertTrue(isolated_from_daylight(rows))
+            self.assertFalse(isolated_from_daylight(rows[1:]))
+            self.assertFalse(isolated_from_daylight([ui, test]))
+            for text in ('import("./feature.ts")', 'Services.prefs.setStringPref("x", "y")',
+                         'ChromeUtils.importESModule("other")', "appUpdateChannel", "productID",
+                         'import { load } from "../../other/field.ts";', "signing", "installer"):
+                self.assertFalse(isolated_from_daylight([ui, add(helper["filename"], text)]), text)
+            self.assertFalse(isolated_from_daylight([ui, helper, dict(matrix, patch="@@ -5,0 +6 @@\n+    required: false")]))
+            self.assertFalse(isolated_from_daylight([ui, helper, dict(adapter, patch="@@ -5,0 +6 @@\n+import sys")]))
+            self.assertFalse(isolated_from_daylight([ui, helper, dict(ui, filename=folder + "other.ts", patch=None)]))
+
+    def test_product_and_uncertain_inputs_do_not_become_automatic_exclusions(self):
+        from daylight_scope import ALL, floor, selected, IMPACT
+        from contract import DAYLIGHT
+        from mira_worker import DAYLIGHT_AREAS
+        self.assertEqual(set(DAYLIGHT), ALL)
+        self.assertEqual(set(DAYLIGHT_AREAS), IMPACT.keys())
+        for path in (".github/daylight/build.sh", ".github/workflows/package.yml", "native/installer/run.cpp",
+                     "static/branding/icon.svg", "tools/signing/check.py", "floorp-runtime.lock.json"):
+            row = dict(EDIT, filename=path)
+            self.assertEqual(floor([row]), ALL)
+            self.assertIsNone(floor([row, dict(EDIT, filename="unknown.ts")]))
+            self.assertFalse(isolated_from_daylight([EDIT, row]))
+        for marker in ("REVIEW", "", "AFFECTED:", "AFFECTED:other", "AFFECTED:branding,branding"):
+            with self.assertRaisesRegex(ValueError, "manual review"):
+                selected(marker)
+        for area in DAYLIGHT_AREAS:
+            self.assertTrue(selected("AFFECTED:" + area))
+        self.assertEqual(selected("AFFECTED:branding,signing"), ALL)
+        self.assertEqual(selected("AFFECTED:shared_updater"), ALL - {"daylight.full-mar-package"})

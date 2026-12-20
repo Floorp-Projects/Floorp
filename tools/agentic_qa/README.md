@@ -424,16 +424,33 @@ coverage. An applicable PR needs a complete signed delivery from a trusted
 lab before it can pass. Never use unsigned packages, model
 statements, fabricated rows or an exemption to fill the gap.
 
-Only complete changes to the explicitly allowed UI and test paths in
-[daylight_scope.py](daylight_scope.py) can qualify for exclusion. Daylight
-ships Floorp code. Shared updater, authentication, registration, signing,
-packaging, branding, CI, dependencies and unknown changes retain
-the full requirement. After a passing full coverage audit Mira separately
-assesses every file and all nine impact areas. Only a signed
-`DAYLIGHT_SCOPE=UNAFFECTED` plus the controller's independent path check
-allows omission of the known Daylight device cases. Uncertainty keeps
-the matrix. The plan identifies omitted keys. Exclusion never counts as
-execution or changes Stable coverage.
+### PR risk selection
+
+The protected controller and Mira independently evaluate the complete base/head
+comparison. Shared UI still needs all applicable browser checks, including
+restart and interaction tests. Shipping the same code in two products does
+not alone require device evidence. The PR intake summary names each selected
+and excluded device case and links to the signed review. Selection runs again
+against the current diff and receipt before acceptance.
+
+| Evidence | Device obligations |
+| --- | --- |
+| Complete UI changes and signed `DAYLIGHT_SCOPE=UNAFFECTED` | No native cases. All browser checks remain. |
+| Signed branding impact | Product isolation, update route and signed full update. |
+| Signed shared updater impact | Update route, signed full update, elevated and macOS channels, product isolation. |
+| Other affected areas, including signing and packaging | All device cases. |
+| Recognized product and delivery changes | Full device matrix regardless of a narrower model recommendation. |
+| Unclassified paths, missing context, unknown impact or invalid receipt | Stop for review. Resolve the evidence gap in a new reviewed revision. A person cannot override the gate. |
+
+The union of all affected areas applies. `daylight_scope.py` checks both
+sides of complete patches, changed import edges, helper reachability, entry
+points and sensitive mechanisms. Only bounded feature-local changes may be
+nominated, including accompanying browser specs, additive scenario steps
+and hosted interaction adapters. Mira checks the changed HEAD sources and
+device definitions for indirect impact in a separate turn. A partial or
+missing response cannot authorize any exclusion. Device selections never
+count as executions. Daylight publication still requires the entire matrix,
+and Stable coverage is unchanged.
 
 **Dedicated lab interface.** The production lab is a separate trust boundary.
 A designated lab must consume only the final `qa-adapt-<run>-<attempt>` plan

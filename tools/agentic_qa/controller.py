@@ -128,10 +128,6 @@ def pr_cases(items, number, base, head, changes, review, *, report=False):
                     and item["required"] is True and item["automation"] == "device"
                     for item in daylight), "Device inventory changed: manual review required")
     minimum = daylight_scope.floor(changes)
-    if minimum == daylight_scope.ALL:
-        if report:
-            scope_summary(number, review, minimum, "Product or delivery dependencies require all device checks.")
-        return applicable, []
     receipt = github_api(f"pulls/{number}/reviews/{review}")
     require(receipt["id"] == review
             and mira_audit.receipt_verdict(receipt, number, base, head, changes) == "Passed",
@@ -139,14 +135,23 @@ def pr_cases(items, number, base, head, changes, review, *, report=False):
     prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE="
     body = receipt["body"].replace("\r\n", "\n")
     marker = body[len(prefix):].partition("\n<pre>") if body.startswith(prefix) else None
-    if minimum is None or not marker or not marker[1] or marker[0] == "REVIEW":
+    try:
+        if minimum is None or not marker or not marker[1]:
+            raise ValueError("Unclassified device scope")
+        if minimum == daylight_scope.ALL:
+            require(marker[0] == "FULL", "Product scope disagreement")
+            required = minimum
+            reason = "Product or delivery dependencies require all device checks."
+        else:
+            required = minimum | daylight_scope.selected(marker[0])
+            reason = ("Reviewed UI dependencies have no device impact." if not required else
+                      "Independent audit identified device dependencies in " + marker[0].split(":")[1])
+    except ValueError:
         if report:
             scope_summary(number, review, DAYLIGHT, "Manual review required. Scope or dependencies unresolved.")
+            emit(device_review="required")
         raise ValueError("Daylight impact unresolved: manual review required")
-    required = minimum | daylight_scope.selected(marker[0])
     if report:
-        reason = ("Reviewed UI dependencies have no device impact." if not required else
-                  "Independent audit identified device dependencies in " + marker[0].split(":")[1])
         scope_summary(number, review, required, reason)
     omitted = sorted(set(DAYLIGHT) - required)
     return [item for item in applicable if item["key"] not in omitted], omitted

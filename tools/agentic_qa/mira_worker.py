@@ -493,7 +493,7 @@ def unique_fields(pairs):
 
 
 async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, sources=None, affected=None):
-    """One optional, independent turn on the complete diff. Default to all cases."""
+    """Assess a local change independently. Unknown impact cannot authorize omissions."""
     try:
         from daylight_scope import isolated_from_daylight
 
@@ -570,7 +570,7 @@ async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, 
             return reason
         LOG.info("QA head=%.12s daylight_context=invalid-citation", head)
     except Exception as exc:
-        LOG.warning("QA head=%.12s keeping all Daylight cases error=%s", head, failure(exc))
+        LOG.warning("QA head=%.12s Daylight impact unresolved error=%s", head, failure(exc))
     return None
 
 
@@ -804,8 +804,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
         LOG.info("QA head=%.12s daylight=%s", head, scope.strip() or "legacy")
         if verdict == "Passed" and design_block:
             safe = safe[:57000 - len(design_block)] + design_block
-        # The optional field is outside escaped model prose. Older workers
-        # always wrote <pre> immediately after the signed header.
+        # Only this signed field outside escaped prose can authorize exclusions.
         body = audit.header(number, base, head, changes, verdict) + scope + "<pre>" + safe + "</pre>"
         try:
             signature = key.sign(body.encode()).hex()

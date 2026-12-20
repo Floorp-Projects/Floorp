@@ -186,6 +186,20 @@ class Controller(unittest.TestCase):
             receipt("<pre>" + marker)
             with self.assertRaisesRegex(ValueError, "manual review"):
                 self.pr_input()
+            for field in ("REVIEW", "AFFECTED:undeclared", "AFFECTED:dependencies,unknown"):
+                receipt("DAYLIGHT_SCOPE=" + field + "\n<pre>")
+                with self.assertRaisesRegex(ValueError, "manual review"):
+                    self.pr_input()
+            self.assertIn("device_review=required", (self.work / "outputs").read_text())
+            receipt("DAYLIGHT_SCOPE=AFFECTED:shared_updater\n<pre>")
+            summary = self.work / "scope.md"
+            with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)):
+                partial = self.pr_input()["context"]
+            self.assertEqual(partial["daylight_excluded"], ["daylight.full-mar-package"])
+            self.assertEqual({c["key"] for c in partial["cases"] if c["automation"] == "device"},
+                             set(ci.DAYLIGHT) - {"daylight.full-mar-package"})
+            self.assertIn("daylight.signed-full-update - required", summary.read_text())
+            self.assertIn("daylight.full-mar-package - excluded", summary.read_text())
             receipt(marker + "<pre>")
             prepared = self.pr_input()
             items = prepared["context"]["cases"]
@@ -213,6 +227,13 @@ class Controller(unittest.TestCase):
                 self.pr_input()
             signature.return_value = True
             self.changes[0]["filename"] = ".github/workflows/package.yml"
+            with self.assertRaises(ValueError):
+                self.pr_input()
+            header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
+            receipt(marker + "<pre>")
+            with self.assertRaisesRegex(ValueError, "manual review"):
+                self.pr_input()
+            receipt("DAYLIGHT_SCOPE=FULL\n<pre>")
             check_counts(self.pr_input()["context"]["cases"], 38)
             with self.assertRaises(ValueError):
                 ci.recheck(plan)

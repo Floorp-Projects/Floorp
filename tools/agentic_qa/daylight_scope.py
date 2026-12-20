@@ -79,10 +79,12 @@ def _complete(change: dict, *, scan=True) -> bool:
 # Changes to an isolated browser scenario may travel with its specification,
 # extra steps and hosted adapter. Exclude controller, signing and device code.
 _ROOT = "browser-features/chrome/common/"
-_AREA = r"(?:panel-sidebar|vertical-tabs|tab-stacks|workspaces|split-view|pwa)"
+_AREA = (r"(?:panel-sidebar|vertical-tabs|tab-stacks|workspaces|split-view|pwa|context-menu|"
+         r"mouse-gesture|tabbar|tab-inline-edit|tab-strip-wheel-guard|window-drag|statusbar|"
+         r"browser-tab-color|flex-order|reverse-sidebar-position|zen-mode|firefox-sidebar)")
 _UI = re.compile(_ROOT + _AREA + r"/(?:[A-Za-z0-9-]+/)*[A-Za-z0-9-]+\.(?:tsx?|css|scss)")
 _TEST = re.compile(_ROOT + _AREA + r"/test/[A-Za-z0-9-]+(?:\.test\.ts|\.md)")
-_MATRIX = re.compile("browser-features/pages-settings/src/app/" + _AREA + "/_qa/cases\.yaml")
+_MATRIX = re.compile("browser-features/pages-settings/src/app/" + _AREA + r"/_qa/cases\.yaml")
 _ADAPTER = re.compile(r"tools/agentic_qa/(?:test_)?auto_(?:address|apps|layout|panel|tabs)\.py")
 _CRITICAL = re.compile(r"channel|installer|product.?id|update(?:r|service|url|settings)|"
                        r"appinfo|appconstants|(?:set|clear)\w*pref|chromeutils|services\.|"
@@ -122,14 +124,19 @@ def _local(row, paths):
             opposite = "-" if side == "+" else "+"
             prior = [line[1:].strip() for line in row["patch"].splitlines()
                      if line.startswith(opposite)]
+            retained = []
             for line in text.splitlines():
                 if _CRITICAL.search(line) and line.strip() in prior:
                     prior.remove(line.strip())
-                    text = text.replace(line, "", 1)
+                else:
+                    retained.append(line)
+            text = "\n".join(retained)
         if _CRITICAL.search(text):
             return False
         if ui or test:
             for match in _IMPORT.finditer(text):
+                if _SENSITIVE.search(match[0].removeprefix("import")):
+                    return False
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(path), match[1]))
                 if test and target == _HARNESS:
                     continue
