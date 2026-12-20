@@ -146,6 +146,22 @@ class VisualTest(unittest.TestCase):
         self.assertEqual([base64.b64decode(t[2]["data"], validate=True) for t in self.turns],
                          [visual.pixels(data) for data in images])
 
+    def test_measured_turns_keep_order_and_budget_without_a_single_frame_tail(self):
+        frames = [(f"case-{i // 9}/{i}", b"x") for i in range(73)]
+        turns = visual.image_turns(frames)
+        balanced = visual.measured_turns(turns)
+        self.assertEqual(len(balanced), len(turns))
+        self.assertEqual([item for group in balanced for item in group], frames)
+        self.assertLessEqual(max(map(len, balanced)), 11)
+        self.assertEqual(len(balanced[0]), 9)
+        full = bytes(8 * 1024**2)
+        packed = [[("a/0", full)], frames[:12], frames[12:13]]
+        bounded = visual.measured_turns(packed)
+        self.assertEqual(bounded[0], packed[0])
+        self.assertEqual(len(bounded), 3)
+        self.assertEqual([item for group in bounded for item in group], sum(packed, []))
+        self.assertTrue(all(sum(len(pic) for _, pic in group) <= len(full) for group in bounded))
+
     def test_combined_limits_and_preflight_before_acp(self):
         half = bytes(4 * 1024**2)
         full = half + half

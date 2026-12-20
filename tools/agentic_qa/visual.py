@@ -132,6 +132,36 @@ def capture_context(label):
     return None
 
 
+def measured_turns(turns):
+    """Balance validated frames without adding a call, reordering or dropping evidence."""
+    pictures = [pair for group in turns for pair in group]
+    count, total = len(turns), len(pictures)
+    # Minimize peak response size, then cuts inside a case, then unevenness.
+    # At most nine groups of twelve. The original partition is always feasible.
+    for peak in range((total + count - 1) // count, 13):
+        paths = {0: (0, 0, ())}
+        for remaining in reversed(range(count)):
+            choices = {}
+            for start, (cuts, cost, ends) in paths.items():
+                size = 0
+                for end in range(start + 1, min(start + peak, total - remaining) + 1):
+                    label, image = pictures[end - 1]
+                    size += len(image)
+                    if size > 8 * 1024**2:
+                        break
+                    if total - end > remaining * peak:
+                        continue
+                    split = end < total and label.partition("/")[0] == pictures[end][0].partition("/")[0]
+                    candidate = (cuts + int(split), cost + (end - start)**2, ends + (end,))
+                    if end not in choices or candidate < choices[end]:
+                        choices[end] = candidate
+            paths = choices
+        if total in paths:
+            ends = paths[total][2]
+            return [pictures[a:b] for a, b in zip((0,) + ends, ends)]
+    raise ValueError("No bounded visual partition")
+
+
 def review(plan, root, target, observations, *, native=False):
     turns = image_turns(frames(plan, root, target))
 
@@ -139,6 +169,7 @@ def review(plan, root, target, observations, *, native=False):
     if not native:
         report = read_json(root.parent.parent / "vision" / (target + ".json"))
         vision_report.validate(report, plan, target, root, turns)
+        turns = measured_turns(turns)
 
     async def dialogue(send):
         records = []
