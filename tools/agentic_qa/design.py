@@ -56,25 +56,34 @@ Use inspect_active only after navigating to a loopback page, including when
 switching back to that tab. It measures the active document and shell, not forced
 cache eviction. inspect_tab_style reads persisted Floorp design config and native
 vertical and revamped sidebar state. The fresh profile has revamp enabled.
+inspect_workspace is read-only in a normal window. After delayed startup it
+checks the document, mainPopupSet, tab container, selected tab, window-local
+workspace service and selected tab membership. visibleTabs counts visible tabs
+in this window. It observes the result of startup, not the internal timing of
+observer registration, disposal or cancellation.
 Use inspect_sidebar to measure a restored, new or private window without
 opening or closing anything first. sidebar means visible Bookmarks, sidebarOpen
 is the native controller state, sidebarVisible is the actual sidebar box, panel
 is visible Floorp rail, panelEnabled is the independent preference.
+panel_on and panel_off directly write floorp.panelSidebar.enabled through
+Services.prefs.setBoolPref in the running browser. They exercise a live external
+preference change when the value changes. They do not click a UI toggle.
+The panel field measures visible rail state. Use inspect_sidebar to compare
+the stored value separately. vertical_on and vertical_off also write the
+sidebar.verticalTabs preference directly. Neither pair tests a settings UI.
 """
-DESIGN = """Design 1-3 new PR-specific executable scenarios. Explain concrete
+DESIGN = """Design 1-3 PR-specific executable scenarios. Explain concrete
 effects or evidence of non-impact for each axis. Cite exact changed filenames and
 nonblank diff lines including the leading + or - and all whitespace. Explain the
 regression each case catches and why the chosen targets suffice. Exercise a
-realistic sequence and independently observable expectations beyond the existing
-fixed cases. Never fill space with an unrelated smoke test. Address every review
+realistic sequence with independently observable expectations. Never fill space with an unrelated smoke test. Address every review
 finding by changing the executable design when revising. Keep each reason brief.
 If the available controls cannot test the change, return no cases and block."""
 AUDIT = """You are Mira, an independent reviewer. Do not design cases. Compare
 the proposal with the PR intent, all assigned evidence, existing tests and specs.
 Check all eight impact axes, changed-line relevance, user-visible consequences,
 platform coverage, hidden assumptions, executable state transitions and exact
-postconditions step by step. Challenge omissions, contradictions, superficial
-variants of fixed tests, impossible steps and expectations that would endorse a
+postconditions step by step. Challenge omissions, contradictions, impossible steps and expectations that would endorse a
 bug. Cite a proposed case ID in case_id and an exact assigned filename in path. For a partial
 assignment evaluate only its implications and flag dependencies for synthesis.
 Use Passed only for supported coverage of this assignment with no unresolved
@@ -384,7 +393,11 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
                    'Use exact expect fields. For Web App address cases steps MUST be an object with '
                    'prefix (1-11 ordinary allowed steps) and terminal (one PWA copy step). '
                    'Use separate cases for full and partial copy. Otherwise steps is an array without PWA ops.'}[role])
-    system = RULES + task + "\n" + BROWSER
+    system = (RULES + task + "\n" + BROWSER
+              + "Each proposed case runs on this PR in addition to mandatory tests. A matching fixed or Stable scenario is valid when it covers the risk. PR targets: " + ", ".join(sorted(TARGETS))
+              + ". Stable only: linux-arm64, macos-x64. Apply the PR mode filter to shared matrices. "
+              "Assess coverage on all applicable PR targets. Do not require Stable-only packages "
+              "in a PR. Flag any weakening of Stable coverage separately.\n")
     if role != "design":
         system += "Allowed operations grouped by identical required outcomes: " + _dump(_operations())
     # Repeat only the trusted output keys after the long browser reference.

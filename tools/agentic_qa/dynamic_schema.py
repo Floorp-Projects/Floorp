@@ -15,6 +15,11 @@ def check_address_sequence(ops):
 
 
 SCHEMA = {
+    "inspect_workspace": {"named": [True], "tablist": [True], "private": [False],
+                          "startup": [True], "readyState": ["complete"], "mainPopupSet": [True],
+                          "tabContainer": [True], "selectedTab": [True], "workspaceSelected": [True],
+                          "workspaceMatched": [True], "visibleTabs": [1, 2, 3, 4, 5, 6, 7, 8],
+                          "windows": [1, 2, 3, 4]},
     "pwa_copy_address": {"named": [True], "tablist": [True], "readonly": [True],
                          "expanded": [True], "pastedFull": [True]},
     "pwa_copy_selection": {"named": [True], "tablist": [True], "readonly": [True],

@@ -37,6 +37,8 @@ integration, signing, bundle verification and release approvals enabled.
    nonempty added or removed line from a changed path. The [schema](design_schema.py)
    checks these references and every typed expectation. An unverifiable
    line or unsupported behavior blocks planning.
+   A scenario can match an existing fixed or Stable test when the same
+   behavior matters for the PR. Such a match does not demonstrate new coverage.
 4. A fresh Mira reviewer checks the proposal against every assigned input.
    A multi-part review also checks joint effects after all parts pass.
    `Revise` sends findings to the designer once. The new proposal must
@@ -83,8 +85,9 @@ operations from applicable affected cases, beginning with startup.
   the result and a separate model session inspects the images.
 - **Adapt.** The controller supplies measured observations, image findings,
   impact and operation schema to a fresh session. It proposes one follow-up
-  on the probe target with a stated risk and a different step sequence. A
-  separate auditor must approve it with no findings. The adapted plan binds
+  on the probe target with a stated risk and a cited observation. Repeating
+  a planned sequence in a fresh profile preserves every expected value.
+  The additional execution cannot erase a failure. A separate auditor must approve it with no findings. The adapted plan binds
   the initial digest, probe receipts, observations and follow-up.
 - **Run.** Each applicable target runs the full frozen batch, including
   generated cases and the required follow-up where assigned. The probe
@@ -132,7 +135,11 @@ operations from applicable affected cases, beginning with startup.
   A fresh read-only job downloads that exact artifact ID, verifies the
   sealed plan and verdict hashes, recomputes every result from the product
   archives and rechecks the current candidate before returning a pass.
-- **Report.** Only the separate status writer has statuses write access.
+- **Report.** The PR and queue writers alone have statuses write access.
+  The PR writer binds its success to the actual build tree and status ID.
+  The queue writer checks the single squash entry, latest status in the same
+  rollout mode, protected run and matching artifacts. The current main, PR
+  head, description and exact queued tree must still agree before publication.
   It checks the live PR and records success or failure on the source head
   with an Actions link when identity can be established. Missing status,
   stale evidence and a blocked required result cannot satisfy enforcement.
@@ -506,6 +513,13 @@ policy with CI. The model process must never receive signing credentials.
 Linux controllers require OpenSSL 3. Use one worker per persistent queue.
 Verify startup identities in the service journal and log only bounded
 stage, revision, portion, size, timing and verdict diagnostics.
+
+### Workspace startup observations
+
+Use `inspect_workspace` in a normal window to check completed startup,
+the document and browser controls, visible tab count and the selected tab's
+membership in the current workspace. This reads the resulting state. The
+window readiness unit tests cover observer timing and cancellation.
 
 ### Generated Web App address checks
 

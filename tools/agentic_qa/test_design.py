@@ -250,6 +250,10 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(limits, [1200, 180, 180, 10, 10])
         for (role, _), (system, _) in zip(peer.calls, peer.prompts, strict=True):
             self.assertEqual("full replacement plan" in system, role == "design")
+            self.assertIn("panel_on and panel_off directly write floorp.panelSidebar.enabled", system)
+            self.assertIn("They do not click a UI toggle", system)
+            self.assertIn("PR targets: linux-x64, macos-arm64, windows-x64", system)
+            self.assertIn("Stable only: linux-arm64, macos-x64", system)
 
     async def test_remaining_time_after_freshness_check_bounds_review_even_on_revision(self):
         for remaining in (25.5, 0):

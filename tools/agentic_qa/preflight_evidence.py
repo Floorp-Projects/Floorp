@@ -144,10 +144,9 @@ def _feedback(initial, plan, summary, root):
                 and 1 <= len(findings) <= 6 and all(isinstance(f, str) and 8 <= len(f.strip()) <= len(f) <= 500
                                                     for f in findings), "Invalid follow-up revision")
         design_schema.validate_steps(proposal["steps"])
-        prior.append(proposal["steps"])
-    require(8 <= len(action["purpose"].strip()) <= len(action["purpose"]) <= 500
-            and all([s["op"] for s in action["steps"]] != [s["op"] for s in p] for p in prior),
-            "Missing new experiment")
+    controller.check_follow_up(action["steps"], prior, fb["revisions"])
+    require(8 <= len(action["purpose"].strip()) <= len(action["purpose"]) <= 500,
+            "Missing follow-up rationale")
     expected = design_schema.compile_case(dict(id="follow-up", targets=[target], steps=action["steps"],
                                          path="observations", line=digest(summary), rationale=action["purpose"]))
     expected["key"] = "explore.follow-up"
