@@ -24,11 +24,11 @@ def assemble(source, changes, run, attempt, workflow_head):
     require(set(builds) == cases.PR and all(
         b["target"] == t and b["head"] == source["head"] and b["run"] == source["source_run"]
         for t, b in builds.items()), "Candidate identity mismatch")
-    item, = [c for c in cases.local() if c["key"] == cases.PANEL_RESTART]
-    require(set(item["targets"]) == cases.STABLE and item["modes"] == ["stable"] and
-            digest(item) == source["matrix_digest"], "Expected fixed Stable case")
+    keys = ("panel-sidebar.restored-tabs", "panel-sidebar.vertical-tabs", "workspaces.reopen-layout")
+    items = [c for c in cases.local() if c["key"] in keys]
+    require(len(items) == 3 and digest(items) == source["matrix_digest"], "Expected restore cases")
     return dict(source, mode="pr-trial", run=run, attempt=attempt, workflow_head=workflow_head,
-                cases=[item])
+                cases=items)
 
 
 def resolve():

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-name: Check Stable panel persistence on three unsigned builds (trial only)
+name: Check panel startup and split restoration on three unsigned builds (trial only)
 on:
   push:
     branches: [qa/probe-response-diagnostic]
