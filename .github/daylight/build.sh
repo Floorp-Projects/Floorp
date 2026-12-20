@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$GITHUB_REPOSITORY" == Floorp-Projects/Floorp ]]
-[[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+[[ "$GITHUB_REF" == refs/heads/main ]]
+if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+  [[ "$GITHUB_EVENT_NAME" == schedule && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_REF_PROTECTED" == true ]]
+  [[ "$GITHUB_WORKFLOW_REF" == Floorp-Projects/Floorp/.github/workflows/daylight-cycle.yml@refs/heads/main ]]
+fi
 [[ "$TARGET" == windows || "$TARGET" == linux ]]
 [[ "$SEQUENCE" =~ ^[1-9][0-9]{0,4}$ ]]
 (( SEQUENCE <= 65535 ))
