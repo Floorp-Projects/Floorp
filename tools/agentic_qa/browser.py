@@ -537,6 +537,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
 
                 with local_pages.serve() as pages:
                     ctx = Scenario(case["key"], profile, prefs, pages, launch, capture)
+                    ctx.steps = tuple(case["steps"])
                     if ctx.key.startswith("pwa.") and not ctx.isolated_guest:
                         raise ValueError("Offline hosted guest required")
                     if case["automation"] == "generated":
