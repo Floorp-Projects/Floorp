@@ -543,7 +543,11 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await assess(bad))
         factory.assert_not_called()
         self.assertEqual(await assess(evidence | {"unrelated.ts": "ignored"}), answer["reason"])
-        messages, _ = model.complete_with_tools.call_args.args
+        messages, tools = model.complete_with_tools.call_args.args
+        reason = tools[0]["function"]["parameters"]["properties"]["reason"]
+        self.assertEqual((reason["minLength"], reason["maxLength"]), (24, 800))
+        self.assertIn("350 characters", reason["description"])
+        self.assertIn("800 maximum", messages[0]["content"])
         self.assertEqual(json.loads(messages[1]["content"]),
                          dict(base=BASE, head=HEAD, changes=CHANGES, files_at_head=evidence))
         model.complete_with_tools.return_value = json.dumps(answer | {"dependencies": "unknown"})
@@ -560,6 +564,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             json.dumps(answer | {"reviewed": ["ui.ts", "ui.ts"]}), json.dumps(answer | {"reviewed": []}),
             json.dumps(answer | {"reviewed": ["other.ts"]}), json.dumps(answer | {"reason": "ui.ts"}),
             json.dumps(answer | {"reason": "No references to the changed filename."}),
+            json.dumps(answer | {"reason": "ui.ts " + "x" * 795}),
             '{"daylight":"affected",' + json.dumps(answer)[1:],
             *(json.dumps(answer | {area: "unknown"}) for area in worker.DAYLIGHT_AREAS),
             json.dumps(answer | {"shared_updater": "affected"}),
