@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import time
 
+from design import FormatBudget
+from design_context import matrix_specs
 import mira_audit as audit
 
 LOG = logging.getLogger("mira.qa")
@@ -146,7 +148,7 @@ async def sources(get, head):
             await read(path)
     # Only recognize plain tracked paths. Never follow URLs or filesystem links.
     for text in list(files.values()):
-        for spec in re.findall(r"(?m)^[ \t]*spec:[ \t]*([^\r\n]+)", text):
+        for spec in matrix_specs(text):
             if spec not in files:
                 await read(spec)
     return files
@@ -273,7 +275,8 @@ def patch_inputs(changes):
             yield dict(row, patch=piece, patch_part=index, patch_parts=len(pieces))
 
 
-async def assess(llm, changes, files, base, head, current=None, *, proposal=None):
+async def assess(llm, changes, files, base, head, current=None, *, proposal=None, formatting=None):
+    formatting = formatting or FormatBudget()
     matrix = {p: v for p, v in files.items() if "_qa" in p.split("/")}
     paths = [[c["status"], c.get("previous_filename"), c["filename"]] for c in changes]
     context = {"base": base, "head": head, "case_revision": head,
@@ -409,7 +412,12 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
         async def invoke():
             if current and not await current():
                 raise AuditError(stage, "superseded")
-            result = await llm.complete_with_tools(messages, tools)
+            # Formatting shares the provider deadline with the original answer.
+            pending = formatting.complete(llm, messages, tools, required, current)
+            if getattr(type(llm), "complete_qa_candidate", None) is not None:
+                result = await asyncio.wait_for(pending, timeout=llm.config.devin_timeout_seconds)
+            else:
+                result = await pending
             try:
                 answer = json.loads(result, object_pairs_hook=unique_fields)
             except (TypeError, ValueError):
@@ -421,7 +429,7 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
                 raise AuditError(stage, "schema-mismatch")
             return answer
 
-        answer = await retry(stage, invoke, attempts=2)
+        answer = await retry(stage, invoke, attempts=1)
         inspected = answer.get("reviewed")
         if (not isinstance(inspected, list) or not all(isinstance(i, str) for i in inspected)
                 or sorted(inspected) != sorted(required)):
@@ -491,7 +499,7 @@ def unique_fields(pairs):
     return data
 
 
-async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, sources=None):
+async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, sources=None, formatting=None):
     """One optional, independent turn on the complete diff. Default to all cases."""
     try:
         from daylight_scope import isolated_from_daylight
@@ -517,7 +525,12 @@ async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, 
         properties = {area: {"enum": ["unaffected", "affected", "unknown"]} for area in DAYLIGHT_AREAS}
         properties["reviewed"] = {"type": "array", "items": {"type": "string", "enum": names},
                                   "uniqueItems": True, "minItems": len(names), "maxItems": len(names)}
-        properties["reason"] = {"type": "string", "minLength": 24, "maxLength": 800}
+        properties["reason"] = {
+            "type": "string", "minLength": 24, "maxLength": 800,
+            "description": ("Aim for 350 characters including an exact changed filename. Summarize the "
+                            "decisive causal evidence across the areas. Keep all uncertainty in the ratings. "
+                            "Count spaces and newlines. Never abbreviate a path or omit material evidence."),
+        }
         schema = {"type": "object", "additionalProperties": False,
                   "required": list(properties), "properties": properties}
         messages = [
@@ -535,12 +548,16 @@ async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, 
                 "transitive dependencies. For each area use unaffected only if evidence rules "
                 "out impact. Missing context or uncertain dependencies mean unknown. List every "
                 "changed filename exactly once in reviewed. Explain the evidence in reason, "
-                "citing an exact changed filename. Never reproduce sensitive values.")},
+                "citing an exact changed filename. Never reproduce sensitive values. Analyze every "
+                "area, then give one concise justification shared across the ratings. Aim for 350 "
+                "characters in reason, 800 maximum including the citation. Do not restate the schema.")},
             {"role": "user", "content": payload},
         ]
         tools = [{"function": {"name": "daylight_impact", "parameters": schema}}]
         LOG.info("QA head=%.12s stage=daylight-impact files=%d", head, len(changes))
-        raw = await asyncio.wait_for(create_llm(cfg).complete_with_tools(messages, tools), timeout=120)
+        formatting = formatting or FormatBudget()
+        raw = await asyncio.wait_for(
+            formatting.complete(create_llm(cfg), messages, tools, names, current), timeout=120)
         answer = json.loads(raw, object_pairs_hook=unique_fields)
         if (not isinstance(answer, dict) or answer.keys() != properties.keys()
                 or not isinstance(answer["reviewed"], list)
@@ -616,7 +633,7 @@ def design_sources(changes, sources, enriched):
         if path.startswith((area, "_qa/")) or path in paths:
             keep.add(path)
             if "_qa" in path.split("/"):
-                keep.update(re.findall(r"(?m)^[ \t]*spec:[ \t]*([^\r\n]+)", contents))
+                keep.update(matrix_specs(contents))
     return {p: v for p, v in enriched.items() if p in keep}
 
 
@@ -723,6 +740,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                      len(changes), len(files), sum(not complete(row) for row in changes))
             # Old matrices remain static-only during rollout. The new controller
             # will reject any receipt without a separately audited design.
+            formatting = FormatBudget()
             proposal = None
             if re.search(r"""(?m)^\s*automation\s*:\s*["']?browser\b""", files.get("_qa/cases.yaml", "")):
                 import design
@@ -735,14 +753,14 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                     raise AuditError(stage, "description-limit")
                 proposal = await asyncio.wait_for(design.generate(
                     create_llm, cfg.llm, changes, design_sources(changes, files, enriched),
-                    base, head, description, current), timeout=1200)
+                    base, head, description, current, budget=formatting), timeout=1200)
                 validate_design(proposal, changes)
                 payload = json.dumps(dict(design=proposal, description=hashlib.sha256(description.encode()).hexdigest()),
                                      ensure_ascii=False, separators=(",", ":"))
                 design_block = "\nQA_DESIGN_V1=" + base64.b64encode(payload.encode()).decode()
             stage = "partition"
             verdict, report = await assess(create_llm(cfg.llm), changes, files, base, head, current,
-                                           proposal=proposal)
+                                           proposal=proposal, formatting=formatting)
         except Exception as exc:
             code = failure(exc)
             stage = exc.stage if isinstance(exc, AuditError) else stage
@@ -769,7 +787,8 @@ async def review(number, head, auth, cfg, key, retry_id=None):
             safe = safe[:58000] + "\n[Additional portion notes omitted from display.]"
         elif verdict == "Passed":
             reason = await daylight_assessment(create_llm, cfg.llm, changes, base, head, current,
-                                               sources=enriched if proposal is not None else None)
+                                               sources=enriched if proposal is not None else None,
+                                               formatting=formatting)
             if reason is not None:
                 detail = "\n\nIndependent Daylight assessment: " + escape(reason)
                 if len(safe) + len(detail) <= 58000:

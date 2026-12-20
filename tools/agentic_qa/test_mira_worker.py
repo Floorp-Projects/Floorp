@@ -35,7 +35,7 @@ class DesignSourcesTest(unittest.TestCase):
         from mira_worker import design_sources
         a, b = "browser-features/panel/", "browser-features/other/"
         files = {"_qa/cases.yaml": " spec: global.md", "global.md": "restart",
-                 a+"_qa/cases.yaml": "  spec: external.ts", "external.ts": "spec",
+                 a+"_qa/cases.yaml": "  spec: external.ts # context", "external.ts": "spec",
                  b+"_qa/cases.yaml": "spec: unrelated.ts", "unrelated.ts": "other"}
         enriched = {**files, a+"source.ts": "source", a+"test.ts": "test"}
         row = dict(filename=a+"source.ts")
@@ -223,6 +223,23 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
         self.assertIn("absent assertion", report)
         llm.complete_with_tools.assert_awaited_once()
         sleep.assert_not_awaited()
+
+    async def test_static_format_correction_uses_original_deadline_without_retry(self):
+        class Provider:
+            config = type("Config", (), {"devin_timeout_seconds": 10})
+
+            async def complete_qa_candidate(self, messages, tools):
+                return await call(messages, tools)
+
+        valid = dict(verdict="Passed", report="ui.ts checks coverage.", reviewed=["1.1"])
+        draft = (json.dumps(dict(valid, reviewed=["1.1", "1.1"])), [("uniqueItems", "reviewed")])
+        call = AsyncMock(side_effect=[draft, (json.dumps(valid), [])])
+        verdict, _ = await worker.assess(Provider(), CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+        self.assertEqual((verdict, call.await_count), ("Passed", 2))
+        call = AsyncMock(side_effect=[draft, TimeoutError()])
+        with self.assertRaisesRegex(worker.AuditError, "timeout"):
+            await worker.assess(Provider(), CHANGES, {}, BASE, HEAD)
+        self.assertEqual(call.await_count, 2)
 
     async def test_missing_duplicate_and_cross_portion_ids_block_success(self):
         files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
@@ -524,6 +541,25 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         edited = dict(row, body=row["body"].replace(worker.DAYLIGHT_UNAFFECTED, ""))
         self.assertIsNone(audit.receipt_verdict(edited, 9, BASE, HEAD, CHANGES))
 
+    async def test_daylight_correction_never_overrides_uncertainty_or_coverage(self):
+        class Provider:
+            def __init__(self, cfg):
+                pass
+
+            async def complete_qa_candidate(self, messages, tools):
+                return await call()
+
+        good = self.impact()
+        for delta in ({}, {"registration": "unknown"}, {"branding": "affected"}, {"reviewed": []}):
+            draft = good | {"reviewed": ["ui.ts", "ui.ts"]} | delta
+            call = AsyncMock(side_effect=[(json.dumps(draft), [("uniqueItems", "reviewed")]),
+                                          (json.dumps(good), [])])
+            with patch("daylight_scope.isolated_from_daylight", return_value=True):
+                result = await worker.daylight_assessment(Provider, None, CHANGES, BASE, HEAD,
+                                                         AsyncMock(return_value=True))
+            self.assertEqual(result, None if delta else good["reason"])
+            self.assertEqual(call.await_count, 1 if delta else 2)
+
     async def test_device_assessment_uses_only_complete_head_sources_and_device_matrix(self):
         from unittest.mock import Mock
         matrix = ".github/daylight/_qa/cases.yaml"
@@ -543,7 +579,11 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await assess(bad))
         factory.assert_not_called()
         self.assertEqual(await assess(evidence | {"unrelated.ts": "ignored"}), answer["reason"])
-        messages, _ = model.complete_with_tools.call_args.args
+        messages, tools = model.complete_with_tools.call_args.args
+        reason = tools[0]["function"]["parameters"]["properties"]["reason"]
+        self.assertEqual((reason["minLength"], reason["maxLength"]), (24, 800))
+        self.assertIn("350 characters", reason["description"])
+        self.assertIn("800 maximum", messages[0]["content"])
         self.assertEqual(json.loads(messages[1]["content"]),
                          dict(base=BASE, head=HEAD, changes=CHANGES, files_at_head=evidence))
         model.complete_with_tools.return_value = json.dumps(answer | {"dependencies": "unknown"})
@@ -560,6 +600,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             json.dumps(answer | {"reviewed": ["ui.ts", "ui.ts"]}), json.dumps(answer | {"reviewed": []}),
             json.dumps(answer | {"reviewed": ["other.ts"]}), json.dumps(answer | {"reason": "ui.ts"}),
             json.dumps(answer | {"reason": "No references to the changed filename."}),
+            json.dumps(answer | {"reason": "ui.ts " + "x" * 795}),
             '{"daylight":"affected",' + json.dumps(answer)[1:],
             *(json.dumps(answer | {area: "unknown"}) for area in worker.DAYLIGHT_AREAS),
             json.dumps(answer | {"shared_updater": "affected"}),
@@ -639,7 +680,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
     async def test_only_latest_signed_infrastructure_error_can_be_recovered_once(self, sleep):
         self.model.complete_with_tools.side_effect = TimeoutError()
         await worker.review(*self.args)
-        self.assertEqual(self.model.complete_with_tools.await_count, 2)
+        self.assertEqual(self.model.complete_with_tools.await_count, 1)
+        sleep.assert_not_awaited()
         original = self.rows[0].copy()
         for change in [dict(body=original["body"] + "!"), dict(state="DISMISSED")]:
             self.assertFalse(worker.recoverable(dict(original, **change), 9, BASE, HEAD, CHANGES, 1))
@@ -653,7 +695,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.rows), 2)
         self.assertEqual(self.rows[0], original)
         self.assertIn("Recovery of review 1", self.rows[1]["body"])
-        self.assertEqual(self.model.complete_with_tools.await_count, 4)
+        self.assertEqual(self.model.complete_with_tools.await_count, 2)
+        sleep.assert_not_awaited()
 
     @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
     async def test_recovery_appends_a_fresh_signed_review(self, sleep):
@@ -754,7 +797,8 @@ class Intake(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(worker.event(headers, raw, b"test"))
 
     async def test_sources_require_complete_tracked_matrix_and_spec(self):
-        files = {"_qa/cases.yaml": "spec: ui.ts", "ui.ts": "content"}
+        files = {"_qa/cases.yaml": 'items:\n  - id: first\n    spec: ui.ts\n  - id: second\n'
+                                   '    spec: "ui.ts" # source file', "ui.ts": "content"}
         nodes = [dict(path=k, mode="100644", type="blob", sha=str(i)*40, size=len(v))
                  for i, (k, v) in enumerate(files.items())]
         blobs = [dict(sha=n["sha"], content=base64.b64encode(files[n["path"]].encode()).decode())

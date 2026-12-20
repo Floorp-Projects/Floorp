@@ -82,6 +82,81 @@ class Peer:
         return Client()
 
 
+class FormatTests(unittest.IsolatedAsyncioTestCase):
+    async def complete(self, raw, issues, repaired, budget=None, current=None):
+        schema = design._schema("review", ["1"], paths=["tabs.ts"], case_ids=["test"])
+        tools = [dict(function=dict(name="qa_review", parameters=schema))]
+        self.calls = []
+        calls = self.calls
+
+        class Provider:
+            async def complete_qa_candidate(self, messages, tools):
+                calls.append(messages)
+                return (raw, issues) if len(calls) == 1 else (json.dumps(repaired), [])
+
+        return await (budget or design.FormatBudget()).complete(
+            Provider(), [], tools, ["1"], current or AsyncMock(return_value=True))
+
+    async def test_format_only_and_one_budget_across_turns(self):
+        good = dict(reviewed=["1"], verdict="Passed", path="tabs.ts", case_id="test",
+                    report="Selection has all expected transitions.")
+        budget = design.FormatBudget()
+        raw = json.dumps(dict(good, reviewed=["1", "1"]))
+        issues = [("maxItems", "reviewed"), ("uniqueItems", "reviewed")]
+        self.assertEqual(json.loads(await self.complete(raw, issues, good, budget)), good)
+        self.assertEqual(len(self.calls), 2)
+        self.assertNotIn("tabs.ts", self.calls[1][0]["content"])
+        with self.assertRaises(ValueError):
+            await self.complete(raw, issues, good, budget)
+        self.assertEqual(len(self.calls), 1)
+        with self.assertRaises(ValueError):
+            await self.complete(raw, issues, dict(good, report="Different statement about tabs."))
+
+        syntax = json.dumps(good)[:-1] + ",}"
+        self.assertEqual(json.loads(await self.complete(syntax, [("invalid-json", "other")], good)), good)
+        long = json.dumps(dict(good, report=" " * 400 + good["report"]))
+        self.assertEqual(json.loads(await self.complete(long, [("maxLength", "report")], good)), good)
+
+    async def test_proposal_can_shorten_only_over_budget_prose(self):
+        good = dict(proposal(), reviewed=["1"])
+        original = deepcopy(good)
+        original["cases"][0]["rationale"] *= 12
+        original["impact"][AXES[0]] *= 20
+        tools = [dict(function=dict(name="qa_design", parameters=design._schema("design", ["1"])))]
+
+        class Provider:
+            async def complete_qa_candidate(self, messages, tools):
+                if not messages:
+                    return json.dumps(original), [("maxLength", "impact"), ("maxLength", "rationale")]
+                return json.dumps(after), []
+
+        async def complete():
+            return await design.FormatBudget().complete(Provider(), [], tools, ["1"], AsyncMock(return_value=True))
+
+        after = deepcopy(good)
+        self.assertEqual(json.loads(await complete()), good)
+        after["cases"][0]["steps"][0]["expect"]["named"] = 1
+        with self.assertRaisesRegex(ValueError, "fields"):
+            await complete()
+
+    async def test_no_reassessment_of_unknown_missing_or_rejected_evidence(self):
+        good = dict(reviewed=["1"], verdict="Passed", path="tabs.ts", case_id="test",
+                    report="Selection has all expected transitions.")
+        for change in (dict(verdict="Revise"), dict(verdict="Inconclusive"), dict(reviewed=[]),
+                       dict(reviewed=["2", "2"]), dict(reviewed=["1", "2"])):
+            raw = json.dumps(dict(dict(good, reviewed=["1", "1"]), **change))
+            with self.assertRaises(ValueError):
+                await self.complete(raw, [("uniqueItems", "reviewed")], good)
+            self.assertEqual(len(self.calls), 1)
+        with self.assertRaises(ValueError):
+            await self.complete('{"verdict":"Failed",', [("invalid-json", "other")], good)
+        self.assertEqual(len(self.calls), 1)
+        with self.assertRaises(ValueError):
+            await self.complete(json.dumps(dict(good, reviewed=["1", "1"])), [("uniqueItems", "reviewed")],
+                                good, current=AsyncMock(return_value=False))
+        self.assertEqual(len(self.calls), 1)
+
+
 class DesignTests(unittest.IsolatedAsyncioTestCase):
     async def run_plan(self, peer, **overrides):
         args = dict(changes=[CHANGE], files=FILES, description=DESCRIPTION, base=BASE, head=HEAD,
@@ -427,6 +502,37 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([i["text"] for i in review["inputs"] if i["kind"] == "patch"], [CHANGE["patch"]])
         self.assertEqual({i["filename"]: i["text"] for i in review["inputs"] if i["kind"] == "source"}, FILES)
 
+    async def test_address_revision_uses_transport_shape_only_for_designer(self):
+        def step(op):
+            return dict(op=op, expect={key: values[0] for key, values in design.SCHEMA[op].items()})
+
+        for op in design.ADDRESS_OPS:
+            initial = dict(prefix=[step("navigate_first")], terminal=step(op))
+
+            def edit(role, answer):
+                if role == "design" and peer.attempts == 1:
+                    answer["cases"][0]["steps"] = initial
+                return answer
+
+            peer = Peer(revise={(1, True)}, edit=edit)
+            result = await self.run_plan(peer)
+            reviewed = peer.calls[1][1]["proposal"]["cases"][0]
+            previous = peer.calls[2][1]["previous"]["cases"][0]
+            self.assertEqual(reviewed["steps"], [*initial["prefix"], initial["terminal"]])
+            self.assertEqual(previous, dict(reviewed, steps=initial))
+            self.assertEqual(result["cases"], proposal(True)["cases"])
+            validate_design(result, [CHANGE])
+
+            def repeat(role, answer):
+                if role == "design":
+                    answer["cases"][0]["steps"] = initial
+                return answer
+
+            peer = Peer(revise={(1, True)}, edit=repeat)
+            with self.assertRaisesRegex(ValueError, "design-unchanged"):
+                await self.run_plan(peer)
+            self.assertEqual(len(peer.calls), 3)
+
     async def test_one_revision_with_concrete_findings(self):
         peer = Peer(revise={(1, True)})
         result = await self.run_plan(peer)
@@ -450,6 +556,47 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(split(("x" * 90000 + "\n") * 2)), 2)
         self.assertTrue(all(design._size(p) <= 72000 for p in split("abc\n" * 45000)))
         self.assertEqual(len(split(("x" * 999 + "\n") * 980)), 9)
+
+    def test_only_loaded_matrix_paths_match_quoted_or_commented_specs(self):
+        part = [dict(kind="source", filename="tabs #1.test.ts")]
+        for value in ('"tabs #1.test.ts" # note', "'tabs #1.test.ts'", '"tabs #1.test.ts"  '):
+            files = {"ui/_qa/restart.yaml": "  spec: " + value}
+            self.assertEqual(design._reference_matrices(files, part), files)
+        files = {"_qa/cases.yaml": "spec: other.ts # tabs #1.test.ts", "notes.md": 'spec: "tabs #1.test.ts"'}
+        self.assertEqual(design._reference_matrices(files, part), {})
+
+    async def test_remote_spec_gets_matrix_without_expanding_assignment(self):
+        files = dict(FILES, **{"a.ts": "x\n"*22000, "b.ts": "y\n"*22000,
+                               "tabs.test.ts": "z\n"*19000})
+        peer = Peer()
+        await self.run_plan(peer, files=files)
+        seen = []
+        for (role, data), (_, schema) in zip(peer.calls, peer.prompts):
+            assigned = [item["filename"] for item in data.get("inputs", [])]
+            if "tabs.test.ts" in assigned and "_qa/cases.yaml" not in assigned:
+                self.assertEqual(data["reference_matrices"], {"_qa/cases.yaml": FILES["_qa/cases.yaml"]})
+                self.assertNotIn("_qa/cases.yaml", schema["properties"]["path"]["enum"])
+                self.assertEqual(schema["properties"]["reviewed"]["items"]["enum"],
+                                 [item["id"] for item in data["inputs"]])
+                seen.append(role)
+            else:
+                self.assertNotIn("reference_matrices", data)
+        self.assertEqual(seen, ["inspect", "review"])
+
+    async def test_oversize_matrix_copy_keeps_all_original_inputs(self):
+        matrix = "spec: tabs.test.ts\n" + "# note\n"*21000
+        peer = Peer()
+        files = dict(FILES, **{"_qa/cases.yaml": matrix, "tabs.test.ts": "check()\n"*7500})
+        with patch.object(design, "_reference_matrices", wraps=design._reference_matrices) as refs:
+            await self.run_plan(peer, files=files)
+        self.assertTrue(any(design._reference_matrices(*call.args) for call in refs.call_args_list))
+        self.assertFalse(any("reference_matrices" in prompt for prompt, _ in peer.prompts))
+        for phase in ("inspect", "review"):
+            turns = [data for role, data in peer.calls if role == phase and "inputs" in data]
+            self.assertTrue(all("reference_matrices" not in data for data in turns))
+            self.assertEqual("".join(item["text"] for data in turns for item in data["inputs"]
+                                     if item["filename"] == "_qa/cases.yaml"), matrix)
+            self.assertTrue(any("reference_changes" in data for data in turns))
 
     async def test_partition_exact_coverage_and_final_reconciliation(self):
         files = dict(FILES, **{"long.ts": "追跡対象\n"*11000})

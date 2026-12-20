@@ -69,6 +69,9 @@ def simulated_case(root, item, build, index, plan):
     evidence = []
     measured = deepcopy(item["expect"])
     if item["automation"] == "generated":
+        for step in steps:
+            if step["op"] == "restart":
+                events.extend([{"exit": 0}, boot(build)])
         evidence = [f"{index}-s{i}.png" for i in range(len(steps))]
         for i, name in enumerate(evidence):
             (root / name).write_bytes(screenshot(index * 10 + i))
@@ -112,6 +115,34 @@ def simulated_outage(root, item, plan, target, name):
 
 
 class PlanTest(unittest.TestCase):
+    def test_panel_restart_requires_three_clean_launches_and_exact_post_restart_state(self):
+        from contract import check_proof
+        item = TRACKED["panel-sidebar.preference-roundtrip"]
+        plan = plan_for("stable")
+        plan["cases"].append(item)
+        plan["order"].append(item["key"])
+        plan["audit"]["digest"] = digest(plan["cases"])
+        check_plan(plan, digest(plan), RUN, ATTEMPT)
+        for target in sorted(STABLE):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                row = simulated_case(root, item, plan["candidates"][target], 0, plan)
+                identity = binding(plan, target, item)
+                record(plan, target, [row], root)
+                check_proof(row, item, root, set(), {}, identity)
+                log = read_json(root / "0.json")
+                for mutation in ("missing-boot", "wrong-state"):
+                    altered, result = deepcopy(log), deepcopy(row)
+                    if mutation == "missing-boot":
+                        del altered["events"][2:4]
+                    else:
+                        for data in (altered, result):
+                            data["observed"]["trace"][4]["actual"]["panelEnabled"] = True
+                    (root / "0.json").write_bytes(canonical(altered))
+                    result["evidence"]["0.json"] = proof_file(root, "0.json")
+                    with self.assertRaises(ValueError):
+                        check_proof(result, item, root, set(), {}, identity)
+
     def test_frozen_plan_and_current_execution(self):
         plan = plan_for()
         expected = digest(plan)

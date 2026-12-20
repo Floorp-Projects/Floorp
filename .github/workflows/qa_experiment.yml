@@ -1,22 +1,28 @@
 # SPDX-License-Identifier: MPL-2.0
-name: Check panel startup and split restoration on three unsigned builds (trial only)
+name: Isolated signed Floorp QA preflight (no publication)
 on:
   push:
     branches: [qa/probe-response-diagnostic]
 
 permissions:
-  actions: read
   contents: read
-  pull-requests: read
+  actions: read
 
 jobs:
   prepare:
     if: github.repository == 'Floorp-Projects/Floorp' && github.ref == 'refs/heads/qa/probe-response-diagnostic'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       plan_id: ${{ steps.upload.outputs.artifact-id }}
       plan_sha: ${{ steps.freeze.outputs.plan_sha }}
+      kind: ${{ steps.freeze.outputs.kind }}
+      matrix: ${{ steps.freeze.outputs.matrix }}
+      first: ${{ steps.freeze.outputs.first }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -26,6 +32,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Verify staging signature and source before execution
+        run: python -B tools/agentic_qa/e2e_product.py check
+      - name: Check isolated ACP transport without credentials
+        run: python -B -m unittest discover -s tools/agentic_qa -p test_devin.py -v
       - id: freeze
         env:
           GH_TOKEN: ${{ github.token }}
@@ -33,8 +43,8 @@ jobs:
       - id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: e2e-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: _dist/agentic-qa/plan.json
+          name: qa-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _dist/agentic-qa/report/plan.json
           retention-days: 7
           if-no-files-found: error
 
@@ -43,111 +53,62 @@ jobs:
     permissions:
       actions: read
       contents: read
-    name: Trial / ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    uses: ./.github/workflows/agentic_qa_product.yml
+    with:
+      kind: ${{ needs.prepare.outputs.kind }}
+      matrix: ${{ needs.prepare.outputs.matrix }}
+      plan_id: ${{ needs.prepare.outputs.plan_id }}
+      plan_sha: ${{ needs.prepare.outputs.plan_sha }}
+
+  pixels:
+    needs: [prepare, product]
+    name: Verify and read images / ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     strategy:
       fail-fast: false
       max-parallel: 3
       matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-24.04
-          - target: windows-x64
-            runner: windows-2025
-          - target: macos-arm64
-            runner: macos-15
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
-      QA_TARGET: ${{ matrix.target }}
-      QA_KIND: pr-trial
       QA_PLAN_SHA: ${{ needs.prepare.outputs.plan_sha }}
+      QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
+      QA_VISION_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with:
-          python-version: '3.12'
-      - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
-      - name: Install guest-only popup capture
-        shell: bash
-        run: |
-          req=$(mktemp)
-          trap 'rm -f "$req"' EXIT
-          echo 'mss==10.1.0 --hash=sha256:9179c110cadfef5dc6dc4a041a0cd161c74c379218648e6640b48c6b5cfe8918' > "$req"
-          python -m pip install --only-binary=:all: --no-deps --require-hashes -r "$req"
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ needs.prepare.outputs.plan_id }}
           merge-multiple: true
-          path: _dist/agentic-qa
-      - name: Fetch and verify pinned bytes
+          path: _dist/agentic-qa/report
+      - name: Recheck the PR, signed plan and entire product result matrix
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python -B tools/agentic_qa/product.py fetch
-      - name: Install guest window manager and pointer for native PWA drag checks
-        if: runner.os == 'Linux'
-        run: |
-          grep -Fq '"pwa.readonly-address"' _dist/agentic-qa/plan.json || exit 0
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends openbox xdotool
-      - name: Exercise isolated Floorp profiles
-        shell: bash
-        env:
-          QA_HOST: ${{ runner.environment }}
-        run: |
-          [[ -z "${GH_TOKEN:-}" && -z "${GITHUB_TOKEN:-}" && -z "${WINDSURF_API_KEY:-}" ]] || exit 70
-          export RUNNER_ENVIRONMENT="$QA_HOST"
-          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]] || exit 70
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            # xvfb-run can return 1 even after invoking its child.
-            # A started product command must never be retried.
-            marker=$(mktemp -d)
-            trap 'rm -f "$marker/started"; rmdir "$marker"' EXIT
-            code=0
-            xvfb-run -a bash -c '
-              touch "$1/started" || exit 70
-              bash tools/agentic_qa/offline.sh || exit 70
-            ' bash "$marker" || code=$?
-            if [[ "$code" == 1 && -d "$marker" && ! -e "$marker/started" ]]; then
-              unset DISPLAY MOZ_HEADLESS
-              python -B tools/agentic_qa/product.py no-display
-            else
-              exit "$code"
-            fi
-          elif [[ "$RUNNER_OS" == macOS ]]; then
-            bash tools/agentic_qa/offline-macos.sh
-          elif [[ "$RUNNER_OS" == Windows ]]; then
-            python -B tools/agentic_qa/product.py run
-          else
-            exit 70
-          fi
-      - name: Keep first-run evidence even on failure
-        if: always()
+        run: python3 -B tools/agentic_qa/e2e_product.py verify
+      - if: matrix.target == needs.prepare.outputs.first
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: pr-trial-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
-          path: _dist/agentic-qa/evidence
+          name: qa-verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _dist/agentic-qa/report/verified.json
           if-no-files-found: error
           retention-days: 7
-
-  verify:
-    needs: [prepare, product]
-    if: "!cancelled() && needs.prepare.result == 'success'"
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Install offline text reader for fixed cases
+        if: needs.prepare.outputs.kind == 'gate'
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+      - name: Inspect verified pixels offline without credentials
+        timeout-minutes: ${{ needs.prepare.outputs.kind == 'probe' && 16 || 90 }}
+        run: python3 -B tools/agentic_qa/vision_report.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with:
-          python-version: '3.12'
-      - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
-      - name: Reconstruct plan and verify traces on a fresh guest
-        env:
-          GH_TOKEN: ${{ github.token }}
-          QA_PLAN_SHA: ${{ needs.prepare.outputs.plan_sha }}
-        run: python -B tools/agentic_qa/e2e_product.py verify
+          name: qa-pixels-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: _dist/agentic-qa/vision
+          if-no-files-found: error
+          retention-days: 2

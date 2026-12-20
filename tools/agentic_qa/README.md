@@ -115,6 +115,14 @@ operations from applicable affected cases, beginning with startup.
   contradicts a visible rail.
   It verifies the ordered labels, stripped PNG hashes, target, model and
   plan digest before submitting the captions and measurements to ACP.
+  Each turn gets measurements for the pictured cases. For local fixtures,
+  the reviewer can compare sparse OCR and captions with bands of dark
+  pixels in the top-left 220 by 240 pixels of the frame. A tab title and
+  a heading in the content area can have the same text. Band coordinates
+  help distinguish them but cannot establish the text or a passing result.
+  A rejected response reports only the error category and a one-based
+  position in the target's ordered frames. For a count mismatch the
+  position is the first frame of the affected turn.
   Captions are untrusted data. Neither a model's opinion nor a change in
   background color proves the expected state. The observations retain
   the per-frame readings and ACP assessments for review.
