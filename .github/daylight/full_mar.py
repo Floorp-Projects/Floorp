@@ -13,6 +13,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+from beta_pin import PIN
 from check import REPO, candidate, ini, require, validate_product, verify_input
 
 FILES = {
@@ -198,7 +199,7 @@ def version(app):
     require(
         config["Profile"] == "Floorp-Daylight"
         and config["RemotingName"] == "floorp-daylight"
-        and config["Version"] == "163.0"
+        and config["Version"] == PIN["version"]
         and re.fullmatch("[0-9]{14}", config["BuildID"]),
         "Wrong Daylight identity",
     )
@@ -210,7 +211,7 @@ def version(app):
             meta = json.loads(omni.read(path.name))
     require(
         meta["flavor"] == "daylight"
-        and meta["geckoVersion"] == "163.0"
+        and meta["geckoVersion"] == PIN["version"]
         and re.fullmatch(
             r"[0-9]+\.[0-9]+\.[0-9]+-daylight\.[1-9][0-9]*", meta["machineVersion"]
         )
@@ -225,7 +226,7 @@ def verify_header(header, size):
         len(header) == 128
         and header[:4] == b"MAR1"
         and struct.unpack(">QIIII", header[8:32]) == (size, 0, 1, 104, 1)
-        and header[32:] == b"floorp-daylight\x00163.0\x00".ljust(96, b"\x00"),
+        and header[32:] == (b"floorp-daylight\x00" + PIN["version"].encode() + b"\x00").ljust(96, b"\x00"),
         "Unexpected MAR product",
     )
 
@@ -275,7 +276,7 @@ def pack(root, *, scheduled_pin=None):
             os.environ,
             MAR=str(mar),
             MAR_CHANNEL_ID="floorp-daylight",
-            MOZ_PRODUCT_VERSION="163.0",
+            MOZ_PRODUCT_VERSION=PIN["version"],
         )
         subprocess.run(
             [
@@ -296,6 +297,7 @@ def pack(root, *, scheduled_pin=None):
         json.dumps(
             {
                 "channel": "daylight",
+                "beta": PIN,
                 "commit": os.environ["GITHUB_SHA"],
                 "product": pin,
                 "sources": metadata,

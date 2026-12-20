@@ -451,7 +451,7 @@ class GateTest(unittest.TestCase):
 
         expected = {
             "update-route": PR, "signed-full-update": PR, "full-mar-package": PR,
-            "scheduled-delivery": {"linux-x64"},
+            "scheduled-delivery": {"linux-x64"}, "beta-train": {"linux-x64"},
             "product-isolation": PR, "elevated-channel": {"windows-x64"},
             "macos-channel": {"macos-arm64"},
         }
@@ -463,7 +463,7 @@ class GateTest(unittest.TestCase):
             self.assertEqual(set(case["targets"]), targets)
             self.assertTrue(case["required"])
             self.assertEqual(case["automation"], "device")
-        self.assertEqual(sum(map(len, expected.values())), 15)
+        self.assertEqual(sum(map(len, expected.values())), 16)
 
         key = "daylight.signed-full-update"
         common = {"valid", "retry", "same", "older", "mismatch", "stable_mar",

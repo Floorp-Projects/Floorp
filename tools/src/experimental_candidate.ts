@@ -366,6 +366,7 @@ export async function stagePreviewOutput(
 export async function previewPatchPaths(
   root: URL,
   geckoVersion: string,
+  daylight = false,
 ): Promise<string[]> {
   const names: string[] = [];
   for await (const entry of Deno.readDir(new URL("patches/", root))) {
@@ -381,10 +382,20 @@ export async function previewPatchPaths(
     throw Error("Missing Floorp startup patch");
   }
   const variants = new Set<string>();
-  if (geckoVersion.startsWith("163.")) {
-    for await (
-      const entry of Deno.readDir(new URL("preview-patches/163/", root))
-    ) {
+  const major = /^([1-9][0-9]*)\./.exec(geckoVersion)?.[1];
+  if (!major) throw new Error("Invalid preview Gecko version");
+  const directory = `preview-patches/${major}/`;
+  let useVariants = major === "163";
+  if (daylight && !useVariants) {
+    for await (const entry of Deno.readDir(new URL("preview-patches/", root))) {
+      if (entry.name === major) {
+        if (!entry.isDirectory) throw new Error("Invalid Beta patch directory");
+        useVariants = true;
+      }
+    }
+  }
+  if (useVariants) {
+    for await (const entry of Deno.readDir(new URL(directory, root))) {
       if (!entry.isFile || !names.includes(entry.name)) {
         throw Error("Unmatched preview patch: " + entry.name);
       }
@@ -394,7 +405,7 @@ export async function previewPatchPaths(
   const patches = names.sort().map((name) =>
     path.fromFileUrl(
       new URL(
-        (variants.has(name) ? "preview-patches/163/" : "patches/") + name,
+        (variants.has(name) ? directory : "patches/") + name,
         root,
       ),
     )

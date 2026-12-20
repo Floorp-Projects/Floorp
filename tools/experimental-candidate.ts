@@ -173,6 +173,7 @@ async function assembleProductFiles(
   const patchFiles = await previewPatchPaths(
     new URL("./", import.meta.url),
     pin.geckoVersion,
+    pin.flavor === "daylight",
   );
   for (const file of patchFiles) {
     const options = {
@@ -267,10 +268,23 @@ export async function assembleDaylightProduct(
   snapshotSequence: string,
   workspace: string,
 ) {
+  const beta = JSON.parse(
+    await Deno.readTextFile(
+      new URL("../.github/daylight/beta.json", import.meta.url),
+    ),
+  );
+  if (
+    typeof beta.version !== "string" || typeof beta.display !== "string" ||
+    !/^[1-9][0-9]{1,3}\.0$/.test(beta.version) ||
+    !/^[1-9][0-9]{1,3}\.0b[1-9][0-9]*$/.test(beta.display) ||
+    beta.display.split("b")[0] !== beta.version
+  ) {
+    throw new Error("Invalid Daylight Beta identity");
+  }
   const pin = {
     flavor: "daylight" as const,
-    geckoVersion: "163.0",
-    displayVersion: "163.0b5",
+    geckoVersion: beta.version,
+    displayVersion: beta.display,
     buildId: validateBuildId(buildId, "Daylight BuildID"),
     buildId2: validateUuidV7(buildId2),
   };

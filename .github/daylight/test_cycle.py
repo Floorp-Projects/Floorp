@@ -17,7 +17,7 @@ def mar(content):
     entry = struct.pack(">III", 128, len(content), 420) + b"file\0"
     index = 128 + len(content)
     header = struct.pack(">4sIQIIII", b"MAR1", index, index + len(entry) + 4, 0, 1, 104, 1)
-    return (header + b"floorp-daylight\x00163.0\0".ljust(96, b"\0") + content
+    return (header + (b"floorp-daylight\x00" + d.full_mar.PIN["version"].encode() + b"\0").ljust(96, b"\0") + content
             + struct.pack(">I", len(entry)) + entry)
 
 

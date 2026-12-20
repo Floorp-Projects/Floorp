@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Propose next Daylight Firefox Beta
+on:
+  schedule:
+    - cron: '21 3 * * 2'
+  workflow_dispatch: {}
+permissions: {}
+concurrency:
+  group: daylight-beta
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    if: >-
+      github.repository_id == '437505831' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    outputs:
+      display: ${{ steps.beta.outputs.display }}
+      pin: ${{ steps.beta.outputs.pin }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - id: beta
+        run: python3 -B .github/daylight/beta.py propose
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.beta.outputs.display != ''
+        run: python3 -B -m unittest discover -s .github/daylight
+      - if: steps.beta.outputs.display != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-beta-proposal
+          path: .github/daylight/beta.json
+          if-no-files-found: error
+          retention-days: 7
+
+  propose:
+    needs: observe
+    if: github.event_name == 'schedule' && needs.observe.outputs.display != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Propose one reviewed lock change per Gecko major
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPLAY_VERSION: ${{ needs.observe.outputs.display }}
+          BETA_PIN: ${{ needs.observe.outputs.pin }}
+        run: |
+          set -euo pipefail
+          [[ "$DISPLAY_VERSION" =~ ^[1-9][0-9]{1,3}\.0b[1-9][0-9]*$ ]]
+          branch="daylight/beta-${DISPLAY_VERSION%%.*}"
+          [[ "$(gh api repos/{owner}/{repo}/branches/main --jq .commit.sha)" == "$GITHUB_SHA" ]]
+          if [[ "$(gh pr list --state open --base main --head "$branch" --json number --jq length)" != 0 ]]; then
+            exit 0
+          fi
+          echo "$BETA_PIN" | base64 -d > .github/daylight/beta.json
+          python3 -B -c 'import sys,os; sys.path.insert(0,".github/daylight"); from beta_pin import PIN; sys.exit(PIN["display"] != os.environ["DISPLAY_VERSION"])'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- .github/daylight/beta.json
+          git commit -m "Daylight: propose Firefox $DISPLAY_VERSION"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --force-with-lease="refs/heads/$branch:" origin "HEAD:refs/heads/$branch"
+          gh pr create --draft --base main --head "$branch" --title "Daylight: qualify Firefox $DISPLAY_VERSION" \
+            --body 'Review the Daylight-only Beta lock, native checks and signer compatibility before merging. No signing or publication requested.'

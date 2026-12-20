@@ -1,5 +1,35 @@
 # Daylight OS signing
 
+## Firefox Beta upgrades
+
+Daylight uses `beta.json` for the Gecko version, display version, Mozilla
+commit and tree, and combined source tree. The existing Runtime checkout is
+the reviewed Floorp delta against the Mozilla base recorded in `beta.py`.
+Keep those two base revisions paired. Stable's Runtime lock is independent.
+
+Every Tuesday at 03:21 UTC, `daylight-beta.yml` reads Mozilla's beta ref
+once and resolves both version files at that commit. It ignores subsequent
+betas of the current major. A newer major triggers a three-way merge of Git
+objects in a temporary repository. A conflict or change to Runtime workflow
+controls or submodules stops the proposal. The resulting draft PR changes
+only the Daylight lock. Manual dispatch produces a preview artifact only.
+If GitHub disallows bot PR creation, inspect the branch and the proposal
+artifact and open the draft manually. Never force-update a reviewed branch.
+
+Before merging, reproduce the tree in the PR checks, validate all native
+targets, review upstream updater and signing changes, and confirm signer
+compatibility. A proposal never requests signing or publishes a build.
+Do not change the lock while a release is pending. A change to verifier
+code must be coordinated with the private intake's pinned file digests.
+A GitHub token-created draft may require maintainer action to start CI.
+
+Production builds use the reviewed commit, never the moving beta branch.
+Git 2.40+ with explicit merge-base support is required for a new major.
+The disposable checkout must reproduce the combined tree before patching.
+The build writes matching upstream metadata only in that checkout, including
+the universal Mac packaging step. The MAR metadata records the full lock.
+The same pin determines the MAR product version and its verification.
+
 ## Scheduled build, signing and delivery
 
 Set up once on protected main. Leave publication.json empty. Use a
