@@ -473,6 +473,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
              IMPACT["branding"] | IMPACT["shared_updater"]),
             ("browser-features/chrome/common/pwa/address.ts",
              {"branding": "affected", "dependencies": "unknown"}, None),
+            ("browser-features/chrome/common/pwa/address.ts", {}, set()),
             ("native/installer/file.cpp", {}, ALL),
         ):
             self.rows.clear()
@@ -499,14 +500,18 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 await worker.review(*self.args)
                 await worker.review(*self.args)
                 self.assertEqual(len(self.rows), 2)
+                attempts = independent.complete_with_tools.await_count
+                original = self.rows[-1]["body"][len(prefix):].partition("\n<pre>")[0]
                 if expected is None:
-                    attempts = independent.complete_with_tools.await_count
-                    self.pr["title"] = "Reword the description"
-                    await worker.review(*self.args)
-                    self.assertEqual(independent.complete_with_tools.await_count, attempts)
-                    self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
-                    self.assertTrue(self.rows[-1]["body"].startswith(prefix + "DAYLIGHT_SCOPE=REVIEW\n"))
-                    self.pr.pop("title")
+                    self.assertEqual(original, "DAYLIGHT_SCOPE=REVIEW")
+                independent.complete_with_tools.return_value = json.dumps(
+                    self.impact() | dict(reviewed=[path], reason=path + " now appears unrelated."))
+                self.pr["title"] = "Reword the description"
+                await worker.review(*self.args)
+                self.assertEqual(independent.complete_with_tools.await_count, attempts)
+                self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
+                self.assertTrue(self.rows[-1]["body"].startswith(prefix + original + "\n<pre>"))
+                self.pr.pop("title")
             with patch.object(controller, "github_api", return_value=self.rows[-1]):
                 args = list(TRACKED.values()), 9, BASE, HEAD, self.files, self.rows[-1]['id']
                 if expected is None:

@@ -332,7 +332,9 @@ will fit, or that a provider has remaining quota.
   `browser-features/chrome/common/` allow 64 KiB each, all others 48 KiB.
   If any required source is unavailable or exceeds the budget, the device
   decision requires review. A description edit can refresh the design but
-  cannot reopen an unresolved decision on the same code.
+  retains the signed device decision (including unresolved impact) for
+  the same base, head, change inventory and policy. The refreshed review
+  links the earlier evidence. The controller still validates the decision.
   At most 12 portions, two proposals, 24 portion reviews and two combined
   reviews fit within the **1,200 second** design deadline. Inspection turns allow
   120 seconds. Design and independent review turns allow 180 seconds, each with 160,000 input bytes and 32,768 answer bytes.
