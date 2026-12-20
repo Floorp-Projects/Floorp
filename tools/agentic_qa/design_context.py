@@ -164,8 +164,13 @@ def _inventory(changes, files, nodes, verified):
         heapq.heapify(bucket)
     for path in changed.intersection(files):
         promote(path)
+    # Prioritize changed files in every role before spending a bounded read
+    # on a neighbour. Stay lazy so verified imports can still be promoted.
     while any(ranked.values()):
+        direct = any(bucket and bucket[0][0] == 0 for bucket in ranked.values())
         for bucket in ranked.values():
+            if direct and bucket and bucket[0][0] != 0:
+                continue
             while bucket:
                 path = heapq.heappop(bucket)[-1]
                 if path not in seen:

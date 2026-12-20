@@ -184,7 +184,8 @@ class Controller(unittest.TestCase):
             def receipt(text):
                 row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
             receipt("<pre>" + marker)
-            check_counts(self.pr_input()["context"]["cases"], 38)
+            with self.assertRaisesRegex(ValueError, "manual review"):
+                self.pr_input()
             receipt(marker + "<pre>")
             prepared = self.pr_input()
             items = prepared["context"]["cases"]

@@ -391,7 +391,6 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             dict(verdict="Passed", reviewed=["1.1"], report="ui.ts: common.smoke exercises the new UI"))
         self.enterContext(patch.dict(sys.modules, {
             "httpx": SimpleNamespace(AsyncClient=client),
-            "daylight_scope": SimpleNamespace(isolated_from_daylight=lambda _: False),
             "mira.llm": SimpleNamespace(create_llm=lambda _: self.model),
         }))
         self.enterContext(patch.object(worker, "sources", AsyncMock(return_value={

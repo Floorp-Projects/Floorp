@@ -10,6 +10,7 @@ these browser tests in test mode. Keep this explicit list small and recheck
 the loaders before adding paths. Neither a directory nor a suffix is enough.
 """
 
+import posixpath
 import re
 
 
@@ -35,7 +36,7 @@ _SENSITIVE = re.compile(
 )
 
 
-def _complete(change: dict) -> bool:
+def _complete(change: dict, *, scan=True) -> bool:
     added, removed = change.get("additions"), change.get("deletions")
     patch = change.get("patch")
     if (type(added) is not int or type(removed) is not int or min(added, removed) < 0
@@ -60,7 +61,7 @@ def _complete(change: dict) -> bool:
         elif line.startswith(("+", "-")):
             # Inspect both sides of every hunk, even on an allowed UI path.
             # A sensitive deletion also keeps all Daylight obligations.
-            if _SENSITIVE.search(line):
+            if scan and _SENSITIVE.search(line):
                 return False
             if line.startswith("+"):
                 after -= 1
@@ -75,25 +76,152 @@ def _complete(change: dict) -> bool:
     return before == after == added == removed == 0
 
 
-# These ordinary UI modules may be nominated for independent review.
-# Eligibility never substitutes for Mira's signed decision on the full patch.
-_UI = re.compile(r"browser-features/chrome/common/(?:panel-sidebar|vertical-tabs|tab-stacks|workspaces|split-view)/"
-                 r"(?:[A-Za-z0-9-]+/)*[A-Za-z0-9-]+\.(?:tsx?|css|scss)")
+# Changes to an isolated browser scenario may travel with its specification,
+# extra steps and hosted adapter. Exclude controller, signing and device code.
+_ROOT = "browser-features/chrome/common/"
+_AREA = r"(?:panel-sidebar|vertical-tabs|tab-stacks|workspaces|split-view|pwa)"
+_UI = re.compile(_ROOT + _AREA + r"/(?:[A-Za-z0-9-]+/)*[A-Za-z0-9-]+\.(?:tsx?|css|scss)")
+_TEST = re.compile(_ROOT + _AREA + r"/test/[A-Za-z0-9-]+(?:\.test\.ts|\.md)")
+_MATRIX = re.compile("browser-features/pages-settings/src/app/" + _AREA + "/_qa/cases\.yaml")
+_ADAPTER = re.compile(r"tools/agentic_qa/(?:test_)?auto_(?:address|apps|layout|panel|tabs)\.py")
+_CRITICAL = re.compile(r"channel|installer|product.?id|update(?:r|service|url|settings)|"
+                       r"appinfo|appconstants|(?:set|clear)\w*pref|chromeutils|services\.|"
+                       r"component[s]?\.|__import__|eval\s*\(|\bexec\s*\(|\bfetch\s*\(|"
+                       r"subprocess|ctypes|(?:os|sys)\.|shell|resource://|chrome://", re.I)
+_IMPORT = re.compile(r"""import\s*\{[\w,\s]+\}\s*from\s*["'](\.{1,2}/[\w./-]+)["'];?""")
+_HARNESS = "browser-features/chrome/test/utils/test_harness.ts"
+
+
+def _local(row, paths):
+    path = row["filename"]
+    if path in _ISOLATED:
+        return (row["status"] == "modified" and _complete(row)
+                and not any(_CRITICAL.search(line) for line in row["patch"].splitlines()
+                            if line.startswith(("+", "-"))))
+    ui, test = _UI.fullmatch(path), _TEST.fullmatch(path)
+    adapter, matrix = _ADAPTER.fullmatch(path), _MATRIX.fullmatch(path)
+    if not (ui or test or adapter or matrix) or _SENSITIVE.search(path) or _CRITICAL.search(path):
+        return False
+    if not _complete(row, scan=False):
+        return False
+    if row["status"] == "added" and (matrix or adapter or path.endswith("/index.ts")
+                                    or row["deletions"] or not row["patch"].startswith("@@ -0,0 +1")):
+        return False
+    # Check removals too. Only static, local bindings to another reviewed file
+    # (or the fixed browser test harness) may extend the dependency graph.
+    for side in "+-":
+        text = "\n".join(line[1:] for line in row["patch"].splitlines() if line.startswith(side))
+        if matrix and text and (side == "-" or not all(
+                re.fullmatch(r"      - [A-Za-z0-9][^:\n]*", line) for line in text.splitlines())):
+            return False
+        if path.endswith(".md"):
+            text = re.sub(r"\b[Rr]equire (?=[a-z])", "", text)
+        if adapter:
+            # Moving an unchanged privileged call inside a hosted scenario
+            # does not introduce a dependency. Compare both sides as multisets.
+            opposite = "-" if side == "+" else "+"
+            prior = [line[1:].strip() for line in row["patch"].splitlines()
+                     if line.startswith(opposite)]
+            for line in text.splitlines():
+                if _CRITICAL.search(line) and line.strip() in prior:
+                    prior.remove(line.strip())
+                    text = text.replace(line, "", 1)
+        if _CRITICAL.search(text):
+            return False
+        if ui or test:
+            for match in _IMPORT.finditer(text):
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), match[1]))
+                if test and target == _HARNESS:
+                    continue
+                if (target not in paths or not _UI.fullmatch(target)
+                        or path.split("/")[3] != target.split("/")[3]):
+                    return False
+            text = _IMPORT.sub("", text)
+            text = re.sub(r"(?m)^export (?=(?:async )?function \w+\()", "", text)
+            if re.search(r"\bfrom\s*['\x22]|\bimport\b|\\u[0-9a-fA-F]{4}", text):
+                return False
+        if adapter:
+            text = re.sub(r"\brequire\((?!\s*['\x22])", "(", text)
+        if _SENSITIVE.search(text):
+            return False
+    return True
 
 
 def isolated_from_daylight(changes: list[dict]) -> bool:
-    """Only complete, modified, unique UI or test files may be isolated."""
-    if not isinstance(changes, list) or not 0 < len(changes) <= len(_ISOLATED):
+    """Nominate only complete UI changes. Mira must independently confirm."""
+    if not isinstance(changes, list) or not 0 < len(changes) <= 24:
         return False
-    seen = set()
-    for change in changes:
-        if not isinstance(change, dict):
+    paths = set()
+    for row in changes:
+        if (not isinstance(row, dict) or not isinstance(row.get("filename"), str)
+                or row["filename"] in paths or row.get("status") not in ("modified", "added")
+                or row.get("previous_filename") is not None):
             return False
-        path = change.get("filename")
-        if (not isinstance(path, str) or path in seen
-                or (path not in _ISOLATED and (not _UI.fullmatch(path) or _SENSITIVE.search(path)))
-                or change.get("status") != "modified" or change.get("previous_filename") is not None
-                or not _complete(change)):
+        paths.add(row["filename"])
+    # New modules must be reachable through a changed existing UI, never
+    # nominated solely by adding a file with a plausible suffix.
+    features = {p.split("/")[3] for p in paths if _UI.fullmatch(p)}
+    for row in changes:
+        path = row["filename"]
+        if not _local(row, paths):
             return False
-        seen.add(path)
+        if _TEST.fullmatch(path) and path not in _ISOLATED and path.split("/")[3] not in features:
+            return False
+        if _MATRIX.fullmatch(path) and path.split("/")[4] not in features:
+            return False
+        if _ADAPTER.fullmatch(path) and not features:
+            return False
+    for row in changes:
+        path = row["filename"]
+        if row["status"] == "added" and _UI.fullmatch(path):
+            if not any(other["status"] == "modified" and _UI.fullmatch(other["filename"])
+                       and any(posixpath.normpath(posixpath.join(posixpath.dirname(other["filename"]), m[1])) == path
+                               for m in _IMPORT.finditer("\n".join(line[1:] for line in other["patch"].splitlines()
+                                                                  if line.startswith("+"))))
+                       for other in changes):
+                return False
     return True
+
+
+# Risk floors for the protected controller. Changing the distribution pipeline
+# can affect every installation path. New device cases must be mapped first.
+ALL = frozenset("daylight." + key for key in (
+    "update-route", "signed-full-update", "full-mar-package", "product-isolation",
+    "elevated-channel", "macos-channel"))
+UPDATES = ALL - {"daylight.full-mar-package"}
+IMPACT = {
+    "shared_updater": UPDATES,
+    "branding": frozenset({"daylight.product-isolation", "daylight.update-route",
+                           "daylight.signed-full-update"}),
+    **dict.fromkeys(("daylight", "signing", "packaging", "registration",
+                     "authentication", "related_ci", "dependencies"), ALL),
+}
+_PRODUCT = re.compile(
+    r"^(?:\.github/(?:daylight/|patches/floorp-runtime/|workflows/)|native/|static/branding/|"
+    r"floorp-runtime\.lock\.json$|deno\.lock$|package\.json$)|"
+    r"daylight|updater|update[-_]?(?:service|route|channel)|installer|signing|branding|product[-_]?id", re.I)
+
+
+def floor(changes):
+    """Return None for unclassified changes. Never infer safety from silence."""
+    if isolated_from_daylight(changes):
+        return frozenset()
+    if not isinstance(changes, list) or not changes:
+        return None
+    for row in changes:
+        if (not isinstance(row, dict) or row.get("status") not in ("modified", "added", "removed")
+                or row.get("previous_filename") is not None or not _complete(row, scan=False)
+                or not isinstance(row.get("filename"), str) or not _PRODUCT.search(row["filename"])):
+            return None
+    return ALL
+
+
+def selected(marker):
+    if marker == "UNAFFECTED":
+        return set()
+    if not marker.startswith("AFFECTED:"):
+        raise ValueError("Daylight impact unresolved: manual review required")
+    areas = marker.removeprefix("AFFECTED:").split(",")
+    if areas != sorted(set(areas)) or not set(areas) <= IMPACT.keys():
+        raise ValueError("Invalid Daylight impact: manual review required")
+    return set().union(*(IMPACT[area] for area in areas))

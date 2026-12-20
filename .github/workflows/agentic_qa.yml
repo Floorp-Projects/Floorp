@@ -62,7 +62,7 @@ jobs:
         with:
           deno-version: v2.9.6
       - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
-      - name: Check scope, current revision, audit and build provenance
+      - name: Check revision, device selection, independent audit and build provenance
         id: intake
         env:
           SOURCE_RUN: ${{ inputs.source_run }}
