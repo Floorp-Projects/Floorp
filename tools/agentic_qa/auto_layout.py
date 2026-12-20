@@ -543,6 +543,23 @@ def _members(ui):
         split:tabs[3].splitview.tabs.map(name),urls:tabs.slice(1).map(name),strip:strip.map(name)}""")
 
 
+def _inspect_panes(ui):
+    ui.select(3, "Left")
+    # The initial split may already show Left and Right. Also show the full
+    # address of the selected restored pane so its source is visible.
+    ui.reveal_url("Left")
+    ui.wait("split-panes-not-visible", """tabs.length===5 && name(tabs[0])==='Settings' &&
+        active===tabs[3] && name(active)==='Left' && w.gURLBar.focused &&
+        w.gURLBar.untrimmedValue===url(active) &&
+        tabs.slice(3).every(t=>visible(t.linkedBrowser)&&ready(t)&&t.linkedBrowser.contentTitle===name(t)) &&
+        tabs[3].linkedBrowser.getBoundingClientRect().right <= tabs[4].linkedBrowser.getBoundingClientRect().left""")
+    panes = ui.js("""return tabs.slice(3).filter(t=>visible(t.linkedBrowser))
+        .sort((a,b)=>a.linkedBrowser.getBoundingClientRect().left-b.linkedBrowser.getBoundingClientRect().left)
+        .map(t=>t.linkedBrowser.contentTitle)""")
+    ui.snap("panes")
+    return panes
+
+
 def _layout(ui):
     ctx, client = ui.ctx, ui.client
     _, wait, click, open_page = controls(client)
@@ -613,14 +630,7 @@ def _layout(ui):
     ui.wait("expanded-settings-url", "w.gURLBar.focused && name(active)==='Settings' && "
             "w.gURLBar.untrimmedValue===url(active)")
     ui.snap("expanded")
-    ui.select(3, "Left")
-    ui.wait("split-panes-not-visible", """tabs.length===5 && name(tabs[0])==='Settings' &&
-        tabs.slice(3).every(t=>visible(t.linkedBrowser)&&ready(t)&&t.linkedBrowser.contentTitle===name(t)) &&
-        tabs[3].linkedBrowser.getBoundingClientRect().right <= tabs[4].linkedBrowser.getBoundingClientRect().left""")
-    panes = ui.js("""return tabs.slice(3).filter(t=>visible(t.linkedBrowser))
-        .sort((a,b)=>a.linkedBrowser.getBoundingClientRect().left-b.linkedBrowser.getBoundingClientRect().left)
-        .map(t=>t.linkedBrowser.contentTitle)""")
-    ui.snap("panes")
+    panes = _inspect_panes(ui)
     return dict(group=initial["members"], split=initial["split"], source_label=initial["labels"][0],
                 restored_labels=restored["labels"], restored_members=restored["members"],
                 restored_split=restored["split"], restored_urls=restored["urls"], cleared=cleared,

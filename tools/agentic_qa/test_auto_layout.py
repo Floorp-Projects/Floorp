@@ -15,6 +15,26 @@ from settings_ui import Mismatch
 
 
 class LayoutTest(unittest.TestCase):
+    def test_restored_panes_include_selected_address_and_live_pane_order(self):
+        ui = Mock()
+        ui.js.return_value = ["Right", "Left"]
+        self.assertEqual(layout._inspect_panes(ui), ["Right", "Left"])
+        self.assertEqual([c[0] for c in ui.mock_calls], ["select", "reveal_url", "wait", "js", "snap"])
+        ui.select.assert_called_once_with(3, "Left")
+        ui.reveal_url.assert_called_once_with("Left")
+        ui.snap.assert_called_once_with("panes")
+        for check in ("active===tabs[3]", "w.gURLBar.untrimmedValue===url(active)",
+                      "visible(t.linkedBrowser)", ".right <= tabs[4]"):
+            self.assertIn(check, ui.wait.call_args.args[1])
+
+    def test_unverified_restored_address_blocks_before_capture(self):
+        ui = Mock()
+        ui.reveal_url.side_effect = Mismatch("selected-location")
+        with self.assertRaisesRegex(Mismatch, "selected-location"):
+            layout._inspect_panes(ui)
+        ui.snap.assert_not_called()
+        ui.select.assert_called_once_with(3, "Left")
+
     def test_only_windows_archive_has_a_nonempty_offline_start_document(self):
         with patch.object(layout.platform, "system", return_value="Windows"):
             prefs = layout._prefs("workspaces.archive-history")

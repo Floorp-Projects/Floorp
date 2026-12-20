@@ -518,7 +518,12 @@ async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, 
         properties = {area: {"enum": ["unaffected", "affected", "unknown"]} for area in DAYLIGHT_AREAS}
         properties["reviewed"] = {"type": "array", "items": {"type": "string", "enum": names},
                                   "uniqueItems": True, "minItems": len(names), "maxItems": len(names)}
-        properties["reason"] = {"type": "string", "minLength": 24, "maxLength": 800}
+        properties["reason"] = {
+            "type": "string", "minLength": 24, "maxLength": 800,
+            "description": ("Aim for 350 characters including an exact changed filename. Summarize the "
+                            "decisive causal evidence across the areas. Keep all uncertainty in the ratings. "
+                            "Count spaces and newlines. Never abbreviate a path or omit material evidence."),
+        }
         schema = {"type": "object", "additionalProperties": False,
                   "required": list(properties), "properties": properties}
         messages = [
@@ -536,7 +541,9 @@ async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, 
                 "transitive dependencies. For each area use unaffected only if evidence rules "
                 "out impact. Missing context or uncertain dependencies mean unknown. List every "
                 "changed filename exactly once in reviewed. Explain the evidence in reason, "
-                "citing an exact changed filename. Never reproduce sensitive values.")},
+                "citing an exact changed filename. Never reproduce sensitive values. Analyze every "
+                "area, then give one concise justification shared across the ratings. Aim for 350 "
+                "characters in reason, 800 maximum including the citation. Do not restate the schema.")},
             {"role": "user", "content": payload},
         ]
         tools = [{"function": {"name": "daylight_impact", "parameters": schema}}]
