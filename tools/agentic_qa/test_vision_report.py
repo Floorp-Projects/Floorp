@@ -41,7 +41,9 @@ class ReportTest(unittest.TestCase):
         self.key = "generated.sample"
         self.plan = {"probe": {"key": self.key, "automation": "generated", "targets": [self.target]},
                      "run": 123}
-        self.trace = [{"actual": {"panel": True}}, {"actual": {"panel": False}}, {"actual": {"windows": 2}}]
+        self.trace = [{"op": "panel_on", "actual": {"panel": True}},
+                      {"op": "panel_off", "actual": {"panel": False}},
+                      {"op": "window_new", "actual": {"windows": 2}}]
         self.results = [{"key": self.key, "status": "pass", "observed": {
             "captures": {"s0": "0.png", "s1": "1.png", "s2": "2.png"}, "trace": self.trace}}]
         (self.root / "results.json").write_bytes(contract.canonical(self.results))
@@ -195,6 +197,7 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(images, ())
             self.assertEqual(data["pixel_observations"], self.report["frames"])
             self.assertEqual(data["capture_operations"], {})
+            self.assertEqual(data["panel_links"][data["labels"][1]]["op"], "panel_off")
             self.assertEqual(data["observations"], observations)
             self.assertEqual(set(data["dark_marks"]), set(data["labels"]))
             self.assertIn("dark_marks", instructions)
