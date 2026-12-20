@@ -56,7 +56,7 @@ export function waitForWorkspaceWindow(
     observers.addObserver(observer, "browser-delayed-startup-finished");
     listening = true;
     signal.addEventListener("abort", onAbort, { once: true });
-    const afterRegistration = readiness();
-    if (afterRegistration !== undefined) finish(afterRegistration);
+    const rechecked = readiness();
+    if (rechecked !== undefined) finish(rechecked);
   });
 }
