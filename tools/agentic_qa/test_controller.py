@@ -620,6 +620,9 @@ class Controller(unittest.TestCase):
         self.assertEqual(result["feedback"]["action"]["steps"], revised["steps"])
         self.assertEqual(result["feedback"]["revisions"], [dict(proposal=initial, findings=reject["findings"])])
         self.assertIn("Work as the author", self.ask.call_args_list[0].args[0])
+        for call in self.ask.call_args_list:
+            self.assertIn("panel_on and panel_off directly write", call.args[0])
+            self.assertIn("zero-based step N", call.args[0])
         self.assertNotIn("revision", self.ask.call_args_list[0].args[1])
         self.assertEqual(self.ask.call_args_list[2].args[1]["revision"], result["feedback"]["revisions"][0])
         for invalid in (

@@ -60,6 +60,12 @@ Use inspect_sidebar to measure a restored, new or private window without
 opening or closing anything first. sidebar means visible Bookmarks, sidebarOpen
 is the native controller state, sidebarVisible is the actual sidebar box, panel
 is visible Floorp rail, panelEnabled is the independent preference.
+panel_on and panel_off directly write floorp.panelSidebar.enabled through
+Services.prefs.setBoolPref in the running browser. They exercise a live external
+preference change when the value changes. They do not click a UI toggle.
+The panel field measures visible rail state. Use inspect_sidebar to compare
+the stored value separately. vertical_on and vertical_off also write the
+sidebar.verticalTabs preference directly. Neither pair tests a settings UI.
 """
 DESIGN = """Design 1-3 new PR-specific executable scenarios. Explain concrete
 effects or evidence of non-impact for each axis. Cite exact changed filenames and
