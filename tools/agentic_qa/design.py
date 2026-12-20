@@ -390,7 +390,11 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
                    'Use exact expect fields. For Web App address cases steps MUST be an object with '
                    'prefix (1-11 ordinary allowed steps) and terminal (one PWA copy step). '
                    'Use separate cases for full and partial copy. Otherwise steps is an array without PWA ops.'}[role])
-    system = RULES + task + "\n" + BROWSER
+    system = (RULES + task + "\n" + BROWSER
+              + "This is PR test design. PR targets: " + ", ".join(sorted(TARGETS))
+              + ". Stable only: linux-arm64, macos-x64. Apply the PR mode filter to shared matrices. "
+              "Assess coverage on all applicable PR targets. Do not require Stable-only packages "
+              "in a PR. Flag any weakening of Stable coverage separately.\n")
     if role != "design":
         system += "Allowed operations grouped by identical required outcomes: " + _dump(_operations())
     # Repeat only the trusted output keys after the long browser reference.
