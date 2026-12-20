@@ -180,8 +180,13 @@ class TestRunner(TestCase):
         self.assertFalse(raw([start, assertion, assertion, count,
                               {**end, "status": "FAIL"}])["storage_candidate"])
 
-    def test_saved_groups_diagnostic_cannot_replace_failed_product(self):
-        case = runner.SAVED_GROUPS_TEST
+    def test_diagnostics_cannot_replace_failed_product(self):
+        for case, directory in ((runner.SAVED_GROUPS_TEST, "saved-groups-diagnostic"),
+                                (runner.DUPLICATE_TABS_TEST, "duplicate-tabs-diagnostic")):
+            with self.subTest(case=case):
+                self.check_diagnostic(case, directory)
+
+    def check_diagnostic(self, case, directory):
         job = {**JOB, "cases": ["previous.js", case], "product_profile": "default"}
         result = {**job, "outcomes": {"previous.js": "pass", case: "fail"},
                   "suite_end": True, "teardown_survivors": []}
@@ -201,28 +206,30 @@ class TestRunner(TestCase):
                   patch.object(runner, "run_job") as run):
                 for delta in ({"outcomes": {case: "pass"}}, {"teardown_survivors": [1]},
                               {"suite_end": False}, {"exit": "timeout"}, {"outcomes": {"other": "fail"}}):
-                    runner.diagnose_saved_groups([{**result, **delta}], args, [])
+                    runner.diagnose_failures([{**result, **delta}], args, [])
+                with patch.object(args, "daily_floorp", None):
+                    runner.diagnose_failures([result], args, [])
                 commands.assert_not_called()
                 args.daily_floorp = args.floorp
                 with self.assertRaises(SystemExit):
-                    runner.diagnose_saved_groups([result], args, [])
+                    runner.diagnose_failures([result], args, [])
                 args.daily_floorp = root / "daily/floorp"
                 with patch.object(runner, "product_processes", return_value=[42]):
                     with self.assertRaises(SystemExit):
-                        runner.diagnose_saved_groups([result], args, [])
+                        runner.diagnose_failures([result], args, [])
                 (root / "daily/libxul.so").write_bytes(b"different")
                 with self.assertRaises(SystemExit):
-                    runner.diagnose_saved_groups([result], args, [])
+                    runner.diagnose_failures([result], args, [])
                 (root / "daily/libxul.so").write_bytes(b"same")
                 with self.assertRaisesRegex(SystemExit, "batch mismatch"):
-                    runner.diagnose_saved_groups([{**result, "cases": [case, "previous.js"]}], args, [])
+                    runner.diagnose_failures([{**result, "cases": [case, "previous.js"]}], args, [])
                 run.assert_not_called()
                 for status in ("pass", "fail"):
                     args.output = root / status
                     args.output.mkdir()
                     run.return_value = {"outcomes": {case: status}}
-                    self.assertIsNone(runner.diagnose_saved_groups([result], args, []))
-                    folder = args.output / "saved-groups-diagnostic"
+                    self.assertIsNone(runner.diagnose_failures([result], args, []))
+                    folder = args.output / directory
                     self.assertEqual(commands.call_args.args[3:5], (args.daily_floorp.resolve(), folder))
                     self.assertEqual(run.call_args.args[:2], (job, args.daily_floorp.resolve().parent))
                     report = json.loads((folder / "comparison.json").read_text())

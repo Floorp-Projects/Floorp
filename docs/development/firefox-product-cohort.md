@@ -122,6 +122,13 @@ same ordered batch on the separate Daily Runtime when available. Compare
 `test_ignoreUnimportantTabGroups` in the two raw logs. The control report
 and logs in `saved-groups-diagnostic/` never change the product verdict.
 
+The same isolation and completion requirements apply when
+`browser_multiselect_tabs_close_duplicate_tabs.js` fails. Compare the product
+and `duplicate-tabs-diagnostic/` raw logs for the assertion count and the
+`eBlur` event chain in `commonDialogWindow`. Each diagnostic runs at most
+once after a failed product run. A matching Daily failure does not excuse
+a product failure, and a passing control cannot establish its cause.
+
 The harness passes `--setenv MOZ_AUTOMATION=1` to the browser for both runs.
 This selects Firefox's automation behavior for Glean, which otherwise starts
 a background metrics ping scheduler on a normal desktop profile. Setting the

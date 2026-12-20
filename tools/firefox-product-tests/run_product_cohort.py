@@ -38,6 +38,8 @@ HTTP_204_ASSERTION_COUNT = "Assertion count 1 is greater than expected range 0-0
 
 
 SAVED_GROUPS_TEST = "browser/components/sessionstore/test/browser_tab_groups_saved.js"
+DUPLICATE_TABS_TEST = ("browser/components/tabbrowser/test/browser/tabs/"
+                       "browser_multiselect_tabs_close_duplicate_tabs.js")
 STORAGE_TEST = "browser/components/sessionstore/test/browser_sessionStorage.js"
 # The stock browser-test.js reports excess assertions as a todo. Only accept
 # this signature when the unassembled Daily Runtime independently reproduces it.
@@ -302,26 +304,32 @@ def checked_daily(args):
     return daily
 
 
-def diagnose_saved_groups(results, args, cohorts):
+def diagnose_failures(results, args, cohorts):
     """Only collect evidence. Never substitute a control for a failed product."""
     if not args.daily_floorp:
         return
+    for case, directory in ((SAVED_GROUPS_TEST, "saved-groups-diagnostic"),
+                            (DUPLICATE_TABS_TEST, "duplicate-tabs-diagnostic")):
+        diagnose_batch(results, args, cohorts, case, directory)
+
+
+def diagnose_batch(results, args, cohorts, case, directory):
     for result in results:
-        if (result["outcomes"].get(SAVED_GROUPS_TEST) != "fail" or result.get("exit") == "timeout"
+        if (result["outcomes"].get(case) != "fail" or result.get("exit") == "timeout"
                 or result.get("teardown_survivors") or not result.get("suite_end")):
             continue
         daily = checked_daily(args)
-        output = args.output / "saved-groups-diagnostic"
+        output = args.output / directory
         output.mkdir()
         jobs = cohort.commands(cohorts, args.support, args.python, daily, output, args.batch_size)
         job, = [j for j in jobs if j["id"] == result["id"]]
         for key in ("cases", "original_manifest", "product_profile"):
             if job[key] != result[key]:
-                raise SystemExit("Saved group diagnostic batch mismatch")
+                raise SystemExit("Daily diagnostic batch mismatch")
         baseline = run_job(job, daily.parent, args.batch_timeout, dict(os.environ))
         report = {"daily_sha256": digest(daily), "baseline": baseline}
         (output / "comparison.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-        print("Saved group Daily diagnostic:", baseline["outcomes"][SAVED_GROUPS_TEST], flush=True)
+        print("Daily diagnostic:", case, baseline["outcomes"][case], flush=True)
         return
 
 
@@ -386,7 +394,7 @@ def main():
     print(json.dumps({k: summary[k] for k in ("verdict", "planned", "recorded", "counts")}))
     if summary["verdict"] == "PASS":
         return 0
-    diagnose_saved_groups(results, args, cohorts)
+    diagnose_failures(results, args, cohorts)
     return 1
 
 
