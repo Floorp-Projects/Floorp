@@ -181,15 +181,20 @@ def dark_marks(png_bytes):
 def text_regions(png_bytes):
     """Enlarge adjacent areas independently so sparse text retains its position."""
     width, height, _, channels, transparency, raw = _decode(png_bytes)
-    if width <= 250 or transparency:
+    if width <= 250 or height <= 52 or transparency:
         raise ValueError("Unsupported text regions")
     bottom = min(height, 330)
-    regions = [(0, 250), (250, min(width, 650))]
-    buffers = [bytearray(), bytearray()]
+    # Include the complete screenshot separately. These auxiliary samples
+    # separate toolbar text from the heading below it across desktop scales.
+    regions = [(0, 0, 250, bottom), (235, 0, min(width, 650), 52),
+               (235, 52, min(width, 650), bottom)]
+    buffers = [bytearray() for _ in regions]
     for y, row in enumerate(_rows(raw, width, channels, width)):
         if y >= bottom:
             break
-        for (left, right), buf in zip(regions, buffers):
+        for (left, top, right, stop), buf in zip(regions, buffers):
+            if not top <= y < stop:
+                continue
             line = bytearray([0])
             for x in range(left, right):
                 i = x * channels
@@ -199,7 +204,7 @@ def text_regions(png_bytes):
                 value = 255 - ((255 - level) * alpha // 255)
                 line.extend(bytes([max(0, min(255, 3 * value - 300))]) * 3)
             buf.extend(line * 3)
-    for (left, right), buf in zip(regions, buffers):
-        header = struct.pack(">2I5B", (right-left)*3, bottom*3, 8, 0, 0, 0, 0)
-        yield [left, 0, right, bottom], (_PNG + _chunk(b"IHDR", header)
+    for (left, top, right, stop), buf in zip(regions, buffers):
+        header = struct.pack(">2I5B", (right-left)*3, (stop-top)*3, 8, 0, 0, 0, 0)
+        yield [left, top, right, stop], (_PNG + _chunk(b"IHDR", header)
               + _chunk(b"IDAT", zlib.compress(buf)) + _chunk(b"IEND", b""))

@@ -37,11 +37,12 @@ class EdgeTest(unittest.TestCase):
         source = bytearray(b"\xff"*4*252)
         source[4*249:4*252] = bytes([0, 10, 0, 255, 0, 0, 0, 0, 0, 150, 0, 255])
         for mode in range(5):
-            left, right = vision_edge.text_regions(encode(6, 4, [source], [mode]))
-            self.assertEqual(left[0], [0, 0, 250, 1])
-            self.assertEqual(right[0], [250, 0, 252, 1])
-            self.assertEqual(vision_edge._decode(left[1])[-1], (b"\0" + b"\xff"*747 + bytes(3))*3)
-            self.assertEqual(vision_edge._decode(right[1])[-1], (b"\0" + bytes([255]*3+[150]*3))*3)
+            left, bar, right = vision_edge.text_regions(encode(6, 4, [source]*53, [mode]))
+            self.assertEqual(left[0], [0, 0, 250, 53])
+            self.assertEqual(bar[0], [235, 0, 252, 52])
+            self.assertEqual(right[0], [235, 52, 252, 53])
+            self.assertEqual(vision_edge._decode(left[1])[-1], (b"\0" + b"\xff"*747 + bytes(3))*159)
+            self.assertEqual(vision_edge._decode(right[1])[-1], (b"\0" + bytes([255]*42+[0]*3+[255]*3+[150]*3))*3)
 
     def test_dark_marks_separate_toolbar_from_heading_and_ignore_transparent_ink(self):
         rows = [bytearray(b"\xff" * 32) for _ in range(140)]

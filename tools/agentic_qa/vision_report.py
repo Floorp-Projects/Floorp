@@ -60,7 +60,7 @@ def region_readings(engine, pixels):
 
 
 def check_regions(rows, pixels):
-    require(type(rows) is list and len(rows) == 2, "Incomplete region observations")
+    require(type(rows) is list and len(rows) == 3, "Incomplete region observations")
     for record, (box, crop) in zip(rows, vision_edge.text_regions(pixels), strict=True):
         require(type(record) is dict and set(record) == {"xyxy", "sha256", "text"}
                 and canonical(record["xyxy"]) == canonical(box)
