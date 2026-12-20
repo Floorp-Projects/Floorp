@@ -449,7 +449,7 @@ against the current diff and receipt before acceptance.
 | --- | --- |
 | Complete UI changes and signed `DAYLIGHT_SCOPE=UNAFFECTED` | No native cases. All browser checks remain. |
 | Signed branding impact | Product isolation, update route and signed full update. |
-| Signed shared updater impact | Update route, signed full update, elevated and macOS channels, product isolation. |
+| Signed shared updater impact | Update route, signed full update, elevated and macOS channels, product isolation, scheduled delivery (Linux x64). |
 | Other affected areas, including signing and packaging | All device cases. |
 | Recognized product and delivery changes | Full device matrix regardless of a narrower model recommendation. |
 | Unclassified paths, missing context, unknown impact or invalid receipt | Stop for review. Resolve the evidence gap in a new reviewed revision. A person cannot override the gate. |

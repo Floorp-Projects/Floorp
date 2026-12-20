@@ -1,5 +1,64 @@
 # Daylight OS signing
 
+## Scheduled build, signing and delivery
+
+Set up once on protected main. Leave publication.json empty. Use a
+main-branch-only Environment named `daylight-receipts`. Store the dedicated
+private repository name without owner, its reviewed 40-character main revision
+and the client ID of a private organization GitHub App as `DAYLIGHT_RECEIPT_REPO`,
+`DAYLIGHT_RECEIPT_REVISION` and `DAYLIGHT_RECEIPT_CLIENT` respectively.
+Use an App installed only on the signer with Checks read and no write grants.
+Configure Actions OIDC trust only for this repository, protected main,
+daylight-receipts and the scheduled daylight-cycle and daylight-deliver
+workflows. The pinned token action requests a temporary reader with no App
+private key on the runner.
+Keep signing material on the private executor. Restrict its write access to
+authorized signers, audit all refs, and allow only local actions with the
+member-dispatched signing workflow. Verify the executor revision, reader,
+SignPath capacity for Stable emergencies, and permissions before activation.
+Set the Floorp repository variable `DAYLIGHT_CYCLE_EXECUTOR` last to the
+lowercase SHA-256 of the revision string without a newline. With the variable
+absent the reviewed-draft schedule below remains in effect.
+
+1. **Prepare fortnightly Daylight** checks daily at 06:37 UTC. Manual dispatch
+   reports timing only. The first scheduled run at least 336 hours after
+   publication reserves one attempt after checking receipt access and Stable
+   activity. It increments the Daylight sequence or starts at one on a newer
+   package version. Build inputs, including both Mac slices, come from one
+   protected revision and run. Runtime and Gecko remain pinned until reviewed.
+2. Check the scheduled caller, run, revision, artifact ID and Daylight selector
+   on both SignPath prompts. Approve Core and then the installer within 160
+   minutes each. The macOS job signs and notarizes independently. The candidate
+   requires the Windows installation check and verified OS outputs.
+3. Check the successful run and its candidate in the summary. For the three
+   MAR signatures an authorized member copies the two summary lines to the
+   private main signing form (request, approval) once. The approval binds the
+   previous release, version, source revision, run, ZIP, metadata, all six
+   file hashes and three MAR signing digests. Never post the response.
+4. **Deliver approved Daylight prerelease** polls at minute 17 every two
+   hours UTC. Allow at least one poll before the one-day artifacts expire.
+   It verifies the private receipt and all three signatures, resumes only an
+   exact matching draft and verifies the six uploads by download before
+   publication as a non-Latest prerelease. It never edits an update feed.
+   Check the immutable public release and Stable Latest after delivery.
+
+To pause, disable both scheduled workflows and inspect any in-flight jobs.
+Withhold signatures while investigating. An interrupted build, expired input
+or rejected signature needs operator review. Do not delete runs or rerun
+signing to bypass the reservation. For a transient delivery error leave the
+verified draft intact for the next poll. Empty starter assets or conflicting
+bytes need operator inspection. Stop delivery before correcting a failed
+upload. Never overwrite an asset or retry signing. The writer saves a two-day Actions record containing only the approved
+release metadata, notes hash and file inventory before publishing. During
+the first 24 hours, polls compare the public release to that independent
+record, including after a lost PATCH response. Defer edits to notes for
+that window. Later polls permit a new cycle without freezing old notes. They cannot recreate an interrupted pre-publication Stable snapshot.
+For manual recovery disable both workflows, clear the opt-in variable and
+use the reviewed procedure below with a fresh candidate after resolving any
+pending requests or drafts. Never replace an immutable release.
+
+## Manual fallback
+
 Run **Daylight OS signing** only on protected main. The default check runs tests
 without credentials. For a product run, one of the three authorized maintainers
 selects windows or macos and supplies the independently checked Actions artifact

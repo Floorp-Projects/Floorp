@@ -204,7 +204,7 @@ def isolated_from_daylight(changes: list[dict]) -> bool:
 # can affect every installation path. New device cases must be mapped first.
 ALL = frozenset("daylight." + key for key in (
     "update-route", "signed-full-update", "full-mar-package", "product-isolation",
-    "elevated-channel", "macos-channel"))
+    "elevated-channel", "macos-channel", "scheduled-delivery"))
 UPDATES = ALL - {"daylight.full-mar-package"}
 IMPACT = {
     "shared_updater": UPDATES,

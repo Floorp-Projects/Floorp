@@ -143,6 +143,8 @@ class DaylightScope(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "manual review"):
                 selected(marker)
         for area in DAYLIGHT_AREAS:
-            self.assertTrue(selected("AFFECTED:" + area))
+            chosen = selected("AFFECTED:" + area)
+            self.assertTrue(chosen)
+            self.assertEqual("daylight.scheduled-delivery" in chosen, area != "branding", area)
         self.assertEqual(selected("AFFECTED:branding,signing"), ALL)
         self.assertEqual(selected("AFFECTED:shared_updater"), ALL - {"daylight.full-mar-package"})

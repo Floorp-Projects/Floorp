@@ -208,6 +208,8 @@ class Controller(unittest.TestCase):
             with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)):
                 payload = self.pr_input()
                 partial = payload["context"]
+            # Count tracked targets before instructions adds generated.navigate.
+            check_counts(partial["cases"], 36)
             self.ask.return_value = "operator", dict(
                 order=[i["key"] for i in partial["cases"]] + ["generated.navigate"], explore=[])
             sealed = ci.instructions(payload)
@@ -221,6 +223,10 @@ class Controller(unittest.TestCase):
             self.assertEqual(partial["daylight_excluded"], ["daylight.full-mar-package"])
             self.assertEqual({c["key"] for c in partial["cases"] if c["automation"] == "device"},
                              set(ci.DAYLIGHT) - {"daylight.full-mar-package"})
+            delivery = [c for c in partial["cases"] if c["key"] == "daylight.scheduled-delivery"]
+            self.assertEqual([c["targets"] for c in delivery], [["linux-x64"]])
+            self.assertIs(delivery[0]["required"], True)
+            self.assertIn("daylight.scheduled-delivery - required", summary.read_text())
             self.assertIn("daylight.signed-full-update - required", summary.read_text())
             self.assertIn("daylight.full-mar-package - excluded", summary.read_text())
             receipt(marker + "<pre>")
@@ -257,7 +263,7 @@ class Controller(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "manual review"):
                 self.pr_input()
             receipt("DAYLIGHT_SCOPE=FULL\n<pre>")
-            check_counts(self.pr_input()["context"]["cases"], 38)
+            check_counts(self.pr_input()["context"]["cases"], 39)
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
 

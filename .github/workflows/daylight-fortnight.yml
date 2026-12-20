@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   check:
-    if: github.repository_id == '437505831' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: vars.DAYLIGHT_CYCLE_EXECUTOR == '' && github.repository_id == '437505831' && github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
