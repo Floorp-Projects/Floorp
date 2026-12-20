@@ -11,6 +11,18 @@ from native_ci import changed_paths, plan, platform_lines_changed
 
 
 class NativePlanTest(unittest.TestCase):
+    def test_merge_queue(self):
+        folder = Path(__file__).parents[1] / "workflows"
+        native = (folder / "colocated_runner_test.yml").read_text()
+        product = (folder / "firefox_product_gate.yml").read_text()
+        for workflow in (native, product):
+            triggers = workflow.split("permissions:", 1)[0]
+            self.assertIn("  merge_group:\n    types: [checks_requested]", triggers)
+            self.assertIn("  pull_request:", triggers)
+        self.assertIn("github.event.merge_group.base_sha", native)
+        self.assertIn("if: github.event_name != 'pull_request' && github.event_name != 'merge_group'", native)
+        self.assertIn("name: firefox-product-cohort (linux-x86_64)", product)
+
     def test_ui_only(self):
         result = plan(["docs/a.md", "i18n/ja.ftl", "browser-features/pages-settings/a.css"])
         self.assertFalse(result["mac"])
