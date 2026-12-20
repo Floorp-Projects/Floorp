@@ -115,6 +115,13 @@ and both native records under `known_assertions` on a match. Control logs
 are in `daily-control/` alongside the product evidence. The control does
 not count toward the 289 product cases.
 
+If `browser_tab_groups_saved.js` fails in a completed batch with no surviving
+processes, the runner preserves the failed product summary and then runs the
+same ordered batch on the separate Daily Runtime when available. Compare
+`test_SaveTabGroups` cleanup and the first saved-group count in
+`test_ignoreUnimportantTabGroups` in the two raw logs. The control report
+and logs in `saved-groups-diagnostic/` never change the product verdict.
+
 The harness passes `--setenv MOZ_AUTOMATION=1` to the browser for both runs.
 This selects Firefox's automation behavior for Glean, which otherwise starts
 a background metrics ping scheduler on a normal desktop profile. Setting the

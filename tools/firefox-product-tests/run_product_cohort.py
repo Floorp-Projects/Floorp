@@ -37,6 +37,7 @@ HTTP_204_ASSERTION = {
 HTTP_204_ASSERTION_COUNT = "Assertion count 1 is greater than expected range 0-0 assertions."
 
 
+SAVED_GROUPS_TEST = "browser/components/sessionstore/test/browser_tab_groups_saved.js"
 STORAGE_TEST = "browser/components/sessionstore/test/browser_sessionStorage.js"
 # The stock browser-test.js reports excess assertions as a todo. Only accept
 # this signature when the unassembled Daily Runtime independently reproduces it.
@@ -292,15 +293,44 @@ def storage_match(result: dict) -> dict | None:
     return None
 
 
-def compare_storage(result, args, cohorts):
-    product = storage_match(result)
-    if not product or not args.daily_floorp:
-        return result
+def checked_daily(args):
     daily = args.daily_floorp.resolve(strict=True)
     root = daily.parent
     if (root == args.floorp.resolve().parent or product_processes(root)
             or digest(root / "libxul.so") != digest(args.floorp.resolve().parent / "libxul.so")):
         raise SystemExit("Daily Debug control must be separate, idle and use the same libxul")
+    return daily
+
+
+def diagnose_saved_groups(results, args, cohorts):
+    """Only collect evidence. Never substitute a control for a failed product."""
+    if not args.daily_floorp:
+        return
+    for result in results:
+        if (result["outcomes"].get(SAVED_GROUPS_TEST) != "fail" or result.get("exit") == "timeout"
+                or result.get("teardown_survivors") or not result.get("suite_end")):
+            continue
+        daily = checked_daily(args)
+        output = args.output / "saved-groups-diagnostic"
+        output.mkdir()
+        jobs = cohort.commands(cohorts, args.support, args.python, daily, output, args.batch_size)
+        job, = [j for j in jobs if j["id"] == result["id"]]
+        for key in ("cases", "original_manifest", "product_profile"):
+            if job[key] != result[key]:
+                raise SystemExit("Saved group diagnostic batch mismatch")
+        baseline = run_job(job, daily.parent, args.batch_timeout, dict(os.environ))
+        report = {"daily_sha256": digest(daily), "baseline": baseline}
+        (output / "comparison.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print("Saved group Daily diagnostic:", baseline["outcomes"][SAVED_GROUPS_TEST], flush=True)
+        return
+
+
+def compare_storage(result, args, cohorts):
+    product = storage_match(result)
+    if not product or not args.daily_floorp:
+        return result
+    daily = checked_daily(args)
+    root = daily.parent
     # Use the original preceding test as a companion. Single-test discovery
     # can bypass manifest skip conditions. Keep all control logs separate.
     session = next(c for c in cohorts if c["id"] == "sessionstore")
@@ -354,7 +384,10 @@ def main():
         batch = verdict([result], len(job["cases"]))
         print(f"[{job['id']}] {batch['verdict']} {json.dumps(batch['counts'])}", flush=True)
     print(json.dumps({k: summary[k] for k in ("verdict", "planned", "recorded", "counts")}))
-    return 0 if summary["verdict"] == "PASS" else 1
+    if summary["verdict"] == "PASS":
+        return 0
+    diagnose_saved_groups(results, args, cohorts)
+    return 1
 
 
 if __name__ == "__main__":

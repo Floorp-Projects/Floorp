@@ -180,6 +180,56 @@ class TestRunner(TestCase):
         self.assertFalse(raw([start, assertion, assertion, count,
                               {**end, "status": "FAIL"}])["storage_candidate"])
 
+    def test_saved_groups_diagnostic_cannot_replace_failed_product(self):
+        case = runner.SAVED_GROUPS_TEST
+        job = {**JOB, "cases": ["previous.js", case], "product_profile": "default"}
+        result = {**job, "outcomes": {"previous.js": "pass", case: "fail"},
+                  "suite_end": True, "teardown_survivors": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("product", "daily"):
+                (root / name).mkdir()
+                (root / name / "floorp").touch()
+                (root / name / "libxul.so").write_bytes(b"same")
+            args = runner.argparse.Namespace(
+                daily_floorp=root / "daily/floorp", floorp=root / "product/floorp",
+                support=root, python=Path(sys.executable), batch_size=16,
+                batch_timeout=20, output=root,
+            )
+            with (patch.object(runner, "product_processes", return_value=[]),
+                  patch.object(runner.cohort, "commands", return_value=[job]) as commands,
+                  patch.object(runner, "run_job") as run):
+                for delta in ({"outcomes": {case: "pass"}}, {"teardown_survivors": [1]},
+                              {"suite_end": False}, {"exit": "timeout"}, {"outcomes": {"other": "fail"}}):
+                    runner.diagnose_saved_groups([{**result, **delta}], args, [])
+                commands.assert_not_called()
+                args.daily_floorp = args.floorp
+                with self.assertRaises(SystemExit):
+                    runner.diagnose_saved_groups([result], args, [])
+                args.daily_floorp = root / "daily/floorp"
+                with patch.object(runner, "product_processes", return_value=[42]):
+                    with self.assertRaises(SystemExit):
+                        runner.diagnose_saved_groups([result], args, [])
+                (root / "daily/libxul.so").write_bytes(b"different")
+                with self.assertRaises(SystemExit):
+                    runner.diagnose_saved_groups([result], args, [])
+                (root / "daily/libxul.so").write_bytes(b"same")
+                with self.assertRaisesRegex(SystemExit, "batch mismatch"):
+                    runner.diagnose_saved_groups([{**result, "cases": [case, "previous.js"]}], args, [])
+                run.assert_not_called()
+                for status in ("pass", "fail"):
+                    args.output = root / status
+                    args.output.mkdir()
+                    run.return_value = {"outcomes": {case: status}}
+                    self.assertIsNone(runner.diagnose_saved_groups([result], args, []))
+                    folder = args.output / "saved-groups-diagnostic"
+                    self.assertEqual(commands.call_args.args[3:5], (args.daily_floorp.resolve(), folder))
+                    self.assertEqual(run.call_args.args[:2], (job, args.daily_floorp.resolve().parent))
+                    report = json.loads((folder / "comparison.json").read_text())
+                    self.assertEqual(report["baseline"], run.return_value)
+                    self.assertEqual(result["outcomes"][case], "fail")
+                    self.assertEqual(runner.verdict([result], 2)["verdict"], "FAIL")
+
     def test_storage_control_must_be_independent_and_clean(self):
         case = runner.STORAGE_TEST
         companion = "browser/components/sessionstore/test/browser_scrollPositionsReaderMode.js"
