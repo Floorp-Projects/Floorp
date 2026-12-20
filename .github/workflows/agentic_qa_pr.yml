@@ -46,6 +46,7 @@ jobs:
     steps:
       # workflow_run itself is attached to main. Report only to the exact PR SHA.
       - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        id: post
         env:
           # Only the fresh verify job can bind this uploaded artifact to
           # the audited plan and live head after recomputing all evidence.
@@ -60,6 +61,9 @@ jobs:
           MERGE_BINDING: ${{ needs.qa.outputs.merge_binding }}
           ROLLOUT: ${{ vars.AGENTIC_QA_PR }}
           VERDICT: ${{ needs.qa.outputs.verdict }}
+          TREE: ${{ needs.qa.outputs.tree }}
+          PLAN_SHA: ${{ needs.qa.outputs.plan_sha }}
+          VERDICT_ID: ${{ needs.qa.outputs.verdict_id }}
         with:
           script: |
             const source = context.payload.workflow_run;
@@ -82,14 +86,21 @@ jobs:
             // A reported common ancestor needs the exact merge proven by intake.
             const pending = context.payload.action === "requested";
             const description = (pr.title || "") + "\n" + (pr.body || "");
-            const sameDesign = process.env.VERDICT === "exempt" ||
-              require("node:crypto").createHash("sha256").update(description).digest("hex") === process.env.DESCRIPTION_SHA;
-            const verified = sameDesign && process.env.VERIFIED === "true" && source.conclusion === "success";
+            const descriptionSha = require("node:crypto").createHash("sha256").update(description).digest("hex");
+            const {VERDICT, PLAN_SHA, VERDICT_ID, ROLLOUT, TREE} = process.env;
+            const exempt = VERDICT === "exempt";
+            const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+            const validId = n => Number.isSafeInteger(n) && n > 0;
+            const verified = process.env.VERIFIED === "true" && source.conclusion === "success" &&
+              validId(context.runId) && validId(attempt) && ["shadow", "enforce"].includes(ROLLOUT) &&
+              /^[0-9a-f]{40}$/.test(TREE) && (exempt || (VERDICT === "pass" &&
+                descriptionSha === process.env.DESCRIPTION_SHA && /^[0-9a-f]{64}$/.test(PLAN_SHA) &&
+                /^[1-9][0-9]*$/.test(VERDICT_ID) && validId(Number(VERDICT_ID))));
             const ok = pr.base.sha === context.sha
               ? verified && !process.env.MERGE_BINDING
               : verified && /^[0-9a-f]{40}$/.test(pr.merge_commit_sha) &&
                 process.env.MERGE_BINDING === [context.sha, pr.base.sha, pr.merge_commit_sha].join(":");
-            await github.rest.repos.createCommitStatus({
+            const {data: status} = await github.rest.repos.createCommitStatus({
               ...context.repo, sha: source.head_sha, context: process.env.ROLLOUT === "shadow" ?
                 "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA",
               state: pending ? "pending" : ok ? "success" : "failure",
@@ -97,4 +108,25 @@ jobs:
               description: pending ? "Evaluating current PR and test design" : ok ? (process.env.VERDICT === "exempt" ? "Verified prose-only change" :
                 "All required observations verified") : "Blocked or failed. Inspect the QA run."
             });
-            if (!pending && !ok) core.setFailed("No verified verdict");
+            if (pending) return;
+            if (!ok || !validId(status.id)) {
+              core.setFailed("No verified verdict or status ID");
+              return;
+            }
+            // The queue checks the latest status ID and this exact PR tree.
+            const receipt = {
+              schema: 1, run: context.runId, attempt, status_id: status.id, mode: ROLLOUT,
+              pr: number, base: context.sha, head: pr.head.sha, description_sha: descriptionSha,
+              tree: TREE, verdict: VERDICT, plan_sha: exempt ? "" : PLAN_SHA,
+              verdict_id: exempt ? 0 : Number(VERDICT_ID)
+            };
+            const path = require("node:path").join(process.env.RUNNER_TEMP, "receipt.json");
+            require("node:fs").writeFileSync(path, JSON.stringify(receipt), {flag: "wx"});
+            core.setOutput("receipt", "ready");
+      - if: success() && steps.post.outputs.receipt == 'ready'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-status-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receipt.json
+          retention-days: 7
+          if-no-files-found: error

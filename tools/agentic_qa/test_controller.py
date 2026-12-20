@@ -86,6 +86,8 @@ class Controller(unittest.TestCase):
         return self.status["id"]
 
     def get(self, endpoint):
+        if endpoint == f"git/commits/{HEAD}":
+            return dict(sha=HEAD, tree=dict(sha="f" * 40))
         if endpoint == f"git/trees/{HEAD}?recursive=1":
             nodes = [dict(path=p, mode="100644", type="blob") for p in PATHS]
             nodes.extend(dict(path=p, mode="100644", type="blob", size=len(raw.encode()), sha=digest(p))
@@ -550,6 +552,7 @@ class Controller(unittest.TestCase):
                                      GITHUB_ACTOR_ID="11", SOURCE_RUN="42", BUNDLE="", GITHUB_SHA=MAIN,
                                      GITHUB_STEP_SUMMARY=str(self.work / "summary.md")))
         command("prepare")
+        self.assertIn("tree=" + "f" * 40, (self.work / "outputs").read_text())
         cases = read_json(self.work / "input.json")["context"]["cases"]
         self.ask.return_value = "operator", dict(order=[c["key"] for c in cases]+["generated.navigate"], explore=[])
         command("plan")
@@ -595,7 +598,17 @@ class Controller(unittest.TestCase):
         self.assertEqual(batch(adapted, TARGET)[-1]["steps"], steps)
         self.assertTrue(batch(adapted, TARGET)[-1]["required"])
         self.assertEqual(batch(plan, TARGET), [plan["probe"]])
-        for invalid in (generated()["steps"], [dict(op="exec", expect={})] * 2):
+        # An independently justified repeat is an extra real execution, not a waiver.
+        repeat = dict(trigger="bound", reason="Confirm the measured transition on a fresh profile",
+                      steps=generated()["steps"])
+        self.ask.side_effect = [("operator-2", repeat), ("audit-2", dict(approved=True, findings=[]))]
+        repeated = ci.adapt(plan, measurements)
+        self.assertEqual(repeated["cases"], plan["cases"])
+        self.assertEqual(batch(repeated, TARGET)[-1]["steps"], repeat["steps"])
+        self.assertEqual(batch(repeated, TARGET)[-1]["key"], "explore.follow-up")
+        altered = deepcopy(repeat["steps"])
+        altered[0]["expect"]["page"] = "last"
+        for invalid in (altered, [dict(op="exec", expect={})] * 2):
             self.ask.side_effect = [("operator-2", dict(trigger="bound", reason="Change expectations", steps=invalid))]
             with self.assertRaises(ValueError):
                 ci.adapt(plan, measurements)

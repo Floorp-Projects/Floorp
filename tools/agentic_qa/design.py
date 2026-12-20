@@ -67,20 +67,18 @@ The panel field measures visible rail state. Use inspect_sidebar to compare
 the stored value separately. vertical_on and vertical_off also write the
 sidebar.verticalTabs preference directly. Neither pair tests a settings UI.
 """
-DESIGN = """Design 1-3 new PR-specific executable scenarios. Explain concrete
+DESIGN = """Design 1-3 PR-specific executable scenarios. Explain concrete
 effects or evidence of non-impact for each axis. Cite exact changed filenames and
 nonblank diff lines including the leading + or - and all whitespace. Explain the
 regression each case catches and why the chosen targets suffice. Exercise a
-realistic sequence and independently observable expectations beyond the existing
-fixed cases. Never fill space with an unrelated smoke test. Address every review
+realistic sequence with independently observable expectations. Never fill space with an unrelated smoke test. Address every review
 finding by changing the executable design when revising. Keep each reason brief.
 If the available controls cannot test the change, return no cases and block."""
 AUDIT = """You are Mira, an independent reviewer. Do not design cases. Compare
 the proposal with the PR intent, all assigned evidence, existing tests and specs.
 Check all eight impact axes, changed-line relevance, user-visible consequences,
 platform coverage, hidden assumptions, executable state transitions and exact
-postconditions step by step. Challenge omissions, contradictions, superficial
-variants of fixed tests, impossible steps and expectations that would endorse a
+postconditions step by step. Challenge omissions, contradictions, impossible steps and expectations that would endorse a
 bug. Cite a proposed case ID in case_id and an exact assigned filename in path. For a partial
 assignment evaluate only its implications and flag dependencies for synthesis.
 Use Passed only for supported coverage of this assignment with no unresolved
@@ -391,7 +389,7 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
                    'prefix (1-11 ordinary allowed steps) and terminal (one PWA copy step). '
                    'Use separate cases for full and partial copy. Otherwise steps is an array without PWA ops.'}[role])
     system = (RULES + task + "\n" + BROWSER
-              + "This is PR test design. PR targets: " + ", ".join(sorted(TARGETS))
+              + "Each proposed case runs on this PR in addition to mandatory tests. A matching fixed or Stable scenario is valid when it covers the risk. PR targets: " + ", ".join(sorted(TARGETS))
               + ". Stable only: linux-arm64, macos-x64. Apply the PR mode filter to shared matrices. "
               "Assess coverage on all applicable PR targets. Do not require Stable-only packages "
               "in a PR. Flag any weakening of Stable coverage separately.\n")
