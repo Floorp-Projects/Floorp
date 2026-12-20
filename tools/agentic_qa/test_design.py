@@ -139,16 +139,19 @@ class FormatTests(unittest.IsolatedAsyncioTestCase):
         raw = json.dumps(dict(good, reviewed=["1", "1"]))
         issues = [("maxItems", "reviewed"), ("uniqueItems", "reviewed")]
         self.assertEqual(json.loads(await self.complete(raw, issues, good, budget)), good)
-        self.assertEqual(len(self.calls), 2)
-        self.assertNotIn("tabs.ts", self.calls[1][0]["content"])
+        self.assertEqual(len(self.calls), 1)
+        self.assertTrue(budget.used)
         with self.assertRaises(ValueError):
             await self.complete(raw, issues, good, budget)
         self.assertEqual(len(self.calls), 1)
-        with self.assertRaises(ValueError):
-            await self.complete(raw, issues, dict(good, report="Different statement about tabs."))
+        self.assertEqual(json.loads(await self.complete(raw, issues,
+            dict(good, report="Different statement about tabs."))), good)
+        self.assertEqual(len(self.calls), 1)
 
         syntax = json.dumps(good)[:-1] + ",}"
         self.assertEqual(json.loads(await self.complete(syntax, [("invalid-json", "other")], good)), good)
+        with self.assertRaises(ValueError):
+            await self.complete(syntax, [("invalid-json", "other")], dict(good, report="Changed claim"))
         long = json.dumps(dict(good, report=" " * 400 + good["report"]))
         self.assertEqual(json.loads(await self.complete(long, [("maxLength", "report")], good)), good)
 

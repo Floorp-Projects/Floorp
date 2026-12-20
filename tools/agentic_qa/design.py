@@ -345,6 +345,15 @@ class FormatBudget:
         elif role == "qa_design":
             _check(before["cases"], "unexpressible")
         before["reviewed"] = list(dict.fromkeys(reviewed))
+        if len(reviewed) > len(ids) and all(
+                rule in ("uniqueItems", "maxItems") and name == "reviewed" for rule, name in issues):
+            # The provider validated every other field and the exact assigned set
+            # was checked above. Never let another generation rewrite the report.
+            _check(len(before["reviewed"]) == len(ids), "coverage")
+            _check(current is None or await current() is True, "superseded")
+            self.used = True
+            LOG.info("QA removed repeated coverage IDs locally")
+            return _dump(before)
         # Never combine ambiguous syntax with an opportunity to change prose.
         overlong = _compact_prose(before, schema, role)
         rewrite = role == "qa_design" and not syntax
