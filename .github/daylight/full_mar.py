@@ -230,8 +230,8 @@ def verify_header(header, size):
     )
 
 
-def pack(root):
-    pin = candidate()
+def pack(root, *, scheduled_pin=None):
+    pin = candidate() if scheduled_pin is None else scheduled_pin
     require(os.environ["SEQUENCE"] == pin["sequence"], "Unreviewed sequence")
     payload = root / "payload"
     tools = root / "companions"

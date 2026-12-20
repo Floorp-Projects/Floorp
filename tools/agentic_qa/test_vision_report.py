@@ -41,7 +41,9 @@ class ReportTest(unittest.TestCase):
         self.key = "generated.sample"
         self.plan = {"probe": {"key": self.key, "automation": "generated", "targets": [self.target]},
                      "run": 123}
-        self.trace = [{"actual": {"panel": True}}, {"actual": {"panel": False}}, {"actual": {"windows": 2}}]
+        self.trace = [{"op": "panel_on", "actual": {"panel": True}},
+                      {"op": "panel_off", "actual": {"panel": False}},
+                      {"op": "window_new", "actual": {"windows": 2}}]
         self.results = [{"key": self.key, "status": "pass", "observed": {
             "captures": {"s0": "0.png", "s1": "1.png", "s2": "2.png"}, "trace": self.trace}}]
         (self.root / "results.json").write_bytes(contract.canonical(self.results))
@@ -72,6 +74,72 @@ class ReportTest(unittest.TestCase):
         self.assertIs(rows[0]["uniform"], False)
         self.assertIs(rows[1]["uniform"], True)
         self.assertEqual(set(rows[2]), {"label", "sha256", "screen"})
+
+    def test_mixed_verification_has_no_model_call_for_machine_only_capture(self):
+        import verification
+        self.plan["probe"]["steps"] = [dict(op=s["op"], expect=s["actual"]) for s in self.trace]
+        engine = Mock()
+        engine.inspect.side_effect = self.answers[:4]
+        scoped = report.describe(engine, self.plan, self.target, self.root, self.turns)
+        self.assertEqual(engine.inspect.call_count, 4)  # two screens and two panel crops
+        engine.read_text.assert_not_called()
+        records = self.validate(scoped)
+        self.assertEqual(set(records[2]), {"label", "sha256", "task"})
+        self.assertIsNone(records[2]["task"])
+        judgments = [dict(label=r["label"], seen="Clear control", consistent=True,
+                          pixels=r, model=report.MODEL) for r in records[:2]] + [records[2]]
+        with patch.object(visual, "frames", side_effect=lambda *args: iter(self.frames)):
+            def verify(rows):
+                return verification.verify_reviews(self.plan, self.root, self.target, rows)
+            self.assertEqual(verify(judgments), 2)
+            for wrong in (judgments[:2], judgments[::-1],
+                          [dict(judgments[0], consistent=False), *judgments[1:]],
+                          [*judgments[:2], dict(judgments[2], sha256="0" * 64)],
+                          [dict(judgments[0], pixels=records[1]), *judgments[1:]],
+                          [dict(judgments[0], label="other"), *judgments[1:]]):
+                with self.assertRaises(ValueError):
+                    verify(wrong)
+        missing = deepcopy(scoped)
+        missing["frames"][0] = dict(label=records[0]["label"], sha256=records[0]["sha256"], task=None)
+        with self.assertRaises(ValueError):
+            self.validate(missing)
+
+    def test_no_qualitative_requirement_uses_no_model_or_fictitious_session(self):
+        self.plan["probe"].update(automation="auto", steps=["startup", "navigate"])
+        self.results[0]["observed"] = {"ready": True, "loaded": True}
+        (self.root / "results.json").write_bytes(contract.canonical(self.results))
+        scoped = report.describe(None, self.plan, self.target, self.root, self.turns)
+        path = self.base / "results" / self.target
+        path.parent.mkdir()
+        self.root.rename(path)
+        folder = self.base / "vision"
+        folder.mkdir()
+        (folder / (self.target + ".json")).write_bytes(contract.canonical(scoped))
+        with patch.object(visual, "frames", return_value=iter(self.frames)), patch.object(visual.devin, "ask") as ask:
+            session, rows = visual.review(self.plan, path, self.target, [])
+            self.assertIsNone(session)
+            self.assertEqual(rows, scoped["frames"])
+            ask.assert_not_called()
+
+    def test_vertical_region_binding(self):
+        from test_vision_edge import encode
+        image = encode(2, 3, [bytes(300*3)]*53, [1])
+        self.engine.read_text.side_effect = ["a\nb", "address", "page"]
+        records = report.region_readings(self.engine, image)
+        self.assertEqual([r["text"] for r in records], ["a b", "address", "page"])
+        report.check_regions(records, image)
+        self.engine.read_text.side_effect = ["tabs", "content"]
+        strip = report.region_readings(self.engine, image, horizontal=True)
+        self.assertEqual(strip[0]["xyxy"], [0, 0, 300, 52])
+        report.check_regions(strip, image, horizontal=True)
+        with self.assertRaises(ValueError):
+            report.check_regions(records, image, horizontal=True)
+        for invalid in (None, [], records[::-1], [records[0]]*3,
+                        [dict(records[0], text="private\0"), *records[1:]]):
+            with self.assertRaises(ValueError):
+                report.check_regions(invalid, image)
+        with self.assertRaises(ValueError):
+            report.check_regions(records, encode(2, 3, [b"\xff"*(300*3)]*53, [1]))
 
     def test_fixed_frames_require_separate_bounded_text_readings(self):
         self.plan["probe"]["automation"] = "auto"
@@ -195,7 +263,13 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(images, ())
             self.assertEqual(data["pixel_observations"], self.report["frames"])
             self.assertEqual(data["capture_operations"], {})
-            self.assertEqual(data["observations"], observations)
+            self.assertEqual(data["panel_links"][data["labels"][1]]["op"], "panel_off")
+            self.assertEqual(data["observations"], [])
+            frames = [data["panel_links"][label] for label in data["labels"]]
+            self.assertEqual([f["op"] for f in frames], [step["op"] for step in self.trace])
+            self.assertEqual([f["measured"] for f in frames], [
+                {"floorpRightIconRailVisible": True}, {"floorpRightIconRailVisible": False},
+                {"windows": 2}])
             self.assertEqual(set(data["dark_marks"]), set(data["labels"]))
             self.assertIn("dark_marks", instructions)
             calls.append(data)

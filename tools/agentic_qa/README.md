@@ -37,6 +37,8 @@ integration, signing, bundle verification and release approvals enabled.
    nonempty added or removed line from a changed path. The [schema](design_schema.py)
    checks these references and every typed expectation. An unverifiable
    line or unsupported behavior blocks planning.
+   A scenario can match an existing fixed or Stable test when the same
+   behavior matters for the PR. Such a match does not demonstrate new coverage.
 4. A fresh Mira reviewer checks the proposal against every assigned input.
    A multi-part review also checks joint effects after all parts pass.
    `Revise` sends findings to the designer once. The new proposal must
@@ -83,8 +85,9 @@ operations from applicable affected cases, beginning with startup.
   the result and a separate model session inspects the images.
 - **Adapt.** The controller supplies measured observations, image findings,
   impact and operation schema to a fresh session. It proposes one follow-up
-  on the probe target with a stated risk and a different step sequence. A
-  separate auditor must approve it with no findings. The adapted plan binds
+  on the probe target with a stated risk and a cited observation. Repeating
+  a planned sequence in a fresh profile preserves every expected value.
+  The additional execution cannot erase a failure. A separate auditor must approve it with no findings. The adapted plan binds
   the initial digest, probe receipts, observations and follow-up.
 - **Run.** Each applicable target runs the full frozen batch, including
   generated cases and the required follow-up where assigned. The probe
@@ -105,10 +108,17 @@ operations from applicable affected cases, beginning with startup.
   navigation. DOM attributes cannot substitute for these measurements.
 - **Verify.** [The contract](contract.py) checks the returned target set,
   case bindings, action logs, package identity, shutdown, observations and
-  PNGs. [Visual review](visual.py) removes ancillary PNG metadata and requires
-  a specific consistent observation for every submitted image in order.
-  [The pixel reader](vision_report.py) examines each complete screenshot
-  and additionally reads a right-edge crop for generated panel observations.
+  PNGs. [Verification policy](verification.py) derives the expected values,
+  checkpoints, methods and required evidence from each sealed case. Mira
+  audits the design. Every image remains in the bound action log. Machine
+  checks decide state, ordering, persistence, timing and file contents.
+  [The pixel reader](vision_report.py) processes only qualitative checkpoints,
+  such as obscured controls, clipping and visual separation. Only those
+  captures and their local measurements reach individual visual review.
+  Other frames retain hashes without a model judgment. Probe designers can
+  cite any measured step. An independent session reviews the structured
+  results against change intent. Publication reconstructs the complete
+  capture inventory and requires every designated judgment.
   Within the outer 40 pixels, a visible rail must have at least three
   separate bands of contrast (72 levels in a color channel across at least
   three consecutive rows). A flat crop or explicit absence of icons
@@ -132,7 +142,11 @@ operations from applicable affected cases, beginning with startup.
   A fresh read-only job downloads that exact artifact ID, verifies the
   sealed plan and verdict hashes, recomputes every result from the product
   archives and rechecks the current candidate before returning a pass.
-- **Report.** Only the separate status writer has statuses write access.
+- **Report.** The PR and queue writers alone have statuses write access.
+  The PR writer binds its success to the actual build tree and status ID.
+  The queue writer checks the single squash entry, latest status in the same
+  rollout mode, protected run and matching artifacts. The current main, PR
+  head, description and exact queued tree must still agree before publication.
   It checks the live PR and records success or failure on the source head
   with an Actions link when identity can be established. Missing status,
   stale evidence and a blocked required result cannot satisfy enforcement.
@@ -506,6 +520,28 @@ policy with CI. The model process must never receive signing credentials.
 Linux controllers require OpenSSL 3. Use one worker per persistent queue.
 Verify startup identities in the service journal and log only bounded
 stage, revision, portion, size, timing and verdict diagnostics.
+
+### Workspace startup observations
+
+Use `inspect_workspace` in a normal window to check completed startup,
+the document and browser controls, visible tab count and the selected tab's
+membership in the current workspace. This reads the resulting state. The
+window readiness unit tests cover observer timing and cancellation.
+
+### Packaged Web App address checks
+
+The protected runner records the exact drag range before opening the native
+Copy menu inside it. A changed range, missing field and unavailable Copy
+command are distinct failures. Dismiss this menu without copying. The next
+gesture owns the disposable guest clipboard.
+
+The original five steps select all before copying on both launches. The
+additional restart step declared by `auto_address.RESTART_STEP` requires
+a collapsed selection instead on the second launch. Observe the same trusted
+context-menu event before and after the field handler. Require full selection
+before activating Copy and verify the paste in a fresh page. The controller
+preserves mandatory steps across revisions. An unrecognized extension cannot
+fall back to the original five steps. No candidate code is loaded by the runner.
 
 ### Generated Web App address checks
 

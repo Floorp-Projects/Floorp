@@ -221,7 +221,7 @@ function createIsPanelSidebarEnabled(): [Accessor<boolean>, Setter<boolean>] {
   });
   const observer = () => {
     const next = readEnabled();
-    if (next !== isPanelSidebarEnabled()) {
+    if (next !== initial) {
       setIsPanelSidebarEnabled(next);
     }
   };

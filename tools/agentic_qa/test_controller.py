@@ -41,7 +41,8 @@ def generated():
 def with_feedback(plan):
     action = ci.design_schema.compile_case(generated())
     action["key"] = "explore.follow-up"
-    plan["feedback"] = dict(initial=digest(plan), action=action, sessions=["probe", "adaptive", "audit"],
+    plan["feedback"] = dict(initial=digest(plan), action=action, verification=ci.design_schema.verification(action),
+                            sessions=["probe", "adaptive", "audit"],
                             receipts={}, observations=[])
     return plan
 
@@ -60,6 +61,7 @@ class Controller(unittest.TestCase):
         self.enterContext(patch("mira_audit.signed_design", return_value={"cases": [generated()], "impact": {}}))
         self.enterContext(patch("visual.review", side_effect=lambda plan, root, target, rows:
                                 ("visual-" + target, [{"label": "bound"}])))
+        self.enterContext(patch("verification.verify_reviews", return_value=1))
         self.github = self.enterContext(patch("controller.github_api", side_effect=self.get))
         self.matches = self.enterContext(patch("mira_audit.description_matches", return_value=True))
         self.review = self.enterContext(patch("mira_audit.verify", side_effect=self.verify))
@@ -86,6 +88,8 @@ class Controller(unittest.TestCase):
         return self.status["id"]
 
     def get(self, endpoint):
+        if endpoint == f"git/commits/{HEAD}":
+            return dict(sha=HEAD, tree=dict(sha="f" * 40))
         if endpoint == f"git/trees/{HEAD}?recursive=1":
             nodes = [dict(path=p, mode="100644", type="blob") for p in PATHS]
             nodes.extend(dict(path=p, mode="100644", type="blob", size=len(raw.encode()), sha=digest(p))
@@ -184,7 +188,7 @@ class Controller(unittest.TestCase):
             def receipt(text):
                 row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
             receipt("<pre>" + marker)
-            check_counts(self.pr_input()["context"]["cases"], 38)
+            check_counts(self.pr_input()["context"]["cases"], 39)
             receipt(marker + "<pre>")
             prepared = self.pr_input()
             items = prepared["context"]["cases"]
@@ -212,7 +216,7 @@ class Controller(unittest.TestCase):
                 self.pr_input()
             signature.return_value = True
             self.changes[0]["filename"] = ".github/workflows/package.yml"
-            check_counts(self.pr_input()["context"]["cases"], 38)
+            check_counts(self.pr_input()["context"]["cases"], 39)
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
 
@@ -550,6 +554,7 @@ class Controller(unittest.TestCase):
                                      GITHUB_ACTOR_ID="11", SOURCE_RUN="42", BUNDLE="", GITHUB_SHA=MAIN,
                                      GITHUB_STEP_SUMMARY=str(self.work / "summary.md")))
         command("prepare")
+        self.assertIn("tree=" + "f" * 40, (self.work / "outputs").read_text())
         cases = read_json(self.work / "input.json")["context"]["cases"]
         self.ask.return_value = "operator", dict(order=[c["key"] for c in cases]+["generated.navigate"], explore=[])
         command("plan")
@@ -582,10 +587,28 @@ class Controller(unittest.TestCase):
         with self.assertRaises(ValueError):
             command("confirm")
 
+    def test_reject_weakened_or_missing_evidence_before_model(self):
+        plan = self.pr_plan()
+        ci.verification.validate_plan(plan)
+        damaged = deepcopy(plan)
+        damaged["verification"]["cases"]["panel-sidebar.vertical-tabs"]["visual"] = {}
+        with self.assertRaisesRegex(ValueError, "verification contract"):
+            ci.verification.validate_plan(damaged)
+        damaged = deepcopy(plan)
+        damaged["feedback"]["verification"]["assertions"].pop()
+        with self.assertRaisesRegex(ValueError, "exploration contract"):
+            ci.verification.validate_plan(damaged)
+        self.ask.reset_mock()
+        for results in ([], [{"status": "blocked"}], [{"status": "fail"}]):
+            with self.assertRaisesRegex(ValueError, "Machine checks incomplete"):
+                ci.observe(plan, dict(results=results, investigate=[]))
+        self.ask.assert_not_called()
+
     def test_adaptive_probe_never_replaces_the_required_matrix(self):
         plan = self.pr_plan()
         del plan["feedback"]
-        measurements = {"results": [], "receipts": {}}
+        measurements = dict(results=[dict(target=TARGET, key=plan["probe"]["key"], status="pass", observed={})],
+                            investigate=[], receipts={})
         steps = list(reversed(generated()["steps"]))
         self.ask.side_effect = [("operator-2", dict(trigger="bound", reason="Check reverse navigation", steps=steps)),
                                 ("audit-2", dict(approved=True, findings=[]))]
@@ -595,7 +618,17 @@ class Controller(unittest.TestCase):
         self.assertEqual(batch(adapted, TARGET)[-1]["steps"], steps)
         self.assertTrue(batch(adapted, TARGET)[-1]["required"])
         self.assertEqual(batch(plan, TARGET), [plan["probe"]])
-        for invalid in (generated()["steps"], [dict(op="exec", expect={})] * 2):
+        # An independently justified repeat is an extra real execution, not a waiver.
+        repeat = dict(trigger="bound", reason="Confirm the measured transition on a fresh profile",
+                      steps=generated()["steps"])
+        self.ask.side_effect = [("operator-2", repeat), ("audit-2", dict(approved=True, findings=[]))]
+        repeated = ci.adapt(plan, measurements)
+        self.assertEqual(repeated["cases"], plan["cases"])
+        self.assertEqual(batch(repeated, TARGET)[-1]["steps"], repeat["steps"])
+        self.assertEqual(batch(repeated, TARGET)[-1]["key"], "explore.follow-up")
+        altered = deepcopy(repeat["steps"])
+        altered[0]["expect"]["page"] = "last"
+        for invalid in (altered, [dict(op="exec", expect={})] * 2):
             self.ask.side_effect = [("operator-2", dict(trigger="bound", reason="Change expectations", steps=invalid))]
             with self.assertRaises(ValueError):
                 ci.adapt(plan, measurements)
@@ -604,7 +637,8 @@ class Controller(unittest.TestCase):
         plan = self.pr_plan()
         del plan["feedback"]
         before = digest(plan)
-        summary = {"results": [], "receipts": {}}
+        summary = dict(results=[dict(target=TARGET, key=plan["probe"]["key"], status="pass", observed={})],
+                            investigate=[], receipts={})
         steps = list(reversed(generated()["steps"]))
         initial = dict(trigger="bound", reason="Check reverse navigation", steps=steps)
         revised = dict(initial, steps=steps + [steps[0]])
@@ -620,6 +654,9 @@ class Controller(unittest.TestCase):
         self.assertEqual(result["feedback"]["action"]["steps"], revised["steps"])
         self.assertEqual(result["feedback"]["revisions"], [dict(proposal=initial, findings=reject["findings"])])
         self.assertIn("Work as the author", self.ask.call_args_list[0].args[0])
+        for call in self.ask.call_args_list:
+            self.assertIn("panel_on and panel_off directly write", call.args[0])
+            self.assertIn("zero-based step N", call.args[0])
         self.assertNotIn("revision", self.ask.call_args_list[0].args[1])
         self.assertEqual(self.ask.call_args_list[2].args[1]["revision"], result["feedback"]["revisions"][0])
         for invalid in (
