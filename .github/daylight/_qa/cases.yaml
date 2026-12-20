@@ -110,6 +110,7 @@ items:
     automation: device
     fixture: fresh
     steps:
+      - In a disposable checkout run test_fortnight.py with mocked GitHub responses. Observe no write before 336 hours, for manual checks, during Stable builds or after a draft changes. At the boundary require one prerelease PATCH with make_latest false and no second write on replay. Record the mocked calls without contacting production.
       - Confirm default check mode skips both signers and retention. In a credential-free harness replay an invalid actor, unprotected ref, rerun, queued Stable release, foreign artifact, wrong ZIP hash and an embedded Apple profile Confirm no signing submission.
       - Inspect the qualified native product for optimization, signature verification, Daylight-only route and two pinned public certificates. Check both universal slices, signed browser entitlements and helper trust, or the signed Windows installer, updater and executable. Confirm no update-disabling policy.
       - On a disposable GitHub-hosted Mac verify the Daylight temporary keychain is the sole user search entry before import. Require Developer ID signing of ChannelPrefs and the final app, then verify keychain deletion on success and simulated signing failure. A self-hosted fixture must stop before creating a keychain. Record outcomes without secret values.

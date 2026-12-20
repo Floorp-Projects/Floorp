@@ -42,3 +42,17 @@ items:
       tab_switch: true
     observation: Check the saved open tabs and selection, verify that the closed tab stays closed, then switch to the previous tab and back in the restored vertical strip with the panel sidebar present.
     cleanup: Quit the restarted browser and remove its disposable profile.
+
+  - id: preference-roundtrip
+    spec: tools/agentic_qa/packaged-restart.md
+    purpose: A disabled panel stays absent after restart and a re-enabled panel returns after the next restart.
+    modes: [stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: fixed-sequence
+    fixture: fresh
+    steps: [inspect_sidebar, panel_off, inspect_sidebar, restart, inspect_sidebar, panel_on, inspect_sidebar, restart, inspect_sidebar]
+    expect: {initial: true, disabled: false, restored_disabled: false, enabled: true, restored_enabled: true}
+    observation: Compare the live rail with floorp.panelSidebar.enabled on both external writes and clean restarts. Keep the horizontal tab strip visible and accessible throughout.
+    cleanup: Quit the final browser and remove its disposable profile.
