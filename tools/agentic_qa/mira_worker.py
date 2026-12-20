@@ -738,7 +738,13 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                         field, delimiter, _ = body[len(prefix):].partition("\n<pre>")
                         if not delimiter or "\n" in field or len(field) > 256:
                             field = "DAYLIGHT_SCOPE=REVIEW"
-                        previous_scope = field, rid
+                        from daylight_scope import ALL, floor
+                        if (field not in ("DAYLIGHT_SCOPE=REVIEW", "DAYLIGHT_SCOPE=FULL")
+                                and floor(changes) == ALL):
+                            # A legacy exclusion cannot override today's product floor.
+                            signed_scope = False
+                        else:
+                            previous_scope = field, rid
                     if row is latest and ("\nQA_DESIGN_V1=" not in row["body"]
                                           or (signed_scope and audit.description_matches(row, pr))):
                         LOG.info("QA #%d deduplicated review=%d", number, rid)
@@ -803,14 +809,16 @@ async def review(number, head, auth, cfg, key, retry_id=None):
             safe = (f"Device decision unchanged from signed review {prior_id} on the same "
                     f"comparison. See https://github.com/{audit.REPO}/pull/{number}"
                     f"#pullrequestreview-{prior_id}\n\n" + safe)
-        elif verdict == "Passed" and len(safe) <= 58000:
+        elif verdict == "Passed" and (proposal is not None or len(safe) <= 58000):
             affected = []
             reason = await daylight_assessment(create_llm, cfg.llm, changes, base, head, current,
                                                sources=enriched if proposal is not None else None,
                                                affected=affected if proposal is not None else None)
             if reason is not None:
                 detail = "\n\nIndependent Daylight assessment: " + escape(reason)
-                if len(safe) + len(detail) <= 58000:
+                # Machine designs reserve the decision and design first. Only
+                # the escaped static notes are truncated at publication below.
+                if proposal is not None or len(safe) + len(detail) <= 58000:
                     scope = ("DAYLIGHT_SCOPE=AFFECTED:" + ",".join(affected) + "\n"
                              if affected else DAYLIGHT_UNAFFECTED)
                     safe = detail + "\n\n" + safe

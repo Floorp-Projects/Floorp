@@ -334,7 +334,11 @@ will fit, or that a provider has remaining quota.
   decision requires review. A description edit can refresh the design but
   retains the signed device decision (including unresolved impact) for
   the same base, head, change inventory and policy. The refreshed review
-  links the earlier evidence. The controller still validates the decision.
+  links the earlier evidence. A legacy exclusion incompatible with a
+  required full matrix triggers a fresh design within the existing delivery
+  limit. An unresolved decision stays unresolved. Display notes may be
+  shortened to fit the signed design and decision. The controller still
+  validates the decision.
   At most 12 portions, two proposals, 24 portion reviews and two combined
   reviews fit within the **1,200 second** design deadline. Inspection turns allow
   120 seconds. Design and independent review turns allow 180 seconds, each with 160,000 input bytes and 32,768 answer bytes.

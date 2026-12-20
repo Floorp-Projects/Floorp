@@ -475,9 +475,15 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
              {"branding": "affected", "dependencies": "unknown"}, None),
             ("browser-features/chrome/common/pwa/address.ts", {}, set()),
             ("native/installer/file.cpp", {}, ALL),
+            ("browser-features/chrome/common/tab-stacks/product-id.ts", {}, ALL),
         ):
             self.rows.clear()
             self.files = [dict(CHANGE, filename=path)]
+            report = "coverage matches"
+            if expected == set():
+                report = "@" * 12000
+            elif expected and expected != ALL:
+                report = "@" * 11599
             plan = dict(test_design.proposal(), rounds=1, findings=[])
             plan["cases"][0].update(path=path, line="+new")
             answer = self.impact() | ratings | dict(reviewed=[path], reason=path + " affects device routing.")
@@ -488,13 +494,15 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                     patch("design_context.enrich", AsyncMock(return_value={matrix: "purpose", path: "new"})), \
                     patch("design.generate", AsyncMock(return_value=plan)), \
                     patch.object(sys.modules["mira.llm"], "create_llm", factory), \
-                    patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))):
+                    patch.object(worker, "assess", AsyncMock(return_value=("Passed", report))):
                 await worker.review(*self.args)
                 row, = self.rows
                 prefix = audit.header(9, BASE, HEAD, self.files, "Passed")
                 self.assertTrue(row["body"].startswith(prefix + "DAYLIGHT_SCOPE="), row["body"][:300])
                 # Re-sign a legacy design lacking a scope line. Refresh it once only.
                 legacy = prefix + "<pre>" + row["body"].split("<pre>", 1)[1].split(audit.MARK)[0]
+                if path.endswith("product-id.ts"):
+                    legacy = legacy.replace(prefix, prefix + worker.DAYLIGHT_UNAFFECTED, 1)
                 row["body"] = legacy + audit.MARK + self.sign(legacy.encode()).hex() + " -->"
                 self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Passed")
                 await worker.review(*self.args)
