@@ -53,15 +53,21 @@ VERTICAL_CASES = {"panel-sidebar.vertical-tabs", "panel-sidebar.restored-tabs",
                   "workspaces.restored-sidebar-workspaces"}
 
 
-def region_readings(engine, pixels):
+HORIZONTAL_CASES = {"workspaces.reopen-layout", "workspaces.container-history",
+                    "workspaces.archive-history", "workspaces.reopen-recent-backup",
+                    "common.two-window-restart"}
+REGION_CASES = VERTICAL_CASES | HORIZONTAL_CASES
+
+
+def region_readings(engine, pixels, *, horizontal=False):
     return [dict(xyxy=box, sha256=hashlib.sha256(crop).hexdigest(),
                  text=" ".join(engine.read_text(crop).split())[:300])
-            for box, crop in vision_edge.text_regions(pixels)]
+            for box, crop in vision_edge.text_regions(pixels, horizontal=horizontal)]
 
 
-def check_regions(rows, pixels):
-    require(type(rows) is list and len(rows) == 3, "Incomplete region observations")
-    for record, (box, crop) in zip(rows, vision_edge.text_regions(pixels), strict=True):
+def check_regions(rows, pixels, *, horizontal=False):
+    require(type(rows) is list and len(rows) == (2 if horizontal else 3), "Incomplete region observations")
+    for record, (box, crop) in zip(rows, vision_edge.text_regions(pixels, horizontal=horizontal), strict=True):
         require(type(record) is dict and set(record) == {"xyxy", "sha256", "text"}
                 and canonical(record["xyxy"]) == canonical(box)
                 and record["sha256"] == hashlib.sha256(crop).hexdigest()
@@ -79,8 +85,9 @@ def describe(engine, plan, target, root, turns):
                        screen=_text(engine.inspect(pixels, FULL)))
             if label.partition("/")[0] in fixed:
                 row["ocr"] = screen_text(engine.read_text(pixels))
-            if label.partition("/")[0] in VERTICAL_CASES:
-                row["region_ocr"] = region_readings(engine, pixels)
+            if label.partition("/")[0] in REGION_CASES:
+                row["region_ocr"] = region_readings(
+                    engine, pixels, horizontal=label.partition("/")[0] in HORIZONTAL_CASES)
             if label in states:
                 edge = vision_edge.strip(pixels, 40)
                 row.update(bands=vision_edge.contrast_bands(edge), right=_text(engine.inspect(edge, EDGE)),
@@ -112,9 +119,9 @@ def validate(report, plan, target, root, turns):
             fields.add("ocr")
             require(type(row.get("ocr")) is str and len(row["ocr"]) <= 1200 and
                     all(ch.isprintable() for ch in row["ocr"]), "Invalid screenshot text")
-        if label.partition("/")[0] in VERTICAL_CASES:
+        if label.partition("/")[0] in REGION_CASES:
             fields.add("region_ocr")
-            check_regions(row.get("region_ocr"), pixels)
+            check_regions(row.get("region_ocr"), pixels, horizontal=label.partition("/")[0] in HORIZONTAL_CASES)
         if label in states:
             fields.update({"right", "uniform", "bands"})
             require(set(row) == fields, "Invalid panel frame")
