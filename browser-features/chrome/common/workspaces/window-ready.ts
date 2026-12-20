@@ -29,9 +29,13 @@ export function waitForWorkspaceWindow(
     win.document.readyState !== "loading" &&
     !!win.document.getElementById("mainPopupSet") &&
     !!win.gBrowser?.tabContainer && !!win.gBrowser.selectedTab;
-  if (signal.aborted || win.closed) return Promise.resolve(false);
-  if (ready()) return Promise.resolve(true);
-  if (win.gBrowserInit?.delayedStartupFinished) return Promise.resolve(false);
+  const readiness = (): boolean | undefined => {
+    if (signal.aborted || win.closed) return false;
+    if (ready()) return true;
+    return win.gBrowserInit?.delayedStartupFinished ? false : undefined;
+  };
+  const initial = readiness();
+  if (initial !== undefined) return Promise.resolve(initial);
   return new Promise((resolve) => {
     let listening = false;
     const finish = (value: boolean) => {
@@ -52,8 +56,7 @@ export function waitForWorkspaceWindow(
     observers.addObserver(observer, "browser-delayed-startup-finished");
     listening = true;
     signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted || win.closed) finish(false);
-    else if (ready()) finish(true);
-    else if (win.gBrowserInit?.delayedStartupFinished) finish(false);
+    const afterRegistration = readiness();
+    if (afterRegistration !== undefined) finish(afterRegistration);
   });
 }
