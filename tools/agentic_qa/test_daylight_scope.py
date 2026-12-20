@@ -98,6 +98,12 @@ class DaylightScope(unittest.TestCase):
             self.assertFalse(isolated_from_daylight([ui, helper, dict(adapter, patch="@@ -5,0 +6 @@\n+import sys")]))
             self.assertFalse(isolated_from_daylight([ui, helper, dict(ui, filename=folder + "other.ts", patch=None)]))
 
+    def test_preference_calls_and_long_identifiers(self):
+        from daylight_scope import _critical
+        self.assertFalse(_critical("set" * 18000))
+        for name in ("setStringPref", "clearUserPref", "xSetBoolPREF", "reset_pref"):
+            self.assertTrue(_critical(name))
+
     def test_product_and_uncertain_inputs_do_not_become_automatic_exclusions(self):
         from daylight_scope import ALL, floor, selected, IMPACT
         from contract import DAYLIGHT
@@ -108,6 +114,8 @@ class DaylightScope(unittest.TestCase):
                      "static/branding/icon.svg", "tools/signing/check.py", "floorp-runtime.lock.json"):
             row = dict(EDIT, filename=path)
             self.assertEqual(floor([row]), ALL)
+            self.assertEqual(floor([row, EDIT]), ALL)
+            self.assertIsNone(floor([row, dict(EDIT, patch=None)]))
             self.assertIsNone(floor([row, dict(EDIT, filename="unknown.ts")]))
             self.assertFalse(isolated_from_daylight([EDIT, row]))
         for marker in ("REVIEW", "", "AFFECTED:", "AFFECTED:other", "AFFECTED:branding,branding"):

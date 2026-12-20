@@ -452,6 +452,21 @@ missing response cannot authorize any exclusion. Device selections never
 count as executions. Daylight publication still requires the entire matrix,
 and Stable coverage is unchanged.
 
+Known product changes alongside verified local UI changes still require the
+full matrix. A partial selection must name the exact complement of the
+retained device cases in the sealed plan. Both worker and controller can
+reconstruct one absent modified-file patch from the matching comparison
+and pinned blobs. Partial or inconsistent patch data still blocks intake.
+On redelivery a signed passing design predating the scope field may be
+refreshed within the existing receipt limit. Negative or explicitly unresolved
+decisions cannot be retried by redelivering the same comparison.
+
+Run `python -m unittest test_mira_worker.Delivery.test_publication_selection_and_legacy_redelivery`
+from this directory with OpenSSL for the local publication contract.
+It uses ephemeral signatures and simulated API responses. Live validation
+requires the signed review, selection summary and run-bound case artifacts
+from the protected workflow for the actual candidate.
+
 **Dedicated lab interface.** The production lab is a separate trust boundary.
 A designated lab must consume only the final `qa-adapt-<run>-<attempt>` plan
 of the protected workflow and validate the candidate and signed package

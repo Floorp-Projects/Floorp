@@ -115,27 +115,43 @@ def scope_summary(number, review, required, reason):
         print("\nAll applicable browser regressions remain required.", file=out)
 
 
+def device_floor(changes, base, head):
+    # Reproduce the worker's bounded recovery against the same pinned blobs.
+    # Keep the raw file list intact for receipt and later comparison checks.
+    if any(not row.get("patch") for row in changes):
+        import asyncio
+        from mira_worker import restore_patch
+
+        async def get(path):
+            return github_api(path)
+
+        changes = [dict(row) for row in changes]
+        blobs = {row["filename"]: row.get("sha") for row in changes}
+        asyncio.run(restore_patch(get, changes, base, head, blobs))
+    return daylight_scope.floor(changes)
+
+
 def pr_cases(items, number, base, head, changes, review, *, report=False):
     """Apply only signed selections within the protected device policy."""
     applicable = [item for item in items if "pr" in item["modes"]]
     daylight = [item for item in applicable if item["key"] in DAYLIGHT]
     if not daylight:
         return applicable, []  # No device rows to filter. scope.assess protects baseline cases.
-    require(set(DAYLIGHT) == daylight_scope.ALL
-            and {item["key"] for item in daylight} == set(DAYLIGHT)
-            and len(daylight) == len(DAYLIGHT)
-            and all(item["source"] == ".github/daylight/_qa/cases.yaml"
-                    and item["required"] is True and item["automation"] == "device"
-                    for item in daylight), "Device inventory changed: manual review required")
-    minimum = daylight_scope.floor(changes)
-    receipt = github_api(f"pulls/{number}/reviews/{review}")
-    require(receipt["id"] == review
-            and mira_audit.receipt_verdict(receipt, number, base, head, changes) == "Passed",
-            "Invalid scope receipt")
-    prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE="
-    body = receipt["body"].replace("\r\n", "\n")
-    marker = body[len(prefix):].partition("\n<pre>") if body.startswith(prefix) else None
     try:
+        require(set(DAYLIGHT) == daylight_scope.ALL
+                and {item["key"] for item in daylight} == set(DAYLIGHT)
+                and len(daylight) == len(DAYLIGHT)
+                and all(item["source"] == ".github/daylight/_qa/cases.yaml"
+                        and item["required"] is True and item["automation"] == "device"
+                        for item in daylight), "Device inventory changed: manual review required")
+        minimum = device_floor(changes, base, head)
+        receipt = github_api(f"pulls/{number}/reviews/{review}")
+        require(receipt["id"] == review
+                and mira_audit.receipt_verdict(receipt, number, base, head, changes) == "Passed",
+                "Invalid scope receipt")
+        prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE="
+        body = receipt["body"].replace("\r\n", "\n")
+        marker = body[len(prefix):].partition("\n<pre>") if body.startswith(prefix) else None
         if minimum is None or not marker or not marker[1]:
             raise ValueError("Unclassified device scope")
         if minimum == daylight_scope.ALL:
@@ -146,11 +162,11 @@ def pr_cases(items, number, base, head, changes, review, *, report=False):
             required = minimum | daylight_scope.selected(marker[0])
             reason = ("Reviewed UI dependencies have no device impact." if not required else
                       "Independent audit identified device dependencies in " + marker[0].split(":")[1])
-    except ValueError:
+    except (ValueError, KeyError, TypeError, IndexError, RuntimeError) as error:
         if report:
             scope_summary(number, review, DAYLIGHT, "Manual review required. Scope or dependencies unresolved.")
             emit(device_review="required")
-        raise ValueError("Daylight impact unresolved: manual review required")
+        raise ValueError("Daylight impact unresolved: manual review required") from error
     if report:
         scope_summary(number, review, required, reason)
     omitted = sorted(set(DAYLIGHT) - required)

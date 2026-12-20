@@ -292,6 +292,22 @@ class ReconstructedPatch(unittest.IsolatedAsyncioTestCase):
         get = AsyncMock(side_effect=self.responses.__getitem__)
         await worker.restore_patch(get, [self.row] if rows is None else rows, BASE, HEAD, {"ui.ts": self.after})
 
+    async def test_controller_recovers_same_verified_product_patch(self):
+        import controller
+        from daylight_scope import ALL
+        name = "native/installer/run.cpp"
+        self.compare["files"][0]["filename"] = name
+        for path, response in self.responses.items():
+            if path.startswith("git/trees/"):
+                response["tree"][0]["path"] = name
+        row = dict(self.row, filename=name, sha=self.after)
+        with patch.object(controller, "github_api", side_effect=self.responses.__getitem__):
+            self.assertEqual(await asyncio.to_thread(controller.device_floor, [row], BASE, HEAD), ALL)
+            self.assertNotIn("patch", row)
+            row["sha"] = self.before
+            with self.assertRaisesRegex(worker.AuditError, "head-mismatch"):
+                await asyncio.to_thread(controller.device_floor, [row], BASE, HEAD)
+
     async def test_exact_merge_base_and_verified_pair(self):
         await self.restore()
         self.assertEqual(self.row["patch"], "@@ -1,1 +1,1 @@\n-old\n+new")
@@ -441,6 +457,57 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             verify(dict(self.pr, body="altered"))
         with self.assertRaises(ValueError):
             verify(self.pr, dict(row, body=row["body"].replace("QA_DESIGN_V1=", "QA_DESIGN_V1=x")))
+
+    async def test_publication_selection_and_legacy_redelivery(self):
+        import controller
+        import sys
+        import test_design
+        from test_cases import TRACKED
+        from unittest.mock import Mock
+        from daylight_scope import ALL, IMPACT
+
+        matrix = ".github/daylight/_qa/cases.yaml"
+        for path, ratings, expected in (
+            ("browser-features/chrome/common/pwa/address.ts",
+             {"branding": "affected", "shared_updater": "affected"},
+             IMPACT["branding"] | IMPACT["shared_updater"]),
+            ("browser-features/chrome/common/pwa/address.ts",
+             {"branding": "affected", "dependencies": "unknown"}, None),
+            ("native/installer/file.cpp", {}, ALL),
+        ):
+            self.rows.clear()
+            self.files = [dict(CHANGE, filename=path)]
+            plan = dict(test_design.proposal(), rounds=1, findings=[])
+            plan["cases"][0].update(path=path, line="+new")
+            answer = self.impact() | ratings | dict(reviewed=[path], reason=path + " affects device routing.")
+            independent = AsyncMock()
+            independent.complete_with_tools.return_value = json.dumps(answer)
+            factory = Mock(side_effect=[self.model, independent] * 3)
+            with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser", matrix: "purpose"})), \
+                    patch("design_context.enrich", AsyncMock(return_value={matrix: "purpose", path: "new"})), \
+                    patch("design.generate", AsyncMock(return_value=plan)), \
+                    patch.object(sys.modules["mira.llm"], "create_llm", factory), \
+                    patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))):
+                await worker.review(*self.args)
+                row, = self.rows
+                prefix = audit.header(9, BASE, HEAD, self.files, "Passed")
+                self.assertTrue(row["body"].startswith(prefix + "DAYLIGHT_SCOPE="), row["body"][:300])
+                # Re-sign a legacy design lacking a scope line. Refresh it once only.
+                legacy = prefix + "<pre>" + row["body"].split("<pre>", 1)[1].split(audit.MARK)[0]
+                row["body"] = legacy + audit.MARK + self.sign(legacy.encode()).hex() + " -->"
+                self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Passed")
+                await worker.review(*self.args)
+                await worker.review(*self.args)
+                self.assertEqual(len(self.rows), 2)
+            with patch.object(controller, "github_api", return_value=self.rows[-1]):
+                args = list(TRACKED.values()), 9, BASE, HEAD, self.files, 2
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError, "manual review"):
+                        controller.pr_cases(*args)
+                else:
+                    kept, omitted = controller.pr_cases(*args)
+                    self.assertEqual(set(omitted), ALL - expected)
+                    self.assertIn("pwa.readonly-address", {i["key"] for i in kept})
 
     async def test_description_refresh_is_signed_deduplicated_and_bounded_per_policy(self):
         import test_design

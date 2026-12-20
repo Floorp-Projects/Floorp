@@ -721,8 +721,10 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                     if verdict != "Passed":
                         LOG.info("QA #%d keeping signed %s review=%d", number, verdict, rid)
                         return
+                    prefix = audit.header(number, base, head, changes, verdict)
+                    signed_scope = row["body"].replace("\r\n", "\n").startswith(prefix + "DAYLIGHT_SCOPE=")
                     if row is latest and ("\nQA_DESIGN_V1=" not in row["body"]
-                                          or audit.description_matches(row, pr)):
+                                          or (signed_scope and audit.description_matches(row, pr))):
                         LOG.info("QA #%d deduplicated review=%d", number, rid)
                         return
             if count > 300 or pr["additions"] + pr["deletions"] > 30000:

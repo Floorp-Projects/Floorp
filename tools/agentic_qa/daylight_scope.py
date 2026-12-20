@@ -87,22 +87,32 @@ _TEST = re.compile(_ROOT + _AREA + r"/test/[A-Za-z0-9-]+(?:\.test\.ts|\.md)")
 _MATRIX = re.compile("browser-features/pages-settings/src/app/" + _AREA + r"/_qa/cases\.yaml")
 _ADAPTER = re.compile(r"tools/agentic_qa/(?:test_)?auto_(?:address|apps|layout|panel|tabs)\.py")
 _CRITICAL = re.compile(r"channel|installer|product.?id|update(?:r|service|url|settings)|"
-                       r"appinfo|appconstants|(?:set|clear)\w*pref|chromeutils|services\.|"
+                       r"appinfo|appconstants|chromeutils|services\.|"
                        r"component[s]?\.|__import__|eval\s*\(|\bexec\s*\(|\bfetch\s*\(|"
                        r"subprocess|ctypes|(?:os|sys)\.|shell|resource://|chrome://", re.I)
 _IMPORT = re.compile(r"""import\s*\{[\w,\s]+\}\s*from\s*["'](\.{1,2}/[\w./-]+)["'];?""")
 _HARNESS = "browser-features/chrome/test/utils/test_harness.ts"
 
 
+def _critical(text):
+    if _CRITICAL.search(text):
+        return True
+    for word in re.findall(r"\w+", text.lower()):
+        last = word.rfind("pref")
+        if last >= 0 and ("set" in word[:last] or "clear" in word[:last]):
+            return True
+    return False
+
+
 def _local(row, paths):
     path = row["filename"]
     if path in _ISOLATED:
         return (row["status"] == "modified" and _complete(row)
-                and not any(_CRITICAL.search(line) for line in row["patch"].splitlines()
+                and not any(_critical(line) for line in row["patch"].splitlines()
                             if line.startswith(("+", "-"))))
     ui, test = _UI.fullmatch(path), _TEST.fullmatch(path)
     adapter, matrix = _ADAPTER.fullmatch(path), _MATRIX.fullmatch(path)
-    if not (ui or test or adapter or matrix) or _SENSITIVE.search(path) or _CRITICAL.search(path):
+    if not (ui or test or adapter or matrix) or _SENSITIVE.search(path) or _critical(path):
         return False
     if not _complete(row, scan=False):
         return False
@@ -126,12 +136,12 @@ def _local(row, paths):
                      if line.startswith(opposite)]
             retained = []
             for line in text.splitlines():
-                if _CRITICAL.search(line) and line.strip() in prior:
+                if _critical(line) and line.strip() in prior:
                     prior.remove(line.strip())
                 else:
                     retained.append(line)
             text = "\n".join(retained)
-        if _CRITICAL.search(text):
+        if _critical(text):
             return False
         if ui or test:
             for match in _IMPORT.finditer(text):
@@ -215,11 +225,17 @@ def floor(changes):
         return frozenset()
     if not isinstance(changes, list) or not changes:
         return None
+    other, paths = [], set()
     for row in changes:
         if (not isinstance(row, dict) or row.get("status") not in ("modified", "added", "removed")
                 or row.get("previous_filename") is not None or not _complete(row, scan=False)
-                or not isinstance(row.get("filename"), str) or not _PRODUCT.search(row["filename"])):
+                or not isinstance(row.get("filename"), str) or row["filename"] in paths):
             return None
+        paths.add(row["filename"])
+        if not _PRODUCT.search(row["filename"]):
+            other.append(row)
+    if other and (len(other) == len(changes) or not isolated_from_daylight(other)):
+        return None
     return ALL
 
 

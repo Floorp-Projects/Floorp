@@ -183,6 +183,18 @@ class Controller(unittest.TestCase):
                 patch("mira_audit.valid_signature", return_value=True) as signature:
             def receipt(text):
                 row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
+            receipt(marker + "<pre>")
+            for failure in ("inventory", "receipt"):
+                rows = deepcopy(list(TRACKED.values()))
+                if failure == "inventory":
+                    next(i for i in rows if i["key"] in ci.DAYLIGHT)["source"] = "moved.yaml"
+                output, summary = self.work / failure, self.work / (failure + ".md")
+                with patch.dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary)):
+                    with self.assertRaisesRegex(ValueError, "manual review"):
+                        ci.pr_cases(rows, 9, MAIN, HEAD, self.changes,
+                                    111 if failure == "inventory" else 112, report=True)
+                self.assertIn("device_review=required", output.read_text())
+                self.assertIn("Manual review required", summary.read_text())
             receipt("<pre>" + marker)
             with self.assertRaisesRegex(ValueError, "manual review"):
                 self.pr_input()
@@ -194,7 +206,18 @@ class Controller(unittest.TestCase):
             receipt("DAYLIGHT_SCOPE=AFFECTED:shared_updater\n<pre>")
             summary = self.work / "scope.md"
             with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)):
-                partial = self.pr_input()["context"]
+                payload = self.pr_input()
+                partial = payload["context"]
+            self.ask.return_value = "operator", dict(
+                order=[i["key"] for i in partial["cases"]] + ["generated.navigate"], explore=[])
+            sealed = ci.instructions(payload)
+            ci.recheck(sealed)
+            ci.write_plan(ci.ARTIFACT / "plan.json", sealed)
+            for invalid in ([], sorted(ci.DAYLIGHT), ["daylight.update-route"], ["unknown"]):
+                bad = deepcopy(sealed)
+                bad["audit"]["daylight_excluded"] = invalid
+                with self.assertRaisesRegex(ValueError, "Invalid Daylight exclusion"):
+                    check_plan(bad, digest(bad), bad["run"], bad["attempt"])
             self.assertEqual(partial["daylight_excluded"], ["daylight.full-mar-package"])
             self.assertEqual({c["key"] for c in partial["cases"] if c["automation"] == "device"},
                              set(ci.DAYLIGHT) - {"daylight.full-mar-package"})
