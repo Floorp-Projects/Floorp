@@ -194,6 +194,21 @@ def panel_links(root, turns):
     return links
 
 
+def address_pairs(turns):
+    # The address driver binds both launches to the same fixture and verifies
+    # the field and pasted value against it. Pixel equality is additional evidence.
+    captures = {name: image for turn in turns for name, image in turn
+                if name.startswith("pwa.readonly-address/")}
+    pairs = {}
+    for name, image in captures.items():
+        if "-restarted_" in name:
+            source = name.replace("-restarted_", "-initial_")
+            require(source in captures, "Unpaired address capture")
+            pairs[name] = dict(initial=source, toolbar=vision_edge.matching_toolbar(captures[source], image),
+                               value_check="Each launch measures field.value and the pasted full URL against the same fixture URL.")
+    return pairs
+
+
 def review(plan, root, target, observations, *, native=False):
     turns = image_turns(frames(plan, root, target))
 
@@ -203,6 +218,7 @@ def review(plan, root, target, observations, *, native=False):
         vision_report.validate(report, plan, target, root, turns)
         turns = measured_turns(turns)
         links = panel_links(root, turns)
+        pairs = address_pairs(turns)
 
     async def dialogue(send):
         records = []
@@ -215,6 +231,8 @@ def review(plan, root, target, observations, *, native=False):
                 data["observations"] = [r for r in observations if r["key"] in keys]
                 data["pixel_observations"] = details
                 data["panel_links"] = {label: links[label] for label in labels if label in links}
+                if any(label in pairs for label in labels):
+                    data["address_comparison"] = {label: pairs[label] for label in labels if label in pairs}
                 data["dark_marks"] = {label: vision_edge.dark_marks(pixels)
                                       for label, pixels in turn
                                       if label.startswith(("common.", "workspaces.", "generated.",
