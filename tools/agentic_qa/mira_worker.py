@@ -513,7 +513,7 @@ async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, 
                 return None
             evidence["files_at_head"] = {p: sources[p] for p in paths}
         payload = json.dumps(evidence, ensure_ascii=False)
-        if len(payload.encode()) > 120000 or not await current():
+        if len(payload.encode()) > 120000:
             return None
         properties = {area: {"enum": ["unaffected", "affected", "unknown"]} for area in DAYLIGHT_AREAS}
         properties["reviewed"] = {"type": "array", "items": {"type": "string", "enum": names},
@@ -550,7 +550,14 @@ async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, 
         ]
         tools = [{"function": {"name": "daylight_impact", "parameters": schema}}]
         LOG.info("QA head=%.12s stage=daylight-impact files=%d", head, len(changes))
-        raw = await asyncio.wait_for(create_llm(cfg).complete_with_tools(messages, tools), timeout=120)
+        async def request_impact():
+            if not await current():
+                raise AuditError("daylight-impact", "superseded")
+            return await asyncio.wait_for(create_llm(cfg).complete_with_tools(messages, tools), timeout=120)
+
+        # Retry interrupted transport once for machine designs, before signing.
+        # No model response (including unknown or malformed) is ever resampled.
+        raw = await retry("daylight-impact", request_impact, attempts=2 if affected is not None else 1)
         answer = json.loads(raw, object_pairs_hook=unique_fields)
         if (not isinstance(answer, dict) or answer.keys() != properties.keys()
                 or not isinstance(answer["reviewed"], list)

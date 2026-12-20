@@ -630,6 +630,24 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(affected, expected)
             self.assertEqual(reason, answer["reason"] if expected else None)
 
+    async def test_interrupted_scope_rechecks_before_retry(self):
+        from unittest.mock import Mock
+        evidence = {"ui.ts": "new", ".github/daylight/_qa/cases.yaml": "matrix"}
+        for active, first, count, ok in (
+            (True, TimeoutError(), 2, True), (False, TimeoutError(), 1, False),
+            (True, json.dumps(self.impact() | {"branding": "unknown"}), 1, False),
+            (True, "{", 1, False),
+        ):
+            model = AsyncMock()
+            model.complete_with_tools.side_effect = [first, json.dumps(self.impact())]
+            current = AsyncMock(side_effect=[True, active])
+            with patch("daylight_scope.isolated_from_daylight", return_value=True), \
+                    patch("mira_worker.asyncio.sleep", AsyncMock()):
+                reason = await worker.daylight_assessment(Mock(return_value=model), None, CHANGES,
+                                                          BASE, HEAD, current, sources=evidence, affected=[])
+            self.assertEqual(model.complete_with_tools.await_count, count)
+            self.assertEqual(reason is not None, ok)
+
     async def test_uncertain_daylight_evidence_keeps_full_scope_without_retry(self):
         answer = self.impact()
         normal = self.model.complete_with_tools.return_value

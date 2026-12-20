@@ -452,6 +452,11 @@ missing response cannot authorize any exclusion. Device selections never
 count as executions. Daylight publication still requires the entire matrix,
 and Stable coverage is unchanged.
 
+For a machine design, one interrupted impact request may be retried before
+signing after rechecking the comparison. Invalid or unknown answers are
+never resampled. Complete content-changing renames between known product
+paths and product patches up to 30,000 changed lines and 1 MiB can only
+require every device. The smaller UI exclusion limits remain unchanged.
 Known product changes alongside verified local UI changes still require the
 full matrix. A partial selection must name the exact complement of the
 retained device cases in the sealed plan. Both worker and controller can

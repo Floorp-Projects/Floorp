@@ -98,6 +98,18 @@ class DaylightScope(unittest.TestCase):
             self.assertFalse(isolated_from_daylight([ui, helper, dict(adapter, patch="@@ -5,0 +6 @@\n+import sys")]))
             self.assertFalse(isolated_from_daylight([ui, helper, dict(ui, filename=folder + "other.ts", patch=None)]))
 
+    def test_full_only_product_changes(self):
+        from daylight_scope import ALL, floor
+        renamed = dict(EDIT, status="renamed", previous_filename="native/old.cpp", filename="native/new.cpp")
+        self.assertEqual(floor([renamed]), ALL)
+        for path in (None, "other.ts", renamed["filename"]):
+            self.assertIsNone(floor([dict(renamed, previous_filename=path)]))
+        large = dict(EDIT, filename="native/app.cpp", patch="@@ -0,0 +1,501 @@\n" + "+text\n"*501,
+                     additions=501, changes=501, deletions=0)
+        self.assertEqual(floor([large]), ALL)
+        self.assertIsNone(floor([dict(large, patch=large["patch"][:-6])]))
+        self.assertIsNone(floor([dict(large, filename=EDIT["filename"])]))
+
     def test_preference_calls_and_long_identifiers(self):
         from daylight_scope import _critical
         self.assertFalse(_critical("set" * 18000))

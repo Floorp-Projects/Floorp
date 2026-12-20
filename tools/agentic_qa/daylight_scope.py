@@ -36,12 +36,12 @@ _SENSITIVE = re.compile(
 )
 
 
-def _complete(change: dict, *, scan=True) -> bool:
+def _complete(change: dict, *, scan=True, product=False) -> bool:
     added, removed = change.get("additions"), change.get("deletions")
     patch = change.get("patch")
     if (type(added) is not int or type(removed) is not int or min(added, removed) < 0
-            or not 0 < added + removed <= 500 or not isinstance(patch, str)
-            or not 0 < len(patch) <= 64000 or not patch.startswith("@@ ")
+            or not 0 < added + removed <= (30000 if product else 500) or not isinstance(patch, str)
+            or not 0 < len(patch) <= (1048576 if product else 64000) or not patch.startswith("@@ ")
             or "\x00" in patch or "\r" in patch):
         return False
     # The worker projects GitHub rows to additions/deletions without changes.
@@ -227,12 +227,22 @@ def floor(changes):
         return None
     other, paths = [], set()
     for row in changes:
-        if (not isinstance(row, dict) or row.get("status") not in ("modified", "added", "removed")
-                or row.get("previous_filename") is not None or not _complete(row, scan=False)
+        if (not isinstance(row, dict) or row.get("status") not in ("modified", "added", "removed", "renamed")
                 or not isinstance(row.get("filename"), str) or row["filename"] in paths):
             return None
         paths.add(row["filename"])
-        if not _PRODUCT.search(row["filename"]):
+        product = bool(_PRODUCT.search(row["filename"]))
+        previous = row.get("previous_filename")
+        if row["status"] == "renamed":
+            if not product or not isinstance(previous, str) or previous in paths or not _PRODUCT.search(previous):
+                return None
+            paths.add(previous)
+        elif previous is not None:
+            return None
+        # Larger inputs can only mandate all devices, never authorize exclusions.
+        if not _complete(row, scan=False, product=product):
+            return None
+        if not product:
             other.append(row)
     if other and (len(other) == len(changes) or not isolated_from_daylight(other)):
         return None
