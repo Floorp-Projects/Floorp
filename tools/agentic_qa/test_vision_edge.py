@@ -33,6 +33,20 @@ def encode(color, channels, rows, filters, extra=b""):
 
 
 class EdgeTest(unittest.TestCase):
+    def test_dark_marks_separate_toolbar_from_heading_and_ignore_transparent_ink(self):
+        rows = [bytearray(b"\xff" * 32) for _ in range(140)]
+        rows[30][4:8] = bytes([40, 40, 40, 255])
+        rows[85][:4] = bytes([0, 0, 0, 0])
+        for modes in ((1,), (0, 1, 2, 3, 4)):
+            page = [row.copy() for row in rows]
+            self.assertEqual(vision_edge.dark_marks(encode(6, 4, page, modes))["bands"],
+                             [[1, 30, 1, 30, 1]])
+            page[112][8:16] = bytes([0, 0, 0, 255]) * 2
+            page[113][4:8] = bytes([0, 0, 0, 255])
+            self.assertEqual(vision_edge.dark_marks(encode(6, 4, page, modes)),
+                             dict(size=[8, 140], bands=[[1, 30, 1, 30, 1], [1, 112, 3, 113, 3]],
+                                  truncated=False))
+
     def test_violet_location_distinguishes_rail_and_page_and_excludes_transparency(self):
         source = [bytearray([255, 255, 255, 255] * 16) for _ in range(16)]
         source[0][:4] = bytes([220, 200, 255, 255])

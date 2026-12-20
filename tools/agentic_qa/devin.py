@@ -72,6 +72,16 @@ class _Rejected(ValueError):
     """Only fixed categories may leave the credentialed process."""
 
 
+class VisualRejection(_Rejected):
+    """Only report an internal category and a bounded position, never model text."""
+
+    def __init__(self, category, index):
+        if (type(category) is not str or category not in ("count", "label", "disagreement", "format")
+                or type(index) is not int or not 0 <= index < 108):
+            raise ValueError("Invalid visual diagnostic")
+        super().__init__(f"Incomplete or inconsistent visual evidence ({category}, frame {index + 1})")
+
+
 async def _exchange(process, request_id: int, method: str, params: dict) -> dict:
     """One request per phase. Closing the pipe denies all client/tool requests."""
     request = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
