@@ -465,6 +465,7 @@ export function parseWorkflowTriggers(workflowText: string): string[] {
     "workflow_dispatch",
     "pull_request",
     "pull_request_target",
+    "merge_group",
     "pull_request_review",
     "workflow_run",
     "push",

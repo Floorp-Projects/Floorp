@@ -27,6 +27,8 @@ on:
         description: Run only the six development workspace regressions
         type: boolean
         default: false
+  merge_group:
+    types: [checks_requested]
   pull_request:
   push:
     branches: [main]
@@ -192,7 +194,7 @@ jobs:
       - name: Select native platforms
         id: plan
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           python3 -B -m unittest discover -s .github/scripts -p test_native_ci.py
           python3 .github/scripts/native_ci.py
@@ -211,7 +213,7 @@ jobs:
       - name: Validate canonical Runtime lock
         run: deno run -A tools/runtime-lock/runtime_lock_cli.ts validate-lock
       - name: Validate locked Runtime release metadata
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         env:
           FLOORP_RUNTIME_GITHUB_TOKEN: ${{ secrets.PAT }}
         run: >-
