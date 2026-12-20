@@ -43,11 +43,11 @@ class VisualTest(unittest.TestCase):
         self.item = contract.batch(self.plan, TARGET)[0]
         self.turns = []
 
-    def bind(self, images):
+    def bind(self, images, *, names=None):
         build = self.plan["candidates"][TARGET]
         screens = {}
         for index, data in enumerate(images):
-            name = f"view-{index:03}.png"
+            name = f"view-{index:03}.png" if names is None else names[index]
             (self.root / name).write_bytes(data)
             screens[name] = contract.proof_file(self.root, name)
         row = dict(key=self.item["key"], observed=self.item["expect"], duration_ms=1234, status="pass",
@@ -72,7 +72,7 @@ class VisualTest(unittest.TestCase):
             return "offline", asyncio.run(dialogue(send))
 
         with patch.object(visual.devin, "ask", ask):
-            return visual.review(self.plan, self.root, TARGET, self.item["expect"])[1]
+            return visual.review(self.plan, self.root, TARGET, self.item["expect"], native=True)[1]
 
     def test_ordered_pixels_only_across_turns(self):
         self.bind(frame(i) for i in range(13))
@@ -134,10 +134,49 @@ class VisualTest(unittest.TestCase):
         self.bind(frame(i, width=320, height=180) for i in range(109))
         with self.assertRaisesRegex(ValueError, "excessive visual review"):
             self.review()
-        self.bind(frame(i, width=1600, height=900, level=0) for i in range(2))
-        with self.assertRaisesRegex(ValueError, "turn budget"):
-            self.review()
         self.assertFalse(self.turns)
+
+    def test_large_screens_move_intact_to_next_turn(self):
+        images = [frame(i, width=1600, height=900, level=0) for i in range(2)]
+        self.bind(images)
+        records = self.review()
+        self.assertEqual([len(t[2:]) for t in self.turns], [1, 1])
+        self.assertEqual([r["label"] for r in records], [
+            self.item["key"] + f"/view-{i:03}.png" for i in range(2)])
+        self.assertEqual([base64.b64decode(t[2]["data"], validate=True) for t in self.turns],
+                         [visual.pixels(data) for data in images])
+
+    def test_combined_limits_and_preflight_before_acp(self):
+        half = bytes(4 * 1024**2)
+        full = half + half
+        pictures = [("a", half), ("b", half)] + [(str(i), b"x") for i in range(13)]
+        turns = visual.image_turns(iter(pictures))
+        self.assertEqual(list(map(len, turns)), [2, 12, 1])
+        self.assertEqual([item for turn in turns for item in turn], pictures)
+        self.assertEqual(len(visual.image_turns([("ok", full)] * 9)), 9)
+        self.assertEqual(len(visual.image_turns([("ok", b"x")] * 108)), 9)
+        for invalid in ([], [("x", b"x")] * 109, [("x", half + b"x")] * 10,
+                        [("ok", half), ("too-big", full + b"x")]):
+            with patch.object(visual, "frames", return_value=iter(invalid)), \
+                    patch.object(visual.devin, "ask") as ask:
+                with self.assertRaisesRegex(ValueError, "Missing images|turn budget"):
+                    visual.review(self.plan, self.root, TARGET, [], native=True)
+                ask.assert_not_called()
+
+    def test_generated_frames_follow_numeric_trace_order(self):
+        names = [f"2-s{i}.png" for i in range(12)]
+        captures = {f"s{i}": name for i, name in enumerate(names)}
+        self.item.update(automation="generated", steps=[{"op": "inspect_sidebar"}] * 12,
+                         expect={"captures": captures})
+        self.bind((frame(i) for i in range(12)), names=names)
+        self.assertEqual([r["label"] for r in self.review()],
+                         [self.item["key"] + "/" + name for name in names])
+        captures["s10"] = captures["s1"]
+        self.bind((frame(i) for i in range(12)), names=names)
+        with patch.object(visual.devin, "ask") as ask:
+            with self.assertRaisesRegex(ValueError, "Incomplete generated"):
+                visual.review(self.plan, self.root, TARGET, [], native=True)
+            ask.assert_not_called()
 
     def test_reviewer_must_confirm_every_frame_in_order(self):
         self.bind([frame(0), frame(1)])
@@ -153,6 +192,17 @@ class VisualTest(unittest.TestCase):
         ):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "inconsistent visual evidence"):
                 self.review(change)
+
+    def test_rejection_identifies_frame_without_model_text(self):
+        self.bind([frame(0), frame(1)])
+        for change, reason in ((dict(consistent=False), "disagreement"),
+                               (dict(label="untrusted"), "label"), (dict(consistent=0), "format")):
+            with self.assertRaisesRegex(ValueError, reason + ", frame 2") as rejection:
+                self.review(lambda rows: rows[1].update(seen="untrusted text", **change))
+            self.assertNotIn("untrusted", str(rejection.exception))
+        for category, index in (("untrusted", 0), ("count", -1), ("label", 108), ("format", True)):
+            with self.assertRaisesRegex(ValueError, "Invalid visual diagnostic"):
+                visual.devin.VisualRejection(category, index)
 
     def device_context(self):
         import device

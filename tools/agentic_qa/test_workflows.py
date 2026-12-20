@@ -19,6 +19,26 @@ def workflow(name):
 
 
 class Workflows(unittest.TestCase):
+    def test_vision_runs_between_verification_and_acp_without_secrets(self):
+        jobs = workflow("agentic_qa")["jobs"]
+        for name, phase in (("adapt", "screen"), ("pixels", "collect")):
+            job = jobs[name]
+            self.assertNotIn("secrets.", str(job["env"]))
+            steps = job["steps"]
+            commands = [step.get("run", "") for step in steps]
+            i = commands.index("python3 -B tools/agentic_qa/vision_report.py")
+            if name == "pixels":
+                self.assertNotIn("environment", job)
+                self.assertNotIn("secrets.", str(job))
+                self.assertEqual(steps[i]["env"], {"QA_VISION_TARGET": "${{ matrix.target }}"})
+                self.assertEqual(set(job["outputs"]), controller.cases.STABLE)
+                self.assertIn("toJSON(needs.pixels.outputs)", str(jobs["gate"]))
+            else:
+                self.assertEqual(set(steps[i]), {"name", "run", "timeout-minutes"})
+                self.assertTrue(commands[i + 1].endswith("devin.py install"))
+            self.assertTrue(commands[i - 1].endswith("controller.py " + phase))
+            self.assertTrue(0 < int(steps[i]["timeout-minutes"]) <= 90)
+
     def test_only_stable_planning_needs_history(self):
         jobs = workflow("agentic_qa")["jobs"]
         checkout = jobs["plan"]["steps"][0]["with"]
@@ -102,6 +122,17 @@ class Workflows(unittest.TestCase):
         self.assertIn("github.event.action == 'edited' && github.run_id", candidate["concurrency"]["group"])
         self.assertIn("!github.event.changes.title", candidate["run-name"])
 
+    def test_description_edits_produce_a_completed_run_without_checkout(self):
+        # An all-skipped workflow cannot serve as a metadata update. Both
+        # existing_build and the final status writer require success.
+        job = workflow("pr_qa_candidate")["jobs"]["description"]
+        self.assertEqual(job["if"].strip(), "github.event.action == 'edited' && "
+                         "(github.event.changes.title || github.event.changes.body)")
+        self.assertEqual(job["permissions"], {})
+        self.assertNotIn("environment", job)
+        self.assertNotIn("needs", job)
+        self.assertEqual(job["steps"], [{"run": "echo 'Recheck current description on protected main'"}])
+
     def test_uncredentialed_trials_recheck_the_shared_plan_on_linux(self):
         jobs = workflow("agentic_qa_product")["jobs"]
         self.assertEqual(jobs["verify-trial"]["needs"], ["trial-plan", "product"])
@@ -131,7 +162,7 @@ class Workflows(unittest.TestCase):
         self.assertIn("refs/heads/main", jobs["plan"]["if"])
         self.assertEqual(jobs["execute"]["needs"], ["plan", "adapt"])
         self.assertNotIn("secrets", jobs["execute"])
-        self.assertEqual(jobs["gate"]["needs"], ["plan", "adapt", "execute"])
+        self.assertEqual(jobs["gate"]["needs"], ["plan", "adapt", "execute", "pixels"])
         for name, command in (("plan", "plan"), ("adapt", "adapt"), ("gate", "observe")):
             job = jobs[name]
             self.assertEqual(job["environment"], "agentic-qa-controller")

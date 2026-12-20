@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from copy import deepcopy
 import json
+from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 import unittest
@@ -14,6 +15,130 @@ from settings_ui import Mismatch
 
 
 class LayoutTest(unittest.TestCase):
+    def test_restored_panes_include_selected_address_and_live_pane_order(self):
+        ui = Mock()
+        ui.js.return_value = ["Right", "Left"]
+        self.assertEqual(layout._inspect_panes(ui), ["Right", "Left"])
+        self.assertEqual([c[0] for c in ui.mock_calls], ["select", "reveal_url", "wait", "js", "snap"])
+        ui.select.assert_called_once_with(3, "Left")
+        ui.reveal_url.assert_called_once_with("Left")
+        ui.snap.assert_called_once_with("panes")
+        for check in ("active===tabs[3]", "w.gURLBar.untrimmedValue===url(active)",
+                      "visible(t.linkedBrowser)", ".right <= tabs[4]"):
+            self.assertIn(check, ui.wait.call_args.args[1])
+
+    def test_unverified_restored_address_blocks_before_capture(self):
+        ui = Mock()
+        ui.reveal_url.side_effect = Mismatch("selected-location")
+        with self.assertRaisesRegex(Mismatch, "selected-location"):
+            layout._inspect_panes(ui)
+        ui.snap.assert_not_called()
+        ui.select.assert_called_once_with(3, "Left")
+
+    def test_only_windows_archive_has_a_nonempty_offline_start_document(self):
+        with patch.object(layout.platform, "system", return_value="Windows"):
+            prefs = layout._prefs("workspaces.archive-history")
+            self.assertEqual(prefs["browser.startup.homepage"], "about:robots")
+            self.assertEqual(prefs["browser.startup.page"], 1)
+            for other in ("workspaces.reopen-layout", "workspaces.restored-sidebar-workspaces"):
+                self.assertNotIn("browser.startup.homepage", layout._prefs(other))
+        with patch.object(layout.platform, "system", return_value="Darwin"):
+            self.assertNotIn("browser.startup.homepage", layout._prefs("workspaces.archive-history"))
+
+    def test_archive_fixture_needs_one_active_attributed_document(self):
+        js = """
+        const assert = require("node:assert/strict");
+        const check = (change = {}) => {
+            const current=()=>"A", ready=()=>!change.busy, name=()=>null, url=()=>"about:blank";
+            const active={hasAttribute:()=>false, getAttribute:()=>"{A}",
+                linkedBrowser:{isConnected:true,browsingContext:{isActive:true,
+                    currentWindowGlobal:{isCurrentGlobal:true}}}, ...change};
+            const strip=[change.other ? {} : active];
+            return !!(""" + layout._ARCHIVE_EMPTY + """);
+        };
+        assert.equal(check(),true);
+        for (const fault of [{busy:true},{other:true},{hasAttribute:()=>true},{getAttribute:()=>"B"},
+            {linkedBrowser:{isConnected:false}},{linkedBrowser:{isConnected:true,browsingContext:{isActive:false}}},
+            {linkedBrowser:{isConnected:true,browsingContext:{isActive:true,currentWindowGlobal:{isCurrentGlobal:false}}}}])
+            assert.equal(check(fault),false);
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
+
+    def test_busy_tab_reports_only_fixed_categories_without_repeating_add(self):
+        for detail, hit, expected in [("pending", False, "busy-pending-unvisited"),
+                                      ("current", True, "busy-current-visited"),
+                                      ("private text", True, "busy")]:
+            ui = layout.UI.__new__(layout.UI)
+            ui.urls = {"Other": "http://localhost/other"}
+            ui.ctx = SimpleNamespace(pages=SimpleNamespace(visits=list(ui.urls.values()) if hit else []))
+            ui.js = Mock(side_effect=[None, False, "busy", detail])
+            with patch.object(layout.time, "monotonic", side_effect=[0, 1, 15]), \
+                    patch.object(layout.time, "sleep"), \
+                    self.assertRaisesRegex(Mismatch, "^add-selected-page-Other-" + expected + "$"):
+                ui.add("Other")
+            self.assertEqual(sum("g.addTab(" in c.args[0] for c in ui.js.call_args_list), 1)
+
+    def test_sidebar_waits_for_attributed_visible_tab_before_add(self):
+        ctx = SimpleNamespace(key="workspaces.restored-sidebar-workspaces",
+                              pages=SimpleNamespace(first="http://localhost/first"))
+        client = Mock()
+        client.script.side_effect = [True, False, True]
+        with patch.object(layout.time, "sleep") as sleep:
+            layout.UI(ctx, client)
+        sleep.assert_called_once_with(.12)
+        script = client.script.call_args.args[0]
+        self.assertIn(layout._INITIAL_WORKSPACE, script)
+        self.assertIn(layout._SIDEBAR_READY, script)
+        self.assertNotIn("g.addTab(", script)
+        js = """
+        const assert = require("node:assert/strict");
+        const current = () => "A", button = () => ({id:"workspace-A"}), w = {workspacesFuncs:{}};
+        function check(id, rail=true, shown=true, loaded=true) {
+            const active={getAttribute:key=>key==="floorpWorkspaceId" ? id : null};
+            const vertical=()=>rail, strip=shown?[active]:[], ready=()=>loaded;
+            return !!(""" + layout._INITIAL_WORKSPACE + " && " + layout._SIDEBAR_READY + """);
+        }
+        assert.equal(check("A"),true);
+        assert.equal(check("{A}"),true);
+        for (const args of [[null],["B"],["A",false],["A",true,false],["A",true,true,false]])
+            assert.equal(check(...args),false);
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
+
+    def test_added_page_failure_states(self):
+        js = """
+        const assert = require("node:assert/strict");
+        const name=t=>t.page;
+        const good={linkedPanel:"panel",page:"First",label:"First",hasAttribute:()=>false,
+                    linkedBrowser:{webProgress:{isLoadingDocument:false},browsingContext:{currentWindowGlobal:{isCurrentGlobal:true}}}};
+        function check(active, title, tabs=[active]) {
+        """ + layout._ADD_FAILURE + """
+        }
+        assert.equal(check({}, "First"), "unlinked");
+        assert.equal(check({...good,hasAttribute:key=>key==="busy"}, "First"), "busy");
+        assert.equal(check({...good,linkedBrowser:{webProgress:{isLoadingDocument:true}}}, "First"), "loading");
+        assert.equal(check({...good,linkedBrowser:{webProgress:{isLoadingDocument:false}}},"First"),"no-current-document");
+        const other={...good,page:"Other"};
+        assert.equal(check(other, "First", [other,good]), "target-in-background");
+        assert.equal(check(other, "First"), "wrong-url");
+        assert.equal(check({...good,label:"Other"}, "First"), "wrong-label");
+        assert.equal(check(good, "First"), "ready-after-timeout");
+        """
+        subprocess.run(["node", "-e", js], check=True, timeout=10)
+
+    def test_add_timeout_never_retries_or_accepts_late_success(self):
+        for state, reason in (("wrong-label", "wrong-label"), ("ready-after-timeout", "ready-after-timeout"),
+                              ("private text", "unknown"), (RuntimeError("private path"), "unknown")):
+            ui = layout.UI.__new__(layout.UI)
+            ui.urls = {"First": "http://localhost/first"}
+            ui.js = Mock(side_effect=[None, False, state])
+            with self.subTest(state=state), patch.object(layout.time, "monotonic", side_effect=[0, 1, 15]), \
+                    patch.object(layout.time, "sleep"), \
+                    self.assertRaisesRegex(Mismatch, "^add-selected-page-First-" + reason + "$"):
+                ui.add("First")
+            self.assertEqual(sum("g.addTab(" in c.args[0] for c in ui.js.call_args_list), 1)
+            ui.js.assert_called_with(layout._ADD_FAILURE, "First")
+
     def test_context_command_requires_open_menu_and_enabled_member(self):
         helpers = layout._CHROME.split("mac=Services", 1)[1].split("archivePopup=", 1)[0]
         js = """
@@ -39,6 +164,43 @@ class LayoutTest(unittest.TestCase):
         with self.assertRaisesRegex(Mismatch, "unknown-layout-case"):
             layout.run(SimpleNamespace(key="other"))
 
+    def test_sidebar_clean_exit_uses_only_open_current_entries_and_selected_tab(self):
+        ctx = SimpleNamespace(profile=Path("isolated"), pages=SimpleNamespace(first="a", last="b", other="c"))
+        tabs = [{"entries": [{"url": url}, {"url": "old"}], "index": 1} for url in "acb"]
+        win = {"tabs": tabs, "selected": 3}
+        with patch.object(layout.browser, "_session_bytes", return_value=b"clean") as read, \
+                patch.object(layout.browser.session, "decode", return_value={"windows": [win]}) as decode:
+            layout._check_sidebar_session(ctx)
+            read.assert_called_once_with(ctx.profile / "sessionstore.jsonlz4")
+            decode.assert_called_once_with(b"clean")
+            for change, label in (
+                ({"selected": 1}, "selection"),
+                ({"selected": 0}, "selection"),
+                ({"selected": 3.0}, "selection"),
+                ({"tabs": tabs[:2]}, "tab-count"),
+                ({"tabs": tabs[::-1]}, "pages"),
+                ({"tabs": [tabs[0], tabs[0], tabs[2]]}, "pages"),
+                ({"tabs": [*tabs[:2], dict(tabs[2], index=2)]}, "pages"),
+                ({"tabs": [*tabs[:2], dict(tabs[2], index=True)]}, "history"),
+            ):
+                decode.return_value = {"windows": [win | change], "_closedWindows": [win]}
+                with self.subTest(change=change), self.assertRaisesRegex(Mismatch, "^sidebar-saved-" + label + "$"):
+                    layout._check_sidebar_session(ctx)
+            decode.side_effect = ValueError("private data")
+            with self.assertRaisesRegex(Mismatch, "^sidebar-invalid-session$"):
+                layout._check_sidebar_session(ctx)
+
+    def test_invalid_sidebar_session_stops_before_restart(self):
+        ctx = SimpleNamespace(key="workspaces.restored-sidebar-workspaces", prefs={}, launch=Mock())
+        ctx.launch.return_value = unittest.mock.MagicMock()
+        with patch.object(layout, "UI") as ui, patch.object(layout, "_check_sidebar_session",
+                side_effect=Mismatch("sidebar-saved-selection")):
+            ui.return_value.rail.return_value = {"tabs": ["First", "Last"]}
+            with self.assertRaisesRegex(Mismatch, "sidebar-saved-selection"):
+                layout.run(ctx)
+        ctx.launch.assert_called_once_with()
+        ctx.launch.return_value.__exit__.assert_called_once_with(None, None, None)
+
     def test_no_workspace_and_rail_pref_replay_on_restart(self):
         key = "workspaces.restored-sidebar-workspaces"
         ctx = SimpleNamespace(key=key, prefs={"marionette.port": 1234})
@@ -62,8 +224,10 @@ class LayoutTest(unittest.TestCase):
         b = dict(tabs=["Other"], selected="Other", vertical=True)
         second.rail.side_effect = [a]*3 + [b]*4 + [a]*5
         bookmarks = layout.UI.bookmarks
-        with patch.object(layout, "UI", side_effect=[first, second]), patch.object(layout.time, "sleep"):
+        with patch.object(layout, "UI", side_effect=[first, second]), patch.object(layout.time, "sleep"), \
+                patch.object(layout, "_check_sidebar_session") as check:
             self.assertEqual(layout.run(ctx)["stages"], CHECKPOINTS[key])
+        check.assert_called_once_with(ctx)
         self.assertEqual(len(attempts), 2)
         self.assertEqual(attempts[0]["browser.startup.page"], 3)
         self.assertEqual(attempts[1], {"marionette.port": 1234})

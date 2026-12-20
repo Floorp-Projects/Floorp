@@ -3,7 +3,7 @@
 from contextlib import ExitStack
 import time
 
-from dynamic_schema import SCHEMA
+from dynamic_schema import ADDRESS_OPS, SCHEMA, check_address_sequence
 from settings_ui import Mismatch
 
 
@@ -369,8 +369,12 @@ def settled(ctx, client, op, prior):
 
 def run(ctx, steps):
     operations = validate(steps)
+    check_address_sequence(operations)
     trace = []
-    with ExitStack() as stack:
+    with ExitStack() as guest, ExitStack() as stack:
+        if operations[-1] in ADDRESS_OPS:
+            import dynamic_address
+            url = dynamic_address.prepare(ctx, guest)
         client = stack.enter_context(ctx.launch())
         client.context("chrome")
         if client.script(INITIAL) is not True:
@@ -381,6 +385,17 @@ def run(ctx, steps):
         history = [prior["id"]]
         saved = {}
         for index, op in enumerate(operations):
+            if op in ADDRESS_OPS:
+                source = settled(ctx, client, op, prior)
+                if (source["private"] or source["windows"] != 1 or source["tabs"] != 1
+                        or source["page"] not in ("first", "last", "blank")
+                        or source["page"] != prior["page"] or source["id"] != prior["id"]):
+                    raise Mismatch("unexpected-address-source")
+                actual = dynamic_address.measure(ctx, client, url, op, source["page"])
+                actual.update(named=source["named"], tablist=source["tablist"])
+                ctx.capture(f"s{index}")
+                trace.append(dict(op=op, actual=actual))
+                break
             if op == "restart":
                 stack.close()
                 client = stack.enter_context(ctx.launch())

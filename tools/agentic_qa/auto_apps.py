@@ -7,6 +7,7 @@ import platform
 import time
 from urllib.parse import urljoin
 
+import local_pages
 import pwa
 from settings_ui import ControlUnavailable, Mismatch, controls
 
@@ -112,6 +113,79 @@ def capture_windows(ctx, client, label, pages):
         ctx.capture(label + suffix)
 
 
+WINDOW_SEED = """
+const [urls, done] = arguments;
+const w = window.wrappedJSObject;
+let stage = "a-startup";
+async function wait(check) {
+    for (let i = 0; i < 100; i++) {
+        if (check()) return;
+        await new Promise(r => w.setTimeout(r, 100));
+    }
+    throw new Error();
+}
+function ready(tab, selected) {
+    const browser = tab?.linkedBrowser;
+    const context = browser?.browsingContext;
+    return tab?.linkedPanel && !tab.hidden && !tab.closing &&
+        !tab.hasAttribute("pending") && !tab.hasAttribute("busy") &&
+        browser?.isConnected && context?.currentWindowGlobal?.isCurrentGlobal &&
+        (!selected || context.isActive) && browser.webProgress?.isLoadingDocument === false;
+}
+async function seed(win, id, pair, titles, active) {
+    stage = id + "-startup";
+    let g, old;
+    await wait(() => {
+        g = win.gBrowser;
+        if (!win.gBrowserInit?.delayedStartupFinished || !ready(g?.selectedTab, true) ||
+            g.selectedBrowser !== g.selectedTab.linkedBrowser) return false;
+        old = Array.from(g.tabs);
+        return true;
+    });
+    stage = id + "-add";
+    const tabs = pair.map(url => g.addTab(url, {
+        triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+        skipAnimation: true
+    }));
+    stage = id + "-select";
+    g.selectedTab = tabs[active];
+    // A URL may change before the new document and its label have committed.
+    // Do not discard the starter until both pages are actually present.
+    await wait(() => {
+        stage = id + "-select";
+        if (g.selectedTab !== tabs[active] || g.selectedBrowser !== tabs[active].linkedBrowser)
+            return false;
+        return tabs.every((tab, i) => {
+            stage = id + "-load-" + i;
+            const b = tab.linkedBrowser;
+            return ready(tab, i === active) && b.currentURI.spec === pair[i] &&
+                b.contentTitle === titles[i] && tab.label === titles[i];
+        });
+    });
+    stage = id + "-remove";
+    for (const tab of old) g.removeTab(tab, {animate: false});
+}
+(async () => {
+    await seed(w, "a", urls.slice(0, 2), ["First", "Last"], 1);
+    stage = "b-open";
+    await seed(w.OpenBrowserWindow(), "b", urls.slice(2), ["One", "Two"], 0);
+})().then(() => done(true), () => done(stage));
+"""
+_SEED_STAGES = {"b-open"} | {
+    window + "-" + stage for window in ("a", "b")
+    for stage in ("startup", "add", "select", "load-0", "load-1", "remove")
+}
+
+
+def seed_windows(client, pages, urls):
+    result = client.command("WebDriver:ExecuteAsyncScript", {"args": [urls], "script": WINDOW_SEED})["value"]
+    if result is not True:
+        label = result if type(result) is str and result in _SEED_STAGES else "invalid"
+        raise Mismatch("two-window-seed-" + label)
+    for url, title in zip(urls, ("first", "last", "one", "two"), strict=True):
+        require(url in pages.visits, "two-window-seed-missing-" + title)
+
+
 def two_windows(ctx):
     from browser import _session_bytes, session
 
@@ -123,36 +197,7 @@ def two_windows(ctx):
         with ctx.launch() as client:
             client.context("chrome")
             if label == "before":
-                result = client.command("WebDriver:ExecuteAsyncScript", {"args": [urls], "script": """
-                    const [urls, done] = arguments;
-                    const w = window.wrappedJSObject;
-                    const wait = async check => {
-                        for (let i=0; i<100; i++) {
-                            if (check()) return;
-                            await new Promise(r => w.setTimeout(r,100));
-                        }
-                        throw new Error();
-                    };
-                    async function seed(win, pair, active) {
-                        await wait(() => win.gBrowserInit?.delayedStartupFinished &&
-                            win.gBrowser?.selectedTab && !win.gBrowser.selectedBrowser.webProgress.isLoadingDocument);
-                        const g = win.gBrowser;
-                        const old = Array.from(g.tabs);
-                        const tabs = pair.map(url => g.addTab(url, {
-                            triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
-                            skipAnimation: true
-                        }));
-                        g.selectedTab = tabs[active];
-                        await wait(() => tabs.every((t,i) => t.linkedBrowser.currentURI.spec === pair[i] &&
-                            !t.linkedBrowser.webProgress.isLoadingDocument));
-                        for (const t of old) g.removeTab(t, {animate:false});
-                    }
-                    (async () => {
-                        await seed(w, urls.slice(0,2), 1);
-                        await seed(w.OpenBrowserWindow(), urls.slice(2), 0);
-                    })().then(() => done(true), () => done(false));
-                """})["value"]
-                require(result is True and set(ctx.pages.visits) >= set(urls), "two-window-seed")
+                seed_windows(client, ctx.pages, urls)
             observed = until("two-window-state", lambda: window_rows(client.script(WINDOWS), ctx.pages))
             stages[label] = observed
             require(observed == [["First", "Last", "Last"], ["One", "Two", "One"]], "wrong-window-state")
@@ -229,11 +274,22 @@ def stored(path, *expected):
     return identities(path.read_bytes(), *expected)
 
 
-def start_settings(client):
+def prepare_guest(ctx):
+    ctx.prefs.update(pwa.edit_preferences())
+    if platform.system() == "Windows":
+        # A fresh guest's default start tab can remain a remote browser
+        # without a current document. Give the ordinary browser its own
+        # offline page at profile creation, never the Web App's start URL.
+        ctx.prefs.update(local_pages.settings_home(ctx.pages))
+
+
+def start_settings(ctx, client, *, source_page="first"):
     from browser import _bind_settings_tab
 
     client.context("chrome")
     _bind_settings_tab(client)
+    if platform.system() == "Windows":
+        require(local_pages.settings_ready(client, ctx.pages, source_page), "wrong-web-app-starter")
     require(client.script("""
         const {PwaContainerExperiment} = ChromeUtils.importESModule(
             "resource://noraneko/modules/pwa/PwaContainerExperiment.sys.mjs");
@@ -500,14 +556,45 @@ def viewport(client, width):
     client.command("WebDriver:SetWindowRect", rect)
 
 
+_SHOW_APPS = """
+const [expected, done] = arguments;
+const buttons = [...document.querySelectorAll("button")]
+    .filter(b => b.innerText.trim() === "Uninstall App");
+const rows = buttons.map(b => b.parentElement.parentElement);
+if (rows.length !== expected.length || !rows.length) return done(false);
+rows.at(-1).scrollIntoView({block:"end", behavior:"instant"});
+function visible(node) {
+    if (!node?.isConnected) return false;
+    const r = node.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= innerWidth &&
+        r.top >= 0 && r.bottom <= innerHeight &&
+        node.contains(document.elementFromPoint(r.left+r.width/2, r.top+r.height/2));
+}
+requestAnimationFrame(() => requestAnimationFrame(() => {
+    const names = rows.map(row => row.querySelector("p"));
+    done(names.every(visible) && buttons.every(visible) &&
+         expected.every(s => names.filter(n => n.innerText.trim() === s).length === 1) &&
+         rows.every(row => [...row.querySelectorAll("span,button")]
+             .filter(el => el.firstChild?.textContent.trim() === "Container deleted" ||
+                           el.innerText.trim() === "Reset").every(visible)));
+}));
+"""
+
+
+def capture_apps(ctx, client, label, names):
+    result = client.command("WebDriver:ExecuteAsyncScript", {"args": [names], "script": _SHOW_APPS})
+    require(result["value"] is True, "web-app-rows-outside-viewport")
+    ctx.capture(label)
+
+
 def confirm(ctx, store, stages):
     with ctx.launch() as client:
-        start_settings(client)
+        start_settings(ctx, client)
         viewport(client, 1480)
         open_apps(client)
         rows, _ = listed(client, BLUE, pwa.URL, 1, "existing")
         stages["initial"] = [row[1] for row in rows]
-        ctx.capture("initial")
+        capture_apps(ctx, client, "initial", [BLUE, RED])
         dialog(client, BLUE, "Uninstall App")
         text = client.script("return document.querySelector('[role=dialog]').innerText;")
         require(text.count(BLUE) == 1 and RED not in text, "wrong-uninstall-target")
@@ -520,7 +607,7 @@ def confirm(ctx, store, stages):
                 client.command("WebDriver:Refresh")
             rows, _ = listed(client, None, pwa.URL, 1, "existing")
             stages[label] = [row[1] for row in rows]
-            ctx.capture(label)
+            capture_apps(ctx, client, label, [RED])
         client.context("chrome")
     for label in ("before_restart", "after_restart"):
         records = stored(store, None, pwa.URL, 1)
@@ -528,12 +615,12 @@ def confirm(ctx, store, stages):
         stages[label] = [key, ident, container]
         if label == "before_restart":
             with ctx.launch() as client:
-                start_settings(client)
+                start_settings(ctx, client)
                 viewport(client, 880)
                 open_apps(client)
                 rows, _ = listed(client, None, pwa.URL, 1, "existing")
                 stages["restarted"] = [row[1] for row in rows]
-                ctx.capture("restarted")
+                capture_apps(ctx, client, "restarted", [RED])
                 contact(ctx, client)
                 stages["menu"] = menu(ctx, client, records, True)
 
@@ -673,7 +760,7 @@ def observe_rename(client):
 
 def reset(ctx, store, initial, stages):
     with ctx.launch() as client:
-        start_settings(client)
+        start_settings(ctx, client)
         viewport(client, 1480)
         contact(ctx, client)
         menu(ctx, client, initial)
@@ -692,7 +779,7 @@ def reset(ctx, store, initial, stages):
         click("rename-app", DIALOG + '//button[normalize-space(.)="Rename"]')
         rows, _ = observe_rename(client)
         stages["renamed"] = [row[2] for row in sorted(rows, key=lambda item: item[1])]
-        ctx.capture("renamed")
+        capture_apps(ctx, client, "renamed", [OCEAN, RED])
         client.context("chrome")
         created = client.script(CONTAINERS + """
             if (svc.getPublicIdentities().some(c => c.name === arguments[0])) return null;
@@ -715,19 +802,19 @@ def reset(ctx, store, initial, stages):
         remove_disposable(client, created)
         open_apps(client)
         _, stages["deleted_warning"] = listed(client, OCEAN, RED_URL, created, "Container deleted")
-        ctx.capture("deleted_warning")
+        capture_apps(ctx, client, "deleted_warning", [OCEAN, RED])
         click("reset-deleted-container", ROW.format(RED) + '//button[normalize-space(.)="Reset"]')
         _, stages["reset_warning"] = listed(client, OCEAN, RED_URL, 0)
-        ctx.capture("reset")
+        capture_apps(ctx, client, "reset", [OCEAN, RED])
         client.context("chrome")
     stored(store, OCEAN, RED_URL, 0)
     with ctx.launch() as client:
-        start_settings(client)
+        start_settings(ctx, client)
         viewport(client, 880)
         open_apps(client)
         rows, stages["restarted_warning"] = listed(client, OCEAN, RED_URL, 0)
         stages["restarted"] = [v for row in sorted(rows, key=lambda item: item[1]) for v in row[1:]]
-        ctx.capture("restarted")
+        capture_apps(ctx, client, "restarted", [OCEAN, RED])
         client.context("chrome")
     stored(store, OCEAN, RED_URL, 0)
 
@@ -740,7 +827,7 @@ def run(ctx):
     if getattr(ctx, "isolated_guest", False) is not True:
         raise ControlUnavailable("disposable-offline-guest-required")
     uninstall = ctx.key == "pwa.confirm-removal"
-    ctx.prefs.update(pwa.edit_preferences())
+    prepare_guest(ctx)
     if not uninstall:
         # Gecko otherwise permits shortcut writes to report success without
         # doing file I/O under automation. Only enable them in the guest.

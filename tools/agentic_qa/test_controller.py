@@ -193,6 +193,16 @@ class Controller(unittest.TestCase):
             self.ask.return_value = "operator", dict(order=[i["key"] for i in items] + ["generated.navigate"], explore=[])
             plan = ci.instructions(prepared)
             ci.recheck(plan)
+            # The protected Linux workflow installs pointer dependencies from
+            # the complete serialized plan, including during the probe.
+            path = ci.ARTIFACT / "plan.json"
+            for snapshot in (plan, with_feedback(deepcopy(plan))):
+                ci.write_plan(path, snapshot)
+                self.assertIn(b'"pwa.readonly-address"', path.read_bytes())
+                case, = [item for item in read_json(path)["cases"]
+                         if item["key"] == "pwa.readonly-address"]
+                self.assertIn("linux-x64", case["targets"])
+                self.assertIs(case["required"], True)
             receipt("<pre>")
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
@@ -577,7 +587,7 @@ class Controller(unittest.TestCase):
         del plan["feedback"]
         measurements = {"results": [], "receipts": {}}
         steps = list(reversed(generated()["steps"]))
-        self.ask.side_effect = [("operator-2", dict(reason="Check reverse navigation", steps=steps)),
+        self.ask.side_effect = [("operator-2", dict(trigger="bound", reason="Check reverse navigation", steps=steps)),
                                 ("audit-2", dict(approved=True, findings=[]))]
         adapted = ci.adapt(plan, measurements)
         self.assertEqual(adapted["cases"], plan["cases"])
@@ -586,9 +596,48 @@ class Controller(unittest.TestCase):
         self.assertTrue(batch(adapted, TARGET)[-1]["required"])
         self.assertEqual(batch(plan, TARGET), [plan["probe"]])
         for invalid in (generated()["steps"], [dict(op="exec", expect={})] * 2):
-            self.ask.side_effect = [("operator-2", dict(reason="Change expectations", steps=invalid))]
+            self.ask.side_effect = [("operator-2", dict(trigger="bound", reason="Change expectations", steps=invalid))]
             with self.assertRaises(ValueError):
                 ci.adapt(plan, measurements)
+
+    def test_follow_up_revision_is_bounded_independent_and_bound_to_an_image(self):
+        plan = self.pr_plan()
+        del plan["feedback"]
+        before = digest(plan)
+        summary = {"results": [], "receipts": {}}
+        steps = list(reversed(generated()["steps"]))
+        initial = dict(trigger="bound", reason="Check reverse navigation", steps=steps)
+        revised = dict(initial, steps=steps + [steps[0]])
+        reject = dict(approved=False, findings=["Return to Last to verify selection."])
+        accept = dict(approved=True, findings=[])
+        calls = [("designer", initial), ("check", reject), ("revision", revised), ("final", accept)]
+        self.ask.reset_mock()
+        self.ask.side_effect = calls
+        result = ci.adapt(plan, summary)
+        self.assertEqual(digest(plan), before)
+        self.assertEqual(result["feedback"]["initial"], before)
+        self.assertEqual(result["feedback"]["trigger"], "bound")
+        self.assertEqual(result["feedback"]["action"]["steps"], revised["steps"])
+        self.assertEqual(result["feedback"]["revisions"], [dict(proposal=initial, findings=reject["findings"])])
+        self.assertIn("Work as the author", self.ask.call_args_list[0].args[0])
+        self.assertNotIn("revision", self.ask.call_args_list[0].args[1])
+        self.assertEqual(self.ask.call_args_list[2].args[1]["revision"], result["feedback"]["revisions"][0])
+        for invalid in (
+            [("designer", dict(initial, trigger="unseen"))],
+            [calls[0], ("designer", accept)],
+            [calls[0], ("check", dict(approved=False, findings=[]))],
+            [calls[0], ("check", dict(reject, approved=True))],
+            [*calls[:2], ("revision", dict(initial, reason="Same actions again"))],
+            [*calls[:2], ("check", revised)],
+            [*calls[:3], ("designer", accept)],
+            [*calls[:3], ("final", reject)],
+        ):
+            self.ask.reset_mock()
+            self.ask.side_effect = invalid
+            with self.assertRaises(ValueError):
+                ci.adapt(plan, summary)
+            self.assertEqual(self.ask.call_count, len(invalid))
+            self.assertEqual(digest(plan), before)
 
     def test_metadata_only_prepare_binds_original_package_and_current_design(self):
         build = dict(self.pr.run, workflow_id=123, display_title="QA candidate for PR 9")

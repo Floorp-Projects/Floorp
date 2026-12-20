@@ -36,5 +36,14 @@ Never copy a snapshot into a running profile.
   same candidate without URL arguments. Capture both windows before input.
   Require the same two lists and selections with no extra tabs or windows.
 
+- For `panel-sidebar.preference-roundtrip`, use a fresh normal window on every
+  Stable target, including Linux ARM64 and Intel macOS. Observe the default
+  enabled rail. Write the preference externally, first off and then on.
+  After each write inspect the rail and the stored setting, quit cleanly,
+  restart the same profile, and inspect again before any further write.
+  Require an accessible horizontal tab strip, one selected blank tab on
+  restart, no Bookmarks sidebar, nine screenshots and three clean exits.
+  Keep the separate restored vertical layout and tab order checks.
+
 Retain build identity, observations and images for the exact attempt.
 Discard the profile after the case.

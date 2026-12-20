@@ -7,8 +7,8 @@ import platform
 import time
 
 import browser
-from auto_apps import contact, open_menu, require, reset_store, start_settings, until
-from pwa import URL, edit_preferences
+from auto_apps import contact, open_menu, prepare_guest, require, reset_store, start_settings, until
+from pwa import URL
 from settings_ui import ControlUnavailable, Mismatch, controls
 
 
@@ -26,7 +26,7 @@ def seed(ctx):
     app.update(id=ADDRESS_ID, start_url=url, scope=url)
     if platform.system() == "Windows":
         app["pinPromptShown"] = True
-    ctx.prefs.update(edit_preferences())
+    prepare_guest(ctx)
     ctx.prefs.update({"browser.urlbar.trimURLs": False, "browser.startup.page": 1})
     folder = ctx.profile / "ssb"
     folder.mkdir(mode=0o700)
@@ -60,7 +60,7 @@ const ready = checks.every(Boolean);
 """
 
 
-def wait_for_app(client, url, first):
+def wait_for_app(client, url, first, visits, before):
     # Report only fixed labels from the final snapshot, never a URL or page text.
     names = ("window", "init", "document", "navigation", "loading", "focus", "width", "address")
     failures = ["unknown"]
@@ -79,11 +79,13 @@ def wait_for_app(client, url, first):
         if str(exc) != "wrong-app":
             raise
         stage = "initial" if first else "restarted"
-        raise Mismatch("wrong-app-" + stage + "-" + "-".join(failures)) from None
+        requests = visits[before:].count(url)
+        receipt = ("none", "one", "multiple")[min(requests, 2)]
+        raise Mismatch("wrong-app-" + stage + "-" + "-".join(failures) + "-requests-" + receipt) from None
 
 
-def launch_app(ctx, client, url, first):
-    start_settings(client)
+def launch_app(ctx, client, url, first, *, source_page="first"):
+    start_settings(ctx, client, source_page=source_page)
     if first:
         contact(ctx, client)
     existing = set(client.handles())
@@ -91,13 +93,15 @@ def launch_app(ctx, client, url, first):
     _, wait, click, _ = controls(client)
     click("open-web-apps", '//*[@id="appMenu-ssb-button"]')
     wait("missing-app", f'document.getElementById("ssb-{ADDRESS_ID}")?.getClientRects().length')
+    before = len(ctx.pages.visits)
+    require(not first or url not in ctx.pages.visits, "premature-web-app-request")
     click("launch-app", f'//*[@id="ssb-{ADDRESS_ID}"]')
     opened = until("missing-web-app", lambda: set(client.handles()) - existing)
     require(len(opened) == 1, "ambiguous-web-app")
     client.command("WebDriver:SwitchToWindow", {"handle": opened.pop(), "focus": True})
     client.context("chrome")
     client.command("WebDriver:SetWindowRect", {"width": 940 if first else 880, "height": 650, "x": 60, "y": 60})
-    wait_for_app(client, url, first)
+    wait_for_app(client, url, first, ctx.pages.visits, before)
 
 
 def position(client):
@@ -111,7 +115,9 @@ def pointer(client, url, gesture):
     points = client.script(FIELD + """
         if (!ready) return false;
         const kind = arguments[1];
-        const r = field.getBoundingClientRect(), x = Math.round(r.x + 16);
+        const r = field.getBoundingClientRect();
+        // Hit inside the previous 105px drag, never at a selection boundary.
+        const x = Math.round(r.x + 16 + (kind === "partial-menu" ? 52 : 0));
         const y = Math.round(r.y + r.height / 2);
         // Quartz uses screen points, X11 and Win32 use device pixels.
         const scale = arguments[2] === "Darwin" ? 1 : window.devicePixelRatio;
@@ -146,7 +152,7 @@ def pointer(client, url, gesture):
         points = caption_point(*points)
     require(points and len(points) == 3 and all(type(p) is int and p >= 0 for p in points),
             "missing-pointer-target-" + gesture)
-    native_gesture(*points, gesture)
+    native_gesture(*points, "menu" if gesture == "partial-menu" else gesture)
 
 
 def caption_point(pid, candidates):
@@ -293,7 +299,7 @@ def selection(client, url, read, gesture):
             return [field.selectionStart, field.selectionEnd];
         """)
         if current and current == previous and current[1] > current[0]:
-            return current[1] - current[0]
+            return current
         previous = current
         return None
 
@@ -325,7 +331,64 @@ def driver_step(label):
         raise ControlUnavailable(label) from None
 
 
-def activate_copy(client):
+# The trusted controller preserves the existing five operations in order.
+# Never interpret candidate prose as a script or a selector.
+RESTART_STEP = (
+    "For the restarted copy above, start with a collapsed selection. Verify that the trusted context "
+    "menu event expands it to the entire URL before Copy and that the fresh paste matches the full URL."
+)
+
+
+def copy_mode(stage, steps):
+    require(stage in ("initial", "restarted"), "unknown-copy-stage")
+    if stage == "initial":
+        return "initial"
+    if RESTART_STEP in steps:
+        return "restarted"
+    require(len(steps) == 5, "unknown-address-copy-contract")
+    return "initial"  # Original case selects the full address on both launches.
+
+
+def check_partial_menu(client, url, read, selected):
+    with driver_step("check-partial-menu"):
+        bounds = read("""
+            if (field.value !== arguments[0]) return null;
+            return [field.selectionStart, field.selectionEnd];
+        """)
+        require(isinstance(bounds, list) and len(bounds) == 2 and
+                all(type(n) is int for n in bounds) and 0 <= bounds[0] < bounds[1] <= len(url)
+                and bounds == selected and bounds != [0, len(url)], "lost-drag-selection")
+        pointer(client, url, "partial-menu")
+        # Inspect before dismissal. Do not restore the selection or run Copy
+        # here: the separate full-address test owns the clipboard.
+        observed = until("partial-menu", lambda: client.script("""
+            const doc = window.wrappedJSObject.document;
+            const popup = doc.getElementById("textbox-contextmenu");
+            if (popup?.state !== "open") return null;
+            const field = doc.getElementById("urlbar-input");
+            const item = doc.getElementById("edit-contextmenu-copy");
+            const ok = field?.readOnly && field.value === arguments[0] &&
+                doc.commandDispatcher.focusedElement === field &&
+                item && popup.contains(item) && item.getAttribute("command") === "cmd_copy" &&
+                !item.disabled && !item.hidden && !item.collapsed;
+            const range = field?.readOnly && field.value === arguments[0]
+                ? [field.selectionStart, field.selectionEnd] : null;
+            popup.hidePopup();
+            return {range, ok: Boolean(ok)};
+        """, url))
+        require(observed["range"] is not None, "wrong-partial-field")
+        require(observed["range"] == bounds, "changed-partial-selection")
+        require(observed["ok"] is True, "partial-copy-unavailable")
+        wait_menu_closed(client)
+
+
+def wait_menu_closed(client):
+    until("copy-menu-open", lambda: client.script("""
+        return window.wrappedJSObject.document.getElementById("textbox-contextmenu")?.state === "closed";
+    """))
+
+
+def activate_copy(client, stage):
     # A native context menu can take focus from the browser. Check its owner
     # and selected field directly, then let the popup perform normal dismissal.
     return client.script("""
@@ -339,9 +402,55 @@ def activate_copy(client):
             doc.commandDispatcher.focusedElement !== field ||
             field.selectionStart !== 0 || field.selectionEnd !== field.value.length)
             return false;
+        // The product capture handler must have expanded the collapsed range
+        // during the trusted contextmenu event, before the popup processed it.
+        if (arguments[0] === "restarted" && !field.hasAttribute("data-qa-expanded"))
+            return false;
         popup.activateItem(item);
         return true;
-    """)
+    """, stage)
+
+
+def copy_address(client, url, stage, read):
+    # Replace any prior contents before the copy. Do not inspect host clipboard data.
+    with driver_step("prepare-address-copy"):
+        prepared = read("""
+            Components.classes["@mozilla.org/widget/clipboardhelper;1"]
+              .getService(Components.interfaces.nsIClipboardHelper)
+              .copyString("address-not-copied");
+            return true;
+        """)
+        require(prepared is True, "clipboard-not-prepared")
+        if stage == "restarted":
+            # Observe configurePwaAddress's capture listener from a later listener.
+            # Never select text on behalf of the product on this launch.
+            prepared = read("""
+                field.setSelectionRange(0, 0);
+                field.removeAttribute("data-qa-expanded");
+                let collapsedEvent = null;
+                document.addEventListener("contextmenu", e => {
+                    if (e.isTrusted && e.target === field && field.selectionStart === field.selectionEnd)
+                        collapsedEvent = e;
+                }, {once: true, capture: true});
+                field.addEventListener("contextmenu", e => {
+                    if (e === collapsedEvent && field.selectionStart === 0 &&
+                        field.selectionEnd === field.value.length && field.value === arguments[0])
+                        field.setAttribute("data-qa-expanded", "true");
+                }, {once: true});
+                return field.selectionStart === 0 && field.selectionEnd === 0;
+            """)
+        else:
+            require(stage == "initial", "unknown-copy-stage")
+            prepared = read("""
+                field.select();
+                return field.selectionStart === 0 && field.selectionEnd === field.value.length;
+            """)
+    require(prepared is True, "copy-not-prepared")
+    with driver_step("open-address-menu"):
+        pointer(client, url, "menu")
+    with driver_step("activate-address-copy"):
+        until("copy-menu", lambda: activate_copy(client, stage))
+        wait_menu_closed(client)
 
 
 def bind_address_content(client, url):
@@ -368,31 +477,18 @@ def exercise(ctx, client, url, stage):
     """)
     check_address(flags)
     original = position(client)
-    double = selection(client, url, read, "double")
+    start, end = selection(client, url, read, "double")
+    double = end - start
     require(0 < double < len(url), "double-click-range")
     time.sleep(.75)
-    drag = selection(client, url, read, "select")
+    selected = selection(client, url, read, "select")
+    drag = selected[1] - selected[0]
     require(double < drag < len(url), "drag-range")
     ctx.capture(stage + "_selection")
     with driver_step("check-selection-position"):
         stationary = position(client) == original
-    # Replace any prior contents before the copy. Do not inspect host clipboard data.
-    with driver_step("prepare-address-copy"):
-        prepared = read("""
-            Components.classes["@mozilla.org/widget/clipboardhelper;1"]
-              .getService(Components.interfaces.nsIClipboardHelper)
-              .copyString("address-not-copied");
-            field.select();
-            return field.selectionStart === 0 && field.selectionEnd === field.value.length;
-        """)
-    require(prepared is True, "copy-not-prepared")
-    with driver_step("open-address-menu"):
-        pointer(client, url, "menu")
-    with driver_step("activate-address-copy"):
-        until("copy-menu", lambda: activate_copy(client))
-        until("copy-menu-open", lambda: client.script("""
-                return window.wrappedJSObject.document.getElementById("textbox-contextmenu")?.state === "closed";
-            """))
+    check_partial_menu(client, url, read, selected)
+    copy_address(client, url, copy_mode(stage, ctx.steps), read)
     with driver_step("bind-address-content"):
         bind_address_content(client, url)
     with driver_step("prepare-address-paste"):

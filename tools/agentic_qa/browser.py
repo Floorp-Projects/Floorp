@@ -2,7 +2,7 @@
 """Product runner. Install one immutable package and use one isolated profile per case."""
 
 import base64
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import importlib.util
 import json
@@ -121,6 +121,7 @@ def _browser(binary, profile, port, expected, events):
         # A command-line URL requests a competing navigation on every launch.
         host = native.HostProcess(binary, binary, profile, profile.parent, log, env=_env(), open_blank=False)
     client = None
+    stage = "marionette-session"
     try:
         def connect():
             code = host.poll()
@@ -134,8 +135,11 @@ def _browser(binary, profile, port, expected, events):
                 return None
 
         client = native.wait_for("product startup", connect, 60)
+        stage = "verify-session"
         host.verify_session(client.session)
+        stage = "chrome-context"
         client.context("chrome")
+        stage = "product-identity"
         identity = client.script("""
             const {NoranekoConstants:N} = ChromeUtils.importESModule(
               "resource://noraneko/modules/NoranekoConstants.sys.mjs");
@@ -151,12 +155,19 @@ def _browser(binary, profile, port, expected, events):
                 or ("build_id2" in expected and identity["build_id2"] != expected["build_id2"])):
             raise ValueError("Unexpected running product")
         events.append({"boot": identity})
+        stage = None
         yield client, identity
         client.script("window.setTimeout(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit), 300);")
         host.wait(timeout=30)
         if host.returncode != 0:
             raise Regression("unclean-exit")
         events.append({"exit": host.returncode})
+    except TimeoutError:
+        # Do not mislabel a case or shutdown timeout as a startup failure.
+        if stage is None:
+            raise
+        phase = "restart" if any("exit" in event for event in events) else "startup"
+        raise ControlUnavailable(f"{phase}-{stage}-timeout") from None
     finally:
         try:
             if client:
@@ -191,7 +202,7 @@ function check() {
 """
 
 
-def _bind_start_tab(client):
+def _bind_start_tab(client, *, check_home=False):
     """Bind the visible document before the first content action on a fresh profile."""
     _, wait, _, _ = controls(client)
     stage = "inspect-start-tab"
@@ -231,8 +242,10 @@ def _bind_start_tab(client):
         stage = "bind-start-tab"
         client.switch(handle)  # focus=False keeps the user's selection intact.
         stage = "inspect-start-page"
-        wait("missing-visible-start-page", """document.visibilityState === 'visible' &&
-            document.readyState === 'complete'""")
+        visible = "document.visibilityState === 'visible' && document.readyState === 'complete'"
+        if check_home:
+            visible += " && location.href === 'about:robots'"
+        wait("missing-visible-start-page", visible)
         return panel
     except RuntimeError as exc:
         if stage == "inspect-start-page":
@@ -246,21 +259,23 @@ def _bind_start_tab(client):
         raise ControlUnavailable(stage) from None
 
 
-def _bind_settings_tab(client):
+def _bind_settings_tab(client, starter=None):
     # Settings adapters first check chrome preferences, then enter content.
     try:
         _bind_start_tab(client)
     finally:
         client.context("chrome")
+    if starter is not None and not local_pages.settings_ready(client, starter):
+        raise Mismatch("wrong-settings-starter")
 
 
-def _navigate(client):
+def _navigate(client, *, check_home=False):
     """Exercise a real link with WebDriver and confirm the independent HTTP receipt."""
     _, wait, _, _ = controls(client)
     with local_pages.serve() as pages:
         stage = "bind-start-tab"
         try:
-            panel = _bind_start_tab(client)
+            panel = _bind_start_tab(client, check_home=check_home)
             stage = "navigate-first-page"
             client.navigate(pages.first)
             # Navigation completion alone does not guarantee a rendered link.
@@ -310,9 +325,9 @@ def _navigate(client):
         return {"loaded": selected is True and actual == pages.last and pages.visits == [pages.first, pages.last]}
 
 
-def _act(client, step, marker):
+def _act(client, step, marker, *, check_home=False):
     if step == "navigate":
-        return _navigate(client)
+        return _navigate(client, check_home=check_home)
     outcome = client.command("WebDriver:ExecuteAsyncScript", {"script": ACTIONS, "args": [step, marker]})["value"]
     if not isinstance(outcome, dict) or not outcome or any(type(v) is not bool for v in outcome.values()):
         raise Regression("operation-error")
@@ -441,7 +456,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
 
     steps = case["steps"]
     marker = "about:robots#agentic-" + secrets.token_hex(12)
-    with _temporary_directory() as directory:
+    with _temporary_directory() as directory, ExitStack() as servers:
         profile = Path(directory).resolve()
         port = native.unused_port()
         prefs = {"marionette.port": port, "browser.shell.checkDefaultBrowser": False,
@@ -463,6 +478,26 @@ def _case(index, case, candidate, binary, previous, output, proof):
             if steps != ["startup", "recent-backup"] or case["fixture"] != "fresh":
                 raise ValueError("Backup settings need a separate profile")
             prefs.update(backup.PREFS)
+        starter = None
+        panel_home = (platform.system() == "Windows" and case["fixture"] == "fresh"
+                      and case["key"] in {"panel-sidebar.restored-tabs", "panel-sidebar.vertical-tabs"}
+                      and steps[:2] == ["startup", "navigate"])
+        if panel_home:
+            # A remote placeholder may have no document to bind on Windows.
+            # Seed a real document before first launch, outside the HTTP ledger.
+            # Never put this in user.js: reapplying it would overwrite the
+            # homepage and restore mode saved by the prefs action on restart.
+            (profile / "prefs.js").write_text(
+                'user_pref("browser.startup.page", 1);\n'
+                'user_pref("browser.startup.homepage", "about:robots");\n'
+                'user_pref("startup.homepage_welcome_url", "");\n'
+                'user_pref("startup.homepage_welcome_url.additional", "");\n',
+                encoding="utf-8")
+        if platform.system() == "Windows" and ("recent-backup" in steps or "pwa-cancel" in steps):
+            # Never prime the backup history or the app URL. The settings
+            # tab uses a separate server, origin and request ledger.
+            starter = servers.enter_context(local_pages.serve())
+            prefs.update(local_pages.settings_home(starter))
         (profile / "user.js").write_text("".join(
             f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
         ), encoding="utf-8")
@@ -484,10 +519,14 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         raise ValueError("Unexpected upgrade order")
                     expected = candidate["previous"] if previous else candidate
                     executable = prior_binary if previous else candidate_binary
+                    # Keep the restored profile and session, but bind a fresh
+                    # transport endpoint after each verified shutdown.
+                    if events:
+                        prefs["marionette.port"] = native.unused_port()
                     (profile / "user.js").write_text("".join(
                         f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
                     ), encoding="utf-8")
-                    with _browser(executable, profile, port, expected, events) as (client, identity):
+                    with _browser(executable, profile, prefs["marionette.port"], expected, events) as (client, identity):
                         if not previous:
                             row.update(version=identity["version"], build_id=identity["build_id"])
                         if not _act(client, "startup", marker).get("ready"):
@@ -498,6 +537,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
 
                 with local_pages.serve() as pages:
                     ctx = Scenario(case["key"], profile, prefs, pages, launch, capture)
+                    ctx.steps = tuple(case["steps"])
                     if ctx.key.startswith("pwa.") and not ctx.isolated_guest:
                         raise ValueError("Offline hosted guest required")
                     if case["automation"] == "generated":
@@ -536,10 +576,10 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         elif step == "update":
                             values = {"updated": events[0]["boot"]["build_id2"] != identity["build_id2"]}
                         elif step == "pwa-cancel":
-                            _bind_settings_tab(client)
+                            _bind_settings_tab(client, starter)
                             values = pwa.cancel(client, capture_prompt)
                         elif step == "recent-backup":
-                            _bind_settings_tab(client)
+                            _bind_settings_tab(client, starter)
                             with local_pages.serve() as pages:
                                 record, delay_ms = backup.save(client, pages, capture_page)
                             if delay_ms > backup.CLICK_WINDOW_MS:
@@ -550,7 +590,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
                             values = dict(first_page_saved=True, followed_link=True, manual_backup=True,
                                           current_history=history == backup.EXPECTED_HISTORY)
                         else:
-                            values = _act(client, step, marker)
+                            values = _act(client, step, marker, check_home=panel_home)
                         # Persist the verdict before capture and process shutdown.
                         # Neither can downgrade a product failure to an outage.
                         if not all(values.values()):

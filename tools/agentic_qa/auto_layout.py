@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Packaged Workspaces exercises. Selectors and commands are trusted constants."""
 import json
+import platform
 import time
 from urllib.parse import urljoin
 
@@ -31,6 +32,11 @@ def _prefs(key):
         "floorp.panelSidebar.enabled": True, "sidebar.verticalTabs": vertical,
         "privacy.userContext.enabled": True, "privacy.userContext.ui.enabled": True,
     })
+    if key == "workspaces.archive-history" and platform.system() == "Windows":
+        # The workspace service opens the homepage in both empty workspaces.
+        # Use a real built-in document without visiting the measured origin.
+        prefs.update({"browser.startup.page": 1, "browser.startup.homepage": "about:robots",
+                      "startup.homepage_welcome_url": "", "startup.homepage_welcome_url.additional": ""})
     if vertical:
         prefs["browser.startup.page"] = 3
     return prefs
@@ -62,6 +68,32 @@ const w=window.wrappedJSObject, d=w.document, g=w.gBrowser, tabs=[...g.tabs], ac
 """
 
 
+_INITIAL_WORKSPACE = "w.workspacesFuncs && button('A')?.id==='workspace-'+current()"
+_SIDEBAR_READY = """vertical() && strip.includes(active) && ready(active) &&
+    !!current() && active.getAttribute('floorpWorkspaceId')?.replace(/[{}]/g,'')===current()"""
+
+# An empty tab can appear in the strip before workspace attribution or
+# document activation. Check both together before adding a real page.
+_EMPTY = "strip.length===1 && !name(active) && url(active).startsWith('about:')"
+_ARCHIVE_EMPTY = _EMPTY + """ && strip[0]===active && ready(active) && !active.hasAttribute("pending") &&
+    !!current() && active.getAttribute("floorpWorkspaceId")?.replace(/[{}]/g,"")===current() &&
+    active.linkedBrowser.isConnected && active.linkedBrowser.browsingContext?.isActive &&
+    active.linkedBrowser.browsingContext.currentWindowGlobal?.isCurrentGlobal"""
+
+
+_ADD_FAILURE = """
+    if (!active?.linkedPanel) return "unlinked";
+    if (active.hasAttribute("busy")) return "busy";
+    if (active.linkedBrowser.webProgress.isLoadingDocument) return "loading";
+    if (!active.linkedBrowser.browsingContext?.currentWindowGlobal?.isCurrentGlobal) return "no-current-document";
+    if (name(active)!==arguments[1]) {
+        return tabs.some(t=>t!==active && t.linkedPanel && name(t)===arguments[1])
+            ? "target-in-background" : "wrong-url";
+    }
+    return active.label!==arguments[1] ? "wrong-label" : "ready-after-timeout";
+"""
+
+
 class UI:
     def __init__(self, ctx, client):
         self.ctx, self.client = ctx, client
@@ -69,8 +101,12 @@ class UI:
                      ("First", "Last", "Other", "Closed", "Left", "Right", "One", "Two")}
         self.names = {v: k for k, v in self.urls.items()}
         self.wait("workspaces-startup", "w.gBrowserInit.delayedStartupFinished && ready(active)")
-        if ctx.key != "workspaces.reopen-layout":
-            self.wait("initial-workspace", "w.workspacesFuncs && button('A')?.id==='workspace-'+current()")
+        if ctx.key == "workspaces.restored-sidebar-workspaces":
+            # The workspace button alone does not establish that the selected
+            # tab has been attributed and moved to the rendered vertical strip.
+            self.wait("initial-workspace-rail", _INITIAL_WORKSPACE + " && " + _SIDEBAR_READY)
+        elif ctx.key != "workspaces.reopen-layout":
+            self.wait("initial-workspace", _INITIAL_WORKSPACE)
 
     def js(self, code, *args):
         return self.client.script(_CHROME + code, self.names, *args)
@@ -106,10 +142,35 @@ class UI:
               triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
             g.selectedTab=t;
         """, self.urls[title], container)
-        self.selected(title, "added")
+        try:
+            self.selected(title, "added")
+        except Mismatch as error:
+            if str(error) != "selected-page-" + title + "-added":
+                raise
+            # One read-only sample after timeout. Never retry or export page text.
+            try:
+                state = self.js(_ADD_FAILURE, title)
+            except Exception:
+                state = None
+            if state not in ("unlinked", "busy", "loading", "no-current-document", "target-in-background",
+                             "wrong-url", "wrong-label", "ready-after-timeout"):
+                state = "unknown"
+            if state == "busy":
+                try:
+                    detail = self.js("""
+                        if (name(active)!==arguments[1]) return "different";
+                        return active.linkedBrowser.browsingContext?.currentWindowGlobal?.isCurrentGlobal
+                            ? "current" : "pending";
+                    """, title)
+                    if detail in ("different", "current", "pending"):
+                        hit = self.urls[title] in self.ctx.pages.visits
+                        state += "-" + detail + ("-visited" if hit else "-unvisited")
+                except Exception:
+                    pass
+            raise Mismatch("add-selected-page-" + title + "-" + state) from None
 
     def replace_start(self, title):
-        self.wait("expected-empty-workspace", "strip.length===1 && !name(active) && url(active).startsWith('about:')")
+        self.wait("expected-empty-workspace", _ARCHIVE_EMPTY if self.ctx.key == "workspaces.archive-history" else _EMPTY)
         self.add(title)
         self.js("g.removeTab(strip[0],{animate:false});")
         self.wait("initial-tab-closed", "strip.length===1 && strip[0]===active")
@@ -202,6 +263,34 @@ class UI:
         }).length""")
 
 
+def _check_sidebar_session(ctx):
+    # The next launch consumes this file before Marionette can report a boot.
+    # Inspect only the clean exit data, without flushing or rewriting the profile.
+    data = browser._session_bytes(ctx.profile / "sessionstore.jsonlz4")
+    try:
+        windows = browser.session.decode(data)["windows"]
+        _require(isinstance(windows, list) and len(windows) == 1, "sidebar-saved-window")
+        window = windows[0]
+        tabs, selected = window["tabs"], window["selected"]
+        _require(isinstance(tabs, list) and len(tabs) == 3, "sidebar-saved-tab-count")
+        urls = []
+        for tab in tabs:
+            entries = tab["entries"]
+            index = tab.get("index", len(entries))
+            _require(isinstance(entries, list) and type(index) is int and 1 <= index <= len(entries),
+                     "sidebar-saved-history")
+            urls.append(entries[index - 1]["url"])
+    except (ValueError, KeyError, TypeError):
+        raise Mismatch("sidebar-invalid-session") from None
+    # B can be interleaved with A. Its placement is not part of the visible order.
+    pages = ctx.pages
+    _require(urls.count(pages.other) == 1 and
+             [url for url in urls if url != pages.other] == [pages.first, pages.last],
+             "sidebar-saved-pages")
+    _require(type(selected) is int and 1 <= selected <= len(urls) and urls[selected - 1] == pages.last,
+             "sidebar-saved-selection")
+
+
 def _sidebar(ctx, prefs):
     with ctx.launch() as client:
         ui = UI(ctx, client)
@@ -215,6 +304,7 @@ def _sidebar(ctx, prefs):
         ui.switch("A")
         ui.selected("Last")
         _require(ui.rail()["tabs"] == ["First", "Last"], "source-strip")
+    _check_sidebar_session(ctx)
     for key in prefs:
         ctx.prefs.pop(key, None)
     with ctx.launch() as client:
@@ -334,7 +424,7 @@ def _archive(ui):
     client = ui.client
     ui.replace_start("Other")
     ui.switch("B")
-    ui.wait("empty-workspace-b", "strip.length===1 && !name(active) && url(active).startsWith('about:')")
+    ui.wait("empty-workspace-b", _ARCHIVE_EMPTY)
     _require(ui.js("""
         const {ContextualIdentityService:cis}=ChromeUtils.importESModule(
             'moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs');
@@ -453,6 +543,23 @@ def _members(ui):
         split:tabs[3].splitview.tabs.map(name),urls:tabs.slice(1).map(name),strip:strip.map(name)}""")
 
 
+def _inspect_panes(ui):
+    ui.select(3, "Left")
+    # The initial split may already show Left and Right. Also show the full
+    # address of the selected restored pane so its source is visible.
+    ui.reveal_url("Left")
+    ui.wait("split-panes-not-visible", """tabs.length===5 && name(tabs[0])==='Settings' &&
+        active===tabs[3] && name(active)==='Left' && w.gURLBar.focused &&
+        w.gURLBar.untrimmedValue===url(active) &&
+        tabs.slice(3).every(t=>visible(t.linkedBrowser)&&ready(t)&&t.linkedBrowser.contentTitle===name(t)) &&
+        tabs[3].linkedBrowser.getBoundingClientRect().right <= tabs[4].linkedBrowser.getBoundingClientRect().left""")
+    panes = ui.js("""return tabs.slice(3).filter(t=>visible(t.linkedBrowser))
+        .sort((a,b)=>a.linkedBrowser.getBoundingClientRect().left-b.linkedBrowser.getBoundingClientRect().left)
+        .map(t=>t.linkedBrowser.contentTitle)""")
+    ui.snap("panes")
+    return panes
+
+
 def _layout(ui):
     ctx, client = ui.ctx, ui.client
     _, wait, click, open_page = controls(client)
@@ -523,14 +630,7 @@ def _layout(ui):
     ui.wait("expanded-settings-url", "w.gURLBar.focused && name(active)==='Settings' && "
             "w.gURLBar.untrimmedValue===url(active)")
     ui.snap("expanded")
-    ui.select(3, "Left")
-    ui.wait("split-panes-not-visible", """tabs.length===5 && name(tabs[0])==='Settings' &&
-        tabs.slice(3).every(t=>visible(t.linkedBrowser)&&ready(t)&&t.linkedBrowser.contentTitle===name(t)) &&
-        tabs[3].linkedBrowser.getBoundingClientRect().right <= tabs[4].linkedBrowser.getBoundingClientRect().left""")
-    panes = ui.js("""return tabs.slice(3).filter(t=>visible(t.linkedBrowser))
-        .sort((a,b)=>a.linkedBrowser.getBoundingClientRect().left-b.linkedBrowser.getBoundingClientRect().left)
-        .map(t=>t.linkedBrowser.contentTitle)""")
-    ui.snap("panes")
+    panes = _inspect_panes(ui)
     return dict(group=initial["members"], split=initial["split"], source_label=initial["labels"][0],
                 restored_labels=restored["labels"], restored_members=restored["members"],
                 restored_split=restored["split"], restored_urls=restored["urls"], cleared=cleared,

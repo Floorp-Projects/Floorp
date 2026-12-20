@@ -20,6 +20,37 @@ class Pages(NamedTuple):
     visits: list[str]
 
 
+def settings_home(pages):
+    """An ordinary starter document distinct from any document under test."""
+    return {
+        "browser.startup.page": 1,
+        "browser.startup.homepage": pages.first,
+        "startup.homepage_welcome_url": "",
+        "startup.homepage_welcome_url.additional": "",
+    }
+
+
+def settings_ready(client, pages, source_page="first"):
+    # Fixed settings tests still require First. Generated address tests bind
+    # the page just measured, without navigating away to manufacture readiness.
+    if source_page == "blank":
+        return client.script("""
+            const b = window.wrappedJSObject.gBrowser.selectedBrowser;
+            return ["about:blank", "about:newtab", "about:home"].includes(b.currentURI.spec) &&
+                b.browsingContext?.currentWindowGlobal?.isCurrentGlobal === true &&
+                b.webProgress.isLoadingDocument === false;
+        """) is True
+    if source_page not in ("first", "last"):
+        return False
+    url = pages.first if source_page == "first" else pages.last
+    return client.script("""
+        const b = window.wrappedJSObject.gBrowser.selectedBrowser;
+        return b.currentURI.spec === arguments[0] && b.contentTitle === arguments[1] &&
+            b.browsingContext?.currentWindowGlobal?.isCurrentGlobal === true &&
+            b.webProgress.isLoadingDocument === false;
+    """, url, source_page.title()) is True and url in pages.visits
+
+
 @contextmanager
 def serve():
     prefix = "/" + secrets.token_hex(12)

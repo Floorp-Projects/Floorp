@@ -64,7 +64,7 @@ def changed_paths(base):
 
 
 if __name__ == "__main__":
-    full = os.environ["GITHUB_EVENT_NAME"] not in ("pull_request", "push")
+    full = os.environ["GITHUB_EVENT_NAME"] not in ("pull_request", "merge_group", "push")
     base = os.environ["BASE_SHA"]
     paths = [] if full else changed_paths(base)
     result = plan(paths, full, bool(paths) and platform_lines_changed(base))

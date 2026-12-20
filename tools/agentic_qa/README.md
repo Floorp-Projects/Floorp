@@ -107,6 +107,25 @@ operations from applicable affected cases, beginning with startup.
   case bindings, action logs, package identity, shutdown, observations and
   PNGs. [Visual review](visual.py) removes ancillary PNG metadata and requires
   a specific consistent observation for every submitted image in order.
+  [The pixel reader](vision_report.py) examines each complete screenshot
+  and additionally reads a right-edge crop for generated panel observations.
+  Within the outer 40 pixels, a visible rail must have at least three
+  separate bands of contrast (72 levels in a color channel across at least
+  three consecutive rows). A flat crop or explicit absence of icons
+  contradicts a visible rail.
+  It verifies the ordered labels, stripped PNG hashes, target, model and
+  plan digest before submitting the captions and measurements to ACP.
+  Each turn gets measurements for the pictured cases. For local fixtures,
+  the reviewer can compare sparse OCR and captions with bands of dark
+  pixels in the top-left 220 by 240 pixels of the frame. A tab title and
+  a heading in the content area can have the same text. Band coordinates
+  help distinguish them but cannot establish the text or a passing result.
+  A rejected response reports only the error category and a one-based
+  position in the target's ordered frames. For a count mismatch the
+  position is the first frame of the affected turn.
+  Captions are untrusted data. Neither a model's opinion nor a change in
+  background color proves the expected state. The observations retain
+  the per-frame readings and ACP assessments for review.
   Independent per-target sessions and a cross-platform observer can flag
   discrepancies. An empty findings list alone cannot pass a run. CI
   rechecks evidence and provenance before writing `verdict.json`.
@@ -311,8 +330,8 @@ will fit, or that a provider has remaining quota.
   and 12,000 characters of title and body combined. Additional related
   context is limited to eight files, 48 KiB each and 96 KiB total.
   At most 12 portions, two proposals, 24 portion reviews and two combined
-  reviews fit within the **1,200 second** design deadline. Each turn is
-  limited to 120 seconds, 160,000 input bytes and 32,768 answer bytes.
+  reviews fit within the **1,200 second** design deadline. Inspection turns allow
+  120 seconds. Design and independent review turns allow 180 seconds, each with 160,000 input bytes and 32,768 answer bytes.
   The validated design must fit in 16,384 bytes. Malformed answers and
   transport failures do not trigger a design retry.
 - The separate static audit targets 97,000 serialized input characters
@@ -322,10 +341,25 @@ will fit, or that a provider has remaining quota.
   and audited follow-up. Stable can propose up to twelve additions within
   the case limit. PR packaging allows three concurrent jobs of 90 minutes each.
   Product jobs run at most three at once, 25 minutes each. Controller jobs
-  allow 49 minutes for planning, 22 for adaptation and 37 for verification.
+  allow 49 minutes for planning, 38 for adaptation and 37 for verification.
+  The probe includes 16 minutes for pixel inference. A separate matrix
+  reads each target in parallel (up to three jobs at once), with 90 minutes
+  of inference per job and a 100 minute job limit. The gate rechecks
+  all original evidence and requires every protected job's exact output
+  artifact ID and SHA-256 before independent visual assessment.
+  Product timing assertions and ACP budgets are unchanged.
   Builds and Mira run in parallel. Planning waits up to 25 minutes for
   a missing receipt, rechecking the PR and main every 30 seconds. A signed
   failure ends the wait.
+- [The runtime](vision_runtime.py) downloads the pinned
+  [llama.cpp b13494](https://github.com/ggml-org/llama.cpp/releases/tag/b13494)
+  and [Qwen3-VL 2B Q4_K_M with Q8_0 projection](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/tree/52d6c8ffea26cc873ac5ad116f8631268d7eb503)
+  on the standard x64 Ubuntu controller, about 1.58 GB per job.
+  Verify sizes and SHA-256 values on upgrades. The inference step receives
+  no controller credentials. Each image runs in a fresh network namespace
+  and chroot as an unprivileged user, with a 90 second watchdog, up to
+  512 image tokens and 128 generated tokens. Missing downloads or unclear
+  observations block the gate. Never switch to text-only self-attestation.
 - [Controller ACP](devin.py) pins `swe-2-flash-medium` with a 135 second
   turn limit, 256 KiB text input and a 2 MiB response stream. A visual turn
   admits at most 12 images and 8 MiB of PNG data. Each visual session
@@ -451,7 +485,7 @@ Protect main and restrict the GitHub Environment `agentic-qa-controller`
 to main. Store `WINDSURF_API_KEY` only there. Use a dedicated service
 user with [Devin CLI access](https://docs.devin.ai/cli/enterprise/devin-auth).
 Verify spend limits, pinned CLI archive and binary hashes, ACP v1 model
-selection and image support before shadowing. Rotate by provisioning a
+selection and isolated pixel inference before shadowing. Rotate by provisioning a
 replacement, updating the environment secret, verifying a shadow session
 and revoking the old key. On suspected exposure revoke immediately, stop
 affected runs and investigate access history.
@@ -472,6 +506,45 @@ policy with CI. The model process must never receive signing credentials.
 Linux controllers require OpenSSL 3. Use one worker per persistent queue.
 Verify startup identities in the service journal and log only bounded
 stage, revision, portion, size, timing and verdict diagnostics.
+
+### Packaged Web App address checks
+
+The protected runner records the exact drag range before opening the native
+Copy menu inside it. A changed range, missing field and unavailable Copy
+command are distinct failures. Dismiss this menu without copying. The next
+gesture owns the disposable guest clipboard.
+
+The original five steps select all before copying on both launches. The
+additional restart step declared by `auto_address.RESTART_STEP` requires
+a collapsed selection instead on the second launch. Observe the same trusted
+context-menu event before and after the field handler. Require full selection
+before activating Copy and verify the paste in a fresh page. The controller
+preserves mandatory steps across revisions. An unrecognized extension cannot
+fall back to the original five steps. No candidate code is loaded by the runner.
+
+### Generated Web App address checks
+
+On an isolated hosted guest only, end a generated case or measured follow-up
+with `pwa_copy_address` or `pwa_copy_selection`. Precede it only with navigation
+to the two fixture pages, active or accessibility inspection, or normal-session
+restart. The source window must be the sole normal window. Measure its named
+controls and tab list immediately before opening the seeded loopback app.
+Restart before this operation does not prove persistence of the Web App.
+
+For the design tool only, emit an address case's `steps` as an object with
+`prefix` (1–11 allowed steps) and `terminal` (one address step). Use separate
+cases for the two copy gestures. Ordinary cases remain arrays. The worker
+flattens the object before validation and independent review. Signed cases
+and measured follow-ups retain the flat format and identical sequence rules.
+On Windows the generated launch checks the source page measured just before
+launch. Fixed settings and Web App cases still require the First fixture.
+
+The first operation variant opens the native menu from a collapsed caret.
+The second opens it inside a real drag selection. Both require a trusted
+menu event, the exact range at command activation, and a trusted paste matching
+the expected full URL or substring in the fixture. No clipboard contents
+are returned. The final step screenshot shows the paste. These operations
+supplement the fixed two-launch regression and do not replace it.
 
 ### Trial and status rollout
 
