@@ -1310,7 +1310,7 @@ export async function runAllTests(): Promise<void> {
       fn: testCompletedResizePersists,
     },
     {
-      name: "external panel preference changes update the open window",
+      name: "open window reflects panel preference on, off and back on",
       fn: testExternalPanelPreference,
     },
     {
