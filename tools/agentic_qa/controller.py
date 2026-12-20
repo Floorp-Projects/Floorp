@@ -254,6 +254,20 @@ def interaction(items, steps, name):
                 expect={k: True for s in steps for k in cases.OPERATIONS[s]})
 
 
+def pr_schedule(items, candidates, impacted):
+    """Compile the reviewed inventory, never reconstruct it from model output."""
+    order = sorted((item["key"] for item in items), key=lambda key: key not in impacted)
+    explore = []
+    for target in candidates:
+        available = {step for item in items if item["key"] in impacted
+                     and item["automation"] == "auto" and target in item["targets"]
+                     for step in item["steps"]}
+        steps = [op for op in ("startup", "navigate", "sidebar", "tabs", "windows") if op in available][:4]
+        if len(steps) >= 2 and steps[0] == "startup" and len(steps) > len(explore):
+            explore = steps
+    return dict(order=order, explore=explore)
+
+
 def instructions(plan):
     context = plan.pop("context")
     items = context["cases"]
@@ -306,8 +320,7 @@ def instructions(plan):
             audit["daylight_excluded"] = context["daylight_excluded"]
     audit.update(approved=True, findings=[], digest=digest(items))
 
-    # Let ACP schedule the sealed batches and select one bounded exploration.
-    # It cannot delete cases, relax an oracle or send executable text.
+    # Prioritize affected batches without changing any audited expectation.
     changed = {entry["path"] for entry in context["diff"]}
     impacted = []
     for item in items:
@@ -315,7 +328,11 @@ def instructions(plan):
         if (folder is None or item["spec"] in changed or item["source"] in changed or
                 folder != Path(".") and any(path.startswith(folder.as_posix() + "/") for path in changed)):
             impacted.append(item["key"])
-    executor, selection = role("run", """
+    if plan["mode"] == "pr":
+        selection = pr_schedule(items, plan["candidates"], impacted)
+        executor = "controller-" + digest([plan["run"], plan["attempt"], audit["digest"]])
+    else:
+        executor, selection = role("run", """
 Return {"order":[all case keys in priority order],"explore":[]}. Include each case once.
 Prioritize impacted case keys. For an optional interaction use 2-4 distinct
 action names in explore, starting with startup. Use only operations present in the
@@ -324,8 +341,7 @@ If no impacted case supports an interaction, leave it empty.
 When probe_actions is present also return "probe" with 2-4 distinct actions
 starting with startup from probe_actions. This diagnostic is mandatory.
 """, {"cases": run_cases(items, plan["candidates"]), "impacted": impacted,
-      **({"probe_actions": probe_actions(items)} if plan["mode"] == "stable" else
-         {"change": plan["change"], "audited_design": audit["design"]})})
+      "probe_actions": probe_actions(items)})
     require(executor and executor not in (audit.get("author"), audit.get("reviewer")), "Independent executor required")
     order = selection["order"]
     require(isinstance(order, list) and sorted(order) == sorted(c["key"] for c in items),
