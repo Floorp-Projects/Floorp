@@ -149,3 +149,30 @@ def contrast_bands(png_bytes):
         else:
             length = 0
     return count
+
+
+def dark_marks(png_bytes):
+    """Locate dark foreground in the upper left, including chrome and page text."""
+    width, height, _, channels, transparency, raw = _decode(png_bytes)
+    if channels < 3 or transparency:
+        return None
+    marks = []
+    for y, row in enumerate(_rows(raw, width, channels, width)):
+        if y >= 240:
+            break
+        xs = []
+        for x in range(min(220, width)):
+            i = x * channels
+            if (channels == 3 or row[i + 3] == 255) and max(row[i:i + 3]) < 120:
+                xs.append(x)
+        if not xs:
+            continue
+        if not marks or marks[-1][3] < y - 1:
+            marks.append([xs[0], y, xs[-1], y, len(xs)])
+        else:
+            box = marks[-1]
+            box[0] = min(box[0], xs[0])
+            box[2] = max(box[2], xs[-1])
+            box[3] = y
+            box[4] += len(xs)
+    return dict(size=[width, height], bands=marks[:16], truncated=len(marks) > 16)
