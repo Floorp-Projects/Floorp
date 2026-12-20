@@ -202,6 +202,45 @@ class VisualTest(unittest.TestCase):
         self.assertEqual(links[a]["op"], "panel_on")
         self.assertIsNone(links[a]["same_strip_as"])
 
+    def test_each_frame_has_only_its_own_component_measurements(self):
+        trace = [{"op": "window_new", "actual": {"windows": 2}},
+                 {"op": "inspect_sidebar", "actual": {"panel": True, "sidebar": False,
+                  "sidebarOpen": False, "sidebarVisible": False, "panelEnabled": True}}]
+        entry = {"key": "generated.panel", "status": "pass", "observed": {
+            "trace": trace, "captures": {"s0": "open.png", "s1": "inspect.png"}}}
+        a, b = ("generated.panel/" + n + ".png" for n in ("open", "inspect"))
+        with patch.object(visual, "read_json", return_value=[entry]):
+            links = visual.panel_links(self.root, [[(a, frame(1)), (b, frame(1))]])
+        self.assertEqual(links[a]["measured"], {"windows": 2})
+        self.assertEqual(links[b]["measured"], {
+            "floorpRightIconRailVisible": True, "bookmarksSidebarVisible": False,
+            "firefoxSidebarControllerOpen": False, "firefoxSidebarBoxVisible": False,
+            "floorpPanelSidebarPref": True})
+        self.assertEqual(links[b]["same_strip_as"], a)
+        self.assertFalse(trace[1]["actual"]["sidebar"])
+
+    def test_timeline_does_not_project_final_selection_onto_prior_captures(self):
+        key = "workspaces.reopen-layout"
+        values = dict(restored_labels=["QA Pair"], restored_members=["One", "Two"],
+                      restored_urls=["One", "Two", "Left", "Right"], restored_split=["Left", "Right"],
+                      visible_panes=["Left", "Right"], selected="Left", panes_outside_group=True)
+        rows = [dict(key=key, measured=dict(stages=values))]
+        a, b = key + "/13-reopened.png", key + "/13-panes.png"
+        frames = visual.stage_measurements([a, b], rows)
+        self.assertNotIn("selected", frames[a])
+        self.assertEqual(frames[a]["restored_labels"], ["QA Pair"])
+        self.assertEqual(frames[b]["selected"], "Left")
+        key = "workspaces.container-history"
+        rows = [dict(key=key, measured=dict(stages=dict(
+            sequence=["Last", "First", "about:blank"], containers=[1]*3,
+            selected=[True]*3, positions=[3, 2, 1])))]
+        name = key + "/11-blank.png"
+        frame = visual.stage_measurements([name], rows)[name]
+        self.assertEqual((frame["position"], frame["historyEntry"], frame["pageContent"]),
+                         (1, "about:blank", "empty document"))
+        with self.assertRaises(KeyError):
+            visual.stage_measurements([key + "/11-unbound.png"], rows)
+
     def test_combined_limits_and_preflight_before_acp(self):
         half = bytes(4 * 1024**2)
         full = half + half

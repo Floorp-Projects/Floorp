@@ -218,7 +218,12 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(data["pixel_observations"], self.report["frames"])
             self.assertEqual(data["capture_operations"], {})
             self.assertEqual(data["panel_links"][data["labels"][1]]["op"], "panel_off")
-            self.assertEqual(data["observations"], observations)
+            self.assertEqual(data["observations"], [])
+            frames = [data["panel_links"][label] for label in data["labels"]]
+            self.assertEqual([f["op"] for f in frames], [step["op"] for step in self.trace])
+            self.assertEqual([f["measured"] for f in frames], [
+                {"floorpRightIconRailVisible": True}, {"floorpRightIconRailVisible": False},
+                {"windows": 2}])
             self.assertEqual(set(data["dark_marks"]), set(data["labels"]))
             self.assertIn("dark_marks", instructions)
             calls.append(data)
