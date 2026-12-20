@@ -489,7 +489,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             answer = self.impact() | ratings | dict(reviewed=[path], reason=path + " affects device routing.")
             independent = AsyncMock()
             independent.complete_with_tools.return_value = json.dumps(answer)
-            factory = Mock(side_effect=[self.model, independent] * 3)
+            factory = Mock(side_effect=[self.model, independent] * 5)
             with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser", matrix: "purpose"})), \
                     patch("design_context.enrich", AsyncMock(return_value={matrix: "purpose", path: "new"})), \
                     patch("design.generate", AsyncMock(return_value=plan)), \
@@ -519,6 +519,19 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(independent.complete_with_tools.await_count, attempts)
                 self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
                 self.assertTrue(self.rows[-1]["body"].startswith(prefix + original + "\n<pre>"))
+                if expected != set() and expected != ALL:
+                    # Repeat the edit from the second signed design, this time
+                    # interrupting static review before operator recovery.
+                    self.rows.pop()
+                    with patch.object(worker, "assess", AsyncMock(
+                            side_effect=worker.AuditError("portion-1", "timeout"))):
+                        await worker.review(*self.args)
+                    failed = self.rows[-1]
+                    self.assertTrue(worker.recoverable(failed, 9, BASE, HEAD, self.files, failed["id"]))
+                    await worker.review(*self.args, retry_id=failed["id"])
+                    self.assertEqual(independent.complete_with_tools.await_count, attempts)
+                    self.assertTrue(self.rows[-1]["body"].startswith(prefix + original + "\n<pre>"))
+                    self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
                 self.pr.pop("title")
             with patch.object(controller, "github_api", return_value=self.rows[-1]):
                 args = list(TRACKED.values()), 9, BASE, HEAD, self.files, self.rows[-1]['id']

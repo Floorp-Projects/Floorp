@@ -710,45 +710,48 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                     LOG.warning("QA #%d rejected recovery review=%d", number, retry_id)
                     return
                 LOG.info("QA #%d operator recovery review=%d", number, retry_id)
-            else:
-                # Count distinct signed deliveries for this exact comparison and
-                # policy across all pages. An edit cannot reopen a failed audit.
-                issued = 0
-                for rid in sorted(reviews, reverse=True):
-                    row = reviews[rid]
-                    verdict = audit.receipt_verdict(row, number, base, head, changes)
-                    if not verdict:
-                        continue
-                    issued += 1
-                    if issued >= 3:
-                        LOG.info("QA #%d automatic review limit reached", number)
-                        return
-                    if issued != 1:
-                        continue
-                    # Legacy static-only matrices have no description binding.
-                    if verdict != "Passed":
-                        LOG.info("QA #%d keeping signed %s review=%d", number, verdict, rid)
-                        return
-                    prefix = audit.header(number, base, head, changes, verdict)
-                    body = row["body"].replace("\r\n", "\n")
-                    signed_scope = body.startswith(prefix + "DAYLIGHT_SCOPE=")
-                    # Only a signed design on this exact comparison and policy can
-                    # supply a device decision. Never take a marker from report prose.
-                    if signed_scope and "\nQA_DESIGN_V1=" in body:
-                        field, delimiter, _ = body[len(prefix):].partition("\n<pre>")
-                        if not delimiter or "\n" in field or len(field) > 256:
-                            field = "DAYLIGHT_SCOPE=REVIEW"
-                        from daylight_scope import ALL, floor
-                        if (field not in ("DAYLIGHT_SCOPE=REVIEW", "DAYLIGHT_SCOPE=FULL")
-                                and floor(changes) == ALL):
-                            # A legacy exclusion cannot override today's product floor.
-                            signed_scope = False
-                        else:
-                            previous_scope = field, rid
-                    if row is latest and ("\nQA_DESIGN_V1=" not in row["body"]
-                                          or (signed_scope and audit.description_matches(row, pr))):
-                        LOG.info("QA #%d deduplicated review=%d", number, rid)
-                        return
+            # Count distinct signed deliveries for this exact comparison and
+            # policy across all pages. An edit cannot reopen a failed audit.
+            issued = 0
+            for rid in sorted(reviews, reverse=True):
+                row = reviews[rid]
+                verdict = audit.receipt_verdict(row, number, base, head, changes)
+                if not verdict:
+                    continue
+                # Ignore only the verified transient receipt being recovered.
+                # Older signed failures and device decisions still apply.
+                if rid == retry_id:
+                    continue
+                issued += 1
+                if issued >= 3:
+                    LOG.info("QA #%d automatic review limit reached", number)
+                    return
+                if issued != 1:
+                    continue
+                # Legacy static-only matrices have no description binding.
+                if verdict != "Passed":
+                    LOG.info("QA #%d keeping signed %s review=%d", number, verdict, rid)
+                    return
+                prefix = audit.header(number, base, head, changes, verdict)
+                body = row["body"].replace("\r\n", "\n")
+                signed_scope = body.startswith(prefix + "DAYLIGHT_SCOPE=")
+                # Only a signed design on this exact comparison and policy can
+                # supply a device decision. Never take a marker from report prose.
+                if signed_scope and "\nQA_DESIGN_V1=" in body:
+                    field, delimiter, _ = body[len(prefix):].partition("\n<pre>")
+                    if not delimiter or "\n" in field or len(field) > 256:
+                        field = "DAYLIGHT_SCOPE=REVIEW"
+                    from daylight_scope import ALL, floor
+                    if (field not in ("DAYLIGHT_SCOPE=REVIEW", "DAYLIGHT_SCOPE=FULL")
+                            and floor(changes) == ALL):
+                        # A legacy exclusion cannot override today's product floor.
+                        signed_scope = False
+                    else:
+                        previous_scope = field, rid
+                if row is latest and ("\nQA_DESIGN_V1=" not in row["body"]
+                                      or (signed_scope and audit.description_matches(row, pr))):
+                    LOG.info("QA #%d deduplicated review=%d", number, rid)
+                    return
             if count > 300 or pr["additions"] + pr["deletions"] > 30000:
                 raise AuditError("partition", "diff-limit")
             stage = "patch"

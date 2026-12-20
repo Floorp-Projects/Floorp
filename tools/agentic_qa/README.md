@@ -334,7 +334,9 @@ will fit, or that a provider has remaining quota.
   decision requires review. A description edit can refresh the design but
   retains the signed device decision (including unresolved impact) for
   the same base, head, change inventory and policy. The refreshed review
-  links the earlier evidence. A legacy exclusion incompatible with a
+  links the earlier evidence. Operator recovery after a transient static
+  audit failure also retains the prior signed decision for that comparison.
+  A legacy exclusion incompatible with a
   required full matrix triggers a fresh design within the existing delivery
   limit. An unresolved decision stays unresolved. Display notes may be
   shortened to fit the signed design and decision. The controller still
