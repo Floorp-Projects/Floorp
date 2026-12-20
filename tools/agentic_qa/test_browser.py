@@ -55,6 +55,25 @@ class BrowserTest(unittest.TestCase):
     def run_case(self):
         return browser._case(0, CASE, PACKAGE, self.root / "floorp", None, self.root, "a" * 64)
 
+    def test_windows_guest_must_be_idle_before_one_launch(self):
+        with patch.object(browser.platform, "system", return_value="Windows"), patch.dict(
+                browser.os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                QA_OFFLINE="Windows", GH_TOKEN="fixture"), patch.object(browser.subprocess, "run") as sample:
+            for code, output in ((1, b"0"), (0, b""), (0, b"private")):
+                sample.return_value = Mock(returncode=code, stdout=output)
+                with self.assertRaisesRegex(browser.ControlUnavailable, "^windows-guest-busy$"):
+                    with browser._browser(self.root / "floorp", self.root, 1255, PACKAGE, []):
+                        self.fail("unverified guest")
+            self.launch.assert_not_called()
+            self.assertNotIn("GH_TOKEN", sample.call_args.kwargs["env"])
+            sample.return_value = Mock(returncode=0, stdout=b"2\r\n")
+            self.assertEqual(self.run_case()["status"], "pass")
+            self.launch.assert_called_once()
+            sample.reset_mock()
+            with patch.dict(browser.os.environ, RUNNER_ENVIRONMENT="self-hosted"):
+                browser._windows_guest_idle()
+            sample.assert_not_called()
+
     def test_product_does_not_inject_a_startup_url(self):
         self.assertEqual(self.run_case()["status"], "pass")
         self.assertIs(self.launch.call_args.kwargs["open_blank"], False)
