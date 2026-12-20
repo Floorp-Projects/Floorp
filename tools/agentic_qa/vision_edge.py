@@ -178,7 +178,7 @@ def dark_marks(png_bytes):
     return dict(size=[width, height], bands=marks[:16], truncated=len(marks) > 16)
 
 
-def text_regions(png_bytes):
+def text_regions(png_bytes, *, horizontal=False):
     """Enlarge adjacent areas independently so sparse text retains its position."""
     width, height, _, channels, transparency, raw = _decode(png_bytes)
     if width <= 250 or height <= 52 or transparency:
@@ -188,6 +188,8 @@ def text_regions(png_bytes):
     # separate toolbar text from the heading below it across desktop scales.
     regions = [(0, 0, 250, bottom), (235, 0, min(width, 650), 52),
                (235, 52, min(width, 650), bottom)]
+    if horizontal:
+        regions = [(0, 0, min(width, 1920), 52), (0, 52, min(width, 650), bottom)]
     buffers = [bytearray() for _ in regions]
     for y, row in enumerate(_rows(raw, width, channels, width)):
         if y >= bottom:

@@ -32,14 +32,14 @@ def read():
                 meta=contract.json.loads(data.read(t+".json"),object_pairs_hook=contract.unique)
                 for row in meta["frames"]:
                     key,name=row["label"].split("/")
-                    if key not in vision_report.VERTICAL_CASES:continue
+                    if key not in vision_report.REGION_CASES:continue
                     info=imgs.getinfo(name)
                     assert info.file_size<=8388608
                     b=imgs.read(info)
                     contract.png(b)
                     assert hashlib.sha256(b).hexdigest()==row["sha256"]
-                    regions=vision_report.region_readings(reader,b)
-                    vision_report.check_regions(regions,b)
+                    regions=vision_report.region_readings(reader,b,horizontal=key in vision_report.HORIZONTAL_CASES)
+                    vision_report.check_regions(regions,b,horizontal=key in vision_report.HORIZONTAL_CASES)
                     out[t][row["label"]]=dict(sha256=row["sha256"],region_ocr=regions)
             assert out[t]
     Path("regions.json").write_bytes(contract.canonical(out))

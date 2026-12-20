@@ -15,8 +15,12 @@ def frames(plan, root, target):
         if row["status"] != "pass":
             continue
         item = cases[row["key"]]
-        _, images = check_log(row, item, root, used, binding(plan, target, item))
-        names = list(images)
+        log, images = check_log(row, item, root, used, binding(plan, target, item))
+        # The canonical digest map is sorted by filename. Only the bound
+        # log retains the capture order across setup, action and restore.
+        require(isinstance(log["evidence"], list), "Missing capture sequence")
+        names = [name for name in log["evidence"] if name in images]
+        require(len(names) == len(images) and set(names) == set(images), "Incomplete capture sequence")
         if item["automation"] == "generated":
             # Canonical JSON sorts s10 before s2. Keep the screenshots in
             # the order of the verified operations, including the follow-up.

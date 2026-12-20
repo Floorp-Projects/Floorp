@@ -74,6 +74,12 @@ class VisualTest(unittest.TestCase):
         with patch.object(visual.devin, "ask", ask):
             return visual.review(self.plan, self.root, TARGET, self.item["expect"], native=True)[1]
 
+    def test_fixed_frames_follow_the_bound_action_log(self):
+        names = ["0-initial.png", "0-cleared.png", "0-reopened.png", "0-collapsed.png"]
+        self.bind([frame(i) for i in range(len(names))], names=names)
+        rows = self.review()
+        self.assertEqual([r["label"].split("/")[1] for r in rows], names)
+
     def test_ordered_pixels_only_across_turns(self):
         self.bind(frame(i) for i in range(13))
         records = self.review()

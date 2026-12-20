@@ -82,6 +82,12 @@ class ReportTest(unittest.TestCase):
         records = report.region_readings(self.engine, image)
         self.assertEqual([r["text"] for r in records], ["a b", "address", "page"])
         report.check_regions(records, image)
+        self.engine.read_text.side_effect = ["tabs", "content"]
+        strip = report.region_readings(self.engine, image, horizontal=True)
+        self.assertEqual(strip[0]["xyxy"], [0, 0, 300, 52])
+        report.check_regions(strip, image, horizontal=True)
+        with self.assertRaises(ValueError):
+            report.check_regions(records, image, horizontal=True)
         for invalid in (None, [], records[::-1], [records[0]]*3,
                         [dict(records[0], text="private\0"), *records[1:]]):
             with self.assertRaises(ValueError):
