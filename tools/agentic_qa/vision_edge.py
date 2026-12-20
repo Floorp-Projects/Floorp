@@ -210,3 +210,29 @@ def text_regions(png_bytes, *, horizontal=False):
         header = struct.pack(">2I5B", (right-left)*3, (stop-top)*3, 8, 0, 0, 0, 0)
         yield [left, top, right, stop], (_PNG + _chunk(b"IHDR", header)
               + _chunk(b"IDAT", zlib.compress(buf)) + _chunk(b"IEND", b""))
+
+
+def matching_toolbar(first, second):
+    """Report only contiguous, byte-identical columns, including alpha, after a small translation."""
+    def columns(image):
+        width, height, _, channels, transparency, raw = _decode(image)
+        if height < 32 or transparency or channels not in (3, 4):
+            return []
+        rows = _rows(raw, width, channels, width)
+        band = [next(rows) for _ in range(32)]
+        return [b"".join(row[x:x+channels] for row in band) for x in range(0, width*channels, channels)]
+
+    before, after = columns(first), columns(second)
+    best = (0, 0, 0)
+    for offset in range(-16, 17):
+        start = max(0, -offset)
+        for x in range(start, min(len(before), len(after)-offset)):
+            if before[x] != after[x+offset]:
+                start = x + 1
+            elif x + 1 - start > best[0]:
+                best = (x + 1 - start, start, start + offset)
+    size, a, b = best
+    if not size:
+        return None
+    return dict(initial_xyxy=[a, 0, a+size, 32], restarted_xyxy=[b, 0, b+size, 32],
+                identical_columns=size, distinct_columns=len(set(before[a:a+size])))

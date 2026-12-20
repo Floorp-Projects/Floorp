@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""No production authority. Run one signed #3366 preflight phase on hosted guests."""
+"""No production authority. Run one signed #3370 preflight phase on hosted guests."""
 import os
 from pathlib import Path
 import re
@@ -82,7 +82,7 @@ def rebind(envelope, run, attempt):
     import preflight_evidence
     original = envelope["plan"]
     contract.check_plan(original, digest(original), 1, 1)
-    require(original["mode"] == "pr" and original["pr"] == 3366
+    require(original["mode"] == "pr" and original["pr"] == 3370
             and (envelope["phase"] == "full") == ("feedback" in original), "Unexpected preflight plan")
     initial = dict(original)
     feedback = initial.pop("feedback", None)
@@ -107,7 +107,7 @@ def rebind(envelope, run, attempt):
 
 
 def current(plan):
-    builds, pr, binding = pr_build.resolve_for_base(3366, plan["source_run"], plan["base"])
+    builds, pr, binding = pr_build.resolve_for_base(3370, plan["source_run"], plan["base"])
     require(pr["head"]["sha"] == plan["head"] and pr["user"]["id"] == plan["pr_author"]
             and binding == plan["merge_binding"] and canonical(builds) == canonical(plan["candidates"])
             and pr_build.current_main() == plan["base"], "Candidate, author, base or PR head changed")

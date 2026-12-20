@@ -74,6 +74,20 @@ class VisualTest(unittest.TestCase):
         with patch.object(visual.devin, "ask", ask):
             return visual.review(self.plan, self.root, TARGET, self.item["expect"], native=True)[1]
 
+    def test_toolbar_compares_shifted_pixels_and_breaks_at_changed_content(self):
+        from test_vision_edge import encode
+        def image(text):
+            return encode(2, 3, [bytes(v for v in text for _ in range(3))]*32, [1, 2, 3, 4])
+        a, b = ("pwa.readonly-address/7-" + stage + "_selection.png" for stage in ("initial", "restarted"))
+        first = image(range(80))
+        result = visual.address_pairs([[(a, first)], [(b, image(range(2, 60)))]])
+        self.assertEqual(result[b]["toolbar"], dict(initial_xyxy=[2, 0, 60, 32],
+                         restarted_xyxy=[0, 0, 58, 32], identical_columns=58, distinct_columns=58))
+        changed = image([*range(2, 30), 200, *range(31, 60)])
+        self.assertEqual(visual.address_pairs([[(a, first), (b, changed)]])[b]["toolbar"]["identical_columns"], 29)
+        with self.assertRaisesRegex(ValueError, "Unpaired"):
+            visual.address_pairs([[(b, changed)]])
+
     def test_fixed_frames_follow_the_bound_action_log(self):
         names = ["0-initial.png", "0-cleared.png", "0-reopened.png", "0-collapsed.png"]
         self.bind([frame(i) for i in range(len(names))], names=names)

@@ -521,6 +521,21 @@ the document and browser controls, visible tab count and the selected tab's
 membership in the current workspace. This reads the resulting state. The
 window readiness unit tests cover observer timing and cancellation.
 
+### Packaged Web App address checks
+
+The protected runner records the exact drag range before opening the native
+Copy menu inside it. A changed range, missing field and unavailable Copy
+command are distinct failures. Dismiss this menu without copying. The next
+gesture owns the disposable guest clipboard.
+
+The original five steps select all before copying on both launches. The
+additional restart step declared by `auto_address.RESTART_STEP` requires
+a collapsed selection instead on the second launch. Observe the same trusted
+context-menu event before and after the field handler. Require full selection
+before activating Copy and verify the paste in a fresh page. The controller
+preserves mandatory steps across revisions. An unrecognized extension cannot
+fall back to the original five steps. No candidate code is loaded by the runner.
+
 ### Generated Web App address checks
 
 On an isolated hosted guest only, end a generated case or measured follow-up
