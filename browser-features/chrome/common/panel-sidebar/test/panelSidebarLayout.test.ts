@@ -159,10 +159,15 @@ async function testExternalPanelPreference(): Promise<void> {
       for (const enabled of [true, false, true]) {
         Services.prefs.setBoolPref(pref, enabled);
         await nextFrame();
-        assertEquals(isPanelSidebarEnabled(), enabled);
+        assertEquals(
+          isPanelSidebarEnabled(),
+          enabled,
+          "Panel state should follow the external preference",
+        );
         assertEquals(
           document.getElementById("panel-sidebar-select-box") !== null,
           enabled,
+          "Panel selector presence should follow the external preference",
         );
       }
     } finally {
