@@ -74,6 +74,26 @@ class VisualTest(unittest.TestCase):
         with patch.object(visual.devin, "ask", ask):
             return visual.review(self.plan, self.root, TARGET, self.item["expect"], native=True)[1]
 
+    def test_toolbar_compares_shifted_pixels_and_breaks_at_changed_content(self):
+        from test_vision_edge import encode
+        def image(text):
+            return encode(2, 3, [bytes(v for v in text for _ in range(3))]*32, [1, 2, 3, 4])
+        a, b = ("pwa.readonly-address/7-" + stage + "_selection.png" for stage in ("initial", "restarted"))
+        first = image(range(80))
+        result = visual.address_pairs([[(a, first)], [(b, image(range(2, 60)))]])
+        self.assertEqual(result[b]["toolbar"], dict(initial_xyxy=[2, 0, 60, 32],
+                         restarted_xyxy=[0, 0, 58, 32], identical_columns=58, distinct_columns=58))
+        changed = image([*range(2, 30), 200, *range(31, 60)])
+        self.assertEqual(visual.address_pairs([[(a, first), (b, changed)]])[b]["toolbar"]["identical_columns"], 29)
+        with self.assertRaisesRegex(ValueError, "Unpaired"):
+            visual.address_pairs([[(b, changed)]])
+
+    def test_fixed_frames_follow_the_bound_action_log(self):
+        names = ["0-initial.png", "0-cleared.png", "0-reopened.png", "0-collapsed.png"]
+        self.bind([frame(i) for i in range(len(names))], names=names)
+        rows = self.review()
+        self.assertEqual([r["label"].split("/")[1] for r in rows], names)
+
     def test_ordered_pixels_only_across_turns(self):
         self.bind(frame(i) for i in range(13))
         records = self.review()
@@ -145,6 +165,81 @@ class VisualTest(unittest.TestCase):
             self.item["key"] + f"/view-{i:03}.png" for i in range(2)])
         self.assertEqual([base64.b64decode(t[2]["data"], validate=True) for t in self.turns],
                          [visual.pixels(data) for data in images])
+
+    def test_measured_turns_keep_order_and_budget_without_a_single_frame_tail(self):
+        frames = [(f"case-{i // 9}/{i}", b"x") for i in range(73)]
+        turns = visual.image_turns(frames)
+        balanced = visual.measured_turns(turns)
+        self.assertEqual(len(balanced), len(turns))
+        self.assertEqual([item for group in balanced for item in group], frames)
+        self.assertLessEqual(max(map(len, balanced)), 11)
+        self.assertEqual(len(balanced[0]), 9)
+        full = bytes(8 * 1024**2)
+        packed = [[("a/0", full)], frames[:12], frames[12:13]]
+        bounded = visual.measured_turns(packed)
+        self.assertEqual(bounded[0], packed[0])
+        self.assertEqual(len(bounded), 3)
+        self.assertEqual([item for group in bounded for item in group], sum(packed, []))
+        self.assertTrue(all(sum(len(pic) for _, pic in group) <= len(full) for group in bounded))
+
+    def test_whole_scenario_before_even_turns(self):
+        frames = [(f"{case}/{i}", b"x") for case, n in (("a", 3), ("generated.b", 9), ("c", 8)) for i in range(n)]
+        groups = visual.measured_turns(visual.image_turns(frames))
+        self.assertEqual(list(map(len, groups)), [12, 8])
+        self.assertEqual(sum(groups, []), frames)
+
+    def test_panel_links_use_verified_capture_names_and_identical_pixels(self):
+        entry = {"key": "generated.panel", "status": "pass", "observed": {
+            "trace": [{"op": "panel_on", "actual": {"panel": True}},
+                      {"op": "inspect_sidebar", "actual": {"panel": True}}],
+            "captures": {"s1": "b.png", "s0": "a.png"}}}
+        a, b = ("generated.panel/" + n + ".png" for n in "ab")
+        pixels = frame(3)
+        with patch.object(visual, "read_json", return_value=[entry]):
+            links = visual.panel_links(self.root, [[(a, pixels)], [(b, pixels)]])
+        self.assertEqual(links[b]["same_strip_as"], a)
+        self.assertEqual(links[b]["step"], 1)
+        self.assertEqual(links[a]["op"], "panel_on")
+        self.assertIsNone(links[a]["same_strip_as"])
+
+    def test_each_frame_has_only_its_own_component_measurements(self):
+        trace = [{"op": "window_new", "actual": {"windows": 2}},
+                 {"op": "inspect_sidebar", "actual": {"panel": True, "sidebar": False,
+                  "sidebarOpen": False, "sidebarVisible": False, "panelEnabled": True}}]
+        entry = {"key": "generated.panel", "status": "pass", "observed": {
+            "trace": trace, "captures": {"s0": "open.png", "s1": "inspect.png"}}}
+        a, b = ("generated.panel/" + n + ".png" for n in ("open", "inspect"))
+        with patch.object(visual, "read_json", return_value=[entry]):
+            links = visual.panel_links(self.root, [[(a, frame(1)), (b, frame(1))]])
+        self.assertEqual(links[a]["measured"], {"windows": 2})
+        self.assertEqual(links[b]["measured"], {
+            "floorpRightIconRailVisible": True, "bookmarksSidebarVisible": False,
+            "firefoxSidebarControllerOpen": False, "firefoxSidebarBoxVisible": False,
+            "floorpPanelSidebarPref": True})
+        self.assertEqual(links[b]["same_strip_as"], a)
+        self.assertFalse(trace[1]["actual"]["sidebar"])
+
+    def test_timeline_does_not_project_final_selection_onto_prior_captures(self):
+        key = "workspaces.reopen-layout"
+        values = dict(restored_labels=["QA Pair"], restored_members=["One", "Two"],
+                      restored_urls=["One", "Two", "Left", "Right"], restored_split=["Left", "Right"],
+                      visible_panes=["Left", "Right"], selected="Left", panes_outside_group=True)
+        rows = [dict(key=key, measured=dict(stages=values))]
+        a, b = key + "/13-reopened.png", key + "/13-panes.png"
+        frames = visual.stage_measurements([a, b], rows)
+        self.assertNotIn("selected", frames[a])
+        self.assertEqual(frames[a]["restored_labels"], ["QA Pair"])
+        self.assertEqual(frames[b]["selected"], "Left")
+        key = "workspaces.container-history"
+        rows = [dict(key=key, measured=dict(stages=dict(
+            sequence=["Last", "First", "about:blank"], containers=[1]*3,
+            selected=[True]*3, positions=[3, 2, 1])))]
+        name = key + "/11-blank.png"
+        frame = visual.stage_measurements([name], rows)[name]
+        self.assertEqual((frame["position"], frame["historyEntry"], frame["pageContent"]),
+                         (1, "about:blank", "empty document"))
+        with self.assertRaises(KeyError):
+            visual.stage_measurements([key + "/11-unbound.png"], rows)
 
     def test_combined_limits_and_preflight_before_acp(self):
         half = bytes(4 * 1024**2)

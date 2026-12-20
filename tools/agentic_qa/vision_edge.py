@@ -139,16 +139,29 @@ def contrast_bands(png_bytes):
     A single border, speck, or continuous color gradient is insufficient.
     This is a necessary condition only. A photo may also have many edges.
     """
-    width, _, _, channels, _, raw = _decode(png_bytes)
-    length = count = 0
-    for row in _rows(raw, width, channels, width):
+    return len(_bands(png_bytes)[1])
+
+
+def _bands(png_bytes):
+    width, height, _, channels, _, raw = _decode(png_bytes)
+    length, intervals = 0, []
+    for y, row in enumerate(_rows(raw, width, channels, width)):
         colors = (row[i::channels] for i in range(1 if channels < 3 else 3))
         if any(max(values) - min(values) >= 72 for values in colors):
             length += 1
-            count += int(length == 3)
+            if length == 3:
+                intervals.append([y - 2, y])
+            elif length > 3:
+                intervals[-1][1] = y
         else:
             length = 0
-    return count
+    return [width, height], intervals
+
+
+def mark_positions(png_bytes):
+    """Measured extents, independent of any caption's reported icon count."""
+    size, spans = _bands(png_bytes)
+    return dict(cropSize=size, contrastRowsInclusive=spans[:16], truncated=len(spans) > 16)
 
 
 def dark_marks(png_bytes):
@@ -176,3 +189,122 @@ def dark_marks(png_bytes):
             box[3] = y
             box[4] += len(xs)
     return dict(size=[width, height], bands=marks[:16], truncated=len(marks) > 16)
+
+
+def text_regions(png_bytes, *, horizontal=False):
+    """Enlarge adjacent areas independently so sparse text retains its position."""
+    width, height, _, channels, transparency, raw = _decode(png_bytes)
+    if width <= 250 or height <= 52 or transparency:
+        raise ValueError("Unsupported text regions")
+    bottom = min(height, 330)
+    # Include the complete screenshot separately. These auxiliary samples
+    # separate toolbar text from the heading below it across desktop scales.
+    regions = [(0, 0, 250, bottom), (235, 0, min(width, 650), 52),
+               (235, 52, min(width, 650), bottom)]
+    if horizontal:
+        regions = [(0, 0, min(width, 1920), 52), (0, 52, min(width, 650), bottom)]
+    buffers = [bytearray() for _ in regions]
+    for y, row in enumerate(_rows(raw, width, channels, width)):
+        if y >= bottom:
+            break
+        for (left, top, right, stop), buf in zip(regions, buffers):
+            if not top <= y < stop:
+                continue
+            line = bytearray([0])
+            for x in range(left, right):
+                i = x * channels
+                alpha = row[i+channels-1] if channels in (2, 4) else 255
+                # Green separates low-contrast violet labels from their background.
+                level = row[i + int(channels >= 3)]
+                value = 255 - ((255 - level) * alpha // 255)
+                line.extend(bytes([max(0, min(255, 3 * value - 300))]) * 3)
+            buf.extend(line * 3)
+    for (left, top, right, stop), buf in zip(regions, buffers):
+        header = struct.pack(">2I5B", (right-left)*3, (stop-top)*3, 8, 0, 0, 0, 0)
+        yield [left, top, right, stop], (_PNG + _chunk(b"IHDR", header)
+              + _chunk(b"IDAT", zlib.compress(buf)) + _chunk(b"IEND", b""))
+
+
+def matching_toolbar(first, second):
+    """Report only contiguous, byte-identical columns, including alpha, after a small translation."""
+    def columns(image):
+        width, height, _, channels, transparency, raw = _decode(image)
+        if height < 32 or transparency or channels not in (3, 4):
+            return []
+        rows = _rows(raw, width, channels, width)
+        band = [next(rows) for _ in range(32)]
+        return [b"".join(row[x:x+channels] for row in band) for x in range(0, width*channels, channels)]
+
+    before, after = columns(first), columns(second)
+    best = (0, 0, 0)
+    for offset in range(-16, 17):
+        start = max(0, -offset)
+        for x in range(start, min(len(before), len(after)-offset)):
+            if before[x] != after[x+offset]:
+                start = x + 1
+            elif x + 1 - start > best[0]:
+                best = (x + 1 - start, start, start + offset)
+    size, a, b = best
+    if not size:
+        return None
+    return dict(initial_xyxy=[a, 0, a+size, 32], restarted_xyxy=[b, 0, b+size, 32],
+                identical_columns=size, distinct_columns=len(set(before[a:a+size])))
+
+
+def control_rows(png_bytes):
+    """Nonuniform rows in the right quarter of a settings view, including alpha."""
+    width, height, _, channels, transparency, raw = _decode(png_bytes)
+    if channels not in (3, 4) or transparency or width < 4:
+        return None
+    keep = width // 4
+    rows = []
+    for y, row in enumerate(_rows(raw, width, channels, keep)):
+        if row != row[:channels] * keep:
+            rows.append((y, bytes(row)))
+    return width, height, channels, rows
+
+
+def control_changes(before, after):
+    """Match vertically translated controls by exact rows. Report all differing samples."""
+    if not before or not after or before[:3] != after[:3]:
+        return None
+    width, height, channels, rows = before
+    old, new = dict(rows), dict(after[3])
+    # Only distinctive, nonrepeating rows can establish a translation.
+    def unique(table):
+        found = {}
+        for y, line in table.items():
+            found[line] = None if line in found else y
+        return {line: y for line, y in found.items() if y is not None}
+
+    left, right = unique(old), unique(new)
+    offsets = {}
+    for line in left.keys() & right.keys():
+        delta = right[line] - left[line]
+        offsets[delta] = offsets.get(delta, 0) + 1
+    if not offsets:
+        return None
+    shift = max(offsets, key=offsets.get)
+    if offsets[shift] < 3 or list(offsets.values()).count(offsets[shift]) != 1:
+        return None
+    bands = []
+    for start in range(max(0, -shift), min(height, height - shift), 64):
+        stop = min(start + 64, height, height - shift)
+        active = [y for y in range(start, stop) if y in old or y + shift in new]
+        if not active:
+            continue
+        unpaired = changed = peak = 0
+        for y in active:
+            a, b = old.get(y), new.get(y + shift)
+            if a is None or b is None:
+                unpaired += 1
+            elif a != b:
+                for x, z in zip(a, b):
+                    if x != z:
+                        changed += 1
+                        peak = max(peak, abs(x - z))
+        bands.append(dict(y=start, endExclusive=stop, nonuniformRows=len(active),
+                          unmatchedRows=unpaired, changedChannelSamplesOnPairedRows=changed,
+                          maxChannelDelta=peak))
+    return dict(size=[width, height], rightColumns=width // 4, shiftY=shift,
+                exactUniqueRows=offsets[shift], bands=bands[:16], truncated=len(bands) > 16)

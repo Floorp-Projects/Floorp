@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import time
 
+from design import FormatBudget
 from design_context import matrix_specs
 import mira_audit as audit
 
@@ -274,7 +275,8 @@ def patch_inputs(changes):
             yield dict(row, patch=piece, patch_part=index, patch_parts=len(pieces))
 
 
-async def assess(llm, changes, files, base, head, current=None, *, proposal=None):
+async def assess(llm, changes, files, base, head, current=None, *, proposal=None, formatting=None):
+    formatting = formatting or FormatBudget()
     matrix = {p: v for p, v in files.items() if "_qa" in p.split("/")}
     paths = [[c["status"], c.get("previous_filename"), c["filename"]] for c in changes]
     context = {"base": base, "head": head, "case_revision": head,
@@ -282,7 +284,13 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
     if proposal is not None:
         # A separate, validated machine input. A similarly named source file
         # from the PR cannot substitute for the independently audited plan.
+        from design_schema import _FIXED, _VISUAL_OPS
         context["generated_plan"] = proposal
+        context["verification_policy"] = dict(
+            browser_visual_stages=_FIXED, generated_visual_steps=_VISUAL_OPS,
+            machine="All bound logs, screenshots, typed measurements, history, file checks, "
+                    "timing limits and signed device proofs remain mandatory.",
+            additional_visual="Vertical tab strip before and after restart, removal prompt, native device UI.")
     chunks = [[]]
     # Reserve room for assignment metadata. A payload still has to pass
     # the independent size check after adding the manifest and limitations.
@@ -410,7 +418,12 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
         async def invoke():
             if current and not await current():
                 raise AuditError(stage, "superseded")
-            result = await llm.complete_with_tools(messages, tools)
+            # Formatting shares the provider deadline with the original answer.
+            pending = formatting.complete(llm, messages, tools, required, current)
+            if getattr(type(llm), "complete_qa_candidate", None) is not None:
+                result = await asyncio.wait_for(pending, timeout=llm.config.devin_timeout_seconds)
+            else:
+                result = await pending
             try:
                 answer = json.loads(result, object_pairs_hook=unique_fields)
             except (TypeError, ValueError):
@@ -422,7 +435,7 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
                 raise AuditError(stage, "schema-mismatch")
             return answer
 
-        answer = await retry(stage, invoke, attempts=2)
+        answer = await retry(stage, invoke, attempts=1)
         inspected = answer.get("reviewed")
         if (not isinstance(inspected, list) or not all(isinstance(i, str) for i in inspected)
                 or sorted(inspected) != sorted(required)):
@@ -452,7 +465,9 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
                 "Each patch_part is a separate complete-hunk assignment for the same file. "
                 "Addition and deletion counts are file totals. Reconcile every part. "
                 "Each assigned ID corresponds in order to one inputs entry. Evaluate the full assigned "
-                "scope against the matrix. Record evidence and cross-file dependencies for synthesis. "
+                "scope against the matrix. When verification_policy is present, challenge any changed "
+                "visual or functional requirement not covered by the supplied verification methods. "
+                "Record evidence and cross-file dependencies for synthesis. "
                 "Cite the exact file name, relevant symbols, case IDs and test assertions. "
                 "Distinguish the facts established here from dependencies owned by other portions. "
                 "Use the ownership map for those dependencies. Return Inconclusive if evidence needed to "
@@ -492,7 +507,8 @@ def unique_fields(pairs):
     return data
 
 
-async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, sources=None, affected=None):
+async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, sources=None, affected=None,
+                              formatting=None):
     """Assess a local change independently. Unknown impact cannot authorize omissions."""
     try:
         from daylight_scope import isolated_from_daylight
@@ -550,13 +566,19 @@ async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, 
         ]
         tools = [{"function": {"name": "daylight_impact", "parameters": schema}}]
         LOG.info("QA head=%.12s stage=daylight-impact files=%d", head, len(changes))
+        formatting = formatting or FormatBudget()
+        used_before = formatting.used
+
         async def request_impact():
+            # A failed format correction must never trigger a new impact decision.
+            if formatting.used != used_before:
+                raise AuditError("daylight-impact", "format-correction-failed")
             if not await current():
                 raise AuditError("daylight-impact", "superseded")
-            return await asyncio.wait_for(create_llm(cfg).complete_with_tools(messages, tools), timeout=120)
+            return await asyncio.wait_for(
+                formatting.complete(create_llm(cfg), messages, tools, names, current), timeout=120)
 
-        # Retry interrupted transport once for machine designs, before signing.
-        # No model response (including unknown or malformed) is ever resampled.
+        # Retry only interrupted transport before a response for machine designs.
         raw = await retry("daylight-impact", request_impact, attempts=2 if affected is not None else 1)
         answer = json.loads(raw, object_pairs_hook=unique_fields)
         if (not isinstance(answer, dict) or answer.keys() != properties.keys()
@@ -762,6 +784,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                      len(changes), len(files), sum(not complete(row) for row in changes))
             # Old matrices remain static-only during rollout. The new controller
             # will reject any receipt without a separately audited design.
+            formatting = FormatBudget()
             proposal = None
             if re.search(r"""(?m)^\s*automation\s*:\s*["']?browser\b""", files.get("_qa/cases.yaml", "")):
                 import design
@@ -774,14 +797,14 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                     raise AuditError(stage, "description-limit")
                 proposal = await asyncio.wait_for(design.generate(
                     create_llm, cfg.llm, changes, design_sources(changes, files, enriched),
-                    base, head, description, current), timeout=1200)
+                    base, head, description, current, budget=formatting), timeout=1200)
                 validate_design(proposal, changes)
                 payload = json.dumps(dict(design=proposal, description=hashlib.sha256(description.encode()).hexdigest()),
                                      ensure_ascii=False, separators=(",", ":"))
                 design_block = "\nQA_DESIGN_V1=" + base64.b64encode(payload.encode()).decode()
             stage = "partition"
             verdict, report = await assess(create_llm(cfg.llm), changes, files, base, head, current,
-                                           proposal=proposal)
+                                           proposal=proposal, formatting=formatting)
         except Exception as exc:
             code = failure(exc)
             stage = exc.stage if isinstance(exc, AuditError) else stage
@@ -816,7 +839,8 @@ async def review(number, head, auth, cfg, key, retry_id=None):
             affected = []
             reason = await daylight_assessment(create_llm, cfg.llm, changes, base, head, current,
                                                sources=enriched if proposal is not None else None,
-                                               affected=affected if proposal is not None else None)
+                                               affected=affected if proposal is not None else None,
+                                               formatting=formatting)
             if reason is not None:
                 detail = "\n\nIndependent Daylight assessment: " + escape(reason)
                 # Machine designs reserve the decision and design first. Only

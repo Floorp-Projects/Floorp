@@ -19,6 +19,8 @@ on:
         value: ${{ jobs.plan.outputs.description_sha }}
       merge_binding:
         value: ${{ jobs.plan.outputs.merge_binding }}
+      tree:
+        value: ${{ jobs.plan.outputs.tree }}
       plan_id:
         value: ${{ jobs.adapt.outputs.plan_id }}
       plan_sha:
@@ -44,6 +46,7 @@ jobs:
       pr: ${{ steps.intake.outputs.pr }}
       description_sha: ${{ steps.intake.outputs.description_sha }}
       merge_binding: ${{ steps.intake.outputs.merge_binding }}
+      tree: ${{ steps.intake.outputs.tree }}
       exempt: ${{ steps.intake.outputs.mode == 'exempt' && 'exempt' || '' }}
       plan_id: ${{ steps.upload.outputs.artifact-id }}
       plan_sha: ${{ steps.controller.outputs.plan_sha }}

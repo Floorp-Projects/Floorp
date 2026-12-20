@@ -15,6 +15,7 @@ import secrets
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 
 import backup
@@ -114,15 +115,38 @@ def _install(package, root, expected, *, native_shortcuts=False):
     return binary
 
 
+def _drain_guest(stream):
+    """Drain inherited Windows output handles without storing or forwarding untrusted text."""
+    categories = (b"out of memory", b"failed to launch", b"crash", b"ipc error",
+                  b"channel error", b"timeout", b"assertion", b"failed to start")
+    seen = set()
+    with stream:
+        for line in iter(lambda: stream.readline(8192), b""):
+            sample = line.lower()
+            seen.update(tag for tag in categories if tag in sample)
+    if seen:
+        print("Windows browser diagnostic flags:", ", ".join(tag.decode() for tag in sorted(seen)),
+              flush=True)
+
+
 @contextmanager
 def _browser(binary, profile, port, expected, events):
     with open(os.devnull, "wb") as log:
         # Let the product choose the startup document and restore the selection.
         # A command-line URL requests a competing navigation on every launch.
-        host = native.HostProcess(binary, binary, profile, profile.parent, log, env=_env(), open_blank=False)
+        windows = (platform.system() == "Windows" and os.environ.get("QA_OFFLINE") == "Windows"
+                   and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                   and os.environ.get("GITHUB_ACTIONS") == "true")
+        host = native.HostProcess(binary, binary, profile, profile.parent,
+                                  subprocess.PIPE if windows else log, env=_env(), open_blank=False)
     client = None
     stage = "marionette-session"
+    reader = None
     try:
+        if windows:
+            reader = threading.Thread(target=_drain_guest, args=(host.process.stdout,), daemon=True)
+            reader.start()
+
         def connect():
             code = host.poll()
             if code is not None:
@@ -174,6 +198,8 @@ def _browser(binary, profile, port, expected, events):
                 client.socket.close()
         finally:
             host.close()
+            if reader is not None and reader.ident is not None:
+                reader.join(timeout=1)
 
 
 START_TAB = """
@@ -480,7 +506,8 @@ def _case(index, case, candidate, binary, previous, output, proof):
             prefs.update(backup.PREFS)
         starter = None
         panel_home = (platform.system() == "Windows" and case["fixture"] == "fresh"
-                      and case["key"] in {"panel-sidebar.restored-tabs", "panel-sidebar.vertical-tabs"}
+                      and case["key"] in {"panel-sidebar.restored-tabs", "panel-sidebar.vertical-tabs",
+                                          "explore.interaction"}
                       and steps[:2] == ["startup", "navigate"])
         if panel_home:
             # A remote placeholder may have no document to bind on Windows.

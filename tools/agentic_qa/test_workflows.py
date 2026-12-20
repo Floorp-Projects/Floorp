@@ -196,7 +196,13 @@ class Workflows(unittest.TestCase):
                 self.assertNotIn("write", job["permissions"].values())
         writer = trigger["jobs"]["status"]
         self.assertEqual(writer["permissions"], {"statuses": "write", "pull-requests": "read"})
-        self.assertEqual(len(writer["steps"]), 1)
+        post, upload = writer["steps"]
+        self.assertEqual(post["id"], "post")
+        self.assertEqual(upload, {
+            "if": "success() && steps.post.outputs.receipt == 'ready'",
+            "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+            "with": {"name": "qa-status-${{ github.run_id }}-${{ github.run_attempt }}", "path": "${{ runner.temp }}/receipt.json", "retention-days": "7", "if-no-files-found": "error"},
+        })
         self.assertIn("needs.qa.outputs.verdict_id != ''", writer["steps"][0]["env"]["VERIFIED"])
         binding = writer["steps"][0]["env"]["VERIFIED"]
         self.assertIn("needs.qa.outputs.verified_binding ==", binding)
@@ -216,6 +222,25 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("independent-review", trigger["jobs"])
         self.assertIn("needs.qa.result == 'success'", writer["steps"][0]["env"]["VERIFIED"])
 
+    def test_queue_tree_corresponds_to_the_packaged_pr_head(self):
+        candidate, = (job for job in workflow("pr_qa_candidate")["jobs"].values()
+                      if job.get("uses") == "./.github/workflows/package.yml")
+        self.assertEqual(candidate["with"]["pr_qa"], "true")
+        self.assertEqual(candidate["with"]["skip_signing"], "true")
+        steps = workflow("package")["jobs"]["main"]["steps"]
+        provenance, = (s for s in steps if s.get("id") == "provenance")
+        self.assertEqual(provenance["env"]["PR_QA"], "${{ inputs.pr_qa }}")
+        script = provenance["with"]["script"]
+        self.assertIn('const prQA = process.env.PR_QA === "true";', script)
+        self.assertRegex(script, r'if \(prQA\) \{\s+floorpRef = context.payload.pull_request.head.sha;'
+                                r'\s+validateSha\("PR head", floorpRef\);')
+        ref = script.index("floorpRef = context.payload.pull_request.head.sha;")
+        output = script.index('core.setOutput("floorp_ref", floorpRef);', ref)
+        self.assertNotIn("floorpRef =", script[ref + len("floorpRef ="):output])
+        checkout, = (s for s in steps if s.get("uses", "").startswith("actions/checkout@")
+                     and s.get("with", {}).get("path") == "noraneko")
+        self.assertEqual(checkout["with"]["ref"], "${{ steps.provenance.outputs.floorp_ref }}")
+
     def test_status_uses_only_the_merge_binding_from_protected_intake(self):
         qa = workflow("agentic_qa")
         self.assertEqual(qa["jobs"]["plan"]["outputs"]["merge_binding"], "${{ steps.intake.outputs.merge_binding }}")
@@ -223,30 +248,66 @@ class Workflows(unittest.TestCase):
                          "${{ jobs.plan.outputs.merge_binding }}")
         step = workflow("agentic_qa_pr")["jobs"]["status"]["steps"][0]
         self.assertEqual(step["env"]["MERGE_BINDING"], "${{ needs.qa.outputs.merge_binding }}")
+        self.assertEqual(qa["jobs"]["plan"]["outputs"]["tree"], "${{ steps.intake.outputs.tree }}")
+        self.assertEqual(qa["on"]["workflow_call"]["outputs"]["tree"]["value"], "${{ jobs.plan.outputs.tree }}")
+        for name in ("tree", "verdict", "plan_sha", "verdict_id"):
+            self.assertEqual(step["env"][name.upper()], "${{ needs.qa.outputs." + name + " }}")
         harness = """
         const assert = require("node:assert/strict");
+        const fs = require("node:fs"), path = require("node:path");
+        const hash = value => require("node:crypto").createHash("sha256").update(value).digest("hex");
         const main = "a".repeat(40), head = "b".repeat(40), old = "c".repeat(40), merge = "d".repeat(40);
         const proof = [main, old, merge].join(":");
-        async function check(expected, base, binding, revision = merge, verified = "true", result = "success", rollout = "shadow", title = "Original") {
+        async function check(expected, base, binding, revision = merge, verified = "true", result = "success",
+                             rollout = "shadow", title = "Original", overrides = {}, statusId = 927) {
           const source = {event:"pull_request", pull_requests:[{number:9}], head_sha:head,
                           head_repository:{id:1}, path:".github/workflows/pr_qa_candidate.yml", conclusion:result};
-          const context = {sha:main, repo:{}, payload:{workflow_run:source, action:expected === "pending" ? "requested" : "completed"}};
-          const env = {DESCRIPTION_SHA:require("node:crypto").createHash("sha256").update("Original\\n").digest("hex"),
-                       VERIFIED:verified, MERGE_BINDING:binding, ROLLOUT:rollout};
-          const data = {title,state:"open", head:{sha:head, repo:{id:1}}, base:{ref:"main", sha:base},
+          const context = {sha:main, runId:512, repo:{}, payload:{workflow_run:source, action:expected === "pending" ? "requested" : "completed"}};
+          const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "qa-receipt-"));
+          const receipt = path.join(dir, "receipt.json");
+          const env = {DESCRIPTION_SHA:hash("Original\\n本文"), VERDICT:"pass", PLAN_SHA:"e".repeat(64),
+                       VERDICT_ID:"712", TREE:"f".repeat(40), RUNNER_TEMP:dir, GITHUB_RUN_ATTEMPT:"2",
+                       VERIFIED:verified, MERGE_BINDING:binding, ROLLOUT:rollout, ...overrides};
+          const data = {title,body:"本文", state:"open", head:{sha:head, repo:{id:1}}, base:{ref:"main", sha:base},
                         merge_commit_sha:revision};
-          const writes = [], errors = [];
-          const rest = {pulls:{get:async () => ({data})}, repos:{createCommitStatus:async x => writes.push(x)}};
-          await report(context, {rest}, {setFailed:e => errors.push(e)}, {env});
+          const writes = [], errors = [], outputs = [];
+          const rest = {pulls:{get:async () => ({data})}, repos:{createCommitStatus:async x => {
+            assert.equal(fs.existsSync(receipt), false);
+            writes.push(x);
+            return {data:{id:statusId}};
+          }}};
+          try {
+            await report(context, {rest}, {setFailed:e => errors.push(e), setOutput:(k,v) => outputs.push([k,v])}, {env});
+            if (expected === "success" && statusId) {
+              assert.deepEqual(outputs, [["receipt", "ready"]]);
+              const exempt = env.VERDICT === "exempt";
+              assert.deepEqual(JSON.parse(fs.readFileSync(receipt, "utf8")), {
+                schema:1, run:512, attempt:2, status_id:927, mode:rollout, pr:9, base:main, head,
+                description_sha:hash(title+"\\n本文"), tree:env.TREE, verdict:env.VERDICT,
+                plan_sha:exempt ? "" : env.PLAN_SHA, verdict_id:exempt ? 0 : 712
+              });
+            } else {
+              assert.deepEqual(outputs, []);
+              assert.equal(fs.existsSync(receipt), false);
+            }
+          } finally {
+            fs.rmSync(dir, {recursive:true, force:true});
+          }
           assert.deepEqual(writes.map(w => [w.sha, w.state]), [[head, expected]]);
           assert.equal(writes[0].context, rollout === "shadow" ? "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA");
-          assert.equal(errors.length, expected === "failure" ? 1 : 0);
+          assert.equal(errors.length, expected === "failure" || !statusId ? 1 : 0);
         }
         (async () => {
           await check("pending", main, "");
           await check("failure", main, "", merge, "true", "success", "shadow", "Edited");
           await check("success", main, "");
           await check("success", main, "", merge, "true", "success", "enforce");
+          await check("success", main, "", merge, "true", "success", "shadow", "Original", {}, null);
+          await check("success", main, "", merge, "true", "success", "shadow", "Updated prose",
+                      {VERDICT:"exempt", PLAN_SHA:"", VERDICT_ID:""});
+          for (const invalid of [{TREE:""}, {VERDICT_ID:"0"}, {PLAN_SHA:""}, {VERDICT:"unknown"}]) {
+            await check("failure", main, "", merge, "true", "success", "shadow", "Original", invalid);
+          }
           await check("success", old, proof);
           await check("failure", old, "");
           await check("failure", main, proof);
