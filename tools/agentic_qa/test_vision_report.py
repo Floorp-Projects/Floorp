@@ -171,9 +171,15 @@ class ReportTest(unittest.TestCase):
                     "pwa.readonly-address", "pwa.reset-deleted-container"):
             self.assertIn("popup", op(key + "/12-contact.png"))
             self.assertIsNone(op(key + "/12-initial.png"))
+        self.assertIn("separate popup", op("workspaces.archive-history/10-contact.png"))
+        self.assertIn("sample 4 ", op("workspaces.archive-history/10-second_back.png"))
+        self.assertIn("archive entry", op("workspaces.archive-history/10-removed.png"))
+        self.assertIsNone(op("workspaces.archive-history/10-never.png"))
         self.assertIn("backup confirmation", op("workspaces.reopen-layout/2-contact.png"))
         self.assertIn("address", op("workspaces.container-history/9-contact.png"))
         self.assertIn("vertical tabs", op("panel-sidebar.vertical-tabs/5-4.png"))
+        self.assertIn("part of the address", op("pwa.readonly-address/8-initial_selection.png"))
+        self.assertIn("textarea", op("pwa.readonly-address/8-restarted_paste.png"))
         self.assertIn("uninstallation", op("pwa.cancel-removal/6-prompt.png"))
         self.assertIsNone(op("generated.example/0-contact.png"))
         self.assertIsNone(op("pwa.confirm-removal/7-not-contact.png"))
@@ -190,6 +196,8 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(data["pixel_observations"], self.report["frames"])
             self.assertEqual(data["capture_operations"], {})
             self.assertEqual(data["observations"], observations)
+            self.assertEqual(set(data["dark_marks"]), set(data["labels"]))
+            self.assertIn("dark_marks", instructions)
             calls.append(data)
             return {"images": [dict(label=name, seen="White page with browser controls",
                                     consistent=agree) for name in data["labels"]]}
@@ -198,7 +206,7 @@ class ReportTest(unittest.TestCase):
             return "independent", asyncio.run(dialogue(send))
 
         def review():
-            return visual.review(self.plan, root, self.target, observations)
+            return visual.review(self.plan, root, self.target, observations + [dict(key="other.case")])
 
         with patch.object(visual.devin, "ask", ask), patch.object(visual, "frames", return_value=self.frames):
             with self.assertRaises(ValueError):

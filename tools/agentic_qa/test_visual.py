@@ -193,6 +193,17 @@ class VisualTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "inconsistent visual evidence"):
                 self.review(change)
 
+    def test_rejection_identifies_frame_without_model_text(self):
+        self.bind([frame(0), frame(1)])
+        for change, reason in ((dict(consistent=False), "disagreement"),
+                               (dict(label="untrusted"), "label"), (dict(consistent=0), "format")):
+            with self.assertRaisesRegex(ValueError, reason + ", frame 2") as rejection:
+                self.review(lambda rows: rows[1].update(seen="untrusted text", **change))
+            self.assertNotIn("untrusted", str(rejection.exception))
+        for category, index in (("untrusted", 0), ("count", -1), ("label", 108), ("format", True)):
+            with self.assertRaisesRegex(ValueError, "Invalid visual diagnostic"):
+                visual.devin.VisualRejection(category, index)
+
     def device_context(self):
         import device
         import device_delivery
