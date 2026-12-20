@@ -146,6 +146,42 @@ class VisualTest(unittest.TestCase):
         self.assertEqual([base64.b64decode(t[2]["data"], validate=True) for t in self.turns],
                          [visual.pixels(data) for data in images])
 
+    def test_measured_turns_keep_order_and_budget_without_a_single_frame_tail(self):
+        frames = [(f"case-{i // 9}/{i}", b"x") for i in range(73)]
+        turns = visual.image_turns(frames)
+        balanced = visual.measured_turns(turns)
+        self.assertEqual(len(balanced), len(turns))
+        self.assertEqual([item for group in balanced for item in group], frames)
+        self.assertLessEqual(max(map(len, balanced)), 11)
+        self.assertEqual(len(balanced[0]), 9)
+        full = bytes(8 * 1024**2)
+        packed = [[("a/0", full)], frames[:12], frames[12:13]]
+        bounded = visual.measured_turns(packed)
+        self.assertEqual(bounded[0], packed[0])
+        self.assertEqual(len(bounded), 3)
+        self.assertEqual([item for group in bounded for item in group], sum(packed, []))
+        self.assertTrue(all(sum(len(pic) for _, pic in group) <= len(full) for group in bounded))
+
+    def test_whole_scenario_before_even_turns(self):
+        frames = [(f"{case}/{i}", b"x") for case, n in (("a", 3), ("generated.b", 9), ("c", 8)) for i in range(n)]
+        groups = visual.measured_turns(visual.image_turns(frames))
+        self.assertEqual(list(map(len, groups)), [12, 8])
+        self.assertEqual(sum(groups, []), frames)
+
+    def test_panel_links_use_verified_capture_names_and_identical_pixels(self):
+        entry = {"key": "generated.panel", "status": "pass", "observed": {
+            "trace": [{"op": "panel_on", "actual": {"panel": True}},
+                      {"op": "inspect_sidebar", "actual": {"panel": True}}],
+            "captures": {"s1": "b.png", "s0": "a.png"}}}
+        a, b = ("generated.panel/" + n + ".png" for n in "ab")
+        pixels = frame(3)
+        with patch.object(visual, "read_json", return_value=[entry]):
+            links = visual.panel_links(self.root, [[(a, pixels)], [(b, pixels)]])
+        self.assertEqual(links[b]["same_strip_as"], a)
+        self.assertEqual(links[b]["step"], 1)
+        self.assertEqual(links[a]["op"], "panel_on")
+        self.assertIsNone(links[a]["same_strip_as"])
+
     def test_combined_limits_and_preflight_before_acp(self):
         half = bytes(4 * 1024**2)
         full = half + half

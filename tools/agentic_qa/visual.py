@@ -132,6 +132,65 @@ def capture_context(label):
     return None
 
 
+def measured_turns(turns):
+    """Balance validated frames without adding a call, reordering or dropping evidence."""
+    pictures = [pair for group in turns for pair in group]
+    count, total = len(turns), len(pictures)
+    # Keep generated traces intact first, then minimize peak size and other cuts.
+    # At most nine groups of twelve. The original partition is always feasible.
+    best = None
+    for peak in range((total + count - 1) // count, 13):
+        paths = {0: (0, 0, ())}
+        for remaining in reversed(range(count)):
+            choices = {}
+            for start, (cuts, cost, ends) in paths.items():
+                size = 0
+                for end in range(start + 1, min(start + peak, total - remaining) + 1):
+                    label, image = pictures[end - 1]
+                    size += len(image)
+                    if size > 8 * 1024**2:
+                        break
+                    if total - end > remaining * peak:
+                        continue
+                    split = end < total and label.partition("/")[0] == pictures[end][0].partition("/")[0]
+                    penalty = count if label.startswith(("generated.", "explore.follow-up/")) else 1
+                    candidate = (cuts + penalty * int(split), cost + (end - start)**2, ends + (end,))
+                    if end not in choices or candidate < choices[end]:
+                        choices[end] = candidate
+            paths = choices
+        if total in paths:
+            cuts, cost, ends = paths[total]
+            # At most count - 1 ordinary cuts, so the two costs never overlap.
+            trace_cuts, cuts = divmod(cuts, count)
+            choice = (trace_cuts, peak, cuts, cost, ends)
+            if best is None or choice < best:
+                best = choice
+    require(best is not None, "No bounded visual partition")
+    ends = best[-1]
+    return [pictures[a:b] for a, b in zip((0,) + ends, ends)]
+
+
+def panel_links(root, turns):
+    """Join verified captures to their measured step and byte-identical rail crops."""
+    steps = {}
+    for row in read_json(root / "results.json"):
+        if row["status"] == "pass":
+            observed = row["observed"]
+            for index, step in enumerate(observed.get("trace", [])):
+                if "panel" in step["actual"]:
+                    name = observed["captures"][f"s{index}"]
+                    steps[row["key"] + "/" + name] = dict(step=index, op=step["op"])
+    first, links = {}, {}
+    for group in turns:
+        for label, image in group:
+            if label in steps:
+                key = hashlib.sha256(vision_edge.strip(image, 40)).digest()
+                links[label] = dict(steps[label], same_strip_as=first.get(key))
+                first.setdefault(key, label)
+    require(links.keys() == steps.keys(), "Missing measured panel frame")
+    return links
+
+
 def review(plan, root, target, observations, *, native=False):
     turns = image_turns(frames(plan, root, target))
 
@@ -139,6 +198,8 @@ def review(plan, root, target, observations, *, native=False):
     if not native:
         report = read_json(root.parent.parent / "vision" / (target + ".json"))
         vision_report.validate(report, plan, target, root, turns)
+        turns = measured_turns(turns)
+        links = panel_links(root, turns)
 
     async def dialogue(send):
         records = []
@@ -150,6 +211,7 @@ def review(plan, root, target, observations, *, native=False):
                 keys = {label.partition("/")[0] for label in labels}
                 data["observations"] = [r for r in observations if r["key"] in keys]
                 data["pixel_observations"] = details
+                data["panel_links"] = {label: links[label] for label in labels if label in links}
                 data["dark_marks"] = {label: vision_edge.dark_marks(pixels)
                                       for label, pixels in turn
                                       if label.startswith(("common.", "workspaces.", "generated.",
@@ -202,6 +264,11 @@ read-only inspections. Never infer a transition from identical screenshots alone
 The right crop, when provided, is the outer 40 pixels below the toolbar. EMPTY means
 no icons. bands counts separated contrast marks; background photos can have them too.
 Review it against panel state, distinguishing background imagery from UI icons.
+panel_links gives the exact zero-based trace step and operation. same_strip_as
+means the right crop is byte-identical to an earlier frame. Compare the observed
+rail across steps. A matching crop alone cannot prove visibility or a transition.
+Distinguish caption errors about icon names or counts from actual changes in
+geometry. Report any unresolved mismatch or uncertainty as inconsistent.
 Do not assume that an unmentioned feature is absent. Cite specific visual details. Look for missing,
 overlapping, incorrectly selected and stale UI. Return {"images":[{"label":
 "exact label","seen":"specific visible detail","consistent":true}]} with one
