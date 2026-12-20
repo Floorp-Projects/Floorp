@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import design
-from design_schema import AXES, validate_design
+from design_schema import AXES, compile_case, qualitative, validate_design, verification
 
 
 BASE, HEAD = "a"*40, "b"*40
@@ -80,6 +80,41 @@ class Peer:
                 return answer if isinstance(answer, str) else json.dumps(answer)
 
         return Client()
+
+
+class VerificationTests(unittest.TestCase):
+    def test_step_contract_is_not_a_model_choice(self):
+        case = proposal()["cases"][0]
+        case["steps"].extend([
+            dict(op="panel_off", expect=dict(named=True, tablist=True, panel=False)),
+            dict(op="inspect_accessibility", expect=dict(named=True, tablist=True, page="first",
+                 accessibleName="First", selectedState=True, tabRole=True, listRole=True))])
+        item = compile_case(case)
+        proof = verification(dict(item, visual={}, method="skip"))
+        self.assertEqual(set(proof["visual"]), {"s3"})
+        self.assertEqual([a["at"] for a in proof["assertions"]], ["s" + str(i) for i in range(5)])
+        self.assertEqual([a["expect"] for a in proof["assertions"]], [s["expect"] for s in case["steps"]])
+        self.assertIn("Gecko", proof["assertions"][-1]["method"])
+        self.assertTrue(all(a["evidence"] for a in proof["assertions"]))
+        item["steps"][3]["expect"].pop("panel")
+        with self.assertRaises(ValueError):
+            verification(item)
+
+    def test_fixed_visual_contract_uses_stage_names(self):
+        self.assertEqual(set(qualitative(dict(automation="browser", key="workspaces.reopen-layout", steps=["open"]))),
+                         {"collapsed", "panes"})
+        self.assertIn("*", qualitative(dict(automation="browser", key="unknown")))
+        self.assertEqual(set(qualitative(dict(automation="device", key="daylight.product-isolation", steps=["test"]))),
+                         {"contact", "baseline", "results"})
+
+    def test_machine_only_interactions_and_readability_requirements(self):
+        smoke = dict(automation="auto", steps=["startup", "tabs"], expect=dict(ready=True, tab_roundtrip=True))
+        self.assertEqual(qualitative(smoke), {})
+        restored = dict(automation="auto", steps=["startup", "navigate", "sidebar", "tabs",
+                                                "prefs", "restart", "restore", "restored-sidebar"])
+        self.assertEqual(set(qualitative(restored)), {"5", "8"})
+        backup = dict(automation="browser", key="workspaces.upgrade-workspace-backup", steps=["upgrade"])
+        self.assertEqual(set(qualitative(backup)), {"reopened", "back", "forward"})
 
 
 class FormatTests(unittest.IsolatedAsyncioTestCase):
@@ -500,6 +535,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([role for role, _ in peer.calls], ["design", "review"])
         design_input, review = [data for _, data in peer.calls]
         self.assertEqual(review["proposal"], proposal())
+        self.assertEqual(review["verification"], {"select-last": verification(compile_case(proposal()["cases"][0]))})
         self.assertEqual(review["inputs"], design_input["inputs"])
         self.assertEqual(review["description"], DESCRIPTION)
         self.assertEqual([review["base"], review["head"]], [BASE, HEAD])

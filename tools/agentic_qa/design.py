@@ -8,7 +8,7 @@ from time import monotonic
 
 from design_context import matrix_specs
 from dynamic_schema import ADDRESS_OPS, ADDRESS_PREFIX
-from design_schema import AXES, SCHEMA, TARGETS, validate, validate_design
+from design_schema import AXES, SCHEMA, TARGETS, compile_case, validate, validate_design, verification
 
 
 LIMIT = 160000
@@ -72,7 +72,10 @@ The panel field measures visible rail state. Use inspect_sidebar to compare
 the stored value separately. vertical_on and vertical_off also write the
 sidebar.verticalTabs preference directly. Neither pair tests a settings UI.
 """
-DESIGN = """Design 1-3 PR-specific executable scenarios. Explain concrete
+DESIGN = """Design 1-3 PR-specific executable scenarios. Each step fixes exact
+post-action measurements and a bound screenshot. Machine checks enforce every
+field. Only rail, sidebar and tab layout steps receive additional qualitative
+visual review. Choose observations that can prove the requirement. Explain concrete
 effects or evidence of non-impact for each axis. Cite exact changed filenames and
 nonblank diff lines including the leading + or - and all whitespace. Explain the
 regression each case catches and why the chosen targets suffice. Exercise a
@@ -81,6 +84,8 @@ finding by changing the executable design when revising. Keep each reason brief.
 If the available controls cannot test the change, return no cases and block."""
 AUDIT = """You are Mira, an independent reviewer. Do not design cases. Compare
 the proposal with the PR intent, all assigned evidence, existing tests and specs.
+Audit verification by case ID. Confirm each expected value, timing, evidence
+and method can detect the regression. Challenge missing qualitative coverage.
 Check all eight impact axes, changed-line relevance, user-visible consequences,
 platform coverage, hidden assumptions, executable state transitions and exact
 postconditions step by step. Challenge omissions, contradictions, impossible steps and expectations that would endorse a
@@ -571,6 +576,8 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
     combined = len(parts) > 1
 
     async def ask(role, task, part=None, *, portion=0, round_number=0, **extra):
+        if role == "review":
+            extra["verification"] = {c["id"]: verification(compile_case(c)) for c in extra["proposal"]["cases"]}
         if part is None:
             ids = [str(i) for i in range(1, len(parts)+1)]
             task += (" Reconcile all portion reports with the manifest, exact patch evidence and "

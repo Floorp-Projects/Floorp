@@ -20,6 +20,7 @@ import design_schema
 import transport
 import vision_report
 import visual
+import verification
 
 
 def _stage(metadata, folder, root):
@@ -124,16 +125,13 @@ def _feedback(initial, plan, summary, root):
     target, = initial["probe"]["targets"]
     folder = root / "probe" / target
     images = fb["images"]
-    turns = visual.image_turns(visual.frames(initial, folder, target))
-    frames = [i["pixels"] for i in images]
-    vision_report.validate(dict(model=vision_report.MODEL, plan=digest(initial), target=target, frames=frames),
-                           initial, target, folder, turns)
-    require(all(i["consistent"] is True and i["label"] == i["pixels"]["label"]
-                and i["model"] == vision_report.MODEL and 8 <= len(i["seen"].strip()) <= 400 for i in images)
-            and fb["trigger"] in [i["label"] for i in images], "Missing visual link")
+    verification.validate_plan(plan)
+    visual_count = verification.verify_reviews(initial, folder, target, images)
+    require(fb["trigger"] in [i["label"] for i in images], "Missing probe capture")
     sessions = fb["sessions"]
-    require(len(fb["revisions"]) <= 1 and len(sessions) == len(set(sessions)) == 4 + 2 * len(fb["revisions"])
-            and all(sessions) and sessions[1] == initial["executor"], "Reused session")
+    offset = int(visual_count > 0)
+    require(len(fb["revisions"]) <= 1 and len(sessions) == len(set(sessions)) == 3 + offset + 2 * len(fb["revisions"])
+            and all(sessions) and sessions[offset] == initial["executor"], "Reused session")
     action = fb["action"]
     design_schema.validate_steps(action["steps"])
     prior = [c["steps"] for c in initial["cases"] if c["automation"] == "generated" and target in c["targets"]]
@@ -248,6 +246,8 @@ def inspect_archive_set(metadata, folder, root):
         require(canonical(plan) == canonical(read_json(root / "verdict/plan.json"))
                 and canonical(measured) == canonical(read_json(root / "verdict/verified.json"))
                 and not measured["investigate"], "Missing or inconsistent observations")
+        observation = read_json(root / "verdict/observations.json", controller.REPORT_LIMIT)
+        verification.verify_observation(plan, root / "results", observation)
         stage.update(cases=len(measured["results"]))
 
     check("observations", observations)
