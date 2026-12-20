@@ -846,10 +846,10 @@ async function testSafetyCopyFailureAborts(): Promise<void> {
 }
 
 // J-04
-async function testMetadataOnlySafetyCopy(): Promise<void> {
+async function testMetadataOnlySafetyCopy(page: string): Promise<void> {
   await inWindow(async (win) => {
     const { backup, workspaces } = apis(win);
-    const { file } = threeWorkspaceFile("empty");
+    const { file } = threeWorkspaceFile("empty", page + "?case=");
     const fileName = await writeFile(file);
     const hubWorkspaceId = workspaces.getSelectedWorkspaceID();
     const excludedWorkspaceId = workspaces.createNoNameWorkspace();
@@ -929,6 +929,8 @@ async function testMetadataOnlySafetyCopy(): Promise<void> {
     assertEquals(safety.tabCount, 0, "Hub URL stays out of the backup");
 
     const liveTabs = [...win.gBrowser.tabs] as XULElement[];
+    // Undo captures the restored tabs first. Let their initial navigation finish.
+    await waitForStableTabs(win);
     const undo = await backup.restoreBackup(safety.fileName);
     assert(undo.success, `workspace-only undo succeeds (${undo.error ?? ""})`);
     await settle();
@@ -1321,7 +1323,7 @@ export async function runAllTests(): Promise<void> {
     },
     {
       name: "J-04 Hub-only restore and workspace-only undo keep live tabs",
-      fn: testMetadataOnlySafetyCopy,
+      fn: () => withLocalHistoryPages(testMetadataOnlySafetyCopy),
     },
     {
       name: "R-03 focused selected tab wins",
