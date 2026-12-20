@@ -1,5 +1,10 @@
 name: Build Daylight native candidate
 on:
+  workflow_call:
+    inputs:
+      target: {type: string, required: true}
+      sequence: {type: string, required: true}
+      retain: {type: boolean, required: true}
   workflow_dispatch:
     inputs:
       target:
@@ -30,8 +35,13 @@ jobs:
   prepare:
     if: >-
       github.repository_id == '437505831' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && github.run_attempt == 1 && github.event.sender.type == 'User' &&
-      (github.actor_id == '73892113' || github.actor_id == '50088655' || github.actor_id == '56744841')
+      github.ref_protected && github.run_attempt == 1 &&
+      ((github.event_name == 'workflow_dispatch' && github.event.sender.type == 'User' &&
+        github.workflow_ref == 'Floorp-Projects/Floorp/.github/workflows/daylight-candidate.yml@refs/heads/main' &&
+        (github.actor_id == '73892113' || github.actor_id == '50088655' || github.actor_id == '56744841')) ||
+       (github.event_name == 'schedule' &&
+        github.workflow_ref == 'Floorp-Projects/Floorp/.github/workflows/daylight-cycle.yml@refs/heads/main' &&
+        (inputs.target == 'windows' || inputs.target == 'linux' || inputs.target == 'macos') && inputs.retain))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
