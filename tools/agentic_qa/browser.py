@@ -480,7 +480,8 @@ def _case(index, case, candidate, binary, previous, output, proof):
             prefs.update(backup.PREFS)
         starter = None
         panel_home = (platform.system() == "Windows" and case["fixture"] == "fresh"
-                      and case["key"] in {"panel-sidebar.restored-tabs", "panel-sidebar.vertical-tabs"}
+                      and case["key"] in {"panel-sidebar.restored-tabs", "panel-sidebar.vertical-tabs",
+                                          "explore.interaction"}
                       and steps[:2] == ["startup", "navigate"])
         if panel_home:
             # A remote placeholder may have no document to bind on Windows.

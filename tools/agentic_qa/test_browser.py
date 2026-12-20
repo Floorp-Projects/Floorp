@@ -68,6 +68,8 @@ class BrowserTest(unittest.TestCase):
         self.profiles = []
         for os_name, key, seeded in (("Windows", "panel-sidebar.restored-tabs", True),
                                      ("Windows", "panel-sidebar.vertical-tabs", True),
+                                     ("Windows", "explore.interaction", True),
+                                     ("Linux", "explore.interaction", False),
                                      ("Windows", "common.smoke", False),
                                      ("Linux", "panel-sidebar.restored-tabs", False)):
             case = dict(CASE, key=key, steps=["startup", "navigate"])

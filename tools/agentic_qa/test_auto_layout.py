@@ -45,6 +45,16 @@ class LayoutTest(unittest.TestCase):
         with patch.object(layout.platform, "system", return_value="Darwin"):
             self.assertNotIn("browser.startup.homepage", layout._prefs("workspaces.archive-history"))
 
+    def test_sidebar_waits_for_attributed_starter_before_any_input(self):
+        ui = Mock()
+        ui.ctx.key = "workspaces.restored-sidebar-workspaces"
+        ui.wait.side_effect = Mismatch("expected-empty-workspace")
+        with self.assertRaisesRegex(Mismatch, "expected-empty-workspace"):
+            layout.UI.replace_start(ui, "First")
+        ui.wait.assert_called_once_with("expected-empty-workspace", layout._ARCHIVE_EMPTY)
+        ui.add.assert_not_called()
+        ui.js.assert_not_called()
+
     def test_archive_fixture_needs_one_active_attributed_document(self):
         js = """
         const assert = require("node:assert/strict");

@@ -170,7 +170,9 @@ class UI:
             raise Mismatch("add-selected-page-" + title + "-" + state) from None
 
     def replace_start(self, title):
-        self.wait("expected-empty-workspace", _ARCHIVE_EMPTY if self.ctx.key == "workspaces.archive-history" else _EMPTY)
+        # Both workspace scenarios insert a tab beside the starter. A visible
+        # strip alone does not establish an active document in this workspace.
+        self.wait("expected-empty-workspace", _ARCHIVE_EMPTY)
         self.add(title)
         self.js("g.removeTab(strip[0],{animate:false});")
         self.wait("initial-tab-closed", "strip.length===1 && strip[0]===active")
