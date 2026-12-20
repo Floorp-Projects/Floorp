@@ -75,6 +75,20 @@ class ReportTest(unittest.TestCase):
         self.assertIs(rows[1]["uniform"], True)
         self.assertEqual(set(rows[2]), {"label", "sha256", "screen"})
 
+    def test_vertical_region_binding(self):
+        from test_vision_edge import encode
+        image = encode(2, 3, [bytes(300*3)], [1])
+        self.engine.read_text.side_effect = ["a\nb", "page"]
+        records = report.region_readings(self.engine, image)
+        self.assertEqual([r["text"] for r in records], ["a b", "page"])
+        report.check_regions(records, image)
+        for invalid in (None, [], records[::-1], [records[0]]*2,
+                        [dict(records[0], text="private\0"), records[1]]):
+            with self.assertRaises(ValueError):
+                report.check_regions(invalid, image)
+        with self.assertRaises(ValueError):
+            report.check_regions(records, encode(2, 3, [b"\xff"*(300*3)], [1]))
+
     def test_fixed_frames_require_separate_bounded_text_readings(self):
         self.plan["probe"]["automation"] = "auto"
         self.engine.inspect.side_effect = None

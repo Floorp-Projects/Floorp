@@ -49,6 +49,26 @@ def screen_text(text):
     return text if len(text) <= 1200 else text[:395] + " ... " + text[-800:]
 
 
+VERTICAL_CASES = {"panel-sidebar.vertical-tabs", "panel-sidebar.restored-tabs",
+                  "workspaces.restored-sidebar-workspaces"}
+
+
+def region_readings(engine, pixels):
+    return [dict(xyxy=box, sha256=hashlib.sha256(crop).hexdigest(),
+                 text=" ".join(engine.read_text(crop).split())[:300])
+            for box, crop in vision_edge.text_regions(pixels)]
+
+
+def check_regions(rows, pixels):
+    require(type(rows) is list and len(rows) == 2, "Incomplete region observations")
+    for record, (box, crop) in zip(rows, vision_edge.text_regions(pixels), strict=True):
+        require(type(record) is dict and set(record) == {"xyxy", "sha256", "text"}
+                and canonical(record["xyxy"]) == canonical(box)
+                and record["sha256"] == hashlib.sha256(crop).hexdigest()
+                and type(record["text"]) is str and len(record["text"]) <= 300
+                and all(c.isprintable() for c in record["text"]), "Invalid region reading")
+
+
 def describe(engine, plan, target, root, turns):
     states = panel_states(plan, target, root)
     fixed = {c["key"] for c in batch(plan, target) if c["automation"] != "generated"}
@@ -59,6 +79,8 @@ def describe(engine, plan, target, root, turns):
                        screen=_text(engine.inspect(pixels, FULL)))
             if label.partition("/")[0] in fixed:
                 row["ocr"] = screen_text(engine.read_text(pixels))
+            if label.partition("/")[0] in VERTICAL_CASES:
+                row["region_ocr"] = region_readings(engine, pixels)
             if label in states:
                 edge = vision_edge.strip(pixels, 40)
                 row.update(bands=vision_edge.contrast_bands(edge), right=_text(engine.inspect(edge, EDGE)),
@@ -90,6 +112,9 @@ def validate(report, plan, target, root, turns):
             fields.add("ocr")
             require(type(row.get("ocr")) is str and len(row["ocr"]) <= 1200 and
                     all(ch.isprintable() for ch in row["ocr"]), "Invalid screenshot text")
+        if label.partition("/")[0] in VERTICAL_CASES:
+            fields.add("region_ocr")
+            check_regions(row.get("region_ocr"), pixels)
         if label in states:
             fields.update({"right", "uniform", "bands"})
             require(set(row) == fields, "Invalid panel frame")

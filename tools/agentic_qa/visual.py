@@ -74,8 +74,7 @@ def image_turns(pictures):
 
 # The same capture name has different meanings in different drivers.
 # Only describe the operation being attempted, never a visual verdict.
-_VERTICAL = {"panel-sidebar.vertical-tabs", "panel-sidebar.restored-tabs",
-             "workspaces.restored-sidebar-workspaces"}
+_VERTICAL = vision_report.VERTICAL_CASES
 _CONTACT = {
     "common.two-window-restart": "Open application menu for a separate popup capture",
     "pwa.confirm-removal": "Open application menu for a separate popup capture",
