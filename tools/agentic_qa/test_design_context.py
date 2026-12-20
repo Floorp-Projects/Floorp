@@ -6,6 +6,14 @@ import unittest
 import design_context as context
 
 
+class MatrixSpecs(unittest.TestCase):
+    def test_only_single_line_paths(self):
+        for invalid in ("", "# empty", "[]", "{}", ">", "|", "*alias", '"unfinished'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                list(context.matrix_specs("spec: " + invalid))
+        self.assertEqual(list(context.matrix_specs("spec: ui#one.ts # source")), ["ui#one.ts"])
+
+
 HEAD, TREE = "a"*40, "b"*40
 ROOT = "browser-features/chrome/common/workspaces/"
 SOURCE = ROOT + "utils/backup-layout.ts"
