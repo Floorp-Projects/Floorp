@@ -5,6 +5,8 @@ on:
       - '.github/daylight/**'
       - '.github/patches/floorp-runtime/daylight/**'
       - '.github/workflows/daylight-candidate.yml'
+      - '.github/workflows/daylight-cycle.yml'
+      - '.github/workflows/daylight-deliver.yml'
       - 'tools/experimental-candidate.ts'
       - '.github/workflows/daylight-os-*.yml'
 permissions:
