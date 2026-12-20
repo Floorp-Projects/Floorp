@@ -41,7 +41,8 @@ def generated():
 def with_feedback(plan):
     action = ci.design_schema.compile_case(generated())
     action["key"] = "explore.follow-up"
-    plan["feedback"] = dict(initial=digest(plan), action=action, sessions=["probe", "adaptive", "audit"],
+    plan["feedback"] = dict(initial=digest(plan), action=action, verification=ci.design_schema.verification(action),
+                            sessions=["probe", "adaptive", "audit"],
                             receipts={}, observations=[])
     return plan
 
@@ -60,6 +61,7 @@ class Controller(unittest.TestCase):
         self.enterContext(patch("mira_audit.signed_design", return_value={"cases": [generated()], "impact": {}}))
         self.enterContext(patch("visual.review", side_effect=lambda plan, root, target, rows:
                                 ("visual-" + target, [{"label": "bound"}])))
+        self.enterContext(patch("verification.verify_reviews", return_value=1))
         self.github = self.enterContext(patch("controller.github_api", side_effect=self.get))
         self.matches = self.enterContext(patch("mira_audit.description_matches", return_value=True))
         self.review = self.enterContext(patch("mira_audit.verify", side_effect=self.verify))
@@ -186,7 +188,7 @@ class Controller(unittest.TestCase):
             def receipt(text):
                 row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
             receipt("<pre>" + marker)
-            check_counts(self.pr_input()["context"]["cases"], 38)
+            check_counts(self.pr_input()["context"]["cases"], 39)
             receipt(marker + "<pre>")
             prepared = self.pr_input()
             items = prepared["context"]["cases"]
@@ -214,7 +216,7 @@ class Controller(unittest.TestCase):
                 self.pr_input()
             signature.return_value = True
             self.changes[0]["filename"] = ".github/workflows/package.yml"
-            check_counts(self.pr_input()["context"]["cases"], 38)
+            check_counts(self.pr_input()["context"]["cases"], 39)
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
 
@@ -585,10 +587,28 @@ class Controller(unittest.TestCase):
         with self.assertRaises(ValueError):
             command("confirm")
 
+    def test_reject_weakened_or_missing_evidence_before_model(self):
+        plan = self.pr_plan()
+        ci.verification.validate_plan(plan)
+        damaged = deepcopy(plan)
+        damaged["verification"]["cases"]["panel-sidebar.vertical-tabs"]["visual"] = {}
+        with self.assertRaisesRegex(ValueError, "verification contract"):
+            ci.verification.validate_plan(damaged)
+        damaged = deepcopy(plan)
+        damaged["feedback"]["verification"]["assertions"].pop()
+        with self.assertRaisesRegex(ValueError, "exploration contract"):
+            ci.verification.validate_plan(damaged)
+        self.ask.reset_mock()
+        for results in ([], [{"status": "blocked"}], [{"status": "fail"}]):
+            with self.assertRaisesRegex(ValueError, "Machine checks incomplete"):
+                ci.observe(plan, dict(results=results, investigate=[]))
+        self.ask.assert_not_called()
+
     def test_adaptive_probe_never_replaces_the_required_matrix(self):
         plan = self.pr_plan()
         del plan["feedback"]
-        measurements = {"results": [], "receipts": {}}
+        measurements = dict(results=[dict(target=TARGET, key=plan["probe"]["key"], status="pass", observed={})],
+                            investigate=[], receipts={})
         steps = list(reversed(generated()["steps"]))
         self.ask.side_effect = [("operator-2", dict(trigger="bound", reason="Check reverse navigation", steps=steps)),
                                 ("audit-2", dict(approved=True, findings=[]))]
@@ -617,7 +637,8 @@ class Controller(unittest.TestCase):
         plan = self.pr_plan()
         del plan["feedback"]
         before = digest(plan)
-        summary = {"results": [], "receipts": {}}
+        summary = dict(results=[dict(target=TARGET, key=plan["probe"]["key"], status="pass", observed={})],
+                            investigate=[], receipts={})
         steps = list(reversed(generated()["steps"]))
         initial = dict(trigger="bound", reason="Check reverse navigation", steps=steps)
         revised = dict(initial, steps=steps + [steps[0]])

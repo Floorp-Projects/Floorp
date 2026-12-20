@@ -64,3 +64,113 @@ def compile_case(case):
                 automation="generated", fixture="fresh", steps=case["steps"],
                 expect={"trace": [{"op": step["op"], "actual": step["expect"]} for step in case["steps"]]},
                 spec=case["path"], purpose=case["rationale"], origin=case["line"])
+
+
+# Derived by the trusted controller and Mira from the same closed action vocabulary.
+# These objectives are additional to every machine assertion and capture binding.
+_RAIL = "Check for clipped, overlapping or stale Floorp panel rail controls."
+_STRIP = "Check the tab strip for obscured labels, clipping or overlap with the panel rail."
+_BOOKMARKS = "Check Bookmarks sidebar presentation for stale content or overlap."
+_HISTORY = "Check restored tab labels are legible and agree with the selected content."
+_FIXED = {
+    "common.two-window-restart": {},
+    "workspaces.archive-history": {},
+    "workspaces.container-history": {},
+    "workspaces.reopen-recent-backup": {},
+    "workspaces.reopen-layout": {
+        "collapsed": "Check the collapsed group leaves the split tabs readable.",
+        "panes": "Check both restored split pages are readable and unobscured.",
+    },
+    "workspaces.restored-sidebar-workspaces": {"contact": _STRIP},
+    "workspaces.upgrade-workspace-backup": dict.fromkeys(("reopened", "back", "forward"), _HISTORY),
+    "pwa.confirm-removal": {
+        "dialog": "Check removal dialog text and actions are legible and unobscured.",
+        "menu": "Check the remaining app is legible and visually distinct in the menu.",
+    },
+    "pwa.reset-deleted-container": {
+        "deleted_warning": "Check the inline warning and Reset control visually belong to the affected row.",
+    },
+    "pwa.readonly-address": {},
+}
+_VISUAL_OPS = {
+    "inspect_sidebar": _RAIL + " " + _BOOKMARKS,
+    "panel_on": _RAIL, "panel_off": _RAIL,
+    "sidebar_open": _BOOKMARKS, "sidebar_close": _BOOKMARKS,
+    "vertical_on": _STRIP, "vertical_off": _STRIP, "inspect_tab_style": _STRIP,
+}
+
+
+def qualitative(item):
+    """Mandatory visual judgments by capture stage. No model-supplied routing."""
+    fallback = {"*": "Check visual agreement with the operation and flag unclear or obscured UI."}
+    mode, steps = item.get("automation"), item.get("steps")
+    if not steps:
+        return fallback
+    if mode == "generated":
+        return {f"s{i}": _VISUAL_OPS[s["op"]] for i, s in enumerate(steps) if s["op"] in _VISUAL_OPS}
+    if mode == "device":
+        return dict.fromkeys(("contact", "baseline", "results"), "Check native UI for unexpected prompts or errors.")
+    if mode == "browser":
+        return _FIXED.get(item["key"], fallback).copy()
+    if mode == "auto":
+        views = {}
+        if "pwa-cancel" in steps:
+            views["prompt"] = "Check cancellation controls and the named app are legible and unobscured."
+        if "sidebar" in steps:
+            views[str(steps.index("restart") if "restart" in steps else len(steps))] = _STRIP
+        if "restored-sidebar" in steps:
+            views[str(len(steps))] = _STRIP
+        return views
+    return fallback
+
+
+def verification(item):
+    """Resolve timing, evidence and oracles without extending the signed proposal schema."""
+    mode, steps = item["automation"], item["steps"]
+    assertions = []
+
+    def check(at, op, expect, method, evidence):
+        assertions.append(dict(at=at, op=op, expect=expect, method=method, evidence=evidence))
+
+    if mode == "generated":
+        validate_steps(steps)
+        for i, step in enumerate(steps):
+            op = step["op"]
+            method = {
+                "inspect_accessibility": "Gecko accessibility tree roles, names and states",
+                "inspect_sidebar": "DOM geometry, controller state and persisted preference",
+                "inspect_tab_style": "Stored design and native sidebar state",
+                "inspect_workspace": "Window startup state, DOM and workspace membership",
+                "restart": "Clean exit, new launch and restored browser state",
+                "pwa_copy_selection": "Exact selected text and trusted paste",
+                "pwa_copy_address": "Exact full address and trusted paste",
+            }.get(op, "Exact browser state via Marionette")
+            check(f"s{i}", op, step["expect"], method, f"trace[{i}].actual, s{i} PNG, launch log")
+    elif mode == "auto":
+        from cases import OPERATIONS
+        for i, op in enumerate(steps):
+            check(f"step {i}", op, {k: item["expect"][k] for k in OPERATIONS[op]},
+                  "Exact operation event values", "Bound action and shutdown log")
+        if "prefs" in steps:
+            check("after relaunch and clean exit", "session", {"consumed_sha256": "equals session_sha256"},
+                  "Compare SHA-256", "sessionstore.jsonlz4 and sessionstore-backups/previous.jsonlz4")
+        if "recent-backup" in steps:
+            from backup import CLICK_WINDOW_MS, EXPECTED_HISTORY
+            check("manual save and shutdown", "backup", dict(history=EXPECTED_HISTORY,
+                  max_click_ms=CLICK_WINDOW_MS, persisted_backup_sha256="equals backup_sha256"),
+                  "Compare timing, entries and digests", "Backup events and manual file hash")
+    else:
+        from contract import CHECKPOINTS, CLICK_WINDOW_MS, REOPEN_STAGES, daylight_checks
+        key = item["key"]
+        if mode == "device":
+            for target in sorted(item["targets"]):
+                check(target + " signed device stages", key, daylight_checks(key, target),
+                      "Verify device signature and per-platform checks", "Bound native logs, captures and receipt")
+        else:
+            require(mode == "browser" and (key in CHECKPOINTS or key == "workspaces.reopen-recent-backup"))
+            check("ordered scenario checkpoints", key, CHECKPOINTS.get(key, REOPEN_STAGES),
+                  "Exact stage values and bound captures", "Stage record, named PNGs and launch log")
+            if key in {"workspaces.reopen-recent-backup", "workspaces.upgrade-workspace-backup"}:
+                check("save and reopen", "history", dict(max_click_ms=CLICK_WINDOW_MS,
+                      reopened_sha256="equals saved_sha256"), "Compare timing and digests", "Bound history record")
+    return dict(assertions=assertions, visual=qualitative(item))

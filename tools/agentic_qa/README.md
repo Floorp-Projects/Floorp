@@ -108,10 +108,17 @@ operations from applicable affected cases, beginning with startup.
   navigation. DOM attributes cannot substitute for these measurements.
 - **Verify.** [The contract](contract.py) checks the returned target set,
   case bindings, action logs, package identity, shutdown, observations and
-  PNGs. [Visual review](visual.py) removes ancillary PNG metadata and requires
-  a specific consistent observation for every submitted image in order.
-  [The pixel reader](vision_report.py) examines each complete screenshot
-  and additionally reads a right-edge crop for generated panel observations.
+  PNGs. [Verification policy](verification.py) derives the expected values,
+  checkpoints, methods and required evidence from each sealed case. Mira
+  audits the design. Every image remains in the bound action log. Machine
+  checks decide state, ordering, persistence, timing and file contents.
+  [The pixel reader](vision_report.py) processes only qualitative checkpoints,
+  such as obscured controls, clipping and visual separation. Only those
+  captures and their local measurements reach individual visual review.
+  Other frames retain hashes without a model judgment. Probe designers can
+  cite any measured step. An independent session reviews the structured
+  results against change intent. Publication reconstructs the complete
+  capture inventory and requires every designated judgment.
   Within the outer 40 pixels, a visible rail must have at least three
   separate bands of contrast (72 levels in a color channel across at least
   three consecutive rows). A flat crop or explicit absence of icons

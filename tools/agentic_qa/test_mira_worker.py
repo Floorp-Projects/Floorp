@@ -235,8 +235,9 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
         draft = (json.dumps(dict(valid, reviewed=["1.1", "1.1"])), [("uniqueItems", "reviewed")])
         call = AsyncMock(side_effect=[draft, (json.dumps(valid), [])])
         verdict, _ = await worker.assess(Provider(), CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
-        self.assertEqual((verdict, call.await_count), ("Passed", 2))
-        call = AsyncMock(side_effect=[draft, TimeoutError()])
+        self.assertEqual((verdict, call.await_count), ("Passed", 1))
+        malformed = (json.dumps(valid)[:-1] + ",}", [("invalid-json", "other")])
+        call = AsyncMock(side_effect=[malformed, TimeoutError()])
         with self.assertRaisesRegex(worker.AuditError, "timeout"):
             await worker.assess(Provider(), CHANGES, {}, BASE, HEAD)
         self.assertEqual(call.await_count, 2)
@@ -558,7 +559,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 result = await worker.daylight_assessment(Provider, None, CHANGES, BASE, HEAD,
                                                          AsyncMock(return_value=True))
             self.assertEqual(result, None if delta else good["reason"])
-            self.assertEqual(call.await_count, 1 if delta else 2)
+            self.assertEqual(call.await_count, 1)
 
     async def test_device_assessment_uses_only_complete_head_sources_and_device_matrix(self):
         from unittest.mock import Mock

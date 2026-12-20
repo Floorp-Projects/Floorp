@@ -33,6 +33,33 @@ def encode(color, channels, rows, filters, extra=b""):
 
 
 class EdgeTest(unittest.TestCase):
+    def test_changed_and_missing_controls_are_not_hidden_by_scroll(self):
+        def sample(seq):
+            rows = [bytes(45) + bytes([v, 0, 0]) for v in seq]
+            return vision_edge.control_rows(encode(2, 3, rows, [0, 1, 2, 3, 4]))
+        before = sample([0, 1, 2, 3, 4, 5, 0])
+        after = sample([0, 0, 1, 2, 3, 200, 0])
+        delta = vision_edge.control_changes(before, after)
+        self.assertEqual(delta["shiftY"], 1)
+        self.assertEqual(delta["bands"][0]["maxChannelDelta"], 196)
+        self.assertEqual(delta["bands"][0]["unmatchedRows"], 1)
+        self.assertIsNone(vision_edge.control_changes(before, sample([1]*7)))
+
+
+    def test_separate_marks_from_caption_counts_and_short_noise(self):
+        blank = bytes([255] * 8)
+        mark = bytes([255] * 3 + [0, 0] + [255] * 3)
+        rows = [mark] * 2 + [blank] + [mark] * 4 + [blank] + [mark] * 3
+        for filters in ([0], [1, 2, 3, 4]):
+            png = encode(0, 1, rows, filters)
+            self.assertEqual(vision_edge.contrast_bands(png), 2)
+            self.assertEqual(vision_edge.mark_positions(png), {
+                "cropSize": [8, 11], "contrastRowsInclusive": [[3, 6], [8, 10]], "truncated": False})
+        dense = encode(0, 1, ([mark] * 3 + [blank]) * 24, [0])
+        self.assertEqual(vision_edge.contrast_bands(dense), 24)
+        self.assertTrue(vision_edge.mark_positions(dense)["truncated"])
+
+
     def test_text_regions_preserve_boundaries_and_transparent_background(self):
         source = bytearray(b"\xff"*4*252)
         source[4*249:4*252] = bytes([0, 10, 0, 255, 0, 0, 0, 0, 0, 150, 0, 255])

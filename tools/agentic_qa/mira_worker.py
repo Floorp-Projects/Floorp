@@ -284,7 +284,13 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
     if proposal is not None:
         # A separate, validated machine input. A similarly named source file
         # from the PR cannot substitute for the independently audited plan.
+        from design_schema import _FIXED, _VISUAL_OPS
         context["generated_plan"] = proposal
+        context["verification_policy"] = dict(
+            browser_visual_stages=_FIXED, generated_visual_steps=_VISUAL_OPS,
+            machine="All bound logs, screenshots, typed measurements, history, file checks, "
+                    "timing limits and signed device proofs remain mandatory.",
+            additional_visual="Vertical tab strip before and after restart, removal prompt, native device UI.")
     chunks = [[]]
     # Reserve room for assignment metadata. A payload still has to pass
     # the independent size check after adding the manifest and limitations.
@@ -459,7 +465,9 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
                 "Each patch_part is a separate complete-hunk assignment for the same file. "
                 "Addition and deletion counts are file totals. Reconcile every part. "
                 "Each assigned ID corresponds in order to one inputs entry. Evaluate the full assigned "
-                "scope against the matrix. Record evidence and cross-file dependencies for synthesis. "
+                "scope against the matrix. When verification_policy is present, challenge any changed "
+                "visual or functional requirement not covered by the supplied verification methods. "
+                "Record evidence and cross-file dependencies for synthesis. "
                 "Cite the exact file name, relevant symbols, case IDs and test assertions. "
                 "Distinguish the facts established here from dependencies owned by other portions. "
                 "Use the ownership map for those dependencies. Return Inconclusive if evidence needed to "
