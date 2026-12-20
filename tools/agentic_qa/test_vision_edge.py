@@ -33,6 +33,44 @@ def encode(color, channels, rows, filters, extra=b""):
 
 
 class EdgeTest(unittest.TestCase):
+    def test_changed_and_missing_controls_are_not_hidden_by_scroll(self):
+        def sample(seq):
+            rows = [bytes(45) + bytes([v, 0, 0]) for v in seq]
+            return vision_edge.control_rows(encode(2, 3, rows, [0, 1, 2, 3, 4]))
+        before = sample([0, 1, 2, 3, 4, 5, 0])
+        after = sample([0, 0, 1, 2, 3, 200, 0])
+        delta = vision_edge.control_changes(before, after)
+        self.assertEqual(delta["shiftY"], 1)
+        self.assertEqual(delta["bands"][0]["maxChannelDelta"], 196)
+        self.assertEqual(delta["bands"][0]["unmatchedRows"], 1)
+        self.assertIsNone(vision_edge.control_changes(before, sample([1]*7)))
+
+
+    def test_separate_marks_from_caption_counts_and_short_noise(self):
+        blank = bytes([255] * 8)
+        mark = bytes([255] * 3 + [0, 0] + [255] * 3)
+        rows = [mark] * 2 + [blank] + [mark] * 4 + [blank] + [mark] * 3
+        for filters in ([0], [1, 2, 3, 4]):
+            png = encode(0, 1, rows, filters)
+            self.assertEqual(vision_edge.contrast_bands(png), 2)
+            self.assertEqual(vision_edge.mark_positions(png), {
+                "cropSize": [8, 11], "contrastRowsInclusive": [[3, 6], [8, 10]], "truncated": False})
+        dense = encode(0, 1, ([mark] * 3 + [blank]) * 24, [0])
+        self.assertEqual(vision_edge.contrast_bands(dense), 24)
+        self.assertTrue(vision_edge.mark_positions(dense)["truncated"])
+
+
+    def test_text_regions_preserve_boundaries_and_transparent_background(self):
+        source = bytearray(b"\xff"*4*252)
+        source[4*249:4*252] = bytes([0, 10, 0, 255, 0, 0, 0, 0, 0, 150, 0, 255])
+        for mode in range(5):
+            left, bar, right = vision_edge.text_regions(encode(6, 4, [source]*53, [mode]))
+            self.assertEqual(left[0], [0, 0, 250, 53])
+            self.assertEqual(bar[0], [235, 0, 252, 52])
+            self.assertEqual(right[0], [235, 52, 252, 53])
+            self.assertEqual(vision_edge._decode(left[1])[-1], (b"\0" + b"\xff"*747 + bytes(3))*159)
+            self.assertEqual(vision_edge._decode(right[1])[-1], (b"\0" + bytes([255]*42+[0]*3+[255]*3+[150]*3))*3)
+
     def test_dark_marks_separate_toolbar_from_heading_and_ignore_transparent_ink(self):
         rows = [bytearray(b"\xff" * 32) for _ in range(140)]
         rows[30][4:8] = bytes([40, 40, 40, 255])
