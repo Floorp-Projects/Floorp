@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-name: Windows resource diagnostic (no verdict)
+name: Isolated signed Floorp QA preflight (no publication)
 on:
   push:
     branches: [qa/probe-response-diagnostic]
@@ -48,41 +48,67 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  diagnostics:
-    name: Windows launch telemetry only
+  product:
     needs: prepare
-    runs-on: windows-2025
-    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/agentic_qa_product.yml
+    with:
+      kind: ${{ needs.prepare.outputs.kind }}
+      matrix: ${{ needs.prepare.outputs.matrix }}
+      plan_id: ${{ needs.prepare.outputs.plan_id }}
+      plan_sha: ${{ needs.prepare.outputs.plan_sha }}
+
+  pixels:
+    needs: [prepare, product]
+    name: Verify and read images / ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     env:
-      QA_TARGET: windows-x64
-      QA_KIND: gate
       QA_PLAN_SHA: ${{ needs.prepare.outputs.plan_sha }}
+      QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
+      QA_VISION_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with:
-          python-version: '3.12'
-      - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
-      - name: Install guest-only popup capture
-        shell: bash
-        run: |
-          req=$(mktemp)
-          trap 'rm -f "$req"' EXIT
-          echo 'mss==10.1.0 --hash=sha256:9179c110cadfef5dc6dc4a041a0cd161c74c379218648e6640b48c6b5cfe8918' > "$req"
-          python -m pip install --only-binary=:all: --no-deps --require-hashes -r "$req"
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: ${{ needs.prepare.outputs.plan_id || needs.trial-plan.outputs.plan_id }}
+          artifact-ids: ${{ needs.prepare.outputs.plan_id }}
           merge-multiple: true
-          path: _dist/agentic-qa
-      - name: Fetch and verify pinned bytes
+          path: _dist/agentic-qa/report
+      - name: Recheck the PR, signed plan and entire product result matrix
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python -B tools/agentic_qa/product.py fetch
-      - name: Collect bounded resource counts on the isolated guest
-        env:
-          RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: python -B windows_counts.py
+        run: python3 -B tools/agentic_qa/e2e_product.py verify
+      - if: matrix.target == needs.prepare.outputs.first
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _dist/agentic-qa/report/verified.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Install offline text reader for fixed cases
+        if: needs.prepare.outputs.kind == 'gate'
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+      - name: Inspect verified pixels offline without credentials
+        timeout-minutes: ${{ needs.prepare.outputs.kind == 'probe' && 16 || 90 }}
+        run: python3 -B tools/agentic_qa/vision_report.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-pixels-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: _dist/agentic-qa/vision
+          if-no-files-found: error
+          retention-days: 2
