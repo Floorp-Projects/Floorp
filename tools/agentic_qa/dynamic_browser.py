@@ -7,6 +7,9 @@ from dynamic_schema import ADDRESS_OPS, SCHEMA, check_address_sequence
 from settings_ui import Mismatch
 
 
+INSPECTIONS = ("inspect_tab_style", "inspect_active", "inspect_sidebar", "inspect_accessibility", "inspect_workspace")
+
+
 def matches(value, choices):
     return any(type(value) is type(choice) and value == choice for choice in choices)
 
@@ -51,6 +54,8 @@ const {PrivateBrowsingUtils:pbu} = ChromeUtils.importESModule(
 """
 
 OBSERVE = CHROME + """
+if (arguments[2] === "inspect_workspace" &&
+    (w.closed || !w.gBrowserInit || !g?.tabContainer || !g.selectedBrowser)) return null;
 const t = g.selectedTab, b = g.selectedBrowser, strip = g.tabContainer;
 if (!w.gBrowserInit.delayedStartupFinished || !t || t.hidden || !t.linkedPanel ||
     t.hasAttribute("pending") || b.webProgress.isLoadingDocument || !b.browsingContext.currentWindowGlobal ||
@@ -67,6 +72,25 @@ const rail = item("panel-sidebar-select-box");
 const vertical = !!strip.verticalMode;
 const sidebar = w.SidebarController;
 const inspection = {};
+if (arguments[2] === "inspect_workspace") {
+    if (pbu.isWindowPrivate(w)) return {unsupported:true};
+    // Observe only the current browser window. Workspace setup and tab
+    // attribution can complete after the browser's delayed startup event.
+    if (d.readyState !== "complete" || !item("mainPopupSet") ||
+        typeof w.workspacesFuncs?.getSelectedWorkspaceID !== "function" || !g.visibleTabs) return null;
+    const workspace = w.workspacesFuncs.getSelectedWorkspaceID();
+    const owner = t.getAttribute("floorpWorkspaceId");
+    if (typeof workspace !== "string" || !workspace.trim() || !owner) return null;
+    const shown = Array.from(g.visibleTabs).filter(tab => !tab.hidden && visible(tab));
+    inspection.startup = w.gBrowserInit.delayedStartupFinished === true;
+    inspection.readyState = d.readyState;
+    inspection.mainPopupSet = item("mainPopupSet").isConnected === true;
+    inspection.tabContainer = strip.isConnected === true && strip.ownerDocument === d;
+    inspection.selectedTab = shown.includes(t) && t.linkedBrowser === b && t.ownerDocument === d;
+    inspection.workspaceSelected = !!workspace.trim();
+    inspection.workspaceMatched = owner === workspace;
+    inspection.visibleTabs = shown.length;
+}
 if (arguments[2] === "inspect_sidebar") {
     const prefs = Services.prefs, box = item("sidebar-box");
     if (!box || typeof sidebar?.isOpen !== "boolean" ||
@@ -211,7 +235,7 @@ if (!pending.has(target) || restored.has(target)) finish(true);
 
 def state(ctx, client, op=None):
     result = client.script(OBSERVE, ctx.pages.first, ctx.pages.last, op)
-    if result and op in ("inspect_tab_style", "inspect_active", "inspect_sidebar", "inspect_accessibility"):
+    if result and op in INSPECTIONS:
         # Missing browser APIs are not evidence of a false/disabled setting.
         if result.get("unsupported"):
             raise Mismatch("unsupported-" + op)
@@ -409,7 +433,7 @@ def run(ctx, steps):
                 result = client.command("WebDriver:ExecuteAsyncScript", {"script": SELECT, "args": [op]})
                 if result["value"] is not True:
                     raise Mismatch("tab-restore-incomplete")
-            elif op not in ("inspect_tab_style", "inspect_active", "inspect_sidebar", "inspect_accessibility") and client.script(ACT, op) is not True:
+            elif op not in INSPECTIONS and client.script(ACT, op) is not True:
                 raise Mismatch("unavailable-browser-" + op)
             observed = settled(ctx, client, op, prior)
             if op == "restart":

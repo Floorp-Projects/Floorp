@@ -56,6 +56,11 @@ Use inspect_active only after navigating to a loopback page, including when
 switching back to that tab. It measures the active document and shell, not forced
 cache eviction. inspect_tab_style reads persisted Floorp design config and native
 vertical and revamped sidebar state. The fresh profile has revamp enabled.
+inspect_workspace is read-only in a normal window. After delayed startup it
+checks the document, mainPopupSet, tab container, selected tab, window-local
+workspace service and selected tab membership. visibleTabs counts visible tabs
+in this window. It observes the result of startup, not the internal timing of
+observer registration, disposal or cancellation.
 Use inspect_sidebar to measure a restored, new or private window without
 opening or closing anything first. sidebar means visible Bookmarks, sidebarOpen
 is the native controller state, sidebarVisible is the actual sidebar box, panel
