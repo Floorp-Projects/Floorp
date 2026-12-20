@@ -55,6 +55,18 @@ class BrowserTest(unittest.TestCase):
     def run_case(self):
         return browser._case(0, CASE, PACKAGE, self.root / "floorp", None, self.root, "a" * 64)
 
+    def test_windows_output_is_drained_without_forwarding_browser_content(self):
+        import io
+        logs = io.BytesIO(b"secret" * 10000 + b"\nIPC ERROR secret\n::warning::private IPC error")
+        self.host.process.stdout = logs
+        with patch.object(browser.platform, "system", return_value="Windows"), patch.dict(
+                browser.os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                QA_OFFLINE="Windows"), patch("builtins.print") as report:
+            self.assertEqual(self.run_case()["status"], "pass")
+            self.assertEqual(self.launch.call_args.args[4], subprocess.PIPE)
+            self.assertTrue(logs.closed)
+            report.assert_called_once_with("Windows browser diagnostic flags:", "ipc error", flush=True)
+
     def test_product_does_not_inject_a_startup_url(self):
         self.assertEqual(self.run_case()["status"], "pass")
         self.assertIs(self.launch.call_args.kwargs["open_blank"], False)
@@ -68,6 +80,8 @@ class BrowserTest(unittest.TestCase):
         self.profiles = []
         for os_name, key, seeded in (("Windows", "panel-sidebar.restored-tabs", True),
                                      ("Windows", "panel-sidebar.vertical-tabs", True),
+                                     ("Windows", "explore.interaction", True),
+                                     ("Linux", "explore.interaction", False),
                                      ("Windows", "common.smoke", False),
                                      ("Linux", "panel-sidebar.restored-tabs", False)):
             case = dict(CASE, key=key, steps=["startup", "navigate"])
