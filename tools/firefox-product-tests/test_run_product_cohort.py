@@ -242,9 +242,15 @@ class TestRunner(TestCase):
         companion = "browser/components/sessionstore/test/browser_scrollPositionsReaderMode.js"
         cases = [companion, case]
         result = self.batch(raw([]), cases=cases, discovery="matched", known_assertions=[],
-                            storage_candidate=[runner.STORAGE_ASSERTION] * 2,
+                            storage_candidate=[runner.STORAGE_ASSERTION] * 2, start_order=cases.copy(),
                             outcomes={companion: "pass", case: "fail"},
                             unexpected=[{"test": case, "subtest": runner.STORAGE_COUNT}])
+        self.assertIsNotNone(runner.storage_match(result))
+        self.assertIsNone(runner.storage_match({k: v for k, v in result.items() if k != "start_order"}))
+        for sequence in (cases[::-1], cases[:-1], cases + cases[:1]):
+            trace = raw([row for test in sequence for row in ran(test)])
+            self.assertEqual(trace["start_order"], sequence)
+            self.assertIsNone(runner.storage_match({**result, "start_order": trace["start_order"]}))
         for change in ({"exit": 1}, {"suite_end": False}, {"crashes": [{}]},
                        {"leaks": [{}]}, {"leak_total_count": 0}, {"teardown_survivors": [42]},
                        {"outcomes": dict.fromkeys(cases, "fail")}, {"storage_candidate": []}):

@@ -81,6 +81,7 @@ def leak_failed(row: dict) -> bool:
 
 
 def read_raw(path: Path) -> dict:
+    start_order = []
     tests, unexpected, leaks, leak_warnings, crashes, suite_end = {}, [], [], [], [], False
     http_204_assertions, http_204_count_failures, known_assertions = [], [], []
     storage_assertions, storage_counts = [], []
@@ -93,6 +94,7 @@ def read_raw(path: Path) -> dict:
         action = row.get("action")
         test = row.get("test")
         if action == "test_start":
+            start_order.append(test)
             tests.setdefault(test, {"started": 0, "ended": []})["started"] += 1
         elif action == "test_end":
             tests.setdefault(test, {"started": 0, "ended": []})["ended"].append(
@@ -144,7 +146,7 @@ def read_raw(path: Path) -> dict:
         and all(row.get(k) == v for row in storage_assertions for k, v in STORAGE_ASSERTION.items())
         and tests.get(STORAGE_TEST) == {"started": 1, "ended": [{"status": "PASS", "expected": None}]}
     )
-    return {"tests": tests, "unexpected": unexpected, "leaks": leaks,
+    return {"tests": tests, "start_order": start_order, "unexpected": unexpected, "leaks": leaks,
             "storage_candidate": storage_assertions if storage_candidate else [],
             "known_assertions": known_assertions,
             "leak_warnings": leak_warnings, "crashes": crashes, "suite_end": suite_end,
@@ -259,6 +261,7 @@ def run_job(job: dict, product_root: Path, timeout: int, env: dict) -> dict:
     extra = sorted(set(raw["tests"]) - set(job["cases"])) if raw else []
     out["unplanned_tests"] = extra
     if raw and raw["storage_candidate"]:
+        out["start_order"] = raw["start_order"]
         out["storage_candidate"] = raw["storage_candidate"]
     out["outcomes"] = classify(job, raw, out["exit"])
     return out
@@ -285,6 +288,9 @@ def verdict(results: list[dict], planned: int) -> dict:
 def storage_match(result: dict) -> dict | None:
     """Return a provisional verdict. Never change the original failing result."""
     if not result.get("storage_candidate") or result.get("discovery") != "matched":
+        return None
+    # Discovery alone cannot establish which tests ran before sessionStorage.
+    if not result.get("cases") or result.get("start_order") != result["cases"]:
         return None
     checked = dict(result)
     checked["known_assertions"] = [*result["known_assertions"], *checked.pop("storage_candidate")]
