@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Supplemental panel preference notifications."""
+import subprocess
 import unittest
 from unittest.mock import MagicMock
 
@@ -43,6 +44,43 @@ class PanelBurst(unittest.TestCase):
                 design.validate_steps(steps, supplemental=True)
             with self.assertRaises(ValueError):
                 browser.validate(steps)
+
+    def test_burst_script_counts_transitions_and_removes_observer(self):
+        # Execute the supplemental operation itself. Initial PR browser plans
+        # cannot call a command outside their protected base schema.
+        js = """
+const assert = require("node:assert/strict");
+const run = Function("window", "Services", "ChromeUtils", require("node:fs").readFileSync(0, "utf8"));
+const key = "floorp.panelSidebar.enabled";
+for (const mode of ["transition", "every-write", "missing", "wrong-key", "throw"]) {
+    const writes = [];
+    let enabled = true, observer = null;
+    const prefs = {
+        getBoolPref(name) { assert.equal(name, key); return enabled; },
+        addObserver(name, fn) { assert.equal(name, key); assert.equal(observer, null); observer = fn; },
+        removeObserver(name, fn) { assert.equal(name, key); assert.equal(observer, fn); observer = null; },
+        setBoolPref(name, value) {
+            assert.equal(name, key);
+            writes.push(value);
+            const changed = value !== enabled;
+            enabled = value;
+            if (mode === "throw") throw Error("write failed");
+            if ((changed && mode !== "missing") || mode === "every-write")
+                observer(null, "nsPref:changed", mode === "wrong-key" ? "other" : key);
+        }
+    };
+    const invoke = () => run({wrappedJSObject:{gBrowser:{tabContainer:{verticalMode:true}}}},
+        {prefs, wm:{getEnumerator:()=>[]}}, {importESModule:()=>({})});
+    if (mode === "throw") assert.throws(invoke, /write failed/);
+    else if (mode === "transition") {
+        assert.deepEqual(invoke(), {writes:4, notifications:2});
+        assert.deepEqual(writes, [false, false, true, true]);
+        assert.equal(enabled, true);
+    } else assert.equal(invoke(), null);
+    assert.equal(observer, null);
+}
+"""
+        subprocess.run(["node", "-e", js], input=browser.PANEL_BURST, text=True, check=True, timeout=10)
 
     def test_single_dispatch_and_missing_or_inconsistent_measurements(self):
         ctx = MagicMock()
