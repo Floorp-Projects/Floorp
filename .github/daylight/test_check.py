@@ -137,8 +137,10 @@ class Routing(unittest.TestCase):
         self.assertNotIn("SIGNPATH_APPROVER_TOKEN", core)
 
         def validate_environment(job):
-            self.assertEqual(re.findall(r"(?m)^    environment: (\S+)$", job),
-                             ["daylight-signpath-approval"])
+            self.assertEqual(
+                re.findall(r"(?m)^    environment:\s*(\S+)(?:\s+#.*)?$", job),
+                ["daylight-signpath-approval"],
+            )
 
         validate_environment(workflow)
         token = "SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}"
@@ -151,6 +153,14 @@ class Routing(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             validate_environment(commented)
+        second_gate = workflow.replace(
+            "  verify-windows:\n    needs: approve-windows\n",
+            "  verify-windows:\n    needs: approve-windows\n"
+            "    environment: daylight-signpath-approval # verification gate\n",
+        )
+        self.assertNotEqual(second_gate, workflow)
+        with self.assertRaises(AssertionError):
+            validate_environment(second_gate)
         self.assertEqual(approve.count(token), 2)
         self.assertEqual(approve.count("${{ needs.windows.outputs.request }}"), 2)
         self.assertEqual(approve.count("REQUEST: ${{ needs.windows.outputs.request }}"), 2)
@@ -191,10 +201,14 @@ class Routing(unittest.TestCase):
                         indent = len(line) - len(line.lstrip()) + 2
                         body = []
                         for following in lines[index + 1:]:
-                            if following and len(following) - len(following.lstrip()) >= indent:
+                            if not following.strip():
+                                body.append("")
+                            elif len(following) - len(following.lstrip()) >= indent:
                                 body.append(following.strip())
                             else:
                                 break
+                        while body and body[-1] == "":
+                            body.pop()
                         step["run"] = "\n".join(body)
                         break
                     match = re.match(r"\s+run: (.+)$", line)
@@ -313,6 +327,14 @@ class Routing(unittest.TestCase):
         self.assertNotEqual(without_product_check, approve)
         with self.assertRaises(AssertionError):
             validate_approve(without_product_check)
+
+        extra_after_blank = approve.replace(
+            "> floorp-daylight-windows-x86_64.installer.exe\n",
+            "> floorp-daylight-windows-x86_64.installer.exe\n\n          echo extra\n",
+        )
+        self.assertNotEqual(extra_after_blank, approve)
+        with self.assertRaises(AssertionError):
+            validate_approve(extra_after_blank)
 
         verify = jobs["verify-windows"]
         self.assertIn("needs: approve-windows", verify)
