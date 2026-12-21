@@ -87,7 +87,7 @@ SIGNING_FILES = {
     "tools/check_windows_signing.py",
     "tools/validate_macos_helper_trust.py",
 } | {".github/daylight/" + name for name in (
-    "candidate.json", "check.py", "windows_tree.py", "app.tag", "mac.py", "mac.sh",
+    "candidate.json", "check.py", "signpath.py", "windows_tree.py", "app.tag", "mac.py", "mac.sh",
     "firefox.browser.xml", "media-plugin-helper.xml", "plugin-container.xml",
     "security-module-helper.xml",
 )}
