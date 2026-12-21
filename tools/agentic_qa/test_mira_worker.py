@@ -310,15 +310,17 @@ class ReconstructedPatch(unittest.IsolatedAsyncioTestCase):
         get = AsyncMock(side_effect=self.responses.__getitem__)
         await worker.restore_patch(get, [self.row] if rows is None else rows, BASE, HEAD, {"ui.ts": self.after})
 
-    async def test_controller_recovers_same_verified_product_patch(self):
-        import controller
-        from daylight_scope import ALL
-        name = "native/installer/run.cpp"
+    def for_path(self, name):
         self.compare["files"][0]["filename"] = name
         for path, response in self.responses.items():
             if path.startswith("git/trees/"):
                 response["tree"][0]["path"] = name
-        row = dict(self.row, filename=name, sha=self.after)
+        return dict(self.row, filename=name, sha=self.after)
+
+    async def test_controller_recovers_same_verified_product_patch(self):
+        import controller
+        from daylight_scope import ALL
+        row = self.for_path("native/installer/run.cpp")
         with patch.object(controller, "github_api", side_effect=self.responses.__getitem__):
             self.assertEqual(await asyncio.to_thread(controller.device_floor, [row], BASE, HEAD), ALL)
             self.assertNotIn("patch", row)
@@ -447,6 +449,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             data = dict(id=len(self.rows)+1, user=dict(login="floorp-review[bot]", type="Bot", id=369911452),
                         state="COMMENTED", commit_id=HEAD, body=payload["body"])
             self.rows.append(data)
+        elif endpoint in getattr(self, "responses", {}):
+            data = self.responses[endpoint]
         elif endpoint.startswith("pulls/9/reviews?per_page=100&page="):
             page = int(endpoint.rsplit("=", 1)[1])
             data = self.rows[(page - 1) * 100:page * 100]
@@ -455,6 +459,15 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         response = Mock()
         response.raise_for_status.return_value.json.return_value = data
         return response
+
+    async def test_initial_oversize_diff_is_a_signed_partition_failure(self):
+        self.pr["additions"] = 30000
+        self.files = [dict(CHANGE, additions=30000)]
+        await worker.review(*self.args)
+        await worker.review(*self.args)
+        row, = self.rows
+        self.assertIn("partition (diff-limit)", row["body"])
+        self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Inconclusive")
 
     async def test_machine_plan_is_bound_to_signed_review_and_exact_diff(self):
         import test_design
@@ -497,6 +510,12 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         ):
             self.rows.clear()
             self.files = [dict(CHANGE, filename=path)]
+            self.responses = {}
+            if path.endswith("product-id.ts"):
+                fixture = ReconstructedPatch()
+                fixture.setUp()
+                self.files = [fixture.for_path(path)]
+                self.responses = fixture.responses
             report = "coverage matches"
             if expected == set():
                 report = "@" * 12000
@@ -523,6 +542,12 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                     legacy = legacy.replace(prefix, prefix + worker.DAYLIGHT_UNAFFECTED, 1)
                 row["body"] = legacy + audit.MARK + self.sign(legacy.encode()).hex() + " -->"
                 self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Passed")
+                if path.endswith("product-id.ts"):
+                    for error in (TimeoutError(), worker.AuditError("patch", "head-mismatch")):
+                        with patch.object(worker, "restore_patch", AsyncMock(side_effect=error)):
+                            with self.assertRaises(type(error)):
+                                await worker.review(*self.args)
+                        self.assertEqual(self.rows, [row])
                 await worker.review(*self.args)
                 await worker.review(*self.args)
                 self.assertEqual(len(self.rows), 2)
@@ -530,6 +555,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 original = self.rows[-1]["body"][len(prefix):].partition("\n<pre>")[0]
                 if expected is None:
                     self.assertEqual(original, "DAYLIGHT_SCOPE=REVIEW")
+                elif expected == ALL:
+                    self.assertEqual(original, "DAYLIGHT_SCOPE=FULL")
                 independent.complete_with_tools.return_value = json.dumps(
                     self.impact() | dict(reviewed=[path], reason=path + " now appears unrelated."))
                 self.pr["title"] = "Reword the description"
@@ -551,13 +578,14 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(self.rows[-1]["body"].startswith(prefix + original + "\n<pre>"))
                     self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
                 self.pr.pop("title")
-            with patch.object(controller, "github_api", return_value=self.rows[-1]):
+            self.responses[f"pulls/9/reviews/{self.rows[-1]['id']}"] = self.rows[-1]
+            with patch.object(controller, "github_api", side_effect=self.responses.__getitem__):
                 args = list(TRACKED.values()), 9, BASE, HEAD, self.files, self.rows[-1]['id']
                 if expected is None:
                     with self.assertRaisesRegex(ValueError, "manual review"):
                         controller.pr_cases(*args)
                 else:
-                    kept, omitted = controller.pr_cases(*args)
+                    kept, omitted = await asyncio.to_thread(controller.pr_cases, *args)
                     self.assertEqual(set(omitted), ALL - expected)
                     self.assertIn("pwa.readonly-address", {i["key"] for i in kept})
 

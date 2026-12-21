@@ -735,6 +735,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
             # Count distinct signed deliveries for this exact comparison and
             # policy across all pages. An edit cannot reopen a failed audit.
             issued = 0
+            check_exclusion = False
             for rid in sorted(reviews, reverse=True):
                 row = reviews[rid]
                 verdict = audit.receipt_verdict(row, number, base, head, changes)
@@ -763,21 +764,30 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                     field, delimiter, _ = body[len(prefix):].partition("\n<pre>")
                     if not delimiter or "\n" in field or len(field) > 256:
                         field = "DAYLIGHT_SCOPE=REVIEW"
-                    from daylight_scope import ALL, floor
-                    if (field not in ("DAYLIGHT_SCOPE=REVIEW", "DAYLIGHT_SCOPE=FULL")
-                            and floor(changes) == ALL):
-                        # A legacy exclusion cannot override today's product floor.
-                        signed_scope = False
-                    else:
-                        previous_scope = field, rid
+                    previous_scope = field, rid
+                    check_exclusion = field not in ("DAYLIGHT_SCOPE=REVIEW", "DAYLIGHT_SCOPE=FULL")
+                    if check_exclusion:
+                        # Finish counting receipts before fetching any missing patch.
+                        continue
                 if row is latest and ("\nQA_DESIGN_V1=" not in row["body"]
                                       or (signed_scope and audit.description_matches(row, pr))):
                     LOG.info("QA #%d deduplicated review=%d", number, rid)
                     return
             if count > 300 or pr["additions"] + pr["deletions"] > 30000:
-                raise AuditError("partition", "diff-limit")
-            stage = "patch"
+                stage = "partition"
+                raise AuditError(stage, "diff-limit")
+            # A failed read while checking an existing exclusion must not
+            # supersede a signed receipt. Let the delivery queue retry it.
+            stage = "receipt" if check_exclusion else "patch"
             await restore_patch(get, changes, base, head, head_blobs)
+            if check_exclusion:
+                from daylight_scope import ALL, floor
+                if floor(changes) == ALL:
+                    # A legacy exclusion cannot override the verified product floor.
+                    previous_scope = None
+                elif previous_scope[1] == latest["id"] and audit.description_matches(latest, pr):
+                    LOG.info("QA #%d deduplicated review=%d", number, latest["id"])
+                    return
             stage = "matrix-and-specs"
             files = await sources(get, head)
             LOG.info("QA #%d head=%s base=%s files=%d sources=%d missing=%d", number, head, base,
@@ -807,7 +817,8 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                                            proposal=proposal, formatting=formatting)
         except Exception as exc:
             code = failure(exc)
-            stage = exc.stage if isinstance(exc, AuditError) else stage
+            if isinstance(exc, AuditError) and stage != "receipt":
+                stage = exc.stage
             LOG.warning("QA #%d incomplete stage=%s error=%s", number, stage, code)
             if stage in {"inventory", "receipt"}:
                 # Never publish a receipt over an unverified partial inventory.
