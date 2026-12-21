@@ -31,6 +31,21 @@ class DesignFailureTest(unittest.TestCase):
 
 
 class DesignSourcesTest(unittest.TestCase):
+    def test_harness_design_keeps_inventory_and_related_specs_without_mutating_static_inputs(self):
+        files = {"_qa/cases.yaml": "spec: shared.md", "shared.md": "restart",
+                 "browser-features/panel-sidebar/_qa/cases.yaml": "spec: rail.ts",
+                 "rail.ts": "rail", "features/install/_qa/cases.yaml": "spec: installer.py",
+                 "installer.py": "installer"}
+        enriched = {**files, "tools/agentic_qa/README.md": "harness"}
+        row = dict(filename="tools/agentic_qa/browser.py", status="modified", patch="+panel_on")
+        focused = worker.design_sources([row], files, enriched)
+        self.assertEqual(set(focused), set(enriched) - {"installer.py"})
+        self.assertIn("installer.py", files)
+        for change in (dict(row, patch="-Install"), dict(row, previous_filename="old.py"),
+                       dict(row, status="removed"), dict(row, filename="shared.ts"),
+                       dict(row, filename="_qa/cases.yaml")):
+            self.assertEqual(worker.design_sources([row, change], files, enriched), enriched)
+
     def test_scoped_context_preserves_referenced_tests_and_shared_contracts(self):
         from mira_worker import design_sources
         a, b = "browser-features/panel/", "browser-features/other/"

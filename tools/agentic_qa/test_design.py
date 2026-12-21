@@ -845,6 +845,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         paths.extend(f"part{i}.py" for i in range(9))
         rows = [(dict(kind="patch", filename=path), "body") for path in paths]
         parts = design._paired_layout(rows, 500, 5)
+        self.assertLess(len(parts), 5)
         self.assertCountEqual([item["filename"] for part in parts for item in part], paths)
         self.assertTrue(any(set(paths[:2]) <= {item["filename"] for item in part} for part in parts))
 

@@ -361,8 +361,24 @@ def _paired_layout(rows, budget, max_parts=PARTS):
     slots = min(len(patches), max_parts - len(reference))
     if slots < 2:
         return None
+    # Avoid spending every spare turn on small paired patches. Keep at
+    # most six per group when compacting, with the original layout as fallback.
+    families = sorted(patches.values(), key=lambda g: -sum(map(weight, g)))
+    for count in range(max(2, (sum(map(len, families)) + 5) // 6), slots):
+        groups, loads = [[] for _ in range(count)], [0] * count
+        for family in families:
+            cost = sum(map(weight, family))
+            eligible = [i for i in range(count) if loads[i] + cost <= budget
+                        and len(groups[i]) + len(family) <= 6]
+            if not eligible:
+                break
+            i = min(eligible, key=loads.__getitem__)
+            loads[i] += cost
+            groups[i].extend(family)
+        else:
+            return groups + reference
     groups, loads = [[] for _ in range(slots)], [0] * slots
-    for family in sorted(patches.values(), key=lambda g: -sum(map(weight, g))):
+    for family in families:
         i = loads.index(min(loads))
         loads[i] += sum(map(weight, family))
         if loads[i] > budget:
