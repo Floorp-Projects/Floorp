@@ -14,6 +14,26 @@ exercises adapters and shadow reports a separate status. Neither establishes
 production readiness. Keep the Firefox cohort, native Runtime checks, browser
 integration, signing, bundle verification and release approvals enabled.
 
+## QA infrastructure measurements
+
+The [measurement workflow](../../.github/workflows/qa_infrastructure.yml) runs on
+every main PR and merge group. This also covers changes that mix browser and QA
+code. It never removes a browser test, platform, device or release requirement.
+The PR run checks the two parents of the proposed merge. The queue run checks
+the queue base and generated revision. Both check the tree before and after
+execution and require a clean tracked checkout.
+
+The [fixed probes](infra_checks.py) exercise receipt validation, device selection,
+offline exclusions, signed recovery, exact execution, preservation of the mandatory matrix, build provenance,
+stale revisions, final revalidation and the product control comparisons. A missing
+test, skip, expected failure or unexpected result fails the job. Review the job
+summary and the `qa-infrastructure-<run>-<attempt>` artifact. It records the base,
+head, checkout revision, tree and outcome of each probe.
+
+This job executes candidate code with read-only permissions. Treat its artifact
+as untrusted CI evidence. It cannot grant a signed Mira verdict, replace a
+protected probe or authorize a merge. A failed audit still blocks promotion.
+
 ## How a PR becomes a test plan
 
 1. [PR QA candidate](../../.github/workflows/pr_qa_candidate.yml) builds

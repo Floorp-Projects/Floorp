@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MPL-2.0
+name: QA infrastructure measurements
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - run: python3 -B tools/agentic_qa/infra_checks.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
+        with:
+          name: qa-infrastructure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa-infrastructure.json
+          retention-days: 7
+          if-no-files-found: error
