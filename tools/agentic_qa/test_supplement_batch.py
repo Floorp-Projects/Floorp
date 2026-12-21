@@ -78,6 +78,25 @@ class Supplements(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "identity"):
             contract.inspect_results(self.plan, roots)
 
+    def test_reassessment_binds_only_supplemental_images_to_their_actual_target(self):
+        import visual
+        case, = self.plan["supplement"]["actions"]
+        root = self.root / TARGET
+        root.mkdir()
+        row = simulated_case(root, case, self.plan["candidates"][TARGET], 0, self.plan)
+        contract.record(self.plan, TARGET, [row], root)
+        turns = visual.image_turns(visual.frames(self.plan, root, TARGET))
+        records = list(verification.manifest(self.plan, TARGET, root, turns).values())
+        self.assertEqual(len(records), len(case["steps"]))
+        review = dict(session=None, images=records)
+        observation = dict(session="fresh", findings=[], visual={TARGET: review})
+        verification.verify_observation(self.plan, self.root, observation)
+        for reports in ({}, {"windows-x64": review}, {TARGET: review, "windows-x64": review},
+                        {TARGET: dict(review, images=records[:-1])},
+                        {TARGET: dict(review, images=list(reversed(records)))}):
+            with self.assertRaises(ValueError):
+                verification.verify_observation(self.plan, self.root, dict(observation, visual=reports))
+
     def test_product_rejects_wrong_phase_and_target_before_download(self):
         contract.write_plan(self.root / "plan.json", self.plan)
         with (patch.object(product, "WORK", self.root),
