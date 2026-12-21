@@ -1,0 +1,75 @@
+name: Isolated panel adapter tests on existing packages
+on:
+  push:
+    branches: [qa/isolated-panel-coverage]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  validate:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux-x64, runner: ubuntu-24.04}
+          - {target: macos-arm64, runner: macos-15}
+          - {target: windows-x64, runner: windows-2025}
+    env:
+      QA_KIND: pr-trial
+      QA_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Bind diagnostic inputs
+        run: python -B tools/agentic_qa/isolate.py
+      - name: Download immutable package without invoking candidate code
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p _dist/agentic-qa/current
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$BUILD_ARTIFACT/zip" > _dist/agentic-qa/current/package.zip
+      - name: Exercise isolated Floorp profiles
+        shell: bash
+        env:
+          QA_HOST: ${{ runner.environment }}
+        run: |
+          export RUNNER_ENVIRONMENT="$QA_HOST"
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]] || exit 70
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # xvfb-run can return 1 even after invoking its child.
+            # A started product command must never be retried.
+            marker=$(mktemp -d)
+            trap 'rm -f "$marker/started"; rmdir "$marker"' EXIT
+            code=0
+            xvfb-run -a bash -c '
+              touch "$1/started" || exit 70
+              bash tools/agentic_qa/offline.sh || exit 70
+            ' bash "$marker" || code=$?
+            if [[ "$code" == 1 && -d "$marker" && ! -e "$marker/started" ]]; then
+              unset DISPLAY MOZ_HEADLESS
+              python -B tools/agentic_qa/product.py no-display
+            else
+              exit "$code"
+            fi
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            bash tools/agentic_qa/offline-macos.sh
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            python -B tools/agentic_qa/product.py run
+          else
+            exit 70
+          fi
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-${{ matrix.target }}
+          path: _dist/agentic-qa/evidence
+          if-no-files-found: error
+          retention-days: 5
