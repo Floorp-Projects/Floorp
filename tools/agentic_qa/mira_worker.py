@@ -891,12 +891,15 @@ class Companion:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
+            from gap_mira import serve
             task = asyncio.create_task(self.drain())
+            supplemental = asyncio.create_task(serve(*self.args))
             try:
                 await self.server(scope, receive, send)
             finally:
                 task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                supplemental.cancel()
+                await asyncio.gather(task, supplemental, return_exceptions=True)
             return
         if scope.get("path") != "/github/webhook" or scope.get("method") != "POST":
             return await self.server(scope, receive, send)

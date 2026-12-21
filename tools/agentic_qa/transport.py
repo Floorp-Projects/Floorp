@@ -10,7 +10,7 @@ from threading import Timer
 from zipfile import ZipFile
 
 from cases import require
-from contract import positive
+from contract import execution_targets, positive
 from pr_build import REPOSITORY, github_api
 
 LIMIT = 512 * 1024**2
@@ -94,6 +94,8 @@ def result_artifacts(plan):
     # The independent case binding inside each result covers the PR head.
     probing = "probe" in plan and "feedback" not in plan
     prefix = "qa-probe" if probing else "qa-results"
+    if "supplement" in plan:
+        prefix = "qa-supplement"
     head = plan["base"] if plan["mode"] == "pr" else plan["head"]
     if plan["mode"] in ("release-trial", "pr-trial"):
         prefix, head = plan["mode"], plan["workflow_head"]
@@ -101,7 +103,7 @@ def result_artifacts(plan):
     require(positive(listing["total_count"]) and len(listing["artifacts"]) == listing["total_count"],
             "Incomplete evidence listing")
     selected = {}
-    for target in (plan["probe"]["targets"] if probing else plan["candidates"]):
+    for target in execution_targets(plan):
         name = f"{prefix}-{run}-{plan['attempt']}-{target}"
         matches = [a for a in listing["artifacts"] if a["name"] == name]
         require(len(matches) == 1, "Missing or duplicate evidence artifact")

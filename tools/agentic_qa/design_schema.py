@@ -3,7 +3,7 @@
 import json
 import re
 
-from dynamic_schema import SCHEMA, check_address_sequence
+from dynamic_schema import SCHEMA, SUPPLEMENT_SCHEMA, check_address_sequence, check_burst_sequence
 
 AXES = ("normal", "boundary", "regression", "interaction", "persistence", "platform", "user_flow", "risks")
 TARGETS = {"linux-x64", "macos-arm64", "windows-x64"}
@@ -14,22 +14,24 @@ def require(ok, reason='shape'):
         raise ValueError("design-invalid-" + reason)
 
 
-def validate_steps(steps):
+def validate_steps(steps, *, supplemental=True):
+    schema = SUPPLEMENT_SCHEMA if supplemental else SCHEMA
     require(type(steps) is list and 2 <= len(steps) <= 12)
     restarts = 0
     for step in steps:
         require(type(step) is dict and set(step) == {"op", "expect"})
         op, expected = step["op"], step["expect"]
-        require(type(op) is str and op in SCHEMA and type(expected) is dict
-                and expected and set(expected) == set(SCHEMA[op]), "observations")
+        require(type(op) is str and op in schema and type(expected) is dict
+                and expected and set(expected) == set(schema[op]), "observations")
         for name, value in expected.items():
-            require(any(type(value) is type(choice) and value == choice for choice in SCHEMA[op][name]), "value")
+            require(any(type(value) is type(choice) and value == choice for choice in schema[op][name]), "value")
         restarts += op == "restart"
     require(restarts <= 2 and restarts < len(steps))
     check_address_sequence([step["op"] for step in steps])
+    check_burst_sequence([step["op"] for step in steps])
 
 
-def validate(cases, changes):
+def validate(cases, changes, *, supplemental=False):
     require(type(cases) is list and 1 <= len(cases) <= 3)
     patches = {row["filename"]: row.get("patch", "").split("\n") for row in changes}
     seen = set()
@@ -45,7 +47,7 @@ def validate(cases, changes):
                 and line[1:].strip() and len(line) <= 512 and line in patches.get(path, []), "diff-anchor")
         reason = case["rationale"]
         require(type(reason) is str and reason.strip() and len(reason) <= 500)
-        validate_steps(case["steps"])
+        validate_steps(case["steps"], supplemental=supplemental)
 
 
 def validate_design(data, changes):
@@ -95,6 +97,7 @@ _FIXED = {
 _VISUAL_OPS = {
     "inspect_sidebar": _RAIL + " " + _BOOKMARKS,
     "panel_on": _RAIL, "panel_off": _RAIL,
+    "panel_burst": _RAIL + " " + _STRIP,
     "sidebar_open": _BOOKMARKS, "sidebar_close": _BOOKMARKS,
     "vertical_on": _STRIP, "vertical_off": _STRIP, "inspect_tab_style": _STRIP,
 }
@@ -139,6 +142,7 @@ def verification(item):
             method = {
                 "inspect_accessibility": "Gecko accessibility tree roles, names and states",
                 "inspect_sidebar": "DOM geometry, controller state and persisted preference",
+                "panel_burst": "Four immediate external writes (off, off, on, on), exact Gecko change notifications and final vertical rail geometry",
                 "inspect_tab_style": "Stored design and native sidebar state",
                 "inspect_workspace": "Window startup state, DOM and workspace membership",
                 "restart": "Clean exit, new launch and restored browser state",
