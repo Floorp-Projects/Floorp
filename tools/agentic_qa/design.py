@@ -155,6 +155,26 @@ def _line_examples(anchors):
     return examples
 
 
+def _cited_changes(changes, cases):
+    # Duplicate only literal patch context. A repeated anchor identifies no
+    # unique location, so expose its multiplicity alongside the first match.
+    patches = {row["filename"]: row["patch"].split("\n") for row in changes}
+    excerpts = {}
+    for case in cases:
+        path, line = case["path"], case["line"]
+        lines = patches.get(path, [])
+        _check(line.startswith(("+", "-")) and line in lines, "diff-anchor")
+        index = lines.index(line)
+        for radius in range(8, -1, -1):
+            start = max(0, index - radius)
+            context = lines[start:index + radius + 1]
+            if _size(_dump(context)) <= 3500 or not radius:
+                break
+        excerpts.setdefault(path, []).append(dict(case_id=case["id"], matches=lines.count(line),
+                                                  patch_line=index + 1, lines=context))
+    return excerpts
+
+
 def _schema(role, ids, *, paths=(), case_ids=()):
     reviewed = dict(type="array", uniqueItems=True, items=dict(enum=ids), minItems=len(ids), maxItems=len(ids))
     if role in REPORT_LIMIT:
@@ -450,9 +470,22 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
         data = {k: v for k, v in data.items() if k != "reference_matrices"}
         messages[1]["content"] = _dump(data)
         size = _size([messages, tools])
-    if size > LIMIT and "reference_changes" in data:
-        # Drop only the optional duplicate diff, never an assigned input.
-        messages[1]["content"] = _dump({k: v for k, v in data.items() if k != "reference_changes"})
+    if size > LIMIT and ("reference_changes" in data or (role == "review" and "changes" in data)):
+        # Escaping can push even a nominally small duplicate diff over LIMIT.
+        key = "reference_changes" if "reference_changes" in data else "changes"
+        reduced = {k: v for k, v in data.items() if k != key}
+        if role == "review":
+            reduced["cited_changes"] = _cited_changes(data[key], data["proposal"]["cases"])
+        data = reduced
+        messages[1]["content"] = _dump(data)
+        size = _size([messages, tools])
+    if size > LIMIT and "cited_changes" in data:
+        # At the margin remove only surrounding lines, never a case citation.
+        anchors = {case["id"]: case["line"] for case in data["proposal"]["cases"]}
+        for excerpts in data["cited_changes"].values():
+            for item in excerpts:
+                item["lines"] = [anchors[item["case_id"]]]
+        messages[1]["content"] = _dump(data)
         size = _size([messages, tools])
     _check(size <= LIMIT, "turn-limit")
     # Only fixed labels and local counters. Portion zero denotes synthesis,
@@ -605,6 +638,8 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
                 data["reference_changes"] = changes
             if combined and (matrices := _reference_matrices(files, part)):
                 data["reference_matrices"] = matrices
+        if combined and role == "review" and not ({"changes", "reference_changes"} & data.keys()):
+            data["cited_changes"] = _cited_changes(changes, data["proposal"]["cases"])
         if role == "design":
             # Nested patches include two independent diff markers. Supply
             # complete literal choices so a designer can cite the outer diff.
