@@ -162,7 +162,12 @@ class QueueContract(unittest.TestCase):
         flow = yaml.load(path.read_bytes(), Loader=yaml.BaseLoader)
         self.assertEqual(set(flow["on"]), {"workflow_run"})
         self.assertEqual(flow["on"]["workflow_run"]["types"], ["completed"])
+        self.assertNotIn("branches", flow["on"]["workflow_run"])
+        source = yaml.load((path.parent / "colocated_runner_test.yml").read_bytes(), Loader=yaml.BaseLoader)
+        self.assertEqual(flow["on"]["workflow_run"]["workflows"], [source["name"]])
         job = flow["jobs"]["queue"]
+        self.assertIn("github.event.workflow_run.event == 'merge_group'", job["if"])
+        self.assertIn("startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/pr-')", job["if"])
         self.assertIn("github.ref_protected", job["if"])
         self.assertNotIn("secrets", str(flow))
         self.assertEqual(job["permissions"], {"actions": "read", "contents": "read",

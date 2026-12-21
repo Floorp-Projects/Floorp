@@ -928,6 +928,9 @@ async function testMetadataOnlySafetyCopy(): Promise<void> {
     assertEquals(safety.windowCount, 0, "no windows in the safety copy");
     assertEquals(safety.tabCount, 0, "Hub URL stays out of the backup");
 
+    // Undo captures the restored tabs first. Navigation during that capture
+    // correctly aborts it, so wait for the fixture's initial loads to finish.
+    await waitForStableTabs(win);
     const liveTabs = [...win.gBrowser.tabs] as XULElement[];
     const undo = await backup.restoreBackup(safety.fileName);
     assert(undo.success, `workspace-only undo succeeds (${undo.error ?? ""})`);

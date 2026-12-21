@@ -183,10 +183,11 @@ class TestRunner(TestCase):
     def test_storage_control_must_be_independent_and_clean(self):
         case = runner.STORAGE_TEST
         companion = "browser/components/sessionstore/test/browser_scrollPositionsReaderMode.js"
-        cases = [companion, case]
+        prior = "browser/components/sessionstore/test/browser_scrollPositions.js"
+        cases = [prior, companion, case]
         result = self.batch(raw([]), cases=cases, discovery="matched", known_assertions=[],
                             storage_candidate=[runner.STORAGE_ASSERTION] * 2,
-                            outcomes={companion: "pass", case: "fail"},
+                            outcomes={prior: "pass", companion: "pass", case: "fail"},
                             unexpected=[{"test": case, "subtest": runner.STORAGE_COUNT}])
         for change in ({"exit": 1}, {"suite_end": False}, {"crashes": [{}]},
                        {"leaks": [{}]}, {"leak_total_count": 0}, {"teardown_survivors": [42]},
@@ -204,13 +205,18 @@ class TestRunner(TestCase):
                 batch_timeout=20, output=root,
             )
             cohorts = [{"id": "sessionstore", "tests": cases}]
-            with (patch.object(runner.cohort, "commands", return_value=[{}]),
+            with (patch.object(runner.cohort, "commands", return_value=[{"cases": cases}]) as commands,
                   patch.object(runner, "run_job", return_value=result) as control):
                 accepted = runner.compare_storage(result, args, cohorts)
+                self.assertEqual(commands.call_args.args[0][0]["tests"], cases)
                 self.assertEqual(accepted["outcomes"][case], "pass")
                 self.assertEqual(len(accepted["known_assertions"]), 2)
                 self.assertEqual(result["outcomes"][case], "fail")
                 args.output = root / "other"
+                args.output.mkdir()
+                control.return_value = {**result, "cases": list(reversed(cases))}
+                self.assertEqual(runner.compare_storage(result, args, cohorts)["outcomes"][case], "fail")
+                args.output = root / "bad-exit"
                 args.output.mkdir()
                 control.return_value = {**result, "exit": 1}
                 rejected = runner.compare_storage(result, args, cohorts)
