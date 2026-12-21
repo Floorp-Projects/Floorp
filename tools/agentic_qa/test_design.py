@@ -69,7 +69,8 @@ class Peer:
                                                          gap="Check wrap."))
                 elif role == "review":
                     revise = (owner.attempts, "inputs" in data) in owner.revise
-                    answer = dict(verdict="Revise" if revise else "Passed", path=path, case_id="select-last",
+                    answer = dict(verdict="Revise" if revise else "Passed",
+                                  source_id=data.get("inputs", data["manifest"])[0]["id"], case_id="select-last",
                                   report="Selection needs a wrap check" if revise
                                          else "Selection has all expected transitions")
                 else:
@@ -371,12 +372,13 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                               if i["kind"] == "source"}, files)
             self.assertEqual([r["portion"] for r in peer.calls[-1][1]["reports"]],
                              [str(i) for i in range(1, count + 1)])
-            for (role, _), (system, schema) in zip(peer.calls, peer.prompts, strict=True):
+            for (role, data), (system, schema) in zip(peer.calls, peer.prompts, strict=True):
                 self.assertNotIn(design._dump(design.SCHEMA), system + schema["description"])
                 self.assertEqual(system.count(design._dump(groups)), int(role != "design"))
                 if role == "review":
                     fields = schema["properties"]
-                    reserved = sum(max(map(len, fields[key]["enum"])) + 2 for key in ("path", "case_id"))
+                    assigned = data.get("inputs", data["manifest"])
+                    reserved = max(len(r["filename"]) for r in assigned) + 4 + max(map(len, fields["case_id"]["enum"]))
                     self.assertEqual(fields["report"]["maxLength"] + reserved, 400)
 
     def test_schema_reserves_citations_before_model_call(self):
@@ -466,8 +468,9 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         for length in (400, 401):
             def edit(role, answer):
                 if role == "review":
-                    answer["path"] = max(FILES, key=len)
-                    prefix = len(answer["path"]) + len(answer["case_id"]) + 4
+                    row = max(peer.calls[-1][1]["inputs"], key=lambda r: len(r["filename"]))
+                    answer["source_id"] = row["id"]
+                    prefix = len(row["filename"]) + len(answer["case_id"]) + 4
                     answer["report"] = answer["report"].ljust(length - prefix, "x")
                 return answer
 
@@ -493,7 +496,11 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                                  "z.ts: Select last. Test tab state. Check wrap.")
                 continue
             local = data.get("inputs", data["manifest"])
-            self.assertEqual(set(fields["path"]["enum"]), {row["filename"] for row in local})
+            if role == "inspect":
+                self.assertEqual(set(fields["path"]["enum"]), {row["filename"] for row in local})
+            else:
+                self.assertEqual(fields["source_id"]["enum"], [r["id"] for r in local])
+                self.assertNotIn("path", fields)
             if role == "review":
                 self.assertEqual(fields["case_id"]["enum"], ["select-last"])
                 if "reports" in data:
@@ -506,7 +513,8 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         for phase, field, value in (
             ("inspect", "path", "other.ts"), ("inspect", "path", None),
             ("inspect", "report", "x" * 1800), ("inspect", "report", "too short"),
-            ("review", "path", "other.ts"), ("review", "path", None),
+            ("review", "source_id", "other.ts"), ("review", "source_id", None),
+            ("review", "source_id", "2.1"), ("review", "source_id", 1),
             ("review", "case_id", None), ("review", "case_id", "select"),
             ("review", "report", "short even with prefix"),
         ):
@@ -673,7 +681,11 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             assigned = [item["filename"] for item in data.get("inputs", [])]
             if "tabs.test.ts" in assigned and "_qa/cases.yaml" not in assigned:
                 self.assertEqual(data["reference_matrices"], {"_qa/cases.yaml": FILES["_qa/cases.yaml"]})
-                self.assertNotIn("_qa/cases.yaml", schema["properties"]["path"]["enum"])
+                if role == "inspect":
+                    self.assertNotIn("_qa/cases.yaml", schema["properties"]["path"]["enum"])
+                else:
+                    self.assertEqual(schema["properties"]["source_id"]["enum"],
+                                     [item["id"] for item in data["inputs"]])
                 self.assertEqual(schema["properties"]["reviewed"]["items"]["enum"],
                                  [item["id"] for item in data["inputs"]])
                 seen.append(role)
@@ -941,6 +953,8 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             steps = data["proposal"]["cases"][0]["steps"]
             local = data["local_checks"]["select-last"]
             self.assertEqual(local["visual"], proof["visual"])
+            self.assertEqual(data["observed_fields"],
+                             {step["op"]: sorted(step["expect"]) for step in steps})
             self.assertEqual([dict(**a, **step) for a, step in zip(local["assertions"], steps, strict=True)],
                              proof["assertions"])
         bad = deepcopy(joint["verification"])
