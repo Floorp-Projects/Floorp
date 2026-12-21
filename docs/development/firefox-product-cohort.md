@@ -105,8 +105,9 @@ For `browser_sessionStorage.js`, two parent assertions at
 occur in the unassembled Daily Debug Runtime.
 
 When this exact signature is the only unexpected result in a clean product
-batch, CI runs the original test and its preceding companion with the same
-harness on the unassembled Runtime from the same download. The runner checks
+batch, CI repeats the complete ordered batch with the same harness on the
+unassembled Runtime from the same download. Both runs must have identical
+case lists and their recorded test starts must match that order. The runner checks
 the library hashes and requires two identical assertions, the same count
 message, a passing test end and clean teardown on each side. A missing or
 different control leaves the product failure in place. The product report

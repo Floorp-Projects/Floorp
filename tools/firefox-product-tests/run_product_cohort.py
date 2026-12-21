@@ -345,20 +345,21 @@ def compare_storage(result, args, cohorts):
         return result
     daily = checked_daily(args)
     root = daily.parent
-    # Use the original preceding test as a companion. Single-test discovery
-    # can bypass manifest skip conditions. Keep all control logs separate.
+    # Session history depends on preceding tests in the same profile. Keep
+    # the complete ordered product batch, including manifest skip conditions.
     session = next(c for c in cohorts if c["id"] == "sessionstore")
-    companion = "browser/components/sessionstore/test/browser_scrollPositionsReaderMode.js"
-    if companion not in session["tests"]:
-        raise SystemExit("Missing SessionStore control companion")
+    batches = [batch for _, profile, batch, _ in cohort.profile_batches(session, args.batch_size)
+               if profile == "default" and STORAGE_TEST in batch]
+    if batches != [result["cases"]] or len(result["cases"]) < 2:
+        raise SystemExit("Unexpected SessionStore product batch")
     output = args.output / "daily-control"
     output.mkdir()
-    control = {**session, "tests": [companion, STORAGE_TEST]}
+    control = {**session, "tests": batches[0], "firefox_home_tests": []}
     job, = cohort.commands([control], args.support, args.python, daily, output, args.batch_size)
     baseline = run_job(job, root, args.batch_timeout, dict(os.environ))
     report = {"daily_sha256": digest(daily), "baseline": baseline,
               "product_unexpected": result["unexpected"]}
-    matched = storage_match(baseline) is not None
+    matched = baseline["cases"] == result["cases"] and storage_match(baseline) is not None
     print(f"SessionStore native assertion matched Daily control: {matched}", flush=True)
     return {**(product if matched else result), "daily_control": report}
 
