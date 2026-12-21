@@ -136,6 +136,10 @@ class Routing(unittest.TestCase):
             self.assertIn(expected, core)
         self.assertNotIn("SIGNPATH_APPROVER_TOKEN", core)
 
+        def ordered(source, markers):
+            positions = [source.find(marker) for marker in markers]
+            return all(position >= 0 for position in positions) and positions == sorted(positions)
+
         self.assertEqual(workflow.count("environment: daylight-signpath-approval"), 1)
         token = "SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}"
         approve = jobs["approve-windows"]
@@ -143,6 +147,8 @@ class Routing(unittest.TestCase):
         self.assertIn("environment: daylight-signpath-approval", approve)
         self.assertEqual(approve.count(token), 2)
         self.assertEqual(approve.count("${{ needs.windows.outputs.request }}"), 2)
+        self.assertEqual(approve.count("REQUEST: ${{ needs.windows.outputs.request }}"), 2)
+        self.assertEqual(approve.count("REQUEST: ${{ steps.submit.outputs.signing-request-id }}"), 3)
         for expected in (
             'run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-core-signing',
             'run: python3 .github/daylight/signpath.py download "$REQUEST" daylight-core setup.exe core/floorp-daylight.exe core/updater.exe',
@@ -160,6 +166,29 @@ class Routing(unittest.TestCase):
         ):
             self.assertIn(expected, approve)
         self.assertNotIn("daylight-windows-core-signed", workflow)
+
+        sequence = [
+            "name: Approve and wait for signed Daylight core",
+            "name: Download signed Daylight core",
+            "name: Verify unsigned Windows installer tree",
+            "name: Assemble Daylight installer",
+            "id: installer",
+            "name: Submit Daylight installer signing request",
+            "name: Inspect the SignPath request for reviewers",
+            "name: Approve and wait for signed Daylight installer",
+            "name: Download signed Daylight installer",
+            "name: daylight-windows-signed",
+        ]
+        self.assertTrue(ordered(approve, sequence))
+        reordered = approve.replace(
+            "name: Submit Daylight installer signing request", "name: __SUBMIT__"
+        ).replace(
+            "name: Approve and wait for signed Daylight installer",
+            "name: Submit Daylight installer signing request",
+        ).replace(
+            "name: __SUBMIT__", "name: Approve and wait for signed Daylight installer"
+        )
+        self.assertFalse(ordered(reordered, sequence))
 
         verify = jobs["verify-windows"]
         self.assertIn("needs: approve-windows", verify)
