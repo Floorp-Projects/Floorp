@@ -338,6 +338,12 @@ def _paired_layout(rows, budget, max_parts=PARTS):
     harness = ("tools/agentic_qa", "workflows.py")
     if len(workflows) == 1 and harness in patches:
         patches[workflows[0]].extend(patches.pop(harness))
+    # Keep candidate commands with their schema, interpreter, fixtures and
+    # dispatch. Review that contract once locally and again in synthesis.
+    adapter = ("tools/agentic_qa", "dynamic_browser.py")
+    if adapter in patches:
+        for name in ("dynamic_schema.py", "trial_designs.json", "product.py", "panel_burst.py"):
+            patches[adapter].extend(patches.pop((adapter[0], name), []))
     if len(patches) < 8 or not any(len(group) > 1 for group in patches.values()):
         return None
 
@@ -690,12 +696,16 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
         data = reduced
         messages[1]["content"] = _dump(data)
         size = _size([messages, tools])
+    local = role == "review" and portions > 1 and portion != 0
+    assigned = {row["filename"]: row["id"] for row in data.get("inputs", [])
+                if row["kind"] == "patch" and row["segments"] == 1} if local else {}
     if "cited_changes" in data:
         # An anchor alone may omit dispatch or checks in other hunks of the
         # same file. Share each cited patch once when the escaped turn fits.
         # Keep local coverage IDs and required citation excerpts unchanged.
         refs = {row["filename"]: row["patch"] for row in changes
-                if row["filename"] in data["cited_changes"]}
+                if row["filename"] in data["cited_changes"]
+                and (row["filename"] not in assigned or not row["filename"].startswith("tools/agentic_qa/"))}
         expanded = dict(data, cited_patches=refs)
         candidate = [messages[0], dict(messages[1], content=_dump(expanded))]
         if _size([candidate, tools]) <= LIMIT:
@@ -715,7 +725,9 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
     if role in ("design", "review"):
         companion = {row["filename"]: row["patch"] for row in changes
                      if row["filename"] in {"tools/agentic_qa/trial_designs.json", "tools/agentic_qa/product.py"}}
-        if "tools/agentic_qa/trial_designs.json" in companion:
+        if "tools/agentic_qa/trial_designs.json" in companion and (
+                not local or not companion.keys() <= assigned.keys()
+                and any(r["filename"] in companion for r in data["inputs"])):
             extended = [messages[0], dict(messages[1], content=_dump(dict(
                 json.loads(messages[1]["content"]), candidate_trial_patches=companion)))]
             if _size([extended, tools]) <= LIMIT:
@@ -724,6 +736,17 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
     if role in ("design", "review") and (contract := _browser_contract(changes)):
         # Deliver the real adapter contract even when the whole diff is too
         # large for synthesis and only its first few literal lines are shown.
+        if local:
+            # Refer to intact input IDs or the full cited patch. Split
+            # segments never stand for the complete adapter implementation.
+            cited = json.loads(messages[1]["content"]).get("cited_patches", {})
+            for path, info in contract.items():
+                if path in assigned:
+                    info["patch_input_id"] = assigned[path]
+                    del info["patch"]
+                elif path in cited:
+                    info["patch_source"] = "cited_patches"
+                    del info["patch"]
         scope = ("\nSeparate the executable browser experiment from candidate CI and interpreter tests. "
                  "browser_contract maps changed adapter code to the existing operations it touches. "
                  "Design or review real browser observations of those transitions, including regressions "
