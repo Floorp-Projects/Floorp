@@ -130,7 +130,7 @@ brew install --cask floorp
 
 #### Linux
 
-- Debian-based distributions (such as Ubuntu and Linux Mint) and Arch-based distributions (such as Manjaro) are supported.
+- Debian-based distributions (such as Ubuntu and Linux Mint), Arch-based distributions (such as Manjaro), and NixOS are supported.
 
 - x86_64 & AArch64 CPU architecture.
 
@@ -141,6 +141,7 @@ Supported package managers:
 - PPA (Ubuntu, Linux Mint, etc.): https://ppa.floorp.app
 - Flatpak (most Linux distributions): https://flathub.org/apps/one.ablaze.floorp
 - Tarball (most Linux distributions): https://github.com/Floorp-Projects/Floorp/releases/latest
+- Nix flake (NixOS, Nix profiles, and Home Manager): https://github.com/Floorp-Projects/Floorp-Nix
 - AUR bin (Arch-based distributions): https://aur.archlinux.org/packages/floorp-bin/ **Unofficial**
 - AUR (Arch-based distributions): https://aur.archlinux.org/packages/floorp/ **Unofficial**
 - SBo bin (Slackware-based distributions): https://slackbuilds.org/repository/15.0/network/floorp-bin/ **Unofficial**
