@@ -16,7 +16,6 @@ import {
 import { PanelNavigator } from "../panel-navigator.ts";
 import { getFloatingAutoHeight } from "../components/floating.tsx";
 import { gFlexOrder } from "../../flex-order/flex-order.tsx";
-import { waitFor } from "../../workspaces/test/workspace-last-tab-test-utils.ts";
 import {
   assert,
   assertApprox,
@@ -152,6 +151,18 @@ async function testCompletedResizePersists(): Promise<void> {
 }
 
 async function testExternalPreferenceRoundTrip(): Promise<void> {
+  async function waitFor(
+    ready: () => boolean,
+    description: string,
+    timeoutMs = 15_000,
+  ): Promise<void> {
+    const end = performance.now() + timeoutMs;
+    while (!ready() && performance.now() < end) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    }
+    assert(ready(), description);
+  }
+
   const pref = "floorp.panelSidebar.enabled";
   const vertical = "sidebar.verticalTabs";
   const saved = [pref, vertical].map((name) => ({
