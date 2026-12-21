@@ -136,10 +136,6 @@ class Routing(unittest.TestCase):
             self.assertIn(expected, core)
         self.assertNotIn("SIGNPATH_APPROVER_TOKEN", core)
 
-        def ordered(source, markers):
-            positions = [source.find(marker) for marker in markers]
-            return all(position >= 0 for position in positions) and positions == sorted(positions)
-
         self.assertEqual(workflow.count("environment: daylight-signpath-approval"), 1)
         token = "SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}"
         approve = jobs["approve-windows"]
@@ -150,36 +146,107 @@ class Routing(unittest.TestCase):
         self.assertEqual(approve.count("REQUEST: ${{ needs.windows.outputs.request }}"), 2)
         self.assertEqual(approve.count("REQUEST: ${{ steps.submit.outputs.signing-request-id }}"), 3)
         for expected in (
-            'run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-core-signing',
-            'run: python3 .github/daylight/signpath.py download "$REQUEST" daylight-core setup.exe core/floorp-daylight.exe core/updater.exe',
             "id: installer",
             "name: daylight-windows-installer",
             'windows_tree.py "$RUNNER_TEMP/unsigned" daylight-core',
-            "id: submit",
-            "REQUEST: ${{ steps.submit.outputs.signing-request-id }}",
-            "ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}",
-            'run: python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-stub-signing "$ARTIFACT_ID"',
-            'run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-stub-signing',
-            'run: python3 .github/daylight/signpath.py download "$REQUEST" daylight-signed floorp-daylight-windows-x86_64.installer.exe',
             "name: daylight-windows-signed",
             "path: daylight-signed/floorp-daylight-windows-x86_64.installer.exe",
         ):
             self.assertIn(expected, approve)
         self.assertNotIn("daylight-windows-core-signed", workflow)
 
-        sequence = [
-            "name: Approve and wait for signed Daylight core",
-            "name: Download signed Daylight core",
-            "name: Verify unsigned Windows installer tree",
-            "name: Assemble Daylight installer",
-            "id: installer",
-            "name: Submit Daylight installer signing request",
-            "name: Inspect the SignPath request for reviewers",
-            "name: Approve and wait for signed Daylight installer",
-            "name: Download signed Daylight installer",
-            "name: daylight-windows-signed",
-        ]
-        self.assertTrue(ordered(approve, sequence))
+        def parse_steps(job):
+            steps = []
+            for block in job.split("\n      - ")[1:]:
+                first = block.splitlines()[0]
+                step = {"text": block}
+                if first.startswith("name: "):
+                    step["name"] = first[len("name: "):]
+                match = re.search(r"^\s*uses: (.+)$", block, re.M)
+                if match:
+                    step["uses"] = match.group(1)
+                match = re.search(r"^\s+id: (\S+)$", block, re.M)
+                if match:
+                    step["id"] = match.group(1)
+                match = re.search(r"^\s+name: (.+)$", block, re.M)
+                if match:
+                    step["artifact"] = match.group(1)
+                match = re.search(r"^\s+REQUEST: (.+)$", block, re.M)
+                if match:
+                    step["request"] = match.group(1)
+                match = re.search(r"^\s+run: (.+)$", block, re.M)
+                if match:
+                    step["run"] = match.group(1)
+                steps.append(step)
+            return steps
+
+        def validate_approve(job):
+            steps = parse_steps(job)
+            named = {step["name"]: step for step in steps if "name" in step}
+            uploads = {step["artifact"]: step for step in steps if "artifact" in step}
+            order = [
+                "name:" + step["name"] if "name" in step else "artifact:" + step["artifact"]
+                for step in steps if "name" in step or "artifact" in step
+            ]
+            self.assertEqual(order, [
+                "name:Approve and wait for signed Daylight core",
+                "name:Download signed Daylight core",
+                "name:Verify unsigned Windows installer tree",
+                "name:Assemble Daylight installer",
+                "artifact:daylight-windows-installer",
+                "name:Submit Daylight installer signing request",
+                "name:Inspect the SignPath request for reviewers",
+                "name:Approve and wait for signed Daylight installer",
+                "name:Download signed Daylight installer",
+                "artifact:daylight-windows-signed",
+            ])
+            core_request = "${{ needs.windows.outputs.request }}"
+            installer_request = "${{ steps.submit.outputs.signing-request-id }}"
+            for name, command in (
+                ("Approve and wait for signed Daylight core",
+                 'python3 .github/daylight/signpath.py approve "$REQUEST" daylight-core-signing'),
+                ("Download signed Daylight core",
+                 'python3 .github/daylight/signpath.py download "$REQUEST" daylight-core setup.exe core/floorp-daylight.exe core/updater.exe'),
+            ):
+                self.assertEqual(named[name]["request"], core_request)
+                self.assertEqual(named[name]["run"], command)
+            submit = named["Submit Daylight installer signing request"]
+            self.assertEqual(submit["id"], "submit")
+            self.assertTrue(submit["uses"].startswith("signpath/github-action-submit-signing-request@"))
+            self.assertIn("artifact-configuration-slug: daylight-stub-signing", submit["text"])
+            self.assertIn("github-artifact-id: ${{ steps.installer.outputs.artifact-id }}", submit["text"])
+            inspect = named["Inspect the SignPath request for reviewers"]
+            self.assertEqual(inspect["request"], installer_request)
+            self.assertEqual(inspect["run"],
+                             'python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-stub-signing "$ARTIFACT_ID"')
+            self.assertIn("ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}", inspect["text"])
+            for name, command in (
+                ("Approve and wait for signed Daylight installer",
+                 'python3 .github/daylight/signpath.py approve "$REQUEST" daylight-stub-signing'),
+                ("Download signed Daylight installer",
+                 'python3 .github/daylight/signpath.py download "$REQUEST" daylight-signed floorp-daylight-windows-x86_64.installer.exe'),
+            ):
+                self.assertEqual(named[name]["request"], installer_request)
+                self.assertEqual(named[name]["run"], command)
+            self.assertEqual(uploads["daylight-windows-installer"]["id"], "installer")
+            self.assertEqual(uploads["daylight-windows-signed"]["uses"],
+                             "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02")
+            self.assertIn("path: daylight-signed/floorp-daylight-windows-x86_64.installer.exe",
+                          uploads["daylight-windows-signed"]["text"])
+
+        validate_approve(approve)
+
+        def set_request(job, step_name, request):
+            marker = f"\n      - name: {step_name}\n"
+            start = job.index(marker)
+            end = job.find("\n      - ", start + len(marker))
+            if end == -1:
+                end = len(job)
+            block = job[start:end]
+            changed, count = re.subn(r"REQUEST: \$\{\{[^\n]+\}\}", f"REQUEST: {request}", block, count=1)
+            self.assertEqual(count, 1)
+            return job[:start] + changed + job[end:]
+
         reordered = approve.replace(
             "name: Submit Daylight installer signing request", "name: __SUBMIT__"
         ).replace(
@@ -188,7 +255,19 @@ class Routing(unittest.TestCase):
         ).replace(
             "name: __SUBMIT__", "name: Approve and wait for signed Daylight installer"
         )
-        self.assertFalse(ordered(reordered, sequence))
+        with self.assertRaises(AssertionError):
+            validate_approve(reordered)
+
+        swapped = set_request(
+            approve, "Approve and wait for signed Daylight core",
+            "${{ steps.submit.outputs.signing-request-id }}",
+        )
+        swapped = set_request(
+            swapped, "Approve and wait for signed Daylight installer",
+            "${{ needs.windows.outputs.request }}",
+        )
+        with self.assertRaises(AssertionError):
+            validate_approve(swapped)
 
         verify = jobs["verify-windows"]
         self.assertIn("needs: approve-windows", verify)
