@@ -936,6 +936,29 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                              {row["filename"]: row["patch"] for row in (trial, product)})
             self.assertNotIn("panel_burst", str(schema))
 
+    async def test_partial_adapter_review_keeps_one_complete_contract(self):
+        path = "tools/agentic_qa/dynamic_browser.py"
+        adapter = dict(CHANGE, filename=path, patch='@@ -1 +1 @@\n-old\n+check("panel_on")')
+        trial = dict(CHANGE, filename="tools/agentic_qa/trial_designs.json")
+        other = dict(CHANGE, filename="other.ts", patch=CHANGE["patch"] + "\n+large();" * 15000,
+                     additions=15001)
+        peer = Peer()
+        await self.run_plan(peer, changes=[CHANGE, adapter, trial, other])
+        reviews = [data for role, data in peer.calls if role == "review"]
+        joint = reviews.pop()
+        self.assertEqual(joint["candidate_trial_patches"][trial["filename"]], trial["patch"])
+        self.assertEqual(joint["browser_contract"][path]["patch"], adapter["patch"])
+        self.assertGreater(len(reviews), 1)
+        for data in reviews:
+            self.assertNotIn("candidate_trial_patches", data)
+            inputs = {r["id"]: r["text"] for r in data["inputs"]}
+            contract = data["browser_contract"][path]
+            if "patch_input_id" in contract:
+                self.assertEqual(inputs[contract["patch_input_id"]], adapter["patch"])
+                self.assertNotIn("patch", contract)
+            else:
+                self.assertEqual(contract["patch"], adapter["patch"])
+
     async def test_local_checks_are_lossless_and_joint_audit_is_mandatory(self):
         peer = Peer()
         await self.run_plan(peer, files={"tabs.ts": "x" * 64000, "z.ts": "y" * 64000})
