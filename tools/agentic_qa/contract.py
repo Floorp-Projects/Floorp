@@ -691,7 +691,10 @@ def inspect_results(plan, roots):
                         and (row["version"], row["build_id"]) == (build["version"], build["build_id"])
                         and (item["automation"] in {"browser", "generated"} or canonical(row["observed"]) == canonical(item["expect"])),
                         "Measured values differ from the audited expectation")
-                check_proof(row, item, root, used, builds, identity, supplemental="supplement" in plan)
+                # A diagnostic trial replays the supplemental interpreter too.
+                # Only a signed supplement can unlock it in a protected plan.
+                check_proof(row, item, root, used, builds, identity,
+                            supplemental="supplement" in plan or plan.get("mode") == "pr-trial")
             elif item["required"]:
                 raise ValueError(f"Required case blocked on {target}: {item['key']}")
             else:

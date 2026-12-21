@@ -605,9 +605,11 @@ supplement the fixed two-launch regression and do not replace it.
 - The optional `[QA trial]` title marker on a same-repository PR targeting
   main exercises browser adapters and artifact handoff without audit
   credentials. The trial verifier reconstructs the matrix. `pr-trial`
-  uses the three PR targets and replays two recorded ACP scenarios from
-  [#3182](https://github.com/Floorp-Projects/Floorp/pull/3182) and
-  [#3191](https://github.com/Floorp-Projects/Floorp/pull/3191) on their
+  uses the three PR targets and replays recorded ACP scenarios from
+  [#3182](https://github.com/Floorp-Projects/Floorp/pull/3182),
+  [#3191](https://github.com/Floorp-Projects/Floorp/pull/3191) and the isolated
+  [#3370](https://github.com/Floorp-Projects/Floorp/pull/3370) supplemental
+  experiment (four writes, two notifications and enabled restart) on their
   designed targets as interpreter regression tests. These examples in
   [trial_designs.json](trial_designs.json) never enter protected plans.
   `release-trial` uses the five Stable targets

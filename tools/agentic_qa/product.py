@@ -37,12 +37,12 @@ def trial(kind, run, attempt):
         raise ValueError("Unknown trial")
     selected = [case for case in cases.local() if mode in case["modes"]]
     if kind == "pr-trial":
-        # Regress the generated-step interpreter with two recorded ACP outputs.
+        # Regress the generated-step interpreter with recorded ACP outputs.
         # Never add replay data to protected plans or count it as a new design.
         import design_schema
         for sample in read_json(Path(__file__).with_name("trial_designs.json")):
             scenario = sample["case"]
-            design_schema.validate_steps(scenario["steps"])
+            design_schema.validate_steps(scenario["steps"], supplemental=sample.get("supplemental") is True)
             item = design_schema.compile_case(scenario)
             item.update(key=f"replay.{sample['pr']}.{scenario['id']}",
                         source_head=sample["head"], source_base=sample["base"])
@@ -113,7 +113,7 @@ def main():
     automated = [case for case in batch(plan, target) if case["automation"] != "device"]
     bindings = {case["key"]: digest(binding(plan, target, case)) for case in automated}
     rows = browser.execute(package, prior, build, automated, OUTPUT, bindings,
-                           supplemental=kind == "supplement")
+                           supplemental=kind in ("supplement", "pr-trial"))
     record(plan, target, rows, OUTPUT)
     if kind not in ("gate", "probe", "supplement"):
         (OUTPUT / "trial.json").write_bytes(canonical(plan))
