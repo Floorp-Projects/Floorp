@@ -89,7 +89,7 @@ local_checks maps each case to the method and evidence for each proposal step in
 cited_inputs identifies direct citations here, not a filter on indirect effects.
 Verify transitions and expectations affected by these inputs. Report cross-file dependencies.
 Use Passed only when this scope is supported, Revise for a concrete missing test or wrong
-expectation, Inconclusive for uncertainty or missing evidence. Identify the decisive path and case.
+expectation, Inconclusive for uncertainty or missing evidence. Cite the decisive input ID and case.
 Do not design tests. A separate mandatory joint audit checks the full sequence and all eight axes.
 """
 
@@ -107,7 +107,9 @@ def _local_checks(part, proposal, checks):
                "verification-binding")
         methods[key] = dict(visual=proof["visual"], assertions=[
             dict(at=a["at"], method=a["method"], evidence=a["evidence"]) for a in assertions])
-    return dict(cited_inputs=citations, local_checks=methods)
+    return dict(cited_inputs=citations, local_checks=methods,
+                observed_fields={s["op"]: sorted(SCHEMA[s["op"]])
+                                 for c in proposal["cases"] for s in c["steps"]})
 
 
 AUDIT = """You are Mira, an independent reviewer. Do not design cases. Compare
@@ -117,7 +119,7 @@ and method can detect the regression. Challenge missing qualitative coverage.
 Check all eight impact axes, changed-line relevance, user-visible consequences,
 platform coverage, hidden assumptions, executable state transitions and exact
 postconditions step by step. Challenge omissions, contradictions, impossible steps and expectations that would endorse a
-bug. Cite a proposed case ID in case_id and an exact assigned filename in path. For a partial
+bug. Cite a proposed case ID in case_id and the exact dotted evidence ID in source_id. For a partial
 assignment evaluate only its implications and flag dependencies for synthesis.
 Use Passed only for supported coverage of this assignment with no unresolved
 defect. Return Revise with concrete corrections for insufficient scenarios.
@@ -588,6 +590,15 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
     paths = tuple(dict.fromkeys(row["filename"] for row in data.get("inputs", data["manifest"])))
     case_ids = tuple(case["id"] for case in data["proposal"]["cases"]) if role == "review" else ()
     schema = _schema(role, ids, paths=paths, case_ids=case_ids)
+    if role == "review":
+        # Keep the budget for the longest resolved filename. Only an assigned
+        # input can be cited, even when other patches appear as context.
+        rows = data.get("inputs", data["manifest"])
+        sources = {row["id"]: row["filename"] for row in rows}
+        _check(len(sources) == len(rows), "duplicate-source")
+        del schema["properties"]["path"]
+        schema["properties"]["source_id"] = dict(type="string", enum=list(sources))
+        schema["required"] = list(schema["properties"])
     schema["properties"]["reviewed"]["description"] = (
         "Check coverage before submitting. Each assigned ID occurs once even if an input is cited repeatedly.")
     schema["description"] = (
@@ -596,7 +607,7 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
         {"inspect": "Copy the exact relevant filename into path. Use a report object with exactly "
                     "effect, coverage and gap. One short plain sentence each for the entire portion. "
                     "Do not repeat paths, enumerate files or include code blocks.",
-         "review": "Copy the relevant exact filename into path and a proposed ID into case_id. "
+         "review": "Copy one dotted ID from assigned inputs (manifest for joint audit) into source_id and a proposed ID into case_id. "
                    "In report give one short sentence identifying the deciding evidence or necessary correction. "
                    "Do not repeat the checklist. If material gaps cannot be conveyed, use Inconclusive.",
          "design": 'For each case quote one exact changed line (with +/- and indentation). '
@@ -783,7 +794,12 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
         else:
             _check(type(report) is str and 24 <= len(report.strip()) <= len(report)
                    <= spec["maxLength"], "report")
-        path = answer.pop("path")
+        if role == "review":
+            source = answer.pop("source_id")
+            _check(type(source) is str and source in sources, "missing-reference")
+            path = sources[source]
+        else:
+            path = answer.pop("path")
         _check(type(path) is str and path in paths, "missing-reference")
         references = [path]
         if role == "review":
