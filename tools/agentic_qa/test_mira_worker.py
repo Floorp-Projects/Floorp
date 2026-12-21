@@ -78,6 +78,20 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             llm.complete_with_tools.return_value = json.dumps(dict(verdict=result, report="ui.ts: check changed UI behavior", reviewed=["1.1"]))
             self.assertEqual((await worker.assess(llm, changes, files, BASE, HEAD))[0], expected)
 
+    async def test_reviewer_prompt_binds_the_same_policy_as_the_receipt(self):
+        from infra_checks import PROBES
+        for filename in ("ui.ts", "tools/agentic_qa/design.py"):
+            changes = [dict(CHANGE, filename=filename)]
+            llm = AsyncMock()
+            llm.complete_with_tools.return_value = json.dumps(dict(
+                verdict="Passed", report=filename + ": checked behavior", reviewed=["1.1"]))
+            await worker.assess(llm, changes, {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+            self.assertTrue(llm.complete_with_tools.call_count)
+            for call in llm.complete_with_tools.call_args_list:
+                system = call.args[0][0]["content"]
+                self.assertTrue(system.startswith(audit.policy_for(changes) + "\n"))
+                self.assertEqual(", ".join(sorted(PROBES)) in system, filename != "ui.ts")
+
     async def test_generated_plan_is_additive_and_visible_to_every_reviewer(self):
         llm = AsyncMock()
         llm.complete_with_tools.side_effect = [

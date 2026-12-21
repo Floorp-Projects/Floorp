@@ -105,12 +105,24 @@ class Measurement(unittest.TestCase):
             with self.assertRaises(ValueError):
                 select()
 
+    def test_paginated_inventory_rejects_incomplete_or_changing_pages(self):
+        first = dict(total_count=101, workflow_runs=[dict(id=i) for i in range(101, 1, -1)])
+        last = dict(total_count=101, workflow_runs=[dict(id=1)])
+        with patch.object(evidence, "github_api", side_effect=[first, last]) as api:
+            rows = evidence.inventory("runs?per_page=100")["workflow_runs"]
+            self.assertEqual([r["id"] for r in rows], list(range(101, 0, -1)))
+            self.assertEqual(api.call_args.args, ("runs?per_page=100&page=2",))
+        for bad in (dict(last, total_count=102), dict(last, workflow_runs=[]),
+                    dict(last, workflow_runs=[dict(id=2)])):
+            with patch.object(evidence, "github_api", side_effect=[first, bad]), self.assertRaises(ValueError):
+                evidence.inventory("runs?per_page=100")
+
     def test_wait_only_for_same_pending_attempt(self):
         identity = (123, 1, REV)
         first = identity, "in_progress"
         for last, success in (((identity, "completed"), True), (((123, 2, REV), "completed"), False),
                               (first, False)):
-            with patch.object(evidence, "github_api"), patch.object(evidence.time, "sleep") as sleep, \
+            with patch.object(evidence, "inventory"), patch.object(evidence.time, "sleep") as sleep, \
                     patch.object(evidence.time, "monotonic", side_effect=[0, 1, 2 if success else 721]), \
                     patch.object(evidence, "select", side_effect=[first, last]):
                 if success:
@@ -124,7 +136,8 @@ class Measurement(unittest.TestCase):
         captured = (123, 1, REV)
         for first, last, success in ((captured, captured, True), (captured, (123, 2, REV), False),
                                      ((123, 1, HEAD), (123, 1, HEAD), False)):
-            with self.subTest(first=first, last=last), patch.object(evidence, "select", side_effect=[first, last]), \
+            with self.subTest(first=first, last=last), patch.object(evidence, "inventory"), \
+                    patch.object(evidence, "select", side_effect=[first, last]), \
                     patch.object(evidence, "github_api", return_value=dict(total_count=1, artifacts=[{}])), \
                     patch.object(evidence, "artifact", return_value=777), \
                     patch.object(evidence, "read_json", return_value=self.report), \

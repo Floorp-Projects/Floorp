@@ -15,6 +15,20 @@ from queue_status import CI, REPOSITORY, SHA, artifact, github_api
 PREFIX = REPOSITORY + "/.github/workflows/qa_infrastructure.yml@"
 
 
+def inventory(endpoint):
+    first = github_api(endpoint)
+    total = first["total_count"]
+    require(positive(total) and total <= 1000, "Missing or excessive integration runs")
+    rows = []
+    for offset in range(0, total, 100):
+        page = first if not offset else github_api(f"{endpoint}&page={offset // 100 + 1}")
+        require(page["total_count"] == total and len(page["workflow_runs"]) == min(100, total - offset),
+                "Changed integration run inventory")
+        rows.extend(page["workflow_runs"])
+    require(len({row["id"] for row in rows}) == total, "Duplicate integration runs")
+    return dict(total_count=total, workflow_runs=rows)
+
+
 def possibly_current(row, number):
     # Ignore only runs attributable to another PR. Keep ambiguous rows so
     # a newer malformed attempt cannot uncover an older successful one.
@@ -73,7 +87,7 @@ def await_run(endpoint, number, base, head):
     identity = None
     deadline = time.monotonic() + 720
     while True:
-        observed, status = select(github_api(endpoint), number, base, head, pending=True)
+        observed, status = select(inventory(endpoint), number, base, head, pending=True)
         require(identity is None or identity == observed, "Infrastructure run replaced")
         remaining = deadline - time.monotonic()
         require(remaining > 0, "Infrastructure wait timed out")
@@ -87,7 +101,7 @@ def collect(number, base, head, *, wait=False):
     require(positive(number) and re.fullmatch(SHA, head) and re.fullmatch(SHA, base), "Invalid comparison")
     endpoint = f"actions/workflows/{CI.split('/')[-1]}/runs?event=pull_request&head_sha={head}&per_page=100"
     run, attempt, revision = (await_run(endpoint, number, base, head) if wait else
-                              select(github_api(endpoint), number, base, head))
+                              select(inventory(endpoint), number, base, head))
     items = github_api(f"actions/runs/{run}/artifacts?per_page=100")
     require(len(items["artifacts"]) == items["total_count"], "Incomplete infrastructure artifacts")
     name = f"qa-infrastructure-{run}-{attempt}"
@@ -97,5 +111,5 @@ def collect(number, base, head, *, wait=False):
         report = read_json(Path(root) / filename, 16384)
     require(report.get("revision") == revision, "Wrong measurement workflow revision")
     tree = validate(report, base, head, run, attempt, github_api)
-    require(select(github_api(endpoint), number, base, head) == (run, attempt, revision), "Infrastructure run changed")
+    require(select(inventory(endpoint), number, base, head) == (run, attempt, revision), "Infrastructure run changed")
     return dict(run=run, attempt=attempt, artifact=identifier, tree=tree)
