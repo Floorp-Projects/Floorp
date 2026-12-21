@@ -376,8 +376,10 @@ will fit, or that a provider has remaining quota.
   and 12,000 characters of title and body combined. Additional related
   context is limited to eight files, 48 KiB each and 96 KiB total.
   At most 12 portions, two proposals, 24 portion reviews and two combined
-  reviews fit within the **1,200 second** design deadline. Inspection turns allow
-  120 seconds. Design and independent review turns allow 180 seconds, each with 160,000 input bytes and 32,768 answer bytes.
+  reviews share a **30-minute** design deadline. Each inspection, proposal
+  and independent design review gets up to 240 seconds or the remaining
+  design time, whichever is shorter. A turn accepts at most 160,000 input
+  bytes and 32,768 answer bytes.
   The validated design must fit in 16,384 bytes. Malformed answers and
   transport failures do not trigger a design retry.
 - The separate static audit targets 97,000 serialized input characters
