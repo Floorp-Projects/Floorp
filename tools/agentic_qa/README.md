@@ -59,6 +59,13 @@ A rerun, missing report or mismatched scope blocks promotion. The candidate
 never supplies the protected list of probes. Adding a probe requires changing
 both the signer inventory and the measurement registry together.
 
+GitHub pagination, duplicate responses and replacement attempts are
+controller unit tests in `test_infra_evidence.py`. The browser YAML adapter
+cannot observe GitHub API pages or the controller clock. A YAML scenario
+would require a reviewed adapter with a fixture transport, a controllable
+clock and recorded run identities. Never claim browser coverage of those
+controller decisions through a proxy UI action.
+
 ## How a PR becomes a test plan
 
 1. [PR QA candidate](../../.github/workflows/pr_qa_candidate.yml) builds

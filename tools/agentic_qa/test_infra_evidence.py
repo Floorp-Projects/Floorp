@@ -120,15 +120,21 @@ class Measurement(unittest.TestCase):
     def test_wait_only_for_same_pending_attempt(self):
         identity = (123, 1, REV)
         first = identity, "in_progress"
-        for last, success in (((identity, "completed"), True), (((123, 2, REV), "completed"), False),
-                              (first, False)):
+        for last, elapsed, error in (
+            ((identity, "completed"), 2, None),
+            (((123, 2, REV), "completed"), 2, "Infrastructure run replaced"),
+            (((124, 1, REV), "completed"), 2, "Infrastructure run replaced"),
+            (((123, 1, HEAD), "completed"), 2, "Infrastructure run replaced"),
+            (first, 721, "Infrastructure wait timed out"),
+            ((identity, "completed"), 721, "Infrastructure wait timed out"),
+        ):
             with patch.object(evidence, "inventory"), patch.object(evidence.time, "sleep") as sleep, \
-                    patch.object(evidence.time, "monotonic", side_effect=[0, 1, 2 if success else 721]), \
+                    patch.object(evidence.time, "monotonic", side_effect=[0, 1, elapsed]), \
                     patch.object(evidence, "select", side_effect=[first, last]):
-                if success:
+                if error is None:
                     self.assertEqual(evidence.await_run("endpoint", 7, BASE, HEAD), identity)
                 else:
-                    with self.assertRaises(ValueError):
+                    with self.assertRaisesRegex(ValueError, error):
                         evidence.await_run("endpoint", 7, BASE, HEAD)
                 sleep.assert_called_once_with(30)
 
