@@ -138,9 +138,10 @@ class GapReview(unittest.IsolatedAsyncioTestCase):
 
         async def api(path):
             if path.startswith("actions/workflows/"):
-                return dict(workflow_runs=[run])
+                return dict(workflow_runs=runs)
             return replies[path]
 
+        runs = [run]
         fetch = AsyncMock(return_value=self.data)
         post = AsyncMock()
         with tempfile.TemporaryDirectory() as folder, patch.object(
@@ -149,19 +150,27 @@ class GapReview(unittest.IsolatedAsyncioTestCase):
             async def poll():
                 await gap.poll(api, fetch, post, lambda: self.llm, self.key, Path(folder))
             for field, value in (("id", 99), ("head_sha", "e"*40), ("repository_id", 33)):
-                with patch.dict(artifact["workflow_run"], {field: value}), self.assertRaises(ValueError):
+                with patch.dict(artifact["workflow_run"], {field: value}), self.assertLogs(gap.LOG):
                     await poll()
             fetch.assert_not_awaited()
-            with patch.dict(self.data, attempt=2), self.assertRaises(ValueError):
+            with patch.dict(self.data, attempt=2), self.assertLogs(gap.LOG):
                 await poll()
             original.return_value = "Inconclusive"
-            with self.assertRaises(ValueError):
+            with self.assertLogs(gap.LOG):
                 await poll()
             self.llm.complete_with_tools.assert_not_called()
             post.assert_not_awaited()
             original.return_value = "Passed"
-            await poll()
-            await poll()
+            runs.insert(0, dict(run, id=81))
+            replies["actions/runs/81"] = runs[0]
+            stale = dict(artifact, name="qa-gap-request-81-1", workflow_run=dict(artifact["workflow_run"], id=81))
+            replies["actions/runs/81/artifacts?per_page=100"] = dict(total_count=1, artifacts=[stale])
+            replies["pulls/4"] = dict(pr, state="closed")
+            fetch.side_effect = lambda item: dict(self.data, run=81, pr=4) if item == stale else self.data
+            with self.assertLogs(gap.LOG):
+                await poll()
+                await poll()
+            self.assertFalse((Path(folder) / "81-1").exists())
             self.llm.complete_with_tools.assert_awaited_once()
             post.assert_awaited_once()
             path, review = post.await_args.args

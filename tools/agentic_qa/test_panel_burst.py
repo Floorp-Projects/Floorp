@@ -25,18 +25,22 @@ class PanelBurst(unittest.TestCase):
         with self.assertRaises(ValueError):
             design.validate([case], changes)
         design.validate([case], changes, supplemental=True)
-        evidence = design.verification(design.compile_case(case))
+        with self.assertRaises(ValueError):
+            design.validate_steps(self.steps)
+        with self.assertRaises(ValueError):
+            design.verification(design.compile_case(case))
+        evidence = design.verification(design.compile_case(case), supplemental=True)
         self.assertIn("s2", evidence["visual"])
         self.assertIn("notifications", evidence["assertions"][2]["method"])
         for steps in (self.steps * 2, self.steps[1:]):
             with self.assertRaises(ValueError):
-                design.validate_steps(steps)
+                design.validate_steps(steps, supplemental=True)
             with self.assertRaises(ValueError):
                 browser.validate(steps)
         for field, value in (("writes", 2), ("notifications", 4), ("vertical", False), ("panel", 1)):
             steps = self.steps[:2] + [dict(op="panel_burst", expect=self.steps[2]["expect"] | {field: value})]
             with self.assertRaises(ValueError):
-                design.validate_steps(steps)
+                design.validate_steps(steps, supplemental=True)
             with self.assertRaises(ValueError):
                 browser.validate(steps)
 

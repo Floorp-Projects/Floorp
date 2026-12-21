@@ -522,11 +522,12 @@ replacement, updating the environment secret, verifying a shadow session
 and revoking the old key. On suspected exposure revoke immediately, stop
 affected runs and investigate access history.
 
-Deploy all eight files together from the same reviewed revision on the
+Deploy all nine files together from the same reviewed revision on the
 trusted Mira host. Verify the deployed SHA-256 values against LF Git blobs.
 
 | Files | Responsibility |
 | --- | --- |
+| [gap_mira.py](gap_mira.py) | Read protected Actions artifacts and sign supplemental plans once per run attempt |
 | [mira_worker.py](mira_worker.py), [mira_policy.md](mira_policy.md) | Intake, comparison, queue, static audit policy and signed delivery |
 | [design.py](design.py), [design_context.py](design_context.py) | Design and independent revision loop, related source selection |
 | [design_schema.py](design_schema.py), [dynamic_schema.py](dynamic_schema.py) | Shared design validation and operation vocabulary |

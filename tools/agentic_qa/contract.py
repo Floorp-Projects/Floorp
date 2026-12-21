@@ -266,7 +266,7 @@ def check_log(row, item, root, used, identity):
     return log, pictures
 
 
-def check_proof(row, item, root, used, builds, identity):
+def check_proof(row, item, root, used, builds, identity, *, supplemental=False):
     log, pictures = check_log(row, item, root, used, identity)
     events = iter(log["events"])
     build = row["candidate"]
@@ -287,7 +287,7 @@ def check_proof(row, item, root, used, builds, identity):
 
     if item["automation"] == "generated":
         from design_schema import validate_steps
-        validate_steps(item["steps"])
+        validate_steps(item["steps"], supplemental=supplemental)
         launches = 1 + sum(s["op"] == "restart" for s in item["steps"])
         for _ in range(launches):
             boot(build)
@@ -691,7 +691,7 @@ def inspect_results(plan, roots):
                         and (row["version"], row["build_id"]) == (build["version"], build["build_id"])
                         and (item["automation"] in {"browser", "generated"} or canonical(row["observed"]) == canonical(item["expect"])),
                         "Measured values differ from the audited expectation")
-                check_proof(row, item, root, used, builds, identity)
+                check_proof(row, item, root, used, builds, identity, supplemental="supplement" in plan)
             elif item["required"]:
                 raise ValueError(f"Required case blocked on {target}: {item['key']}")
             else:

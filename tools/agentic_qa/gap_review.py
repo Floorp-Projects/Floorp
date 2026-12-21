@@ -91,7 +91,7 @@ def request_for(plan, summary, observation, cases, evidence):
 def compile_plan(parent, request, signature):
     actions = [design_schema.compile_case(c) for c in request["cases"]]
     return dict(parent, supplement=dict(parent=digest(parent), request=request, signature=signature,
-                                       actions=actions, verification=verification.matrix(actions)))
+                                       actions=actions, verification=verification.matrix(actions, supplemental=True)))
 
 
 def validate_supplement(plan):

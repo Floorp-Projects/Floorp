@@ -112,7 +112,8 @@ def main():
         unpack(archive, package.parent, LIMIT, package.name)
     automated = [case for case in batch(plan, target) if case["automation"] != "device"]
     bindings = {case["key"]: digest(binding(plan, target, case)) for case in automated}
-    rows = browser.execute(package, prior, build, automated, OUTPUT, bindings)
+    rows = browser.execute(package, prior, build, automated, OUTPUT, bindings,
+                           supplemental=kind == "supplement")
     record(plan, target, rows, OUTPUT)
     if kind not in ("gate", "probe", "supplement"):
         (OUTPUT / "trial.json").write_bytes(canonical(plan))

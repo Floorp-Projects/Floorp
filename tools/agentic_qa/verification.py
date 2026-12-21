@@ -7,8 +7,8 @@ from contract import batch, canonical, digest, execution_targets, read_json
 import design_schema
 
 
-def matrix(items):
-    return {item["key"]: design_schema.verification(item) for item in items}
+def matrix(items, *, supplemental=False):
+    return {item["key"]: design_schema.verification(item, supplemental=supplemental) for item in items}
 
 
 def validate_plan(plan):
@@ -19,7 +19,7 @@ def validate_plan(plan):
     require(canonical(plan["verification"]) == canonical(expected), "Changed verification contract")
     if "supplement" in plan:
         extra = plan["supplement"]
-        require(canonical(extra["verification"]) == canonical(matrix(extra["actions"])),
+        require(canonical(extra["verification"]) == canonical(matrix(extra["actions"], supplemental=True)),
                 "Changed supplemental verification contract")
     if "feedback" in plan:
         feedback = plan["feedback"]

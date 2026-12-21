@@ -14,7 +14,7 @@ def require(ok, reason='shape'):
         raise ValueError("design-invalid-" + reason)
 
 
-def validate_steps(steps, *, supplemental=True):
+def validate_steps(steps, *, supplemental=False):
     schema = SUPPLEMENT_SCHEMA if supplemental else SCHEMA
     require(type(steps) is list and 2 <= len(steps) <= 12)
     restarts = 0
@@ -127,7 +127,7 @@ def qualitative(item):
     return fallback
 
 
-def verification(item):
+def verification(item, *, supplemental=False):
     """Resolve timing, evidence and oracles without extending the signed proposal schema."""
     mode, steps = item["automation"], item["steps"]
     assertions = []
@@ -136,7 +136,7 @@ def verification(item):
         assertions.append(dict(at=at, op=op, expect=expect, method=method, evidence=evidence))
 
     if mode == "generated":
-        validate_steps(steps)
+        validate_steps(steps, supplemental=supplemental)
         for i, step in enumerate(steps):
             op = step["op"]
             method = {
