@@ -41,6 +41,13 @@ INFO = {
     },
 }
 
+ARTIFACT = {
+    "id": 17202186948,
+    "name": "daylight-windows-core",
+    "expired": False,
+    "workflow_run": {"id": int(RUN), "head_sha": SHA},
+}
+
 
 def state(status, workflow, final):
     return {
@@ -105,6 +112,46 @@ class Validation(unittest.TestCase):
             info["origin"]["repositoryData"]["url"] += suffix
             signpath.verify_request(info, REQUEST, "daylight-core-signing", SHA)
 
+    def test_request_matches_run_and_artifact(self):
+        run_url = f"https://github.com/Floorp-Projects/Floorp/actions/runs/{RUN}"
+        with patch.dict(os.environ, GITHUB_RUN_ID=RUN, GH_TOKEN="gh"):
+            signpath.verify_build(copy.deepcopy(INFO))
+            for change in (
+                dict(origin={"repositoryData": INFO["origin"]["repositoryData"], "buildData": {}}),
+                dict(origin={"repositoryData": INFO["origin"]["repositoryData"],
+                             "buildData": {"url": "https://github.com/Floorp-Projects/Floorp/actions/runs/1"}}),
+                dict(origin={"repositoryData": INFO["origin"]["repositoryData"],
+                             "buildData": {"url": run_url + "0"}}),
+            ):
+                info = copy.deepcopy(INFO)
+                info.update(change)
+                with self.subTest(change=change):
+                    self.assertRaises(ValueError, signpath.verify_build, info)
+            job = copy.deepcopy(INFO)
+            job["origin"]["buildData"]["url"] = run_url + "/job/123"
+            signpath.verify_build(job)
+            with patch.object(signpath, "get_artifact", return_value=copy.deepcopy(ARTIFACT)):
+                signpath.verify_artifact("17202186948", "daylight-core-signing", SHA, "gh")
+            installer = copy.deepcopy(ARTIFACT)
+            installer["name"] = "daylight-windows-installer"
+            with patch.object(signpath, "get_artifact", return_value=installer):
+                signpath.verify_artifact("17202186948", "daylight-stub-signing", SHA, "gh")
+            for change in (
+                dict(id=1), dict(name="daylight-windows-installer"), dict(expired=True),
+                dict(workflow_run={"id": 1, "head_sha": SHA}),
+                dict(workflow_run={"id": int(RUN), "head_sha": "b" * 40}),
+                dict(workflow_run=None),
+            ):
+                artifact = copy.deepcopy(ARTIFACT)
+                artifact.update(change)
+                with self.subTest(artifact=change), patch.object(
+                    signpath, "get_artifact", return_value=artifact
+                ):
+                    self.assertRaises(
+                        ValueError, signpath.verify_artifact, "17202186948",
+                        "daylight-core-signing", SHA, "gh"
+                    )
+
 
 class Inspect(unittest.TestCase):
     def setUp(self):
@@ -114,9 +161,11 @@ class Inspect(unittest.TestCase):
 
     def test_summary_for_reviewers(self):
         summary = self.root / "summary.md"
-        with patch.dict(os.environ, GITHUB_RUN_ID=RUN), patch.object(
+        with patch.dict(os.environ, GITHUB_RUN_ID=RUN, GH_TOKEN="gh"), patch.object(
             signpath, "get_request", return_value=copy.deepcopy(INFO)
-        ), patch("sys.stdout", new_callable=io.StringIO) as out:
+        ), patch.object(signpath, "get_artifact", return_value=copy.deepcopy(ARTIFACT)), patch(
+            "sys.stdout", new_callable=io.StringIO
+        ) as out:
             signpath.inspect(REQUEST, "daylight-core-signing", "17202186948", "ci", SHA, summary)
         text = summary.read_text()
         for value in (REQUEST, INFO["webLink"], "daylight-core-signing", SHA,
@@ -129,12 +178,24 @@ class Inspect(unittest.TestCase):
         for change in (dict(status="Failed"), dict(unsignedArtifactLink=None)):
             info = copy.deepcopy(INFO)
             info.update(change)
-            with self.subTest(change=change), patch.dict(os.environ, GITHUB_RUN_ID=RUN), patch.object(
-                signpath, "get_request", return_value=info
+            with self.subTest(change=change), patch.dict(
+                os.environ, GITHUB_RUN_ID=RUN, GH_TOKEN="gh"
+            ), patch.object(signpath, "get_request", return_value=info), patch.object(
+                signpath, "get_artifact", return_value=copy.deepcopy(ARTIFACT)
             ):
                 self.assertRaises(
                     ValueError, signpath.inspect, REQUEST, "daylight-core-signing", "17202186948", "ci", SHA, None
                 )
+
+    def test_rejects_request_from_another_run(self):
+        info = copy.deepcopy(INFO)
+        info["origin"]["buildData"]["url"] = "https://github.com/Floorp-Projects/Floorp/actions/runs/1"
+        with patch.dict(os.environ, GITHUB_RUN_ID=RUN, GH_TOKEN="gh"), patch.object(
+            signpath, "get_request", return_value=info
+        ), patch.object(signpath, "get_artifact", return_value=copy.deepcopy(ARTIFACT)):
+            self.assertRaises(
+                ValueError, signpath.inspect, REQUEST, "daylight-core-signing", "17202186948", "ci", SHA, None
+            )
 
 
 class Approval(unittest.TestCase):
@@ -144,13 +205,19 @@ class Approval(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.time.sleep.return_value = None
         self.time.monotonic.return_value = 0
+        env = patch.dict(os.environ, GITHUB_RUN_ID=RUN, GH_TOKEN="gh")
+        env.start()
+        self.addCleanup(env.stop)
+        artifact = patch.object(signpath, "get_artifact", return_value=copy.deepcopy(ARTIFACT))
+        artifact.start()
+        self.addCleanup(artifact.stop)
 
     def call(self, statuses, info=None):
         info = copy.deepcopy(INFO) if info is None else info
         with patch.object(signpath, "get_request", return_value=info), patch.object(
             signpath, "get_status", side_effect=statuses
         ) as status, patch.object(signpath, "approve_request") as approve:
-            signpath.approve(REQUEST, "daylight-core-signing", "approver", "ci", SHA)
+            signpath.approve(REQUEST, "daylight-core-signing", "17202186948", "approver", "ci", SHA)
         return status, approve
 
     def test_waits_then_approves_and_waits_for_signing(self):
@@ -183,7 +250,7 @@ class Approval(unittest.TestCase):
         ) as status, patch.object(signpath, "approve_request") as approve:
             self.assertRaisesRegex(
                 signpath.SignPathError, "Denied", signpath.approve,
-                REQUEST, "daylight-core-signing", "approver", "ci", SHA,
+                REQUEST, "daylight-core-signing", "17202186948", "approver", "ci", SHA,
             )
         approve.assert_called_once_with(REQUEST, "approver")
         self.assertEqual(status.call_count, 2)
@@ -192,7 +259,7 @@ class Approval(unittest.TestCase):
         ), patch.object(signpath, "approve_request") as approve:
             self.assertRaisesRegex(
                 signpath.SignPathError, "Failed", signpath.approve,
-                REQUEST, "daylight-core-signing", "approver", "ci", SHA,
+                REQUEST, "daylight-core-signing", "17202186948", "approver", "ci", SHA,
             )
         approve.assert_not_called()
 
@@ -203,7 +270,8 @@ class Approval(unittest.TestCase):
             signpath, "approve_request"
         ) as approve:
             self.time.monotonic.side_effect = [0, 11]
-            self.assertRaises(signpath.SignPathError, signpath.approve, REQUEST, "daylight-core-signing", "approver", "ci", SHA)
+            self.assertRaises(signpath.SignPathError, signpath.approve, REQUEST,
+                              "daylight-core-signing", "17202186948", "approver", "ci", SHA)
         approve.assert_not_called()
 
     def test_signing_timeout(self):
@@ -214,16 +282,38 @@ class Approval(unittest.TestCase):
             state("InProgress", "Processing", False),
         ]), patch.object(signpath, "approve_request") as approve:
             self.time.monotonic.side_effect = [0, 0, 11]
-            self.assertRaises(signpath.SignPathError, signpath.approve, REQUEST, "daylight-core-signing", "approver", "ci", SHA)
+            self.assertRaises(signpath.SignPathError, signpath.approve, REQUEST,
+                              "daylight-core-signing", "17202186948", "approver", "ci", SHA)
         approve.assert_called_once_with(REQUEST, "approver")
 
     def test_wrong_request_or_missing_token_is_rejected(self):
         with patch.object(signpath, "get_request", return_value=copy.deepcopy(INFO)), patch.object(
             signpath, "approve_request"
         ) as approve:
-            self.assertRaises(ValueError, signpath.approve, REQUEST, "daylight-stub-signing", "approver", "ci", SHA)
-            self.assertRaises(ValueError, signpath.approve, REQUEST, "daylight-core-signing", "", "ci", SHA)
-            self.assertRaises(ValueError, signpath.approve, REQUEST, "daylight-core-signing", "approver", "", SHA)
+            self.assertRaises(ValueError, signpath.approve, REQUEST, "daylight-stub-signing",
+                              "17202186948", "approver", "ci", SHA)
+            self.assertRaises(ValueError, signpath.approve, REQUEST, "daylight-core-signing",
+                              "17202186948", "", "ci", SHA)
+            self.assertRaises(ValueError, signpath.approve, REQUEST, "daylight-core-signing",
+                              "17202186948", "approver", "", SHA)
+        approve.assert_not_called()
+
+    def test_wrong_run_or_artifact_is_not_approved(self):
+        info = copy.deepcopy(INFO)
+        info["origin"]["buildData"]["url"] = "https://github.com/Floorp-Projects/Floorp/actions/runs/1"
+        with patch.object(signpath, "get_request", return_value=info), patch.object(
+            signpath, "approve_request"
+        ) as approve:
+            self.assertRaises(ValueError, signpath.approve, REQUEST, "daylight-core-signing",
+                              "17202186948", "approver", "ci", SHA)
+        approve.assert_not_called()
+        artifact = copy.deepcopy(ARTIFACT)
+        artifact["workflow_run"]["id"] = 1
+        with patch.object(signpath, "get_request", return_value=copy.deepcopy(INFO)), patch.object(
+            signpath, "get_artifact", return_value=artifact
+        ), patch.object(signpath, "approve_request") as approve:
+            self.assertRaises(ValueError, signpath.approve, REQUEST, "daylight-core-signing",
+                              "17202186948", "approver", "ci", SHA)
         approve.assert_not_called()
 
 
