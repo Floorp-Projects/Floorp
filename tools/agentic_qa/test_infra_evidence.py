@@ -58,6 +58,17 @@ class Measurement(unittest.TestCase):
                     "pr_build.github_api", return_value=merge):
                 return evidence.select(dict(total_count=len(rows), workflow_runs=list(rows)), 7, BASE, HEAD)
         self.assertEqual(select(row), (123, 1, REV))
+        for status in ("queued", "pending", "in_progress"):
+            pending = dict(row, status=status, conclusion=None)
+            listings = [dict(total_count=1, workflow_runs=[item]) for item in (pending, row)]
+            merge = dict(sha=REV, parents=[dict(sha=BASE), dict(sha=HEAD)])
+            with patch.object(evidence, "github_api", return_value=pr), patch(
+                    "pr_build.github_api", return_value=merge), patch(
+                    "infra_evidence.inventory", side_effect=listings), patch.object(evidence.time, "sleep") as sleep:
+                self.assertEqual(evidence.await_run("endpoint", 7, BASE, HEAD), (123, 1, REV))
+                sleep.assert_called_once_with(30)
+            with self.assertRaises(ValueError):
+                select(pending)
         other = dict(row, id=125, pull_requests=[dict(pr, number=8)],
                      referenced_workflows=[dict(ref, ref="refs/pull/8/merge")])
         self.assertEqual(select(other, row), (123, 1, REV))
@@ -123,6 +134,7 @@ class Measurement(unittest.TestCase):
         for last, elapsed, error in (
             ((identity, "completed"), 2, None),
             (((123, 2, REV), "completed"), 2, "Infrastructure run replaced"),
+            (((123, 2, REV), "completed"), 721, "Infrastructure run replaced"),
             (((124, 1, REV), "completed"), 2, "Infrastructure run replaced"),
             (((123, 1, HEAD), "completed"), 2, "Infrastructure run replaced"),
             (first, 721, "Infrastructure wait timed out"),
@@ -140,17 +152,27 @@ class Measurement(unittest.TestCase):
 
     def test_collect_rechecks_run_and_workflow_after_download(self):
         captured = (123, 1, REV)
-        for first, last, success in ((captured, captured, True), (captured, (123, 2, REV), False),
-                                     ((123, 1, HEAD), (123, 1, HEAD), False)):
+        changed = "Infrastructure run changed"
+        for first, last, error in (
+            (captured, captured, None),
+            (captured, (123, 2, REV), changed),
+            (captured, (124, 1, REV), changed),
+            (captured, (123, 1, HEAD), changed),
+            ((123, 1, HEAD), (123, 1, HEAD), "Wrong measurement workflow revision"),
+        ):
+            pages = [dict(total_count=101, artifacts=[dict(id=i) for i in range(1, 101)]),
+                     dict(total_count=101, artifacts=[dict(id=777)])]
             with self.subTest(first=first, last=last), patch.object(evidence, "inventory"), \
-                    patch.object(evidence, "select", side_effect=[first, last]), \
-                    patch.object(evidence, "github_api", return_value=dict(total_count=1, artifacts=[{}])), \
-                    patch.object(evidence, "artifact", return_value=777), \
+                    patch.object(evidence, "select", side_effect=[first, last]) as select, \
+                    patch.object(evidence, "github_api", side_effect=pages), \
+                    patch.object(evidence, "artifact", return_value=777) as artifact, \
                     patch.object(evidence, "read_json", return_value=self.report), \
                     patch.object(evidence, "validate", return_value=TREE):
-                if success:
+                if error is None:
                     self.assertEqual(evidence.collect(7, BASE, HEAD),
                                      dict(run=123, attempt=1, artifact=777, tree=TREE))
                 else:
-                    with self.assertRaises(ValueError):
+                    with self.assertRaisesRegex(ValueError, error):
                         evidence.collect(7, BASE, HEAD)
+                self.assertEqual(select.call_count, 2 if first == captured else 1)
+                self.assertEqual([a["id"] for a in artifact.call_args.args[0]], [*range(1, 101), 777])

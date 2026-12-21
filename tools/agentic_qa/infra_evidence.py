@@ -15,18 +15,23 @@ from queue_status import CI, REPOSITORY, SHA, artifact, github_api
 PREFIX = REPOSITORY + "/.github/workflows/qa_infrastructure.yml@"
 
 
-def inventory(endpoint):
+def _pages(endpoint, key):
     first = github_api(endpoint)
     total = first["total_count"]
-    require(positive(total) and total <= 1000, "Missing or excessive integration runs")
+    require(positive(total) and total <= 1000, "Missing or excessive integration inventory")
     rows = []
     for offset in range(0, total, 100):
         page = first if not offset else github_api(f"{endpoint}&page={offset // 100 + 1}")
-        require(page["total_count"] == total and len(page["workflow_runs"]) == min(100, total - offset),
-                "Changed integration run inventory")
-        rows.extend(page["workflow_runs"])
-    require(len({row["id"] for row in rows}) == total, "Duplicate integration runs")
-    return dict(total_count=total, workflow_runs=rows)
+        require(page["total_count"] == total and len(page[key]) == min(100, total - offset),
+                "Changed integration inventory")
+        rows.extend(page[key])
+    require(len({row["id"] for row in rows}) == total, "Duplicate integration entries")
+    return rows
+
+
+def inventory(endpoint):
+    rows = _pages(endpoint, "workflow_runs")
+    return dict(total_count=len(rows), workflow_runs=rows)
 
 
 def possibly_current(row, number):
@@ -102,12 +107,11 @@ def collect(number, base, head, *, wait=False):
     endpoint = f"actions/workflows/{CI.split('/')[-1]}/runs?event=pull_request&head_sha={head}&per_page=100"
     run, attempt, revision = (await_run(endpoint, number, base, head) if wait else
                               select(inventory(endpoint), number, base, head))
-    items = github_api(f"actions/runs/{run}/artifacts?per_page=100")
-    require(len(items["artifacts"]) == items["total_count"], "Incomplete infrastructure artifacts")
+    items = _pages(f"actions/runs/{run}/artifacts?per_page=100", "artifacts")
     name = f"qa-infrastructure-{run}-{attempt}"
     filename = "qa-infrastructure.json"
     with TemporaryDirectory() as root:
-        identifier = artifact(items["artifacts"], run, head, name, Path(root), 16384, filename)
+        identifier = artifact(items, run, head, name, Path(root), 16384, filename)
         report = read_json(Path(root) / filename, 16384)
     require(report.get("revision") == revision, "Wrong measurement workflow revision")
     tree = validate(report, base, head, run, attempt, github_api)
