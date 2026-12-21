@@ -216,7 +216,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 round_number += 1
             portion = int(data["inputs"][0]["id"].split(".")[0]) if "inputs" in data else 0
             count = len(data["inputs"]) if portion else portions
-            limit = 120 if role == "inspect" else 180
+            limit = 240
             for entry, state in zip(captured.records[i*2:i*2+2], ("start", "received"), strict=True):
                 self.assertRegex(entry.getMessage(),
                     rf"^QA design role={role} round={round_number} portion={portion}/{portions} "
@@ -245,7 +245,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
 
             async def wait_for(awaitable, timeout):
                 limits.append(timeout)
-                if timeout == 180:
+                if timeout == 240:
                     started.set()
                     try:
                         await asyncio.Event().wait()
@@ -262,10 +262,10 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(design.asyncio, "wait_for", wait_for), \
                     self.assertLogs(design.LOG, level="INFO") as captured, self.assertRaises(error):
                 await self.run_plan(Peer())
-            self.assertEqual(limits, [1200, 180])
+            self.assertEqual(limits, [1800, 240])
             self.assertEqual(len(captured.records), 3)
             self.assertIn("state=cancelled", captured.output[1])
-            self.assertIn("plan_limit_s=1200 state=" + state, captured.output[-1])
+            self.assertIn("plan_limit_s=1800 state=" + state, captured.output[-1])
             self.assertNotIn("private cancellation", str(captured.output))
 
     async def test_revised_design_has_only_remaining_budget_and_requires_complete_plan(self):
@@ -274,7 +274,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
 
         async def current():
             if len(peer.calls) == 2:
-                clock[0] = 1190
+                clock[0] = 1790
             return True
 
         async def wait_for(awaitable, timeout):
@@ -285,7 +285,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(design.asyncio, "wait_for", wait_for):
             result = await self.run_plan(peer, current=current)
         self.assertEqual(result["rounds"], 2)
-        self.assertEqual(limits, [1200, 180, 180, 10, 10])
+        self.assertEqual(limits, [1800, 240, 240, 10, 10])
         for (role, _), (system, _) in zip(peer.calls, peer.prompts, strict=True):
             self.assertEqual("full replacement plan" in system, role == "design")
             self.assertIn("panel_on and panel_off directly write floorp.panelSidebar.enabled", system)
@@ -300,7 +300,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
 
             async def current():
                 if len(peer.calls) == 3:
-                    clock[0] = 1200 - remaining
+                    clock[0] = 1800 - remaining
                 return True
 
             async def wait_for(awaitable, timeout):
@@ -315,7 +315,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     with self.assertRaises(TimeoutError):
                         await self.run_plan(peer, current=current)
-            self.assertEqual(limits, [1200, 180, 180, 180] + ([remaining] if remaining else []))
+            self.assertEqual(limits, [1800, 240, 240, 240] + ([remaining] if remaining else []))
             self.assertEqual(len(peer.calls), len(limits) - 1)
 
     async def test_all_portions_and_joint_review_receive_complete_compact_vocabulary(self):
@@ -1002,7 +1002,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(peer.calls), 1)
         self.assertEqual(len(logs.output), 2)
         self.assertIn('state=start', logs.output[0])
-        self.assertRegex(logs.output[-1], r"role=inspect round=0 portion=1/\d+ assigned=\d+ bytes=\d+ turn_limit_s=120 state=turn-timeout elapsed_ms=\d+$")
+        self.assertRegex(logs.output[-1], r"role=inspect round=0 portion=1/\d+ assigned=\d+ bytes=\d+ turn_limit_s=240 state=turn-timeout elapsed_ms=\d+$")
         self.assertNotIn("private", str(logs.output))
 
     async def test_no_transport_retry_or_truncated_design(self):

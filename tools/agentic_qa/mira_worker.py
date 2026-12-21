@@ -761,7 +761,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                     raise AuditError(stage, "description-limit")
                 proposal = await asyncio.wait_for(design.generate(
                     create_llm, cfg.llm, changes, design_sources(changes, files, enriched),
-                    base, head, description, current, budget=formatting), timeout=1200)
+                    base, head, description, current, budget=formatting), timeout=design.PLAN_SECONDS)
                 validate_design(proposal, changes)
                 payload = json.dumps(dict(design=proposal, description=hashlib.sha256(description.encode()).hexdigest()),
                                      ensure_ascii=False, separators=(",", ":"))
