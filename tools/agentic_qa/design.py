@@ -131,6 +131,24 @@ def _operations():
     return [dict(ops=ops, expect=json.loads(encoded)) for encoded, ops in groups.items()]
 
 
+def _browser_contract(changes):
+    """Identify base operations directly affected by edits to the browser adapter.
+
+    The candidate cannot extend the current vocabulary. Only fixed base keys
+    can be matched. References here never replace a patch assignment.
+    """
+    out = {}
+    for row in changes:
+        if row["filename"] not in {"tools/agentic_qa/dynamic_browser.py", "tools/agentic_qa/dynamic_schema.py"}:
+            continue
+        lines = [line for line in row["patch"].split("\n") if line.startswith(("+", "-"))]
+        ops = {op: SCHEMA[op] for op in SCHEMA if any(
+            f'"{op}"' in line or f"'{op}'" in line for line in lines)}
+        if ops:
+            out[row["filename"]] = dict(base_operations=ops, patch=row["patch"])
+    return out
+
+
 def _line_examples(anchors):
     # The complete inventory still goes to inspection and independent
     # review. Give synthesis literal citations even if the diff does not fit.
@@ -153,6 +171,30 @@ def _line_examples(anchors):
             if remaining < 5:
                 return examples
     return examples
+
+
+def _bind_indent(cases, changes, budget):
+    """Resolve one unique indentation-only transport error before independent review."""
+    if budget.used or not isinstance(cases, list):
+        return
+    patches = {r["filename"]: r["patch"].split("\n") for r in changes}
+    for case in cases:
+        if not isinstance(case, dict) or not isinstance(case.get("path"), str):
+            continue
+        line = case.get("line")
+        rows = patches.get(case["path"], [])
+        if (not isinstance(line, str) or not line.startswith(("+", "-")) or len(line) > 512
+                or not line[1:].strip() or line in rows):
+            continue
+        # Include removed, added and unchanged text when checking ambiguity.
+        # Never resolve whitespace-only changes or change the diff direction.
+        matches = [r for r in rows if r.startswith((" ", "+", "-"))
+                   and r[1:].lstrip(" \t") == line[1:].lstrip(" \t")]
+        if len(matches) == 1 and matches[0][0] == line[0] and len(matches[0]) <= 512:
+            case["line"] = matches[0]
+            budget.used = True
+            LOG.info("QA bound a unique changed line by indentation")
+        return
 
 
 def _cited_changes(changes, cases):
@@ -528,6 +570,23 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
             if _size([extended, tools]) <= LIMIT:
                 messages = extended
                 size = _size([messages, tools])
+    if role in ("design", "review") and (contract := _browser_contract(changes)):
+        # Deliver the real adapter contract even when the whole diff is too
+        # large for synthesis and only its first few literal lines are shown.
+        scope = ("\nSeparate the executable browser experiment from candidate CI and interpreter tests. "
+                 "browser_contract maps changed adapter code to the existing operations it touches. "
+                 "Design or review real browser observations of those transitions, including regressions "
+                 "when the user interface itself is unchanged. "
+                 + ("Cite adapter evidence. " if role == "design" else "Cite only assigned paths. ") +
+                 "Do not claim these observations prove candidate code ran. Check candidate-only "
+                 "coverage against its own tests and dispatch. The independent static audit checks "
+                 "the entire implementation. Missing material coverage is blocking.")
+        extended = [dict(messages[0], content=messages[0]["content"] + scope),
+                    dict(messages[1], content=_dump(dict(json.loads(messages[1]["content"]),
+                                                        browser_contract=contract)))]
+        if _size([extended, tools]) <= LIMIT:
+            messages = extended
+            size = _size([messages, tools])
     _check(size <= LIMIT, "turn-limit")
     # Only fixed labels and local counters. Portion zero denotes synthesis,
     # round zero the initial inspection. Never log IDs, messages or exceptions.
@@ -743,6 +802,7 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
                                  previous=_revision_input(previous), findings=findings)
             if not proposal["cases"]:
                 raise ValueError("design-unexpressible")
+            _bind_indent(proposal["cases"], changes, budget)
             validate(proposal["cases"], changes)
             if previous:
                 _check(_execution(previous["cases"]) != _execution(proposal["cases"]), "unchanged")

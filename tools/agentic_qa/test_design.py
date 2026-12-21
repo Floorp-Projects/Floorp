@@ -799,6 +799,44 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(visited, [1, 2])
         self.assertFalse(live)
 
+    async def test_one_unique_indent_is_bound_before_review_and_cannot_change_content(self):
+        def indent(role, answer):
+            if role == "design":
+                answer["cases"][0]["line"] = "+    selected = last;"
+            return answer
+        peer = Peer(edit=indent)
+        result = await self.run_plan(peer)
+        self.assertEqual(result["cases"][0]["line"], "+selected = last;")
+        self.assertEqual(peer.calls[1][1]["proposal"]["cases"], result["cases"])
+        for suffix in ("\n+ selected = last;", "\n-selected = last;", "\n selected = last;"):
+            case = proposal()["cases"][0]
+            case["line"] = "+    selected = last;"
+            budget = design.FormatBudget()
+            design._bind_indent([case], [dict(CHANGE, patch=CHANGE["patch"] + suffix)], budget)
+            self.assertFalse(budget.used)
+        budget = design.FormatBudget()
+        for line in ("-selected = last;", "+selected = other;", "+selected = last; "):
+            design._bind_indent([dict(path="tabs.ts", line=line)], [CHANGE], budget)
+            self.assertFalse(budget.used)
+        cases = [dict(path="tabs.ts", line="+  selected = last;") for _ in range(2)]
+        design._bind_indent(cases, [CHANGE], budget)
+        design._bind_indent(cases, [CHANGE], budget)
+        self.assertTrue(budget.used)
+        self.assertNotEqual(cases[0]["line"], cases[1]["line"])
+
+    async def test_adapter_context_uses_only_base_operations_and_literal_patch(self):
+        adapter = dict(CHANGE, filename="tools/agentic_qa/dynamic_browser.py",
+                       patch='@@ -1 +1 @@\n-old\n+if op in ("panel_on", "candidate_only"): reject_untrusted()')
+        peer = Peer()
+        await self.run_plan(peer, changes=[CHANGE, adapter])
+        for (role, data), (system, schema) in zip(peer.calls, peer.prompts):
+            context = data["browser_contract"][adapter["filename"]]
+            self.assertEqual(context["patch"], adapter["patch"])
+            self.assertEqual(context["base_operations"], {"panel_on": design.SCHEMA["panel_on"]})
+            self.assertNotIn("candidate_only", str(schema))
+            self.assertNotIn("reject_untrusted", system)
+        self.assertFalse(design._browser_contract([dict(adapter, filename="unrelated.py")]))
+
     async def test_candidate_trials_are_data_and_never_become_base_operations(self):
         peer = Peer()
         trial = dict(CHANGE, filename="tools/agentic_qa/trial_designs.json",
