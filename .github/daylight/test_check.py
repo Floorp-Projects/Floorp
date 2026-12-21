@@ -121,12 +121,21 @@ class Routing(unittest.TestCase):
             )
             self.assertIsNotNone(match, name)
             jobs[name] = match.group(0)
-        for name in ("windows", "assemble"):
+        for name, config, artifact in (
+            ("windows", "daylight-core-signing", "core"),
+            ("assemble", "daylight-stub-signing", "installer"),
+        ):
             job = jobs[name]
             self.assertIn("request: ${{ steps.submit.outputs.signing-request-id }}", job)
+            self.assertIn("id: submit", job)
+            self.assertIn("id: " + artifact, job)
+            self.assertIn("REQUEST: ${{ steps.submit.outputs.signing-request-id }}", job)
+            self.assertIn("ARTIFACT_ID: ${{ steps." + artifact + ".outputs.artifact-id }}", job)
+            self.assertIn(
+                f'run: python3 .github/daylight/signpath.py inspect "$REQUEST" {config} "$ARTIFACT_ID"',
+                job,
+            )
             self.assertNotIn("SIGNPATH_APPROVER_TOKEN", job)
-        self.assertIn("python3 .github/daylight/signpath.py inspect", jobs["windows"])
-        self.assertIn("python3 .github/daylight/signpath.py inspect", jobs["assemble"])
 
         self.assertEqual(workflow.count("environment: daylight-signpath-approval"), 2)
         token = "SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}"
