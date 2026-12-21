@@ -870,6 +870,31 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                              {row["filename"]: row["patch"] for row in (trial, product)})
             self.assertNotIn("panel_burst", str(schema))
 
+    async def test_local_checks_are_lossless_and_joint_audit_is_mandatory(self):
+        peer = Peer()
+        await self.run_plan(peer, files={"tabs.ts": "x" * 64000, "z.ts": "y" * 64000})
+        calls = [(data, prompt) for (role, data), (prompt, _) in zip(peer.calls, peer.prompts)
+                 if role == "review"]
+        joint, system = calls.pop()
+        self.assertIn(design.AUDIT, system)
+        self.assertGreater(len(calls), 1)
+        self.assertEqual(len(calls), len(joint["reports"]))
+        proof = joint["verification"]["select-last"]
+        for data, prompt in calls:
+            self.assertIn(design.LOCAL_AUDIT, prompt)
+            self.assertEqual(data["proposal"], joint["proposal"])
+            self.assertEqual(data["cited_inputs"]["select-last"], [
+                r["id"] for r in data["inputs"] if r["kind"] == "patch" and r["filename"] == "tabs.ts"])
+            steps = data["proposal"]["cases"][0]["steps"]
+            local = data["local_checks"]["select-last"]
+            self.assertEqual(local["visual"], proof["visual"])
+            self.assertEqual([dict(**a, **step) for a, step in zip(local["assertions"], steps, strict=True)],
+                             proof["assertions"])
+        bad = deepcopy(joint["verification"])
+        bad["select-last"]["assertions"].pop()
+        with self.assertRaisesRegex(ValueError, "verification-binding"):
+            design._local_checks([], joint["proposal"], bad)
+
     async def test_partial_review_gets_dispatch_hunk_without_changing_assignments(self):
         patch = CHANGE["patch"] + "\n" + "\n".join("+line();" for _ in range(100)) + "\n+dispatch();"
         other = dict(CHANGE, filename="other.ts", patch=CHANGE["patch"] + "\n+large();" * 15000,

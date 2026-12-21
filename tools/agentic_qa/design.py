@@ -82,6 +82,34 @@ regression each case catches and why the chosen targets suffice. Exercise a
 realistic sequence with independently observable expectations. Never fill space with an unrelated smoke test. Address every review
 finding by changing the executable design when revising. Keep each reason brief.
 If the available controls cannot test the change, return no cases and block."""
+LOCAL_AUDIT = """You are Mira, independently checking the assigned evidence against the proposed tests.
+Read every input. Identify the obligations established by these sources, including interactions
+and relevant platform or visual requirements. Check them against the proposal and existing tests.
+local_checks maps each case to the method and evidence for each proposal step in order.
+cited_inputs identifies direct citations here, not a filter on indirect effects.
+Verify transitions and expectations affected by these inputs. Report cross-file dependencies.
+Use Passed only when this scope is supported, Revise for a concrete missing test or wrong
+expectation, Inconclusive for uncertainty or missing evidence. Identify the decisive path and case.
+Do not design tests. A separate mandatory joint audit checks the full sequence and all eight axes.
+"""
+
+
+def _local_checks(part, proposal, checks):
+    """Index the exact assigned citations. Share step values once via the proposal."""
+    citations, methods = {}, {}
+    for case in proposal["cases"]:
+        key = case["id"]
+        citations[key] = [item["id"] for item in part if item["kind"] == "patch"
+                          and item["filename"] == case["path"] and case["line"] in item["text"].split("\n")]
+        proof = checks[key]
+        assertions = proof["assertions"]
+        _check([dict(op=a["op"], expect=a["expect"]) for a in assertions] == case["steps"],
+               "verification-binding")
+        methods[key] = dict(visual=proof["visual"], assertions=[
+            dict(at=a["at"], method=a["method"], evidence=a["evidence"]) for a in assertions])
+    return dict(cited_inputs=citations, local_checks=methods)
+
+
 AUDIT = """You are Mira, an independent reviewer. Do not design cases. Compare
 the proposal with the PR intent, all assigned evidence, existing tests and specs.
 Audit verification by case ID. Confirm each expected value, timing, evidence
@@ -792,7 +820,11 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
 
     async def ask(role, task, part=None, *, portion=0, round_number=0, **extra):
         if role == "review":
-            extra["verification"] = {c["id"]: verification(compile_case(c)) for c in extra["proposal"]["cases"]}
+            checks = {c["id"]: verification(compile_case(c)) for c in extra["proposal"]["cases"]}
+            if combined and part is not None:
+                extra.update(_local_checks(part, extra["proposal"], checks))
+            else:
+                extra["verification"] = checks
         if part is None:
             ids = [str(i) for i in range(1, len(parts)+1)]
             task += (" Reconcile all portion reports with the manifest, exact patch evidence and "
@@ -865,7 +897,8 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
             result = dict(proposal, rounds=round_number, findings=findings)
             validate_design(result, changes)
             async def challenge(i, part):
-                review = await ask("review", AUDIT, part, portion=i, round_number=round_number,
+                review = await ask("review", LOCAL_AUDIT if combined else AUDIT, part,
+                                   portion=i, round_number=round_number,
                                    proposal=proposal, findings=findings)
                 return dict(portion=str(i), **review)
             reports = await _assigned(parts, concurrency, challenge)
