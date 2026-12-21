@@ -63,10 +63,17 @@ class Measurement(unittest.TestCase):
 
     def test_unprivileged_for_all_changes(self):
         config = workflow("qa_infrastructure")
-        self.assertEqual(set(config["on"]), {"pull_request", "merge_group"})
+        self.assertEqual(set(config["on"]), {"workflow_call"})
         self.assertEqual(config["permissions"], {"contents": "read"})
-        for trigger in config["on"].values():
-            self.assertFalse({"paths", "paths-ignore"} & set(trigger))
+        caller = workflow("colocated_runner_test")
+        self.assertEqual(caller["permissions"], {"contents": "read"})
+        self.assertEqual(caller["jobs"]["infrastructure"], {
+            "if": "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
+            "uses": "./.github/workflows/qa_infrastructure.yml",
+        })
+        for event in ("pull_request", "merge_group"):
+            self.assertFalse({"paths", "paths-ignore"} & set(caller["on"][event] or {}))
+        self.assertIn(caller["name"], workflow("agentic_qa_queue")["on"]["workflow_run"]["workflows"])
         job = config["jobs"]["measure"]
         for key in ("if", "continue-on-error", "environment"):
             self.assertNotIn(key, job)

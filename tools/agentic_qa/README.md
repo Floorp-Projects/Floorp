@@ -16,8 +16,11 @@ integration, signing, bundle verification and release approvals enabled.
 
 ## QA infrastructure measurements
 
-The [measurement workflow](../../.github/workflows/qa_infrastructure.yml) runs on
-every main PR and merge group. This also covers changes that mix browser and QA
+The [integration workflow](../../.github/workflows/colocated_runner_test.yml)
+calls the [measurement workflow](../../.github/workflows/qa_infrastructure.yml)
+on every PR and merge group, in parallel with browser checks. The protected
+queue verifier requires successful integration, so a measurement failure
+blocks the queue verdict. This also covers changes that mix browser and QA
 code. It never removes a browser test, platform, device or release requirement.
 The PR run checks the two parents of the proposed merge. The queue run checks
 the queue base and generated revision. Both check the tree before and after
