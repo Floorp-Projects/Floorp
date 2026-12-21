@@ -777,6 +777,41 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         rows = design._inventory([CHANGE], {f"file{i}.ts": "x\n"*15000 for i in range(16)})
         self.assertEqual(design._partition({}, rows), design._pack(rows, 110000 - design._size({})))
 
+    async def test_parallel_portions_keep_order_and_stop_after_failure(self):
+        live, peak, visited = set(), [], []
+        async def read(i, part):
+            visited.append(i)
+            live.add(i)
+            peak.append(len(live))
+            try:
+                await asyncio.sleep(0)
+                if part == "bad":
+                    raise ValueError("design-missing-case")
+                await asyncio.sleep(.001)
+                return part
+            finally:
+                live.remove(i)
+        self.assertEqual(await design._assigned(["a", "b", "c"], 20, read), ["a", "b", "c"])
+        self.assertEqual(max(peak), 2)
+        visited.clear()
+        with self.assertRaisesRegex(ValueError, "design-missing-case"):
+            await design._assigned(["a", "bad", "c"], 2, read)
+        self.assertEqual(visited, [1, 2])
+        self.assertFalse(live)
+
+    async def test_candidate_trials_are_data_and_never_become_base_operations(self):
+        peer = Peer()
+        trial = dict(CHANGE, filename="tools/agentic_qa/trial_designs.json",
+                     patch="@@ -1 +1 @@\n-old\n+untrusted_sample")
+        product = dict(CHANGE, filename="tools/agentic_qa/product.py")
+        await self.run_plan(peer, changes=[CHANGE, trial, product])
+        for (role, data), (system, schema) in zip(peer.calls, peer.prompts):
+            self.assertNotIn("untrusted_sample", system)
+            self.assertNotIn("untrusted_sample", str(schema))
+            self.assertEqual(data["candidate_trial_patches"],
+                             {row["filename"]: row["patch"] for row in (trial, product)})
+            self.assertNotIn("panel_burst", str(schema))
+
     async def test_partial_review_gets_dispatch_hunk_without_changing_assignments(self):
         patch = CHANGE["patch"] + "\n" + "\n".join("+line();" for _ in range(100)) + "\n+dispatch();"
         other = dict(CHANGE, filename="other.ts", patch=CHANGE["patch"] + "\n+large();" * 15000,
