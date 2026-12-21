@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import time
 
 
 REPOSITORY = "Floorp-Projects/Floorp"
@@ -24,11 +25,14 @@ TARGETS = {
 }
 
 
-def github_api(endpoint: str):
+def github_api(endpoint: str, *, deadline=None):
+    timeout = 60 if deadline is None else min(60, deadline - time.monotonic())
+    if timeout <= 0:
+        raise ValueError("GitHub metadata request timed out")
     try:
         result = subprocess.run(
             ["gh", "api", "--hostname", "github.com", f"repos/{REPOSITORY}/{endpoint}"],
-            capture_output=True, check=True, timeout=60,
+            capture_output=True, check=True, timeout=timeout,
         )
         return json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
@@ -80,6 +84,20 @@ def _association(run, pr=None):
         number = int(ref[1])
     if pr is None:
         pr = github_api(f"pulls/{number}")
+    verify_pr_identity(run, pr, number)
+    if not refs:
+        # Even if GitHub reports the merge base on an unlinked fork.
+        _merge_binding(pr, run, current_main(), package)
+    return number
+
+
+def verify_pr_identity(run, pr, number):
+    """Bind a workflow to its live PR. Callers must also verify the merge revision."""
+    refs = run["pull_requests"]
+    if (not isinstance(refs, list) or len(refs) > 1
+            or (refs and refs[0]["number"] != number)
+            or (not refs and run["head_repository"]["id"] == run["repository"]["id"])):
+        raise ValueError("Invalid GitHub PR association")
     base, head = pr["base"], pr["head"]
     if (pr["number"] != number or pr["state"] != "open" or base["ref"] != "main"
             or base["repo"]["full_name"] != REPOSITORY or not _positive(base["repo"]["id"])
@@ -96,11 +114,6 @@ def _association(run, pr=None):
                 or any(refs[0][side]["repo"]["id"] != pr[side]["repo"]["id"]
                        or refs[0][side]["ref"] != pr[side]["ref"] for side in ("head", "base"))):
             raise ValueError("GitHub PR association mismatch")
-    else:
-        # Status publication and package selection must verify the same live
-        # merge even if GitHub reports the merge base on an unlinked fork.
-        _merge_binding(pr, run, current_main(), package)
-    return number
 
 
 def associated_pr(run: dict) -> int:
@@ -121,14 +134,15 @@ def current_main():
     return branch["commit"]["sha"]
 
 
-def _merge_binding(pr, run, main, package):
+def _merge_binding(pr, run, main, package, *, deadline=None):
+    options = {} if deadline is None else {"deadline": deadline}
     # A linked PR and its run can both report the common ancestor as their
     # base even when the package workflow used a new merge against live main.
     head, revision = pr["head"]["sha"], package["sha"]
     if not run["pull_requests"] and revision == head:
         raise ValueError("Missing fork merge")
     if revision != head:
-        commit = github_api(f"git/commits/{revision}")
+        commit = github_api(f"git/commits/{revision}", **options)
         if (commit["sha"] != revision or
                 [p["sha"] for p in commit["parents"]] != [main, head]):
             raise ValueError("Package workflow revision is unrelated to the current PR base and head")
@@ -139,7 +153,7 @@ def _merge_binding(pr, run, main, package):
             or package.get("ref") != f"refs/pull/{pr['number']}/merge"
             or revision == head or pr.get("merge_commit_sha") != revision):
         raise ValueError("Missing current PR merge identity")
-    comparison = github_api(f"compare/{main}...{head}?per_page=1")
+    comparison = github_api(f"compare/{main}...{head}?per_page=1", **options)
     if (comparison["status"] != "diverged" or not _positive(comparison["behind_by"])
             or not _positive(comparison["ahead_by"]) or comparison["base_commit"]["sha"] != main
             or comparison["merge_base_commit"]["sha"] != reported):
