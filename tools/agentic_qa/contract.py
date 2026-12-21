@@ -58,6 +58,29 @@ def check_plan(plan, expected, run, attempt):
     require(positive(plan["run"]) and positive(plan["attempt"]) and (plan["run"], plan["attempt"]) == (run, attempt), "Stale QA attempt")
     mode = plan["mode"]
     require(mode in {"pr", "stable"}, "A trial cannot qualify a candidate")
+    if "supplement" in plan:
+        import gap_review
+        import verification
+        parent = dict(plan)
+        extra = parent.pop("supplement")
+        require(mode == "pr" and "feedback" in parent and "probe" in parent
+                and isinstance(extra, dict) and extra.get("parent") == digest(parent),
+                "Invalid supplemental parent")
+        check_plan(parent, extra["parent"], run, attempt)
+        actions = extra.get("actions")
+        require(type(actions) is list and 1 <= len(actions) <= 3, "Invalid supplemental size")
+        used = {c["key"] for t in parent["candidates"] for c in batch(parent, t)}
+        for item in actions:
+            require(item["automation"] == "generated" and item["required"] is True
+                    and item["modes"] == ["pr"] and item["fixture"] == "fresh"
+                    and re.fullmatch(r"generated\.[a-z][a-z0-9-]{0,39}", item["key"])
+                    and item["key"] not in used and type(item["targets"]) is list
+                    and item["targets"] and len(set(item["targets"])) == len(item["targets"])
+                    and set(item["targets"]) <= PR, "Invalid supplemental case")
+            used.add(item["key"])
+        verification.validate_plan(plan)
+        gap_review.validate_supplement(plan)
+        return
     targets = PR if mode == "pr" else STABLE
     require(set(plan["candidates"]) == targets and re.fullmatch("[a-f0-9]{40}", plan["head"]),
             "Incomplete candidate matrix")
@@ -187,7 +210,17 @@ def proof_file(root, name):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def execution_targets(plan):
+    if "supplement" in plan:
+        return [t for t in plan["candidates"] if batch(plan, t)]
+    if "probe" in plan and "feedback" not in plan:
+        return list(plan["probe"]["targets"])
+    return list(plan["candidates"])
+
+
 def batch(plan, target):
+    if "supplement" in plan:
+        return [item for item in plan["supplement"]["actions"] if target in item["targets"]]
     if "probe" in plan and "feedback" not in plan:
         return [plan["probe"]] if target in plan["probe"]["targets"] else []
     items = {c["key"]: c for c in plan["cases"]}
@@ -233,7 +266,7 @@ def check_log(row, item, root, used, identity):
     return log, pictures
 
 
-def check_proof(row, item, root, used, builds, identity):
+def check_proof(row, item, root, used, builds, identity, *, supplemental=False):
     log, pictures = check_log(row, item, root, used, identity)
     events = iter(log["events"])
     build = row["candidate"]
@@ -254,7 +287,7 @@ def check_proof(row, item, root, used, builds, identity):
 
     if item["automation"] == "generated":
         from design_schema import validate_steps
-        validate_steps(item["steps"])
+        validate_steps(item["steps"], supplemental=supplemental)
         launches = 1 + sum(s["op"] == "restart" for s in item["steps"])
         for _ in range(launches):
             boot(build)
@@ -635,7 +668,7 @@ def scenario_evidence(key, measured, pictures, root):
 
 def inspect_results(plan, roots):
     """Require complete machine evidence for every applicable target."""
-    expected = set(plan["probe"]["targets"]) if "probe" in plan and "feedback" not in plan else set(plan["candidates"])
+    expected = set(execution_targets(plan))
     require(set(roots) == expected, "Incomplete runner set")
     device_logs = set()
     summary = {"results": [], "investigate": []}
@@ -658,7 +691,10 @@ def inspect_results(plan, roots):
                         and (row["version"], row["build_id"]) == (build["version"], build["build_id"])
                         and (item["automation"] in {"browser", "generated"} or canonical(row["observed"]) == canonical(item["expect"])),
                         "Measured values differ from the audited expectation")
-                check_proof(row, item, root, used, builds, identity)
+                # A diagnostic trial replays the supplemental interpreter too.
+                # Only a signed supplement can unlock it in a protected plan.
+                check_proof(row, item, root, used, builds, identity,
+                            supplemental="supplement" in plan or plan.get("mode") == "pr-trial")
             elif item["required"]:
                 raise ValueError(f"Required case blocked on {target}: {item['key']}")
             else:

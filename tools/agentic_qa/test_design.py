@@ -69,7 +69,8 @@ class Peer:
                                                          gap="Check wrap."))
                 elif role == "review":
                     revise = (owner.attempts, "inputs" in data) in owner.revise
-                    answer = dict(verdict="Revise" if revise else "Passed", path=path, case_id="select-last",
+                    answer = dict(verdict="Revise" if revise else "Passed",
+                                  source_id=data.get("inputs", data["manifest"])[0]["id"], case_id="select-last",
                                   report="Selection needs a wrap check" if revise
                                          else "Selection has all expected transitions")
                 else:
@@ -155,6 +156,41 @@ class FormatTests(unittest.IsolatedAsyncioTestCase):
         long = json.dumps(dict(good, report=" " * 400 + good["report"]))
         self.assertEqual(json.loads(await self.complete(long, [("maxLength", "report")], good)), good)
 
+    async def test_joint_report_repair_can_only_return_effect_once(self):
+        original = dict(reviewed=["1"], path="x"*54, report=dict(
+            effect="e"*731, coverage="c"*668, gap="g"*465))
+        tools = [dict(function=dict(name="qa_inspect",
+                      parameters=design._schema("inspect", ["1"], paths=[original["path"]])))]
+        calls = []
+        class Provider:
+            async def complete_qa_candidate(self, messages, tools):
+                calls.append((messages, tools))
+                return json.dumps(original if not messages else dict(report=response)), []
+        async def run(budget):
+            return await budget.complete(Provider(), [], tools, ["1"], AsyncMock(return_value=True))
+        budget = design.FormatBudget()
+        response = dict(effect="E"*609)
+        result = json.loads(await run(budget))
+        self.assertEqual(result, dict(original, report=dict(original["report"], **response)))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(json.loads(calls[1][0][1]["content"]), dict(effect="e"*731))
+        self.assertEqual(calls[1][1][0]["function"]["parameters"]["properties"]["report"]["properties"]["effect"]["maxLength"], 609)
+        with self.assertRaisesRegex(ValueError, "report"):
+            await run(budget)
+        self.assertEqual(len(calls), 3)
+        for response in (dict(effect="E"*610), dict(effect="E"*100, gap="changed"),
+                         dict(effect="short"), dict(effect=True)):
+            with self.assertRaisesRegex(ValueError, "report"):
+                await run(design.FormatBudget())
+
+        for key in ("effect", "coverage", "gap"):
+            original["report"][key] = " " * len(original["report"][key])
+            calls.clear()
+            with self.assertRaisesRegex(ValueError, "report"):
+                await run(design.FormatBudget())
+            self.assertEqual(len(calls), 1)
+            original["report"][key] = "x" * len(original["report"][key])
+
     async def test_proposal_can_shorten_only_over_budget_prose(self):
         good = dict(proposal(), reviewed=["1"])
         original = deepcopy(good)
@@ -216,7 +252,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 round_number += 1
             portion = int(data["inputs"][0]["id"].split(".")[0]) if "inputs" in data else 0
             count = len(data["inputs"]) if portion else portions
-            limit = 120 if role == "inspect" else 180
+            limit = 240
             for entry, state in zip(captured.records[i*2:i*2+2], ("start", "received"), strict=True):
                 self.assertRegex(entry.getMessage(),
                     rf"^QA design role={role} round={round_number} portion={portion}/{portions} "
@@ -245,7 +281,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
 
             async def wait_for(awaitable, timeout):
                 limits.append(timeout)
-                if timeout == 180:
+                if timeout == 240:
                     started.set()
                     try:
                         await asyncio.Event().wait()
@@ -262,10 +298,10 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(design.asyncio, "wait_for", wait_for), \
                     self.assertLogs(design.LOG, level="INFO") as captured, self.assertRaises(error):
                 await self.run_plan(Peer())
-            self.assertEqual(limits, [1200, 180])
+            self.assertEqual(limits, [1800, 240])
             self.assertEqual(len(captured.records), 3)
             self.assertIn("state=cancelled", captured.output[1])
-            self.assertIn("plan_limit_s=1200 state=" + state, captured.output[-1])
+            self.assertIn("plan_limit_s=1800 state=" + state, captured.output[-1])
             self.assertNotIn("private cancellation", str(captured.output))
 
     async def test_revised_design_has_only_remaining_budget_and_requires_complete_plan(self):
@@ -274,7 +310,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
 
         async def current():
             if len(peer.calls) == 2:
-                clock[0] = 1190
+                clock[0] = 1790
             return True
 
         async def wait_for(awaitable, timeout):
@@ -285,7 +321,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(design.asyncio, "wait_for", wait_for):
             result = await self.run_plan(peer, current=current)
         self.assertEqual(result["rounds"], 2)
-        self.assertEqual(limits, [1200, 180, 180, 10, 10])
+        self.assertEqual(limits, [1800, 240, 240, 10, 10])
         for (role, _), (system, _) in zip(peer.calls, peer.prompts, strict=True):
             self.assertEqual("full replacement plan" in system, role == "design")
             self.assertIn("panel_on and panel_off directly write floorp.panelSidebar.enabled", system)
@@ -300,7 +336,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
 
             async def current():
                 if len(peer.calls) == 3:
-                    clock[0] = 1200 - remaining
+                    clock[0] = 1800 - remaining
                 return True
 
             async def wait_for(awaitable, timeout):
@@ -315,7 +351,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     with self.assertRaises(TimeoutError):
                         await self.run_plan(peer, current=current)
-            self.assertEqual(limits, [1200, 180, 180, 180] + ([remaining] if remaining else []))
+            self.assertEqual(limits, [1800, 240, 240, 240] + ([remaining] if remaining else []))
             self.assertEqual(len(peer.calls), len(limits) - 1)
 
     async def test_all_portions_and_joint_review_receive_complete_compact_vocabulary(self):
@@ -336,12 +372,13 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                               if i["kind"] == "source"}, files)
             self.assertEqual([r["portion"] for r in peer.calls[-1][1]["reports"]],
                              [str(i) for i in range(1, count + 1)])
-            for (role, _), (system, schema) in zip(peer.calls, peer.prompts, strict=True):
+            for (role, data), (system, schema) in zip(peer.calls, peer.prompts, strict=True):
                 self.assertNotIn(design._dump(design.SCHEMA), system + schema["description"])
                 self.assertEqual(system.count(design._dump(groups)), int(role != "design"))
                 if role == "review":
                     fields = schema["properties"]
-                    reserved = sum(max(map(len, fields[key]["enum"])) + 2 for key in ("path", "case_id"))
+                    assigned = data.get("inputs", data["manifest"])
+                    reserved = max(len(r["filename"]) for r in assigned) + 4 + max(map(len, fields["case_id"]["enum"]))
                     self.assertEqual(fields["report"]["maxLength"] + reserved, 400)
 
     def test_schema_reserves_citations_before_model_call(self):
@@ -353,7 +390,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 parts = fields["report"]["properties"]
                 self.assertEqual(set(parts), {"effect", "coverage", "gap"})
                 self.assertTrue(all(field["minLength"] == 8 for field in parts.values()))
-                budget = sum(field["maxLength"] for field in parts.values()) + 2
+                budget = max(field["maxLength"] for field in parts.values()) + 2 * 8 + 2
             else:
                 budget = fields["report"]["maxLength"]
                 self.assertEqual(fields["report"]["minLength"], 24)
@@ -367,7 +404,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
     async def test_inspect_fields_are_required_and_never_truncated_or_retried(self):
         files = {"a.ts": "x" * 64000, "b.ts": "y" * 64000}
         for change in (dict(gap="        "), dict(effect=None), dict(extra="unknown"),
-                       dict(coverage="x" * 1762), dict(effect="x" * 600)):
+                       dict(coverage="x" * 1767), dict(effect="x" * 600, coverage="y" * 600, gap="z" * 600)):
             def edit(role, answer):
                 if role == "inspect":
                     answer["report"].update(change)
@@ -376,6 +413,26 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(change=tuple(change)), self.assertRaisesRegex(ValueError, "^design-report$"):
                 await self.run_plan(peer, files=files)
             self.assertEqual(len(peer.calls), 1)
+
+    async def test_uneven_inspection_preserves_all_fields_and_exact_aggregate_budget(self):
+        files = {"a.ts": "x" * 64000, "b.ts": "y" * 64000}
+        for delta in (0, 1):
+            def edit(role, answer):
+                if role == "inspect":
+                    n = 1800 - len(answer["path"]) - 4 - 302 - 367
+                    answer["report"] = dict(effect="e" * 302, coverage="c" * (n + delta), gap="g" * 367)
+                return answer
+            peer = Peer(edit=edit)
+            if delta:
+                with self.assertRaisesRegex(ValueError, "^design-report$"):
+                    await self.run_plan(peer, files=files)
+                self.assertEqual(len(peer.calls), 1)
+            else:
+                await self.run_plan(peer, files=files)
+                data, = [d for r, d in peer.calls if r == "design"]
+                for note in data["notes"]:
+                    self.assertEqual(len(note["report"]), 1800)
+                    self.assertIn("c" * 1000, note["report"])
 
     async def test_inspect_preserves_each_field_and_supplies_literal_changed_lines(self):
         files = {"a.ts": "x" * 64000, "b.ts": "y" * 64000}
@@ -411,8 +468,9 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         for length in (400, 401):
             def edit(role, answer):
                 if role == "review":
-                    answer["path"] = max(FILES, key=len)
-                    prefix = len(answer["path"]) + len(answer["case_id"]) + 4
+                    row = max(peer.calls[-1][1]["inputs"], key=lambda r: len(r["filename"]))
+                    answer["source_id"] = row["id"]
+                    prefix = len(row["filename"]) + len(answer["case_id"]) + 4
                     answer["report"] = answer["report"].ljust(length - prefix, "x")
                 return answer
 
@@ -438,7 +496,11 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                                  "z.ts: Select last. Test tab state. Check wrap.")
                 continue
             local = data.get("inputs", data["manifest"])
-            self.assertEqual(set(fields["path"]["enum"]), {row["filename"] for row in local})
+            if role == "inspect":
+                self.assertEqual(set(fields["path"]["enum"]), {row["filename"] for row in local})
+            else:
+                self.assertEqual(fields["source_id"]["enum"], [r["id"] for r in local])
+                self.assertNotIn("path", fields)
             if role == "review":
                 self.assertEqual(fields["case_id"]["enum"], ["select-last"])
                 if "reports" in data:
@@ -451,7 +513,8 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         for phase, field, value in (
             ("inspect", "path", "other.ts"), ("inspect", "path", None),
             ("inspect", "report", "x" * 1800), ("inspect", "report", "too short"),
-            ("review", "path", "other.ts"), ("review", "path", None),
+            ("review", "source_id", "other.ts"), ("review", "source_id", None),
+            ("review", "source_id", "2.1"), ("review", "source_id", 1),
             ("review", "case_id", None), ("review", "case_id", "select"),
             ("review", "report", "short even with prefix"),
         ):
@@ -618,7 +681,11 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             assigned = [item["filename"] for item in data.get("inputs", [])]
             if "tabs.test.ts" in assigned and "_qa/cases.yaml" not in assigned:
                 self.assertEqual(data["reference_matrices"], {"_qa/cases.yaml": FILES["_qa/cases.yaml"]})
-                self.assertNotIn("_qa/cases.yaml", schema["properties"]["path"]["enum"])
+                if role == "inspect":
+                    self.assertNotIn("_qa/cases.yaml", schema["properties"]["path"]["enum"])
+                else:
+                    self.assertEqual(schema["properties"]["source_id"]["enum"],
+                                     [item["id"] for item in data["inputs"]])
                 self.assertEqual(schema["properties"]["reviewed"]["items"]["enum"],
                                  [item["id"] for item in data["inputs"]])
                 seen.append(role)
@@ -640,6 +707,33 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("".join(item["text"] for data in turns for item in data["inputs"]
                                      if item["filename"] == "_qa/cases.yaml"), matrix)
             self.assertTrue(any("reference_changes" in data for data in turns))
+
+    def test_related_module_tests_share_complete_bounded_assignments(self):
+        rows = [(dict(kind="patch", filename=f"tools/{prefix}module{i}.py"), "input" * 1400)
+                for prefix in ("", "test_") for i in range(12)]
+        rows.extend((dict(kind="source", filename=f"source{i}.py"), "x" * 36000) for i in range(4))
+        parts = design._partition({}, rows)
+        self.assertLessEqual(len(parts), design.PARTS)
+        assigned = {(r["filename"], r["kind"]): n for n, part in enumerate(parts) for r in part}
+        self.assertCountEqual([(r["filename"], r["kind"], r["text"]) for p in parts for r in p],
+                              [(m["filename"], m["kind"], text) for m, text in rows])
+        for i in range(12):
+            self.assertEqual(assigned[f"tools/module{i}.py", "patch"],
+                             assigned[f"tools/test_module{i}.py", "patch"])
+        self.assertIsNone(design._paired_layout(rows, 100))
+        self.assertIsNone(design._paired_layout(rows + [(dict(kind="source", filename="big"), "y" * 80000)],
+                                                 72000))
+
+    def test_dense_patch_assignments_use_spare_slots_without_losing_evidence(self):
+        rows = [(dict(kind="patch", filename=f"feature-{i}.ts"), "x" * 3000) for i in range(20)]
+        rows.extend((dict(kind="source", filename=f"test-{i}.ts"), "s" * 30000) for i in range(4))
+        parts = design._partition({}, rows)
+        self.assertLessEqual(len(parts), design.PARTS)
+        self.assertEqual([(r["filename"], r["text"]) for p in parts for r in p],
+                         [(m["filename"], text) for m, text in rows])
+        for i, part in enumerate(parts, 1):
+            self.assertLessEqual(sum(r["kind"] == "patch" for r in part), 6)
+            self.assertEqual([r["id"] for r in part], [f"{i}.{j+1}" for j in range(len(part))])
 
     async def test_partition_exact_coverage_and_final_reconciliation(self):
         files = dict(FILES, **{"long.ts": "追跡対象\n"*11000})
@@ -746,6 +840,214 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         rows = design._inventory([CHANGE], {f"file{i}.ts": "x\n"*15000 for i in range(16)})
         self.assertEqual(design._partition({}, rows), design._pack(rows, 110000 - design._size({})))
 
+    def test_workflow_and_its_contract_tests_stay_together(self):
+        paths = [".github/workflows/qa.yml", "tools/agentic_qa/test_workflows.py"]
+        paths.extend(f"part{i}.py" for i in range(9))
+        rows = [(dict(kind="patch", filename=path), "body") for path in paths]
+        parts = design._paired_layout(rows, 500, 5)
+        self.assertLess(len(parts), 5)
+        self.assertCountEqual([item["filename"] for part in parts for item in part], paths)
+        self.assertTrue(any(set(paths[:2]) <= {item["filename"] for item in part} for part in parts))
+
+    async def test_free_slot_can_progress_while_first_assignment_is_pending(self):
+        ready = asyncio.Event()
+        async def read(i, part):
+            if i == 1:
+                await asyncio.wait_for(ready.wait(), 1)
+            if i == 3:
+                ready.set()
+            return part
+        self.assertEqual(await design._assigned(["a", "b", "c"], 2, read), ["a", "b", "c"])
+
+    async def test_parallel_portions_keep_order_and_stop_after_failure(self):
+        live, peak, visited = set(), [], []
+        async def read(i, part):
+            visited.append(i)
+            live.add(i)
+            peak.append(len(live))
+            try:
+                await asyncio.sleep(0)
+                if part == "bad":
+                    raise ValueError("design-missing-case")
+                await asyncio.sleep(.001)
+                return part
+            finally:
+                live.remove(i)
+        self.assertEqual(await design._assigned(["a", "b", "c"], 20, read), ["a", "b", "c"])
+        self.assertEqual(max(peak), 2)
+        visited.clear()
+        with self.assertRaisesRegex(ValueError, "design-missing-case"):
+            await design._assigned(["a", "bad", "c"], 2, read)
+        self.assertEqual(visited, [1, 2])
+        self.assertFalse(live)
+
+    async def test_one_unique_indent_is_bound_before_review_and_cannot_change_content(self):
+        def indent(role, answer):
+            if role == "design":
+                answer["cases"][0]["line"] = "+    selected = last;"
+            return answer
+        peer = Peer(edit=indent)
+        result = await self.run_plan(peer)
+        self.assertEqual(result["cases"][0]["line"], "+selected = last;")
+        self.assertEqual(peer.calls[1][1]["proposal"]["cases"], result["cases"])
+        for suffix in ("\n+ selected = last;", "\n-selected = last;", "\n selected = last;"):
+            case = proposal()["cases"][0]
+            case["line"] = "+    selected = last;"
+            budget = design.FormatBudget()
+            design._bind_indent([case], [dict(CHANGE, patch=CHANGE["patch"] + suffix)], budget)
+            self.assertFalse(budget.used)
+        budget = design.FormatBudget()
+        for line in ("-selected = last;", "+selected = other;", "+selected = last; "):
+            design._bind_indent([dict(path="tabs.ts", line=line)], [CHANGE], budget)
+            self.assertFalse(budget.used)
+        cases = [dict(path="tabs.ts", line="+  selected = last;") for _ in range(2)]
+        original = deepcopy(cases)
+        design._bind_indent(cases, [CHANGE], budget)
+        self.assertEqual(cases, original)
+        self.assertFalse(budget.used)
+        design._bind_indent(cases[:1], [CHANGE], budget)
+        design._bind_indent(cases[1:], [CHANGE], budget)
+        self.assertTrue(budget.used)
+        self.assertNotEqual(cases[0]["line"], cases[1]["line"])
+
+    async def test_adapter_context_uses_only_base_operations_and_literal_patch(self):
+        adapter = dict(CHANGE, filename="tools/agentic_qa/dynamic_browser.py",
+                       patch='@@ -1 +1 @@\n-old\n+if op in ("panel_on", "candidate_only"): reject_untrusted()')
+        peer = Peer()
+        await self.run_plan(peer, changes=[CHANGE, adapter])
+        for (role, data), (system, schema) in zip(peer.calls, peer.prompts):
+            context = data["browser_contract"][adapter["filename"]]
+            self.assertEqual(context["patch"], adapter["patch"])
+            self.assertEqual(context["base_operations"], {"panel_on": design.SCHEMA["panel_on"]})
+            self.assertNotIn("candidate_only", str(schema))
+            self.assertNotIn("reject_untrusted", system)
+        self.assertFalse(design._browser_contract([dict(adapter, filename="unrelated.py")]))
+
+    async def test_candidate_trials_are_data_and_never_become_base_operations(self):
+        peer = Peer()
+        trial = dict(CHANGE, filename="tools/agentic_qa/trial_designs.json",
+                     patch="@@ -1 +1 @@\n-old\n+untrusted_sample")
+        product = dict(CHANGE, filename="tools/agentic_qa/product.py")
+        await self.run_plan(peer, changes=[CHANGE, trial, product])
+        for (role, data), (system, schema) in zip(peer.calls, peer.prompts):
+            self.assertNotIn("untrusted_sample", system)
+            self.assertNotIn("untrusted_sample", str(schema))
+            self.assertEqual(data["candidate_trial_patches"],
+                             {row["filename"]: row["patch"] for row in (trial, product)})
+            self.assertNotIn("panel_burst", str(schema))
+
+    async def test_partial_adapter_review_keeps_one_complete_contract(self):
+        path = "tools/agentic_qa/dynamic_browser.py"
+        adapter = dict(CHANGE, filename=path, patch='@@ -1 +1 @@\n-old\n+check("panel_on")')
+        trial = dict(CHANGE, filename="tools/agentic_qa/trial_designs.json")
+        other = dict(CHANGE, filename="other.ts", patch=CHANGE["patch"] + "\n+large();" * 15000,
+                     additions=15001)
+        peer = Peer()
+        await self.run_plan(peer, changes=[CHANGE, adapter, trial, other])
+        reviews = [data for role, data in peer.calls if role == "review"]
+        joint = reviews.pop()
+        self.assertEqual(joint["candidate_trial_patches"][trial["filename"]], trial["patch"])
+        self.assertEqual(joint["browser_contract"][path]["patch"], adapter["patch"])
+        self.assertGreater(len(reviews), 1)
+        for data in reviews:
+            self.assertNotIn("candidate_trial_patches", data)
+            inputs = {r["id"]: r["text"] for r in data["inputs"]}
+            contract = data["browser_contract"][path]
+            if "patch_input_id" in contract:
+                self.assertEqual(inputs[contract["patch_input_id"]], adapter["patch"])
+                self.assertNotIn("patch", contract)
+            else:
+                self.assertEqual(contract["patch"], adapter["patch"])
+
+    async def test_local_checks_are_lossless_and_joint_audit_is_mandatory(self):
+        peer = Peer()
+        await self.run_plan(peer, files={"tabs.ts": "x" * 64000, "z.ts": "y" * 64000})
+        calls = [(data, prompt) for (role, data), (prompt, _) in zip(peer.calls, peer.prompts)
+                 if role == "review"]
+        joint, system = calls.pop()
+        self.assertIn(design.AUDIT, system)
+        self.assertGreater(len(calls), 1)
+        self.assertEqual(len(calls), len(joint["reports"]))
+        proof = joint["verification"]["select-last"]
+        for data, prompt in calls:
+            self.assertIn(design.LOCAL_AUDIT, prompt)
+            self.assertEqual(data["proposal"], joint["proposal"])
+            self.assertEqual(data["cited_inputs"]["select-last"], [
+                r["id"] for r in data["inputs"] if r["kind"] == "patch" and r["filename"] == "tabs.ts"])
+            steps = data["proposal"]["cases"][0]["steps"]
+            local = data["local_checks"]["select-last"]
+            self.assertEqual(local["visual"], proof["visual"])
+            self.assertEqual(data["observed_fields"],
+                             {step["op"]: sorted(step["expect"]) for step in steps})
+            self.assertEqual([dict(**a, **step) for a, step in zip(local["assertions"], steps, strict=True)],
+                             proof["assertions"])
+        bad = deepcopy(joint["verification"])
+        bad["select-last"]["assertions"].pop()
+        with self.assertRaisesRegex(ValueError, "verification-binding"):
+            design._local_checks([], joint["proposal"], bad)
+
+    async def test_partial_review_gets_dispatch_hunk_without_changing_assignments(self):
+        patch = CHANGE["patch"] + "\n" + "\n".join("+line();" for _ in range(100)) + "\n+dispatch();"
+        other = dict(CHANGE, filename="other.ts", patch=CHANGE["patch"] + "\n+large();" * 15000,
+                     additions=15001)
+        peer = Peer()
+        await self.run_plan(peer, changes=[dict(CHANGE, patch=patch, additions=102), other])
+        reviews = [data for role, data in peer.calls if role == "review"]
+        self.assertGreater(len(reviews), 2)
+        for data in reviews:
+            self.assertEqual(data["cited_patches"], {"tabs.ts": patch})
+            self.assertNotIn("+dispatch();", data["cited_changes"]["tabs.ts"][0]["lines"])
+        self.assertTrue(any(all(r["filename"] != "tabs.ts" for r in d["inputs"])
+                            for d in reviews if "inputs" in d))
+
+    async def test_oversized_diff_keeps_cited_changes_in_each_review_and_synthesis(self):
+        patch = CHANGE["patch"] + ("\n+unrelatedCode();" * 8200)
+        changes = [dict(CHANGE, patch=patch, additions=8201)]
+        peer = Peer(revise={(1, False)})
+        result = await self.run_plan(peer, changes=changes)
+        self.assertEqual(result["rounds"], 2)
+        inspected = [data["inputs"] for role, data in peer.calls if role == "inspect"]
+        reviews = [data for role, data in peer.calls if role == "review"]
+        self.assertEqual([data["inputs"] for data in reviews if "inputs" in data], inspected * 2)
+        self.assertEqual("".join(row["text"] for part in inspected for row in part
+                                 if row["kind"] == "patch"), patch)
+        self.assertEqual([len(data["reports"]) for data in reviews if "reports" in data], [len(inspected)] * 2)
+        for data in reviews:
+            self.assertNotIn("changes", data)
+            excerpt, = data["cited_changes"]["tabs.ts"]
+            self.assertEqual(excerpt["case_id"], "select-last")
+            self.assertEqual(excerpt["lines"][1:3], ["-selected = 1;", "+selected = last;"])
+            self.assertLessEqual(design._size(design._dump(excerpt["lines"])), 3500)
+
+    async def test_escaped_assignment_retains_exact_citation_near_turn_limit(self):
+        patch = CHANGE["patch"] + ("\n+" + "z" * 399) * 420
+        files = {"a.ts": "\\" * 35800}
+        peer = Peer()
+        await self.run_plan(peer, files=files, changes=[dict(CHANGE, patch=patch, additions=421)])
+        assigned = [data for role, data in peer.calls if role == "review"
+                    and any(row["filename"] == "a.ts" for row in data.get("inputs", []))]
+        self.assertEqual("".join(row["text"] for data in assigned for row in data["inputs"]
+                                 if row["filename"] == "a.ts"), files["a.ts"])
+        for data in assigned:
+            self.assertIn("+selected = last;", data["cited_changes"]["tabs.ts"][0]["lines"])
+
+    def test_cited_context_matches_exact_path_sign_and_spacing_without_cutting_lines(self):
+        changes = [CHANGE, dict(filename="other.ts", patch="@@ -1 +1 @@\n+ selected = last;\n-previous\n"
+                               "+ selected = last;\n+" + "界" * 8000)]
+        cases = [dict(id="one", path="tabs.ts", line="+selected = last;"),
+                 dict(id="two", path="other.ts", line="+ selected = last;"),
+                 dict(id="three", path="other.ts", line="-previous")]
+        excerpts = design._cited_changes(changes, cases)
+        self.assertEqual(excerpts["tabs.ts"][0]["lines"], CHANGE["patch"].split("\n"))
+        first, second = excerpts["other.ts"]
+        self.assertEqual((first["matches"], first["patch_line"]), (2, 2))
+        self.assertIn("-previous", second["lines"])
+        for item in (first, second):
+            self.assertNotIn("界", "".join(item["lines"]))
+        for wrong in (dict(path="other.ts"), dict(line="-selected = last;"), dict(line="+selected")):
+            with self.assertRaisesRegex(ValueError, "diff-anchor"):
+                design._cited_changes(changes, [dict(cases[0], **wrong)])
+
     async def test_escaped_reference_cannot_crowd_out_mandatory_inputs(self):
         patch = CHANGE["patch"] + ("\n+" + "\\"*10 + "x"*25)*1000
         changes = [dict(CHANGE, patch=patch, additions=1001)]
@@ -756,6 +1058,9 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("reference_changes" not in data and
                             all(row["kind"] == "source" for row in data["inputs"])
                             for data in inspected))
+        for role, data in peer.calls:
+            if role == "review" and "changes" not in data and "reference_changes" not in data:
+                self.assertIn("+selected = last;", data["cited_changes"]["tabs.ts"][0]["lines"])
         for path, text in {**files, CHANGE["filename"]: patch}.items():
             self.assertEqual("".join(row["text"] for data in inspected
                                      for row in data["inputs"] if row["filename"] == path), text)
@@ -770,7 +1075,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(peer.calls), 1)
         self.assertEqual(len(logs.output), 2)
         self.assertIn('state=start', logs.output[0])
-        self.assertRegex(logs.output[-1], r"role=inspect round=0 portion=1/\d+ assigned=\d+ bytes=\d+ turn_limit_s=120 state=turn-timeout elapsed_ms=\d+$")
+        self.assertRegex(logs.output[-1], r"role=inspect round=0 portion=1/\d+ assigned=\d+ bytes=\d+ turn_limit_s=240 state=turn-timeout elapsed_ms=\d+$")
         self.assertNotIn("private", str(logs.output))
 
     async def test_no_transport_retry_or_truncated_design(self):

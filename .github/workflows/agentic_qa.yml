@@ -28,7 +28,7 @@ on:
       verified_binding:
         value: ${{ jobs.verify.outputs.verified_binding }}
       verdict_id:
-        value: ${{ jobs.gate.outputs.verdict_id }}
+        value: ${{ jobs.verify.outputs.verdict_id }}
       verdict:
         value: ${{ jobs.verify.outputs.verdict || jobs.plan.outputs.exempt }}
 
@@ -223,6 +223,8 @@ jobs:
       QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
       QA_PLAN_SHA: ${{ needs.adapt.outputs.plan_sha }}
     outputs:
+      supplement: ${{ steps.observe.outputs.supplement }}
+      initial_id: ${{ steps.initial.outputs.artifact-id }}
       verdict_sha: ${{ steps.final.outputs.verdict_sha }}
       verdict_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -250,12 +252,261 @@ jobs:
         # The final deterministic gate and artifact uploads do not need this key.
         env:
           WINDSURF_API_KEY: ${{ secrets.WINDSURF_API_KEY }}
+        # observe emits supplement after writing request.json. final verifies it before upload.
+        id: observe
         run: python3 -B tools/agentic_qa/controller.py observe
       - id: final
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B tools/agentic_qa/controller.py final
-      - if: always()
+      - if: steps.observe.outputs.supplement == 'true'
+        id: request
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-gap-request-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _dist/agentic-qa/report/request.json
+          retention-days: 7
+          if-no-files-found: error
+      - if: always() && steps.observe.outputs.supplement == 'true'
+        id: initial
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-initial-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _dist/agentic-qa/report
+          retention-days: 7
+          if-no-files-found: error
+      - if: always() && steps.observe.outputs.supplement != 'true'
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-verdict-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _dist/agentic-qa/report
+          retention-days: 7
+          if-no-files-found: error
+
+  authorize:
+    name: Verify Mira signature for additional PR tests
+    needs: [plan, adapt, gate]
+    if: needs.plan.outputs.mode == 'pr' && needs.gate.outputs.supplement == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      plan_sha: ${{ steps.authorize.outputs.plan_sha }}
+      matrix: ${{ steps.authorize.outputs.matrix }}
+      plan_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.gate.outputs.initial_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa/report
+      - id: authorize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_PLAN_SHA: ${{ needs.adapt.outputs.plan_sha }}
+          QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
+        run: python3 -B tools/agentic_qa/controller.py authorize
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-approved-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _dist/agentic-qa/approved/plan.json
+          retention-days: 7
+          if-no-files-found: error
+
+  supplement:
+    needs: authorize
+    permissions:
+      contents: read
+      actions: read
+    # The candidate workflow pins the reusable trial job byte-for-byte.
+    # Keep this PR-only batch outside that build provenance boundary.
+    name: Supplemental observations / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include: ${{ fromJSON(needs.authorize.outputs.matrix) }}
+    env:
+      QA_TARGET: ${{ matrix.target }}
+      QA_KIND: supplement
+      QA_PLAN_SHA: ${{ needs.authorize.outputs.plan_sha }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Install guest-only popup capture
+        shell: bash
+        run: |
+          req=$(mktemp)
+          trap 'rm -f "$req"' EXIT
+          echo 'mss==10.1.0 --hash=sha256:9179c110cadfef5dc6dc4a041a0cd161c74c379218648e6640b48c6b5cfe8918' > "$req"
+          python -m pip install --only-binary=:all: --no-deps --require-hashes -r "$req"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.authorize.outputs.plan_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa
+      - name: Fetch and verify pinned bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B tools/agentic_qa/product.py fetch
+      - name: Exercise isolated Floorp profiles
+        shell: bash
+        env:
+          QA_HOST: ${{ runner.environment }}
+        run: |
+          export RUNNER_ENVIRONMENT="$QA_HOST"
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]] || exit 70
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # xvfb-run can return 1 even after invoking its child.
+            # A started product command must never be retried.
+            marker=$(mktemp -d)
+            trap 'rm -f "$marker/started"; rmdir "$marker"' EXIT
+            code=0
+            xvfb-run -a bash -c '
+              touch "$1/started" || exit 70
+              bash tools/agentic_qa/offline.sh || exit 70
+            ' bash "$marker" || code=$?
+            if [[ "$code" == 1 && -d "$marker" && ! -e "$marker/started" ]]; then
+              unset DISPLAY MOZ_HEADLESS
+              python -B tools/agentic_qa/product.py no-display
+            else
+              exit "$code"
+            fi
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            bash tools/agentic_qa/offline-macos.sh
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            python -B tools/agentic_qa/product.py run
+          else
+            exit 70
+          fi
+      - name: Keep first-run evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-supplement-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: _dist/agentic-qa/evidence
+          if-no-files-found: error
+          retention-days: 7
+
+  extra_pixels:
+    name: Read supplemental screenshots / ${{ matrix.target }}
+    needs: [authorize, supplement]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
+      QA_PLAN_SHA: ${{ needs.authorize.outputs.plan_sha }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include: ${{ fromJSON(needs.authorize.outputs.matrix) }}
+    outputs:
+      linux-x64: ${{ steps.bind.outputs.linux-x64 }}
+      windows-x64: ${{ steps.bind.outputs.windows-x64 }}
+      macos-arm64: ${{ steps.bind.outputs.macos-arm64 }}
+      linux-arm64: ${{ steps.bind.outputs.linux-arm64 }}
+      macos-x64: ${{ steps.bind.outputs.macos-x64 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Install offline text reader for fixed cases
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.authorize.outputs.plan_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa/report
+      - name: Verify result matrix and evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/agentic_qa/controller.py collect
+      - name: Inspect verified pixels offline without credentials
+        timeout-minutes: 90
+        env:
+          QA_VISION_TARGET: ${{ matrix.target }}
+        run: python3 -B tools/agentic_qa/vision_report.py
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa-supplement-pixels-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: _dist/agentic-qa/vision
+          if-no-files-found: error
+          retention-days: 2
+      - id: bind
+        env:
+          TARGET: ${{ matrix.target }}
+          ID: ${{ steps.upload.outputs.artifact-id }}
+          SHA: ${{ steps.upload.outputs.artifact-digest }}
+        run: echo "$TARGET=$ID:$SHA" >> "$GITHUB_OUTPUT"
+
+  reassess:
+    name: Reassess original and additional observations
+    needs: [adapt, gate, authorize, supplement, extra_pixels]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 37
+    environment: agentic-qa-controller
+    env:
+      QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
+      QA_PARENT_SHA: ${{ needs.adapt.outputs.plan_sha }}
+      QA_PLAN_SHA: ${{ needs.authorize.outputs.plan_sha }}
+    outputs:
+      verdict_sha: ${{ steps.close.outputs.verdict_sha }}
+      verdict_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.authorize.outputs.plan_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa/report
+      - name: Verify result matrix and evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/agentic_qa/controller.py collect
+      - name: Fetch the exact protected pixel reports
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_VISION_RECEIPTS: ${{ toJSON(needs.extra_pixels.outputs) }}
+        run: python3 -B tools/agentic_qa/vision_report.py fetch
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.gate.outputs.initial_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa/original
+      - run: python3 -B tools/agentic_qa/devin.py install
+      - name: Inspect verified observations
+        # The final deterministic gate and artifact uploads do not need this key.
+        env:
+          WINDSURF_API_KEY: ${{ secrets.WINDSURF_API_KEY }}
+        run: python3 -B tools/agentic_qa/controller.py reassess
+      - id: close
+        env:
+          QA_PLAN_SHA: ${{ needs.adapt.outputs.plan_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/agentic_qa/controller.py close
+      - if: steps.close.outcome == 'success'
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -266,10 +517,22 @@ jobs:
 
   verify:
     name: Revalidate uploaded verdict and current candidate
-    needs: [adapt, gate]
+    needs: [adapt, gate, authorize, supplement, extra_pixels, reassess]
+    # Skipped supplemental jobs are expected only when the first review is final.
+    if: >-
+      !cancelled() && needs.adapt.result == 'success' && needs.gate.result == 'success' &&
+      ((needs.gate.outputs.supplement == '' &&
+        needs.authorize.result == 'skipped' && needs.supplement.result == 'skipped' &&
+        needs.extra_pixels.result == 'skipped' && needs.reassess.result == 'skipped' &&
+        needs.gate.outputs.verdict_id != '' && needs.gate.outputs.verdict_sha != '') ||
+       (needs.gate.outputs.supplement == 'true' &&
+        needs.authorize.result == 'success' && needs.supplement.result == 'success' &&
+        needs.extra_pixels.result == 'success' && needs.reassess.result == 'success' &&
+        needs.reassess.outputs.verdict_id != '' && needs.reassess.outputs.verdict_sha != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      verdict_id: ${{ steps.publish.outputs.verdict_id }}
       verdict: ${{ steps.publish.outputs.verdict }}
       verified_binding: ${{ steps.publish.outputs.verified_binding }}
     steps:
@@ -280,7 +543,7 @@ jobs:
       - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: ${{ needs.gate.outputs.verdict_id }}
+          artifact-ids: ${{ needs.gate.outputs.supplement == 'true' && needs.reassess.outputs.verdict_id || needs.gate.outputs.verdict_id }}
           merge-multiple: true
           path: _dist/agentic-qa/report
       - id: publish
@@ -288,6 +551,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           QA_PLAN_SHA: ${{ needs.adapt.outputs.plan_sha }}
           QA_DEVICE_PUBLIC_KEY: ${{ vars.AGENTIC_QA_DEVICE_PUBLIC_KEY }}
-          QA_VERDICT_ID: ${{ needs.gate.outputs.verdict_id }}
-          QA_VERDICT_SHA: ${{ needs.gate.outputs.verdict_sha }}
-        run: python3 -B tools/agentic_qa/controller.py publish
+          QA_VERDICT_ID: ${{ needs.gate.outputs.supplement == 'true' && needs.reassess.outputs.verdict_id || needs.gate.outputs.verdict_id }}
+          QA_VERDICT_SHA: ${{ needs.gate.outputs.supplement == 'true' && needs.reassess.outputs.verdict_sha || needs.gate.outputs.verdict_sha }}
+        run: |
+          python3 -B tools/agentic_qa/controller.py publish
+          echo "verdict_id=$QA_VERDICT_ID" >> "$GITHUB_OUTPUT"

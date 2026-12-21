@@ -144,6 +144,36 @@ Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md)
   A fresh read-only job downloads that exact artifact ID, verifies the
   sealed plan and verdict hashes, recomputes every result from the product
   archives and rechecks the current candidate before returning a pass.
+- **Close a coverage gap once (PR only).** If all measurements and required
+  visual judgments pass, the final reviewer can identify up to three missing
+  scenarios. Each cites a changed path, affected targets and observations.
+  A fresh designer proposes one bounded experiment per gap. The controller
+  rechecks original evidence before uploading the request. Floorp Review
+  needs Actions read access to fetch this artifact from the protected run.
+  Mira checks the proposal against the live diff, original review and
+  measurements and signs a separate decision. A single claim per attempt
+  bounds the audit to 180 seconds. The controller waits up to 420 seconds.
+  Only approved actions execute in fresh profiles on the same build artifacts.
+  The shared panel regression contract applies to ordinary PR scenarios
+  on Linux, Windows and macOS. With vertical tabs enabled, turning the rail
+  off or on, including repeated writes of the same value, must preserve the
+  current window, its privacy, window count and vertical layout. The visible
+  rail and stored setting must converge. The existing `inspect_sidebar` step
+  observes both independently in the active normal or private window.
+  Returning to the original window requires a fresh observation there.
+  These UI checks cannot establish how many notifications fired.
+  For example, `panel_burst` checks four external preference writes and two
+  change notifications under vertical tabs. It cannot count internal calls.
+  This operation belongs exclusively to the supplemental schema. A PR
+  introducing an operation runs its initial browser scenarios with the
+  protected base contract. Its new commands can run in isolated diagnostics
+  and become available to protected jobs only after integration.
+  A negative or inconclusive review stops the poll immediately. The timeout
+  only bounds the wait for a receipt that has not yet arrived.
+  A new session reviews both sets of measurements and cites a measured step
+  per gap and target. The publication job verifies both batches and signatures.
+  No defect, absent evidence, missing test or uncertain result can take this
+  path to a pass. No further round is allowed.
 - **Report.** The PR and queue writers alone have statuses write access.
   The PR writer binds its success to the actual build tree and status ID.
   The queue writer checks the single squash entry, latest status in the same
@@ -346,8 +376,10 @@ will fit, or that a provider has remaining quota.
   and 12,000 characters of title and body combined. Additional related
   context is limited to eight files, 48 KiB each and 96 KiB total.
   At most 12 portions, two proposals, 24 portion reviews and two combined
-  reviews fit within the **1,200 second** design deadline. Inspection turns allow
-  120 seconds. Design and independent review turns allow 180 seconds, each with 160,000 input bytes and 32,768 answer bytes.
+  reviews share a **30-minute** design deadline. Each inspection, proposal
+  and independent design review gets up to 240 seconds or the remaining
+  design time, whichever is shorter. A turn accepts at most 160,000 input
+  bytes and 32,768 answer bytes.
   The validated design must fit in 16,384 bytes. Malformed answers and
   transport failures do not trigger a design retry.
 - The separate static audit targets 97,000 serialized input characters
@@ -506,11 +538,12 @@ replacement, updating the environment secret, verifying a shadow session
 and revoking the old key. On suspected exposure revoke immediately, stop
 affected runs and investigate access history.
 
-Deploy all eight files together from the same reviewed revision on the
+Deploy all nine files together from the same reviewed revision on the
 trusted Mira host. Verify the deployed SHA-256 values against LF Git blobs.
 
 | Files | Responsibility |
 | --- | --- |
+| [gap_mira.py](gap_mira.py) | Read protected Actions artifacts and sign supplemental plans once per run attempt |
 | [mira_worker.py](mira_worker.py), [mira_policy.md](mira_policy.md) | Intake, comparison, queue, static audit policy and signed delivery |
 | [design.py](design.py), [design_context.py](design_context.py) | Design and independent revision loop, related source selection |
 | [design_schema.py](design_schema.py), [dynamic_schema.py](dynamic_schema.py) | Shared design validation and operation vocabulary |
@@ -574,9 +607,11 @@ supplement the fixed two-launch regression and do not replace it.
 - The optional `[QA trial]` title marker on a same-repository PR targeting
   main exercises browser adapters and artifact handoff without audit
   credentials. The trial verifier reconstructs the matrix. `pr-trial`
-  uses the three PR targets and replays two recorded ACP scenarios from
-  [#3182](https://github.com/Floorp-Projects/Floorp/pull/3182) and
-  [#3191](https://github.com/Floorp-Projects/Floorp/pull/3191) on their
+  uses the three PR targets and replays recorded ACP scenarios from
+  [#3182](https://github.com/Floorp-Projects/Floorp/pull/3182),
+  [#3191](https://github.com/Floorp-Projects/Floorp/pull/3191) and the isolated
+  [#3370](https://github.com/Floorp-Projects/Floorp/pull/3370) supplemental
+  experiment (four writes, two notifications and enabled restart) on their
   designed targets as interpreter regression tests. These examples in
   [trial_designs.json](trial_designs.json) never enter protected plans.
   `release-trial` uses the five Stable targets

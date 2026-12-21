@@ -2,7 +2,7 @@
 """Show the verified package and evidence pairs in the Actions run."""
 import os
 
-from contract import digest
+from contract import digest, execution_targets
 from pr_build import REPOSITORY
 
 
@@ -46,7 +46,8 @@ def write_summary(plan, report, receipts):
         print("| Target | Package | BuildID | Automatic passes / all cases | Passed case time (ms) | Evidence ZIP |",
               file=out)
         print("| --- | --- | --- | ---: | ---: | --- |", file=out)
-        for target, build in sorted(plan["candidates"].items()):
+        for target in sorted(execution_targets(plan)):
+            build = plan["candidates"][target]
             rows = [r for r in report["results"] if r["target"] == target]
             total = len(rows) + sum(target in case["targets"] for case in unrun)
             passed = [r for r in rows if r["status"] == "pass"]

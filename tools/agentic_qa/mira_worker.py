@@ -628,6 +628,25 @@ def design_sources(changes, sources, enriched):
     paths = {p for row in changes for p in (row["filename"], row.get("previous_filename")) if p}
     if not paths or any("_qa" in p.split("/") for p in paths):
         return enriched
+    # Harness-only changes still need every case contract. Leave the full
+    # downstream implementation to the independent static audit unless the
+    # patch touches that feature. Never scope out shared or harness specs.
+    if (all(re.fullmatch(r"tools/agentic_qa/[\w.-]+|\.github/workflows/agentic_qa\.yml", p)
+            for p in paths) and all(r.get("status") in ("modified", "added")
+                                    and not r.get("previous_filename") for r in changes)):
+        delta = "\n".join(line for r in changes for line in
+                          [r["filename"], *(s for s in r["patch"].splitlines() if s.startswith(("+", "-")))]).casefold()
+        keep = set(enriched) - set(sources) | paths
+        for path, contents in sources.items():
+            if "_qa" not in path.split("/"):
+                continue
+            keep.add(path)
+            owner = path.split("_qa/")[0].rstrip("/").split("/")[-1].casefold()
+            related = not owner or any(t in delta for t in owner.split("-"))
+            for spec in matrix_specs(contents):
+                if related or spec.startswith("tools/agentic_qa/") or spec.casefold() in delta:
+                    keep.add(spec)
+        return {p: v for p, v in enriched.items() if p in keep}
     matrices = [p for p in sources if p.startswith("browser-features/") and p.endswith("/_qa/cases.yaml")]
     areas = {m[:-len("_qa/cases.yaml")] for m in matrices}
     owners = {a for a in areas if any(p.startswith(a) for p in paths)}
@@ -761,7 +780,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                     raise AuditError(stage, "description-limit")
                 proposal = await asyncio.wait_for(design.generate(
                     create_llm, cfg.llm, changes, design_sources(changes, files, enriched),
-                    base, head, description, current, budget=formatting), timeout=1200)
+                    base, head, description, current, budget=formatting), timeout=design.PLAN_SECONDS)
                 validate_design(proposal, changes)
                 payload = json.dumps(dict(design=proposal, description=hashlib.sha256(description.encode()).hexdigest()),
                                      ensure_ascii=False, separators=(",", ":"))
@@ -891,12 +910,15 @@ class Companion:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
+            from gap_mira import serve
             task = asyncio.create_task(self.drain())
+            supplemental = asyncio.create_task(serve(*self.args))
             try:
                 await self.server(scope, receive, send)
             finally:
                 task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                supplemental.cancel()
+                await asyncio.gather(task, supplemental, return_exceptions=True)
             return
         if scope.get("path") != "/github/webhook" or scope.get("method") != "POST":
             return await self.server(scope, receive, send)

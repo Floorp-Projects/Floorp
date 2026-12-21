@@ -3,7 +3,8 @@
 from contextlib import ExitStack
 import time
 
-from dynamic_schema import ADDRESS_OPS, SCHEMA, check_address_sequence
+from dynamic_schema import (ADDRESS_OPS, SUPPLEMENT_SCHEMA as SCHEMA,
+                            check_address_sequence, check_burst_sequence)
 from settings_ui import Mismatch
 
 
@@ -30,6 +31,7 @@ def validate(steps):
         operations.append(op)
     if operations.count("restart") > 2:
         raise ValueError("Too many browser restarts")
+    check_burst_sequence(operations)
     return operations
 
 
@@ -72,6 +74,9 @@ const rail = item("panel-sidebar-select-box");
 const vertical = !!strip.verticalMode;
 const sidebar = w.SidebarController;
 const inspection = {};
+if (["panel_on", "panel_off", "panel_burst"].includes(arguments[2])) {
+    inspection.panelEnabled = Services.prefs.getBoolPref("floorp.panelSidebar.enabled");
+}
 if (arguments[2] === "inspect_workspace") {
     if (pbu.isWindowPrivate(w)) return {unsupported:true};
     // Observe only the current browser window. Workspace setup and tab
@@ -169,6 +174,31 @@ const original = Array.from(g.tabs);
 g.selectedTab = g.addTrustedTab("about:blank", {skipAnimation:true});
 for (const t of original) g.removeTab(t, {animate:false});
 return true;
+"""
+
+# A single synchronous script keeps the duplicate writes in one turn. Count
+# completed external calls and Gecko notifications, not internal setter calls.
+PANEL_BURST = CHROME + """
+const key = "floorp.panelSidebar.enabled", prefs = Services.prefs;
+if (!g.tabContainer.verticalMode || !prefs.getBoolPref(key)) return null;
+let writes = 0;
+const changes = [];
+const observer = (_, topic, name) => {
+    if (topic === "nsPref:changed" && name === key) changes.push(prefs.getBoolPref(key));
+};
+prefs.addObserver(key, observer);
+try {
+    for (const enabled of [false, false, true, true]) {
+        prefs.setBoolPref(key, enabled);
+        writes++;
+        if (prefs.getBoolPref(key) !== enabled ||
+            changes.length !== Math.ceil(writes / 2) ||
+            changes[changes.length - 1] !== enabled) return null;
+    }
+    return {writes, notifications:changes.length};
+} finally {
+    prefs.removeObserver(key, observer);
+}
 """
 
 ACT = CHROME + """
@@ -376,8 +406,14 @@ def settled(ctx, client, op, prior):
             return None
         if op in ("sidebar_open", "sidebar_close") and now["sidebar"] != (op == "sidebar_open"):
             return None
-        if op in ("panel_on", "panel_off") and now["panel"] != (op == "panel_on"):
-            return None
+        if op in ("panel_on", "panel_off", "panel_burst"):
+            # Preference writes are global. A matching rail in a different
+            # window or a switch between private and normal is not evidence.
+            if any(now[k] != prior[k] for k in ("id", "private", "windows", "vertical")):
+                raise Mismatch("unexpected-panel-window")
+            enabled = op != "panel_off"
+            if now["panel"] is not enabled or now.get("panelEnabled") is not enabled:
+                return None
         if op in ("vertical_on", "vertical_off") and now["vertical"] != (op == "vertical_on"):
             return None
         if op in ("window_new", "window_private", "window_close"):
@@ -426,6 +462,11 @@ def run(ctx, steps):
                 client.context("chrome")
             elif op.startswith("navigate_"):
                 navigate(ctx, client, op)
+            elif op == "panel_burst":
+                measured = client.script(PANEL_BURST)
+                if (type(measured) is not dict or set(measured) != {"writes", "notifications"}
+                        or not all(matches(v, SCHEMA[op][k]) for k, v in measured.items())):
+                    raise Mismatch("unexpected-panel-notifications")
             elif op.startswith("window_"):
                 before = window_snapshot(ctx, client, prior)
                 binding = switch_window(client, op, prior, history)
@@ -436,6 +477,11 @@ def run(ctx, steps):
             elif op not in INSPECTIONS and client.script(ACT, op) is not True:
                 raise Mismatch("unavailable-browser-" + op)
             observed = settled(ctx, client, op, prior)
+            if op == "panel_burst":
+                observed.update(measured)
+                if observed["id"] != prior["id"] or not all(
+                        matches(observed.get(k), choices) for k, choices in SCHEMA[op].items()):
+                    raise Mismatch("unexpected-panel-state")
             if op == "restart":
                 history = [observed["id"]]
                 saved.clear()

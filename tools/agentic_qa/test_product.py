@@ -49,10 +49,19 @@ class Product(unittest.TestCase):
         self.assertEqual(len(address), 1)
         self.assertEqual(address[0]["automation"], "browser")
         self.assertIs(address[0]["required"], True)
-        self.assertEqual(plan["cases"][:-2], [c for c in selected if c["automation"] != "device"])
-        self.assertEqual([c["key"] for c in plan["cases"][-2:]], [
-            "replay.3182.post-restart-selected-shell", "replay.3191.vertical-toggle-sync-restart"])
-        for item in plan["cases"][-2:]:
+        self.assertEqual(plan["cases"][:-3], [c for c in selected if c["automation"] != "device"])
+        self.assertEqual([c["key"] for c in plan["cases"][-3:]], [
+            "replay.3182.post-restart-selected-shell", "replay.3191.vertical-toggle-sync-restart",
+            "replay.3370.panel-pref-burst-guard"])
+        import design_schema
+        burst = plan["cases"][-1]
+        self.assertEqual(set(burst["targets"]), {"linux-x64", "windows-x64", "macos-arm64"})
+        with self.assertRaises(ValueError):
+            design_schema.validate_steps(burst["steps"])
+        design_schema.validate_steps(burst["steps"], supplemental=True)
+        step, = [s for s in burst["steps"] if s["op"] == "panel_burst"]
+        self.assertEqual((step["expect"]["writes"], step["expect"]["notifications"]), (4, 2))
+        for item in plan["cases"][-3:]:
             self.assertTrue(item["required"])
             self.assertEqual(item["automation"], "generated")
             self.assertIn("restart", [s["op"] for s in item["steps"]])

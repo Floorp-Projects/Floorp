@@ -177,5 +177,159 @@
         }
       ]
     }
+  },
+  {
+    "pr": 3370,
+    "head": "f04cb7df39738429cb5595bb1640a9a60511de2d",
+    "base": "ecb0282ede043b8b267cad4f76129379e46c8ca7",
+    "supplemental": true,
+    "case": {
+      "id": "panel-pref-burst-guard",
+      "line": "+    if (enabled !== isPanelSidebarEnabled()) {",
+      "path": "browser-features/chrome/common/panel-sidebar/data/data.ts",
+      "rationale": "g2: verifies the redundant-notification guard. vertical_on then panel_on satisfies the panel_burst precondition; panel_burst performs four external writes (false,false,true,true) and must report exactly four writes and two change notifications while ending panel on with stored pref true.",
+      "steps": [
+        {
+          "expect": {
+            "named": true,
+            "panel": true,
+            "panelEnabled": true,
+            "private": false,
+            "sidebar": false,
+            "sidebarOpen": false,
+            "sidebarVisible": false,
+            "tablist": true,
+            "vertical": false
+          },
+          "op": "inspect_sidebar"
+        },
+        {
+          "expect": {
+            "named": true,
+            "tablist": true,
+            "vertical": true
+          },
+          "op": "vertical_on"
+        },
+        {
+          "expect": {
+            "named": true,
+            "panel": true,
+            "tablist": true
+          },
+          "op": "panel_on"
+        },
+        {
+          "expect": {
+            "named": true,
+            "notifications": 2,
+            "panel": true,
+            "panelEnabled": true,
+            "tablist": true,
+            "vertical": true,
+            "writes": 4
+          },
+          "op": "panel_burst"
+        },
+        {
+          "expect": {
+            "named": true,
+            "panel": true,
+            "panelEnabled": true,
+            "private": false,
+            "sidebar": false,
+            "sidebarOpen": false,
+            "sidebarVisible": false,
+            "tablist": true,
+            "vertical": true
+          },
+          "op": "inspect_sidebar"
+        },
+        {
+          "expect": {
+            "named": true,
+            "page": "blank",
+            "private": false,
+            "selected": 1,
+            "tablist": true,
+            "tabs": 1,
+            "vertical": true,
+            "windows": 1
+          },
+          "op": "restart"
+        },
+        {
+          "expect": {
+            "named": true,
+            "panel": true,
+            "panelEnabled": true,
+            "private": false,
+            "sidebar": false,
+            "sidebarOpen": false,
+            "sidebarVisible": false,
+            "tablist": true,
+            "vertical": true
+          },
+          "op": "inspect_sidebar"
+        },
+        {
+          "expect": {
+            "named": true,
+            "panel": false,
+            "tablist": true
+          },
+          "op": "panel_off"
+        },
+        {
+          "expect": {
+            "named": true,
+            "panel": false,
+            "tablist": true
+          },
+          "op": "panel_off"
+        },
+        {
+          "expect": {
+            "named": true,
+            "panel": false,
+            "panelEnabled": false,
+            "private": false,
+            "sidebar": false,
+            "sidebarOpen": false,
+            "sidebarVisible": false,
+            "tablist": true,
+            "vertical": true
+          },
+          "op": "inspect_sidebar"
+        },
+        {
+          "expect": {
+            "named": true,
+            "panel": true,
+            "tablist": true
+          },
+          "op": "panel_on"
+        },
+        {
+          "expect": {
+            "named": true,
+            "panel": true,
+            "panelEnabled": true,
+            "private": false,
+            "sidebar": false,
+            "sidebarOpen": false,
+            "sidebarVisible": false,
+            "tablist": true,
+            "vertical": true
+          },
+          "op": "inspect_sidebar"
+        }
+      ],
+      "targets": [
+        "linux-x64",
+        "macos-arm64",
+        "windows-x64"
+      ]
+    }
   }
 ]

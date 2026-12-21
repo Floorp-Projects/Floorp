@@ -3,12 +3,12 @@
 import hashlib
 
 from cases import require
-from contract import batch, canonical, digest, read_json
+from contract import batch, canonical, digest, execution_targets, read_json
 import design_schema
 
 
-def matrix(items):
-    return {item["key"]: design_schema.verification(item) for item in items}
+def matrix(items, *, supplemental=False):
+    return {item["key"]: design_schema.verification(item, supplemental=supplemental) for item in items}
 
 
 def validate_plan(plan):
@@ -17,6 +17,10 @@ def validate_plan(plan):
         items.append(plan["exploration"])
     expected = dict(cases=matrix(items), probe=design_schema.verification(plan["probe"]))
     require(canonical(plan["verification"]) == canonical(expected), "Changed verification contract")
+    if "supplement" in plan:
+        extra = plan["supplement"]
+        require(canonical(extra["verification"]) == canonical(matrix(extra["actions"], supplemental=True)),
+                "Changed supplemental verification contract")
     if "feedback" in plan:
         feedback = plan["feedback"]
         require(canonical(feedback["verification"]) == canonical(design_schema.verification(feedback["action"])),
@@ -72,7 +76,7 @@ def verify_reviews(plan, root, target, records):
 def verify_observation(plan, roots, observation):
     validate_plan(plan)
     sessions = plan["feedback"]["sessions"] + [observation["session"]]
-    require(observation["findings"] == [] and set(observation["visual"]) == set(plan["candidates"]),
+    require(observation["findings"] == [] and set(observation["visual"]) == set(execution_targets(plan)),
             "Missing or rejected review")
     for target, result in observation["visual"].items():
         count = verify_reviews(plan, roots / target, target, result["images"])

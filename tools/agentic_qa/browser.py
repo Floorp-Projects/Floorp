@@ -452,7 +452,7 @@ def scenario_module(key):
     }[key]
 
 
-def _case(index, case, candidate, binary, previous, output, proof):
+def _case(index, case, candidate, binary, previous, output, proof, *, supplemental=False):
     start = time.monotonic()
     events, observed, evidence, screens = [], {}, [], {}
     row = {"key": case["key"], "status": "blocked", "observed": observed,
@@ -571,7 +571,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         import dynamic_browser
                         from design_schema import validate_steps
                         from contract import canonical
-                        validate_steps(steps)
+                        validate_steps(steps, supplemental=supplemental)
                         measured = dynamic_browser.run(ctx, steps)
                         observed.update(measured, captures=ctx.captures)
                         if canonical(measured) != canonical(case["expect"]):
@@ -675,7 +675,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
 
 
 def execute(package: Path, previous: Path | None, candidate: dict, cases: list[dict], output: Path,
-            bindings: dict) -> list[dict]:
+            bindings: dict, *, supplemental=False) -> list[dict]:
     """Run audited actions once. The caller checks immutable artifact provenance."""
     if _target() != candidate["target"]:
         raise ValueError("Wrong runner")
@@ -688,5 +688,6 @@ def execute(package: Path, previous: Path | None, candidate: dict, cases: list[d
         if platform.system() == "Windows" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
             subprocess.run(["pwsh", "-NoProfile", "-File", HERE / "offline.ps1", root], check=True, timeout=180)
             os.environ["QA_OFFLINE"] = "Windows"
-        return [_case(i, case, candidate, binary, prior, output, bindings[case["key"]])
+        return [_case(i, case, candidate, binary, prior, output, bindings[case["key"]],
+                      supplemental=supplemental)
                 for i, case in enumerate(cases)]
