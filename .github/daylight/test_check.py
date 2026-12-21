@@ -115,53 +115,56 @@ class Routing(unittest.TestCase):
         self.assertNotIn("wait-for-completion: true", workflow)
         self.assertNotIn("output-artifact-directory", workflow)
         jobs = {}
-        for name in ("windows", "approve-core", "assemble", "approve-installer", "verify-windows"):
+        for name in ("windows", "approve-windows", "verify-windows"):
             match = re.search(
                 rf"(?ms)^  {re.escape(name)}:\n.*?(?=^  \S[^\n]*:\n|\Z)", workflow
             )
             self.assertIsNotNone(match, name)
             jobs[name] = match.group(0)
-        for name, config, artifact in (
-            ("windows", "daylight-core-signing", "core"),
-            ("assemble", "daylight-stub-signing", "installer"),
-        ):
-            job = jobs[name]
-            self.assertIn("request: ${{ steps.submit.outputs.signing-request-id }}", job)
-            self.assertIn("id: submit", job)
-            self.assertIn("id: " + artifact, job)
-            self.assertIn("REQUEST: ${{ steps.submit.outputs.signing-request-id }}", job)
-            self.assertIn("ARTIFACT_ID: ${{ steps." + artifact + ".outputs.artifact-id }}", job)
-            self.assertIn(
-                f'run: python3 .github/daylight/signpath.py inspect "$REQUEST" {config} "$ARTIFACT_ID"',
-                job,
-            )
-            self.assertNotIn("SIGNPATH_APPROVER_TOKEN", job)
+        for name in ("approve-core", "assemble", "approve-installer"):
+            self.assertNotIn(f"  {name}:\n", workflow)
 
-        self.assertEqual(workflow.count("environment: daylight-signpath-approval"), 2)
-        token = "SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}"
-        self.assertEqual(workflow.count(token), 2)
-        for name, source, config, directory, artifact, path in (
-            ("approve-core", "windows", "daylight-core-signing", "daylight-core",
-             "daylight-windows-core-signed", "daylight-core/"),
-            ("approve-installer", "assemble", "daylight-stub-signing", "daylight-signed",
-             "daylight-windows-signed", "daylight-signed/floorp-daylight-windows-x86_64.installer.exe"),
+        core = jobs["windows"]
+        for expected in (
+            "request: ${{ steps.submit.outputs.signing-request-id }}",
+            "id: submit",
+            "id: core",
+            "REQUEST: ${{ steps.submit.outputs.signing-request-id }}",
+            "ARTIFACT_ID: ${{ steps.core.outputs.artifact-id }}",
+            'run: python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-core-signing "$ARTIFACT_ID"',
         ):
-            job = jobs[name]
-            self.assertIn(f"needs: {source}", job)
-            self.assertIn("environment: daylight-signpath-approval", job)
-            self.assertEqual(job.count(token), 1)
-            self.assertEqual(job.count("${{ needs." + source + ".outputs.request }}"), 2)
-            self.assertIn(f'python3 .github/daylight/signpath.py approve "$REQUEST" {config}', job)
-            self.assertIn(f'python3 .github/daylight/signpath.py download "$REQUEST" {directory}', job)
-            self.assertIn(f"name: {artifact}", job)
-            self.assertIn(f"path: {path}", job)
-        self.assertIn("needs: approve-core", jobs["assemble"])
-        self.assertIn("needs.approve-core.result == 'success' && inputs.mode == 'windows'", jobs["assemble"])
-        self.assertIn("name: daylight-windows-core-signed", jobs["assemble"])
-        self.assertIn("windows_tree.py \"$RUNNER_TEMP/unsigned\" daylight-core", jobs["assemble"])
-        self.assertIn("needs: approve-installer", jobs["verify-windows"])
-        self.assertIn("needs.approve-installer.result == 'success' && inputs.mode == 'windows'", jobs["verify-windows"])
-        self.assertIn("name: daylight-windows-signed", jobs["verify-windows"])
-        self.assertIn("signed/floorp-daylight-windows-x86_64.installer.exe", jobs["verify-windows"])
+            self.assertIn(expected, core)
+        self.assertNotIn("SIGNPATH_APPROVER_TOKEN", core)
+
+        self.assertEqual(workflow.count("environment: daylight-signpath-approval"), 1)
+        token = "SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}"
+        approve = jobs["approve-windows"]
+        self.assertIn("needs: windows", approve)
+        self.assertIn("environment: daylight-signpath-approval", approve)
+        self.assertEqual(approve.count(token), 2)
+        self.assertEqual(approve.count("${{ needs.windows.outputs.request }}"), 2)
+        for expected in (
+            'run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-core-signing',
+            'run: python3 .github/daylight/signpath.py download "$REQUEST" daylight-core setup.exe core/floorp-daylight.exe core/updater.exe',
+            "id: installer",
+            "name: daylight-windows-installer",
+            'windows_tree.py "$RUNNER_TEMP/unsigned" daylight-core',
+            "id: submit",
+            "REQUEST: ${{ steps.submit.outputs.signing-request-id }}",
+            "ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}",
+            'run: python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-stub-signing "$ARTIFACT_ID"',
+            'run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-stub-signing',
+            'run: python3 .github/daylight/signpath.py download "$REQUEST" daylight-signed floorp-daylight-windows-x86_64.installer.exe',
+            "name: daylight-windows-signed",
+            "path: daylight-signed/floorp-daylight-windows-x86_64.installer.exe",
+        ):
+            self.assertIn(expected, approve)
+        self.assertNotIn("daylight-windows-core-signed", workflow)
+
+        verify = jobs["verify-windows"]
+        self.assertIn("needs: approve-windows", verify)
+        self.assertIn("needs.approve-windows.result == 'success' && inputs.mode == 'windows'", verify)
+        self.assertIn("name: daylight-windows-signed", verify)
+        self.assertIn("signed/floorp-daylight-windows-x86_64.installer.exe", verify)
         for mode in ("windows", "macos"):
             self.assertIn(f"needs.gate.result == 'success' && inputs.mode == '{mode}'", workflow)

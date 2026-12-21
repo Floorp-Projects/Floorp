@@ -28,12 +28,14 @@ as the SignPath approver, so it must be a SignPath Approver for the signing
 policy; keep the SignPath approval policy enabled with one required approval.
 The CI token `SIGNPATH_API_TOKEN` submits requests and downloads signed
 artifacts; it is not the approver token.
-The Windows jobs submit Core with `wait-for-completion: false`, pause at the
-Environment gate, and the approval job calls SignPath `Approve` once the request
-is waiting for approval. After Core is signed and verified, the installer is
-assembled and submitted, then pauses at the same Environment for a second
-approval. Reviewers match the project, policy, configuration, protected main
-commit, run and artifact ID shown in the request summary before approving.
+The Windows workflow submits Core with `wait-for-completion: false`, then
+pauses once at the Environment gate. The approval job calls SignPath `Approve`
+for Core once the request is waiting, waits for and downloads the signed Core,
+assembles and submits the installer, and then calls SignPath `Approve` for the
+installer without a second Environment gate. Reviewers match the project,
+policy, configuration, protected main commit, run and artifact ID shown in the
+Core request summary before approving; the installer request is inspected and
+approved in the same job after Core is signed.
 
 1. **Prepare fortnightly Daylight** checks daily at 06:37 UTC. Manual dispatch
    reports timing only. The first scheduled run at least 336 hours after
@@ -42,12 +44,13 @@ commit, run and artifact ID shown in the request summary before approving.
    package version. Build inputs, including both Mac slices, come from one
    protected revision and run. Runtime and Gecko remain pinned until reviewed.
 2. Check the scheduled caller, run, revision, artifact ID and Daylight selector
-   on both SignPath request summaries. Approve the Core deployment and then the
-   installer deployment in `daylight-signpath-approval`. Each approval job calls
-   SignPath Approve and waits for completion; the installer request appears
-   only after Core is signed. The macOS job signs and notarizes independently.
-   The candidate requires the Windows installation check and verified OS
-   outputs.
+   on the Core SignPath request summary. Approve the single Windows deployment
+   in `daylight-signpath-approval`; the job calls SignPath Approve for Core,
+   waits, assembles and submits the installer, then calls SignPath Approve for
+   the installer without a second gate. The installer request appears only
+   after Core is signed and is inspected in the same job. The macOS job signs
+   and notarizes independently. The candidate requires the Windows installation
+   check and verified OS outputs.
 3. Check the successful run and its candidate in the summary. For the three
    MAR signatures an authorized member copies the two summary lines to the
    private main signing form (request, approval) once. The approval binds the
@@ -123,17 +126,19 @@ including hidden files. Do not supply symlinks. Use the verified Daylight update
 both public trust anchors and the Daylight route before building omni.ja.
 
 The Windows jobs share the Floorp project and release-signing policy. Submit
-daylight-windows-core to `daylight-core-signing` and daylight-windows-installer
-to `daylight-stub-signing`. The shared policy accepts other workflows too.
-Each request pauses at the `daylight-signpath-approval` Environment. Before
-approving, match the protected Floorp-Projects/Floorp main commit,
-daylight-os-signing.yml dispatch, run ID and uploaded artifact ID shown in the
-request summary to the corresponding GitHub Actions step. Approving the
-deployment lets the job call SignPath Approve, wait for signing and download
-the signed artifact. Never rename the Daylight product
-to match Stable. The macOS steps reuse the Developer ID certificate and notary
-credentials. For the first macOS Daylight release, omit the managed browser
-passkey entitlement and its application identifier. Reject embedded profiles
+daylight-windows-core to `daylight-core-signing` and, after Core is signed,
+daylight-windows-installer to `daylight-stub-signing`. The shared policy
+accepts other workflows too. The Windows signing run pauses once at the
+`daylight-signpath-approval` Environment. Before approving, match the protected
+Floorp-Projects/Floorp main commit, daylight-os-signing.yml dispatch, run ID
+and uploaded artifact ID shown in the Core request summary to the corresponding
+GitHub Actions step. Approving the deployment lets the same job call SignPath
+Approve and wait for Core, assemble and submit the installer, then call SignPath
+Approve and wait for the installer, and download the signed artifacts. Never
+rename the Daylight product to match Stable. The macOS steps reuse the
+Developer ID certificate and notary credentials. For the first macOS Daylight
+release, omit the managed browser passkey entitlement and its application
+identifier. Reject embedded profiles
 and check the signed entitlements on both slices before packaging and again
 on the mounted, notarized DMG. Keep the app ID app.floorp.FloorpDaylight.
 Gecko falls back to its built-in WebAuthn implementation. Disclose that
