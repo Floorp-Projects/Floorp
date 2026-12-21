@@ -12,11 +12,29 @@ import pr_build
 from queue_status import CI, REPOSITORY, SHA, artifact, github_api
 
 
+PREFIX = REPOSITORY + "/.github/workflows/qa_infrastructure.yml@"
+
+
+def possibly_current(row, number):
+    # Ignore only runs attributable to another PR. Keep ambiguous rows so
+    # a newer malformed attempt cannot uncover an older successful one.
+    linked = row["pull_requests"]
+    owners = {link["number"] for link in linked if positive(link["number"])}
+    for ref in row.get("referenced_workflows", []):
+        if ref["path"].startswith(PREFIX):
+            match = re.fullmatch(r"refs/pull/([1-9][0-9]{0,18})/merge", ref.get("ref") or "")
+            if match:
+                owners.add(int(match[1]))
+    return len(owners) != 1 or number in owners
+
+
 def select(listing, number, base, head, *, pending=False):
     rows = listing["workflow_runs"]
     require(rows and len(rows) == listing["total_count"] and all(positive(r["id"]) for r in rows),
             "Incomplete infrastructure run inventory")
-    row = max(rows, key=lambda r: r["id"])
+    owned = [row for row in rows if possibly_current(row, number)]
+    require(owned, "No integration run for this PR")
+    row = max(owned, key=lambda r: r["id"])
     require(row["path"] == CI and row["event"] == "pull_request"
             and row["repository"]["full_name"] == REPOSITORY
             and row["head_sha"] == head and positive(row["run_attempt"])
@@ -24,10 +42,9 @@ def select(listing, number, base, head, *, pending=False):
                  or (pending and row["status"] in ("queued", "pending", "in_progress")
                      and row["conclusion"] is None)),
             "Current integration run does not qualify")
-    prefix = REPOSITORY + "/.github/workflows/qa_infrastructure.yml@"
-    refs = [ref for ref in row["referenced_workflows"] if ref["path"].startswith(prefix)]
+    refs = [ref for ref in row["referenced_workflows"] if ref["path"].startswith(PREFIX)]
     require(len(refs) == 1 and re.fullmatch(SHA, refs[0]["sha"])
-            and refs[0]["path"] == prefix + refs[0]["sha"]
+            and refs[0]["path"] == PREFIX + refs[0]["sha"]
             and refs[0]["ref"] == f"refs/pull/{number}/merge", "Unexpected measurement workflow")
     pr = github_api(f"pulls/{number}")
     pr_build.verify_pr_identity(row, pr, number)

@@ -18,12 +18,24 @@ MCowBQYDK2VwAyEAFsVSEZy/rV2NKKVa7tTVsY9UJU6vHrAcKyBbqimuzEs=
 MARK = "\n\n<!-- floorp-qa-v1 "
 
 
+def policy_for(changes):
+    # Bind both delivery deduplication and controller intake to the same
+    # requirements without invalidating unrelated product receipts.
+    from design_schema import infrastructure
+    probes = infrastructure(changes).get("infrastructure")
+    if not probes:
+        return POLICY
+    return POLICY + ("\nRequire the signed infrastructure inventory alongside browser "
+                     "coverage. Challenge any missing or ineffective probe. These planned "
+                     "checks are not observed passes. Mandatory probes: " + ", ".join(probes) + ".")
+
+
 def header(number, base, head, changes, verdict):
     # The immutable head includes the entire matrix, including unchanged cases.
     keys = ("filename", "previous_filename", "status", "additions", "deletions")
     scope = sorted([[row.get(k) for k in keys] for row in changes])
     digest = hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
-    policy = hashlib.sha256(POLICY.encode()).hexdigest()
+    policy = hashlib.sha256(policy_for(changes).encode()).hexdigest()
     return (f"{TITLE}\n\n**{verdict}** · Static coverage only\n\n"
             f"{REPO} #{number} · Base `{base}` · HEAD / cases `{head}`\n\n"
             f"Scope ({len(scope)} files) `{digest}` · Policy `{policy}`\n\n")

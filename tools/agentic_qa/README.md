@@ -41,7 +41,9 @@ protected probe or authorize a merge. A failed audit still blocks promotion.
 
 Changes under `tools/agentic_qa/`, `tools/firefox-product-tests/` and the
 candidate, Agentic QA, infrastructure and colocated runner workflows add the
-fixed probe list to the signed design. Both sides of renames count. Mira
+fixed probe list to the signed design and audit policy digest. Receipts from
+older policies cannot satisfy or suppress the current review. Unrelated PRs
+keep their existing policy digest. Both sides of renames count. Mira
 reviews the combined plan. Browser scenarios, independent review, device
 classification and the entire applicable regression matrix remain mandatory.
 Unclassified impact requires review. Only complete, non-sensitive edits to

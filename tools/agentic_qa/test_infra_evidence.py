@@ -58,6 +58,14 @@ class Measurement(unittest.TestCase):
                     "pr_build.github_api", return_value=merge):
                 return evidence.select(dict(total_count=len(rows), workflow_runs=list(rows)), 7, BASE, HEAD)
         self.assertEqual(select(row), (123, 1, REV))
+        other = dict(row, id=125, pull_requests=[dict(pr, number=8)],
+                     referenced_workflows=[dict(ref, ref="refs/pull/8/merge")])
+        self.assertEqual(select(other, row), (123, 1, REV))
+        with self.assertRaises(ValueError):
+            select(other, dict(row, id=124, conclusion="failure"), row)
+        with self.assertRaises(ValueError):
+            select(other)
+
         for change in (dict(status="queued"), dict(conclusion="failure"), dict(path="other"),
                        dict(head_sha=BASE), dict(pull_requests=[]), dict(run_attempt=True),
                        dict(referenced_workflows=[]), dict(referenced_workflows=[ref, ref]),
@@ -84,6 +92,10 @@ class Measurement(unittest.TestCase):
         with patch.object(evidence, "github_api", return_value=pr), patch(
                 "pr_build.github_api", return_value=merge):
             self.assertEqual(select(), (123, 1, REV))
+            other = dict(row, id=124, head_repository=dict(id=3),
+                         referenced_workflows=[dict(ref, ref="refs/pull/8/merge")])
+            self.assertEqual(evidence.select(dict(total_count=2, workflow_runs=[other, row]),
+                                             7, BASE, HEAD), (123, 1, REV))
             self.assertEqual(select(pull_requests=[pr]), (123, 1, REV))
             for bad in (dict(head_repository=dict(id=3)), dict(head_branch="different"),
                         dict(pull_requests=[dict(pr, number=8)]), dict(pull_requests=[pr, pr])):
