@@ -132,6 +132,26 @@ class FormatTests(unittest.IsolatedAsyncioTestCase):
         return await (budget or design.FormatBudget()).complete(
             Provider(), [], tools, ["1"], current or AsyncMock(return_value=True))
 
+    async def test_format_failures_have_fixed_private_diagnostics(self):
+        good = dict(reviewed=["1"], verdict="Passed", path="tabs.ts", case_id="test",
+                    report="private-marker must never reach the log.")
+        syntax = [("invalid-json", "other")]
+        comma = json.dumps(good)[:-1] + ",}"
+        for reason, raw, invalid, used, count in (
+            ("syntax", '{"private-marker":', syntax, False, 1),
+            ("budget", comma, syntax, True, 1),
+            ("unsupported", comma, [("private-marker", "private-marker")], False, 1),
+            ("changed", comma, syntax, False, 2),
+        ):
+            budget = design.FormatBudget()
+            budget.used = used
+            with self.subTest(reason=reason), self.assertLogs(design.LOG, "WARNING") as logs:
+                with self.assertRaisesRegex(ValueError, "^design-fields$"):
+                    await self.complete(raw, invalid, dict(good, verdict="Revise"), budget)
+                self.assertEqual(len(self.calls), count)
+                self.assertEqual([entry.getMessage() for entry in logs.records],
+                                 ["QA format rejected reason=" + reason])
+
     async def test_format_only_and_one_budget_across_turns(self):
         good = dict(reviewed=["1"], verdict="Passed", path="tabs.ts", case_id="test",
                     report="Selection has all expected transitions.")
