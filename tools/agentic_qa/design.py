@@ -262,9 +262,22 @@ def _partition(context, rows):
     def peak(parts):
         return max(_size(_dump(part)) for part in parts)
 
-    if peak(compact) >= peak(original):
-        return original
-    return compact
+    chosen = original if peak(compact) >= peak(original) else compact
+    # A portion with many patches can be more expensive than a longer
+    # reference file. Split the densest assignments at file boundaries,
+    # using only spare slots. No patch, source or review is elided.
+    while len(chosen) < PARTS:
+        count, index = max((sum(r["kind"] == "patch" for r in part), i)
+                           for i, part in enumerate(chosen))
+        if count <= 6:
+            break
+        part = chosen[index]
+        pivot = count // 2
+        chosen[index:index+1] = [part[:pivot], part[pivot:]]
+    for i, part in enumerate(chosen, 1):
+        for j, row in enumerate(part, 1):
+            row["id"] = f"{i}.{j}"
+    return chosen
 
 
 def _pack(rows, budget):

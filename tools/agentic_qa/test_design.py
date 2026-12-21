@@ -641,6 +641,17 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                                      if item["filename"] == "_qa/cases.yaml"), matrix)
             self.assertTrue(any("reference_changes" in data for data in turns))
 
+    def test_dense_patch_assignments_use_spare_slots_without_losing_evidence(self):
+        rows = [(dict(kind="patch", filename=f"feature-{i}.ts"), "x" * 3000) for i in range(20)]
+        rows.extend((dict(kind="source", filename=f"test-{i}.ts"), "s" * 30000) for i in range(4))
+        parts = design._partition({}, rows)
+        self.assertLessEqual(len(parts), design.PARTS)
+        self.assertEqual([(r["filename"], r["text"]) for p in parts for r in p],
+                         [(m["filename"], text) for m, text in rows])
+        for i, part in enumerate(parts, 1):
+            self.assertLessEqual(sum(r["kind"] == "patch" for r in part), 6)
+            self.assertEqual([r["id"] for r in part], [f"{i}.{j+1}" for j in range(len(part))])
+
     async def test_partition_exact_coverage_and_final_reconciliation(self):
         files = dict(FILES, **{"long.ts": "追跡対象\n"*11000})
         peer = Peer(revise={(1, False)})
