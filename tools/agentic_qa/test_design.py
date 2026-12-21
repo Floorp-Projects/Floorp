@@ -155,6 +155,41 @@ class FormatTests(unittest.IsolatedAsyncioTestCase):
         long = json.dumps(dict(good, report=" " * 400 + good["report"]))
         self.assertEqual(json.loads(await self.complete(long, [("maxLength", "report")], good)), good)
 
+    async def test_joint_report_repair_can_only_return_effect_once(self):
+        original = dict(reviewed=["1"], path="x"*54, report=dict(
+            effect="e"*731, coverage="c"*668, gap="g"*465))
+        tools = [dict(function=dict(name="qa_inspect",
+                      parameters=design._schema("inspect", ["1"], paths=[original["path"]])))]
+        calls = []
+        class Provider:
+            async def complete_qa_candidate(self, messages, tools):
+                calls.append((messages, tools))
+                return json.dumps(original if not messages else dict(report=response)), []
+        async def run(budget):
+            return await budget.complete(Provider(), [], tools, ["1"], AsyncMock(return_value=True))
+        budget = design.FormatBudget()
+        response = dict(effect="E"*609)
+        result = json.loads(await run(budget))
+        self.assertEqual(result, dict(original, report=dict(original["report"], **response)))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(json.loads(calls[1][0][1]["content"]), dict(effect="e"*731))
+        self.assertEqual(calls[1][1][0]["function"]["parameters"]["properties"]["report"]["properties"]["effect"]["maxLength"], 609)
+        with self.assertRaisesRegex(ValueError, "report"):
+            await run(budget)
+        self.assertEqual(len(calls), 3)
+        for response in (dict(effect="E"*610), dict(effect="E"*100, gap="changed"),
+                         dict(effect="short"), dict(effect=True)):
+            with self.assertRaisesRegex(ValueError, "report"):
+                await run(design.FormatBudget())
+
+        for key in ("effect", "coverage", "gap"):
+            original["report"][key] = " " * len(original["report"][key])
+            calls.clear()
+            with self.assertRaisesRegex(ValueError, "report"):
+                await run(design.FormatBudget())
+            self.assertEqual(len(calls), 1)
+            original["report"][key] = "x" * len(original["report"][key])
+
     async def test_proposal_can_shorten_only_over_budget_prose(self):
         good = dict(proposal(), reviewed=["1"])
         original = deepcopy(good)
