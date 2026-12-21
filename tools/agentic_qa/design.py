@@ -329,6 +329,13 @@ def _paired_layout(rows, budget, max_parts=PARTS):
             path = meta["filename"]
             directory, _, name = path.rpartition("/")
             patches.setdefault((directory, name.removeprefix("test_")), []).append(item)
+    # A single changed workflow has a unique harness test module even
+    # though its directory and suffix differ from a Python implementation.
+    workflows = [key for key in patches if key[0] == ".github/workflows"
+                 and key[1].endswith((".yml", ".yaml"))]
+    harness = ("tools/agentic_qa", "workflows.py")
+    if len(workflows) == 1 and harness in patches:
+        patches[workflows[0]].extend(patches.pop(harness))
     if len(patches) < 8 or not any(len(group) > 1 for group in patches.values()):
         return None
 
@@ -791,16 +798,29 @@ async def _assigned(parts, concurrency, inspect):
     """Keep assignment order. A failed peer cancels its sibling and stops the batch."""
     if concurrency < 2 or len(parts) == 1:
         return [await inspect(i, part) for i, part in enumerate(parts, 1)]
-    results = []
-    for offset in range(0, len(parts), 2):
-        pending = [asyncio.create_task(inspect(i, part))
-                   for i, part in enumerate(parts[offset:offset+2], offset+1)]
-        try:
-            results.extend(await asyncio.gather(*pending))
-        finally:
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+    # Fill a free slot without waiting for an unrelated long-running peer.
+    # Only the coordinator starts work. Resolve every completed task before
+    # scheduling more, so a failure wins even on simultaneous completion.
+    work = iter(enumerate(parts, 1))
+    results = [None] * len(parts)
+    pending = {}
+    try:
+        while True:
+            while len(pending) < 2:
+                item = next(work, None)
+                if item is None:
+                    break
+                i, part = item
+                pending[asyncio.create_task(inspect(i, part))] = i - 1
+            if not pending:
+                break
+            done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                results[pending.pop(task)] = task.result()
+    finally:
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
     return results
 
 

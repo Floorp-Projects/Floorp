@@ -793,6 +793,24 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         rows = design._inventory([CHANGE], {f"file{i}.ts": "x\n"*15000 for i in range(16)})
         self.assertEqual(design._partition({}, rows), design._pack(rows, 110000 - design._size({})))
 
+    def test_workflow_and_its_contract_tests_stay_together(self):
+        paths = [".github/workflows/qa.yml", "tools/agentic_qa/test_workflows.py"]
+        paths.extend(f"part{i}.py" for i in range(9))
+        rows = [(dict(kind="patch", filename=path), "body") for path in paths]
+        parts = design._paired_layout(rows, 500, 5)
+        self.assertCountEqual([item["filename"] for part in parts for item in part], paths)
+        self.assertTrue(any(set(paths[:2]) <= {item["filename"] for item in part} for part in parts))
+
+    async def test_free_slot_can_progress_while_first_assignment_is_pending(self):
+        ready = asyncio.Event()
+        async def read(i, part):
+            if i == 1:
+                await asyncio.wait_for(ready.wait(), 1)
+            if i == 3:
+                ready.set()
+            return part
+        self.assertEqual(await design._assigned(["a", "b", "c"], 2, read), ["a", "b", "c"])
+
     async def test_parallel_portions_keep_order_and_stop_after_failure(self):
         live, peak, visited = set(), [], []
         async def read(i, part):
