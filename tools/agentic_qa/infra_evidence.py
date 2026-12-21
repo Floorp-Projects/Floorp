@@ -2,6 +2,7 @@
 """Validate untrusted PR measurements. This does not issue a QA verdict."""
 from pathlib import Path
 import re
+import time
 from tempfile import TemporaryDirectory
 
 from cases import require
@@ -10,7 +11,7 @@ from infra_checks import PROBES
 from queue_status import CI, REPOSITORY, SHA, artifact, github_api
 
 
-def select(listing, number, base, head):
+def select(listing, number, base, head, *, pending=False):
     rows = listing["workflow_runs"]
     require(rows and len(rows) == listing["total_count"] and all(positive(r["id"]) for r in rows),
             "Incomplete infrastructure run inventory")
@@ -21,14 +22,17 @@ def select(listing, number, base, head):
             and row["head_sha"] == head and len(prs) == 1 and prs[0]["number"] == number
             and prs[0]["base"]["ref"] == "main" and prs[0]["base"]["sha"] == base
             and prs[0]["head"]["sha"] == head and positive(row["run_attempt"])
-            and row["status"] == "completed" and row["conclusion"] == "success",
+            and ((row["status"] == "completed" and row["conclusion"] == "success")
+                 or (pending and row["status"] in ("queued", "pending", "in_progress")
+                     and row["conclusion"] is None)),
             "Current integration run does not qualify")
     prefix = REPOSITORY + "/.github/workflows/qa_infrastructure.yml@"
     refs = [ref for ref in row["referenced_workflows"] if ref["path"].startswith(prefix)]
     require(len(refs) == 1 and re.fullmatch(SHA, refs[0]["sha"])
             and refs[0]["path"] == prefix + refs[0]["sha"]
             and refs[0]["ref"] == f"refs/pull/{number}/merge", "Unexpected measurement workflow")
-    return row["id"], row["run_attempt"], refs[0]["sha"]
+    identity = row["id"], row["run_attempt"], refs[0]["sha"]
+    return (identity, row["status"]) if pending else identity
 
 
 def validate(report, base, head, run, attempt, api):
@@ -47,10 +51,25 @@ def validate(report, base, head, run, attempt, api):
     return tree
 
 
-def collect(number, base, head):
+def await_run(endpoint, number, base, head):
+    identity = None
+    deadline = time.monotonic() + 720
+    while True:
+        observed, status = select(github_api(endpoint), number, base, head, pending=True)
+        require(identity is None or identity == observed, "Infrastructure run replaced")
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "Infrastructure wait timed out")
+        if status == "completed":
+            return observed
+        identity = observed
+        time.sleep(min(30, remaining))
+
+
+def collect(number, base, head, *, wait=False):
     require(positive(number) and re.fullmatch(SHA, head) and re.fullmatch(SHA, base), "Invalid comparison")
     endpoint = f"actions/workflows/{CI.split('/')[-1]}/runs?event=pull_request&head_sha={head}&per_page=100"
-    run, attempt, revision = select(github_api(endpoint), number, base, head)
+    run, attempt, revision = (await_run(endpoint, number, base, head) if wait else
+                              select(github_api(endpoint), number, base, head))
     items = github_api(f"actions/runs/{run}/artifacts?per_page=100")
     require(len(items["artifacts"]) == items["total_count"], "Incomplete infrastructure artifacts")
     name = f"qa-infrastructure-{run}-{attempt}"

@@ -62,6 +62,21 @@ class Measurement(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 select(dict(row, id=124, **change), row)
 
+    def test_wait_only_for_same_pending_attempt(self):
+        identity = (123, 1, REV)
+        first = identity, "in_progress"
+        for last, success in (((identity, "completed"), True), (((123, 2, REV), "completed"), False),
+                              (first, False)):
+            with patch.object(evidence, "github_api"), patch.object(evidence.time, "sleep") as sleep, \
+                    patch.object(evidence.time, "monotonic", side_effect=[0, 1, 2 if success else 721]), \
+                    patch.object(evidence, "select", side_effect=[first, last]):
+                if success:
+                    self.assertEqual(evidence.await_run("endpoint", 7, BASE, HEAD), identity)
+                else:
+                    with self.assertRaises(ValueError):
+                        evidence.await_run("endpoint", 7, BASE, HEAD)
+                sleep.assert_called_once_with(30)
+
     def test_collect_rechecks_run_and_workflow_after_download(self):
         captured = (123, 1, REV)
         for first, last, success in ((captured, captured, True), (captured, (123, 2, REV), False),

@@ -8,7 +8,7 @@ from time import monotonic
 
 from design_context import matrix_specs
 from dynamic_schema import ADDRESS_OPS, ADDRESS_PREFIX
-from design_schema import AXES, SCHEMA, TARGETS, compile_case, validate, validate_design, verification
+from design_schema import infrastructure, AXES, SCHEMA, TARGETS, compile_case, validate, validate_design, verification
 
 
 LIMIT = 160000
@@ -598,7 +598,8 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
     _check(type(description) is str and 0 < len(description.strip()) <= len(description) <= 12000,
            "description")
     _check(base != head and all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (base, head)), "comparison")
-    context = dict(base=base, head=head, description=description)
+    extra_checks = infrastructure(changes)
+    context = dict(base=base, head=head, description=description, **extra_checks)
     parts = _partition(context, _inventory(changes, files))
     manifest = [{k: item[k] for k in ("id", "kind", "filename", "previous_filename",
                                       "status", "segment", "segments") if k in item}
@@ -643,6 +644,16 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
                 task += (" line_examples are non-exhaustive literal citations, not evidence of coverage. "
                          "Use only an exact changed line relevant to the tested behavior. "
                          "Return no cases if the supplied evidence is insufficient.")
+        if extra_checks:
+            task += (" Mandatory infrastructure probes run in addition to the browser matrix. "
+                     "They check exact citation pairs, format rejection without disclosure, signed scope, "
+                     "measurement revalidation, receipt, device selection, recovery, execution order, "
+                     "provenance, staleness, product controls and final revalidation. These are planned, "
+                     "not observed results. For generator changes exercise the affected contract by "
+                     "generating a real executable browser scenario with exact citations and typed "
+                     "observations. Explain which probes detect the implementation regression. "
+                     "Do not credit a browser interaction alone for an infrastructure change. "
+                     "Block if the combined tests cannot detect it.")
         response = await _turn(create_llm, cfg_llm, current, role, task, data, ids,
                                portion=portion, portions=len(parts), round_number=round_number,
                                deadline=start + PLAN_SECONDS, budget=budget)
@@ -673,7 +684,7 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
             validate(proposal["cases"], changes)
             if previous:
                 _check(_execution(previous["cases"]) != _execution(proposal["cases"]), "unchanged")
-            result = dict(proposal, rounds=round_number, findings=findings)
+            result = dict(proposal, rounds=round_number, findings=findings, **extra_checks)
             validate_design(result, changes)
             reports = []
             for i, part in enumerate(parts, 1):

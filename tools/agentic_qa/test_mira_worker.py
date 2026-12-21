@@ -469,6 +469,23 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertIn("partition (diff-limit)", row["body"])
         self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Inconclusive")
 
+    async def test_infrastructure_plan_is_covered_by_the_real_receipt_signature(self):
+        import test_design
+        from infra_checks import PROBES
+        path = "tools/agentic_qa/design.py"
+        self.files = [dict(CHANGE, filename=path)]
+        self.pr["title"] = "Plan citation validation"
+        plan = dict(test_design.proposal(), rounds=1, findings=[], infrastructure=sorted(PROBES))
+        plan["cases"][0].update(path=path, line="+new")
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})), \
+                patch("design.generate", AsyncMock(return_value=plan)), \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))):
+            await worker.review(*self.args)
+        row, = self.rows
+        verified = await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files, self.pr, None)
+        self.assertEqual(verified, plan)
+
     async def test_machine_plan_is_bound_to_signed_review_and_exact_diff(self):
         import test_design
         self.pr["title"] = "Tab selection"

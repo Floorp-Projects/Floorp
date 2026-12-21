@@ -115,6 +115,22 @@ def simulated_outage(root, item, plan, target, name):
 
 
 class PlanTest(unittest.TestCase):
+    def test_infrastructure_requires_both_signed_scope_and_measurements(self):
+        from design_schema import INFRASTRUCTURE
+        plan = plan_for()
+        audit = plan["audit"]
+        audit["design"] = dict(infrastructure=list(INFRASTRUCTURE))
+        proof = dict(run=1, attempt=1, artifact=42, tree="a" * 40)
+        for invalid in (None, {}, dict(proof, attempt=True), dict(proof, tree=""), dict(proof, extra=1)):
+            audit["infrastructure"] = invalid
+            with self.assertRaisesRegex(ValueError, "signed infrastructure"):
+                check_plan(plan, digest(plan), RUN, ATTEMPT)
+        audit["infrastructure"] = proof
+        check_plan(plan, digest(plan), RUN, ATTEMPT)
+        del audit["design"]
+        with self.assertRaisesRegex(ValueError, "signed infrastructure"):
+            check_plan(plan, digest(plan), RUN, ATTEMPT)
+
     def test_panel_restart_requires_three_clean_launches_and_exact_post_restart_state(self):
         from contract import check_proof
         item = TRACKED["panel-sidebar.preference-roundtrip"]

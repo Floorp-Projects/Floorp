@@ -221,6 +221,27 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                     current=AsyncMock(return_value=True))
         return await design.generate(peer, "fixture", **dict(args, **overrides))
 
+    async def test_infrastructure_is_additive_and_signed_for_mixed_changes(self):
+        from infra_checks import PROBES
+        infra = dict(CHANGE, filename="tools/agentic_qa/design.py")
+        changes = [CHANGE, infra]
+        peer = Peer()
+        result = await self.run_plan(peer, changes=changes)
+        self.assertEqual(result["infrastructure"], sorted(PROBES))
+        self.assertEqual(result["cases"], proposal()["cases"])
+        for role, data in peer.calls:
+            self.assertEqual(data["infrastructure"], sorted(PROBES))
+        validate_design(result, changes)
+        for bad in (dict(result, cases=[]), dict(result, infrastructure=[]),
+                    dict(result, infrastructure=sorted(PROBES)[:-1]),
+                    {k: v for k, v in result.items() if k != "infrastructure"}):
+            with self.assertRaises(ValueError):
+                validate_design(bad, changes)
+        with self.assertRaises(ValueError):
+            validate_design(result, [CHANGE])
+        validate_design(result, [CHANGE, dict(infra, status="renamed", filename="outside.py",
+                                              previous_filename=infra["filename"])])
+
     async def test_diagnostics_only_expose_fixed_labels_and_aggregate_counts(self):
         files = dict(FILES, **{"sensitive-name.ts": "追跡対象\n"*11000})
         peer = Peer(revise={(1, False)})
