@@ -41,11 +41,15 @@ with both initial_ and restarted_ prefixes. Each must be true.
   configurePwaAddress capture listener must expand it during the trusted
   contextmenu event. A later listener observes that transition. The runner
   must never select text on restart before Copy. Require the full URL in the
-  open menu selection and again in the trusted paste. A pre-existing partial selection must be preserved
-  as covered by test/readonlyAddress.test.ts. unchanged requires a trusted x keydown
-  on the field without an edit or navigation.
+  open menu selection and again in the trusted paste.
+- unchanged requires a trusted x keydown on the field without an edit or
+  navigation.
 - stationary and moved distinguish a stationary field drag from a horizontal
   toolbar movement of at least 12 CSS pixels.
+
+The colocated test also checks forward and backward selection in the DOM.
+The packaged test observes the dragged range before dismissing the menu.
+Only the separate full-address Copy step writes to the guest clipboard.
 
 The run requires two launches and two clean exits on the same profile.
 The following diagnostic procedure is supplemental and cannot replace

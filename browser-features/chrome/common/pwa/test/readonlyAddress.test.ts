@@ -49,9 +49,14 @@ export async function runAllTests(): Promise<void> {
         input.setSelectionRange(4, 4);
         assert(menu(), "the native menu stays enabled");
         assertEquals(seen, input.value, "full URL before menu handling");
-        input.setSelectionRange(8, 15);
-        menu();
-        assertEquals(seen, "example", "existing selection retained");
+        for (const direction of ["forward", "backward"] as const) {
+          input.setSelectionRange(8, 15, direction);
+          assert(menu(), "partial Copy stays available");
+          assertEquals(seen, "example", "existing selection retained");
+          assertEquals(input.selectionStart, 8, "selection start retained");
+          assertEquals(input.selectionEnd, 15, "selection end retained");
+          assertEquals(input.selectionDirection, direction, "drag direction");
+        }
         input.readOnly = false;
         input.setSelectionRange(4, 4);
         menu();
