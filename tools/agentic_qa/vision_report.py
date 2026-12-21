@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from cases import require
-from contract import batch, canonical, digest, read_json
+from contract import batch, canonical, digest, execution_targets, read_json
 import vision_edge
 import verification
 
@@ -154,7 +154,7 @@ def generate(plan, results, destination):
 
     require(not any(os.getenv(k) for k in ("GH_TOKEN", "GITHUB_TOKEN", "WINDSURF_API_KEY")),
             "Vision step must be uncredentialed")
-    targets = plan["candidates"] if "feedback" in plan else plan["probe"]["targets"]
+    targets = execution_targets(plan)
     if "feedback" in plan:
         requested = os.environ["QA_VISION_TARGET"]
         require(requested in targets, "Unexpected screenshot target")
@@ -179,10 +179,10 @@ def fetch(plan, destination, receipts):
     # Browser jobs cannot choose the vision artifact by uploading a similar name.
     import transport
     require("feedback" in plan and type(receipts) is dict and
-            {k for k, v in receipts.items() if v} == set(plan["candidates"]),
+            {k for k, v in receipts.items() if v} == set(execution_targets(plan)),
             "Missing pixel receipt")
     destination.mkdir(parents=True, exist_ok=False)
-    for target in plan["candidates"]:
+    for target in execution_targets(plan):
         match = re.fullmatch(r"([1-9][0-9]*):([0-9a-f]{64})", receipts[target])
         require(match, "Invalid pixel receipt")
         archive = destination / (target + ".zip")

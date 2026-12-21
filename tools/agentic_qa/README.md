@@ -74,9 +74,11 @@ schema extension before it can receive coverage.
 ### Execution and decision
 
 The [Ubuntu controller](../../.github/workflows/agentic_qa.yml) freezes the
-required cases and their expectations. The [execution role](../../.agents/skills/floorp-qa-run/SKILL.md)
-orders all cases and can add one optional interaction of 2–4 distinct
-operations from applicable affected cases, beginning with startup.
+required cases and their expectations. For PRs the controller schedules every audited case
+once, affected cases first. It derives one additional interaction when a
+single target supports 2–4 distinct affected operations starting with startup.
+The agent designs the PR scenarios and responds to actual probe observations.
+Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md).
 
 - **Probe.** The first generated PR case runs on its first target. Stable
   uses a bounded diagnostic sequence selected from supported actions.

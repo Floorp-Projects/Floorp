@@ -57,3 +57,20 @@ SCHEMA = {
     "vertical_off": {"named": [True], "tablist": [True], "vertical": [False, True]},
     "restart": {"named": [True], "tablist": [True], "page": ["blank", "first", "last", "other"], "tabs": [1, 2, 3, 4, 5, 6, 7, 8], "selected": [1, 2, 3, 4, 5, 6, 7, 8], "vertical": [False, True], "windows": [1, 2, 3, 4], "private": [False]},
 }
+
+
+SUPPLEMENT_SCHEMA = {
+    **SCHEMA,
+    "panel_burst": {"named": [True], "tablist": [True], "panel": [True],
+                    "panelEnabled": [True], "vertical": [True], "writes": [4], "notifications": [2]},
+}
+
+
+def check_burst_sequence(ops):
+    if "panel_burst" not in ops:
+        return
+    prefix = ops[:ops.index("panel_burst")]
+    vertical = next((op for op in reversed(prefix) if op in ("vertical_on", "vertical_off")), None)
+    panel = next((op for op in reversed(prefix) if op in ("panel_on", "panel_off")), None)
+    if ops.count("panel_burst") != 1 or vertical != "vertical_on" or panel != "panel_on":
+        raise ValueError("design-invalid-panel-burst-sequence")

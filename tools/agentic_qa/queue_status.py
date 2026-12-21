@@ -141,6 +141,22 @@ def evidence(identity, mode, status_id, run, attempt, root):
         require(observation["findings"] == [] and set(observation["visual"]) == set(plan["candidates"])
                 and canonical(verdict) == canonical(dict(verified, verdict="pass", plan=digest(plan),
                      observer=observation["session"], observation_sha=digest(observation))), "Changed verdict")
+        require("supplement" not in plan and ("gaps" in observation) == ("closure" in observation),
+                "Incomplete supplemental review")
+        if "closure" in observation:
+            import gap_mira
+            import gap_review
+            initial = dict(observation)
+            closure = initial.pop("closure")
+            extra = closure["plan"]
+            check_plan(extra, digest(extra), run, attempt)
+            spec = extra["supplement"]
+            request = spec["request"]
+            require(spec["parent"] == digest(plan) and request["summary_sha"] == digest(verified)
+                    and request["observation_sha"] == digest(initial) and request["gaps"] == initial["gaps"]
+                    and closure["review"]["findings"] == []
+                    and gap_mira.verify(request, github_api) == spec["signature"], "Invalid supplemental receipt")
+            gap_review.check_resolution(request, closure["review"]["resolved"])
         expected.update(verdict="pass", plan_sha=digest(plan), verdict_id=verdict_id)
     require(canonical(expected) == canonical(receipt), "Receipt does not bind the current queue tree and status")
 

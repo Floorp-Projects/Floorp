@@ -21,18 +21,19 @@ def workflow(name):
 class Workflows(unittest.TestCase):
     def test_vision_runs_between_verification_and_acp_without_secrets(self):
         jobs = workflow("agentic_qa")["jobs"]
-        for name, phase in (("adapt", "screen"), ("pixels", "collect")):
+        for name, phase in (("adapt", "screen"), ("pixels", "collect"), ("extra_pixels", "collect")):
             job = jobs[name]
             self.assertNotIn("secrets.", str(job["env"]))
             steps = job["steps"]
             commands = [step.get("run", "") for step in steps]
             i = commands.index("python3 -B tools/agentic_qa/vision_report.py")
-            if name == "pixels":
+            if name in {"pixels", "extra_pixels"}:
                 self.assertNotIn("environment", job)
                 self.assertNotIn("secrets.", str(job))
                 self.assertEqual(steps[i]["env"], {"QA_VISION_TARGET": "${{ matrix.target }}"})
                 self.assertEqual(set(job["outputs"]), controller.cases.STABLE)
-                self.assertIn("toJSON(needs.pixels.outputs)", str(jobs["gate"]))
+                consumer = "gate" if name == "pixels" else "reassess"
+                self.assertIn(f"toJSON(needs.{name}.outputs)", str(jobs[consumer]))
             else:
                 self.assertEqual(set(steps[i]), {"name", "run", "timeout-minutes"})
                 self.assertTrue(commands[i + 1].endswith("devin.py install"))
@@ -163,7 +164,8 @@ class Workflows(unittest.TestCase):
         self.assertEqual(jobs["execute"]["needs"], ["plan", "adapt"])
         self.assertNotIn("secrets", jobs["execute"])
         self.assertEqual(jobs["gate"]["needs"], ["plan", "adapt", "execute", "pixels"])
-        for name, command in (("plan", "plan"), ("adapt", "adapt"), ("gate", "observe")):
+        for name, command in (("plan", "plan"), ("adapt", "adapt"), ("gate", "observe"),
+                              ("reassess", "reassess")):
             job = jobs[name]
             self.assertEqual(job["environment"], "agentic-qa-controller")
             self.assertEqual(job["runs-on"], "ubuntu-24.04")
@@ -174,19 +176,83 @@ class Workflows(unittest.TestCase):
             self.assertEqual(turns[0]["run"], "python3 -B tools/agentic_qa/controller.py " + command)
             self.assertTrue(turns[0]["run"].endswith("controller.py " + command))
             self.assertEqual(job["steps"][0]["with"]["ref"], "${{ github.sha }}")
-        self.assertEqual(jobs["gate"]["steps"][-2]["id"], "final")
-        self.assertNotIn("QA_MAINTAINERS", jobs["gate"]["steps"][-2]["env"])
+        self.assertEqual(jobs["gate"]["steps"][-4]["id"], "final")
+        self.assertEqual(set(jobs["gate"]["steps"][-4]["env"]), {"GH_TOKEN"})
         self.assertEqual(jobs["gate"]["outputs"]["verdict_id"], "${{ steps.upload.outputs.artifact-id }}")
         self.assertEqual(jobs["gate"]["steps"][-1]["id"], "upload")
         outputs = workflow("agentic_qa")["on"]["workflow_call"]["outputs"]
         self.assertIn("jobs.verify.outputs.verdict", outputs["verdict"]["value"])
         verify = jobs["verify"]
-        self.assertEqual(verify["needs"], ["adapt", "gate"])
+        self.assertEqual(verify["needs"], ["adapt", "gate", "authorize", "supplement", "extra_pixels", "reassess"])
         self.assertNotIn("environment", verify)
         self.assertNotIn("secrets.", str(verify))
         self.assertIn("needs.gate.outputs.verdict_id", verify["steps"][-2]["with"]["artifact-ids"])
         self.assertIn("needs.gate.outputs.verdict_sha", verify["steps"][-1]["env"]["QA_VERDICT_SHA"])
-        self.assertEqual(outputs["verdict_id"]["value"], "${{ jobs.gate.outputs.verdict_id }}")
+        self.assertEqual(outputs["verdict_id"]["value"], "${{ jobs.verify.outputs.verdict_id }}")
+
+    def test_only_signed_pr_supplement_reaches_extra_product_batch(self):
+        jobs = workflow("agentic_qa")["jobs"]
+        gate = jobs["gate"]
+        steps = {step["id"]: step for step in gate["steps"] if "id" in step}
+        self.assertEqual(gate["outputs"]["supplement"], "${{ steps.observe.outputs.supplement }}")
+        self.assertEqual(steps["request"]["if"], "steps.observe.outputs.supplement == 'true'")
+        self.assertEqual(steps["request"]["with"]["path"], "_dist/agentic-qa/report/request.json")
+        for name, prefix in (("request", "qa-gap-request"), ("initial", "qa-initial"), ("upload", "qa-verdict")):
+            self.assertEqual(steps[name]["with"]["name"], prefix + "-${{ github.run_id }}-${{ github.run_attempt }}")
+        self.assertIn("supplement == 'true'", steps["initial"]["if"])
+        self.assertIn("supplement != 'true'", steps["upload"]["if"])
+        auth = jobs["authorize"]
+        self.assertEqual(auth["needs"], ["plan", "adapt", "gate"])
+        self.assertEqual(auth["if"], "needs.plan.outputs.mode == 'pr' && needs.gate.outputs.supplement == 'true'")
+        self.assertNotIn("environment", auth)
+        self.assertNotIn("secrets.", str(auth))
+        self.assertEqual(auth["steps"][-3]["with"]["artifact-ids"], "${{ needs.gate.outputs.initial_id }}")
+        self.assertTrue(auth["steps"][-2]["run"].endswith("controller.py authorize"))
+        self.assertEqual(auth["steps"][-1]["with"]["path"], "_dist/agentic-qa/approved/plan.json")
+        extra = jobs["supplement"]
+        self.assertEqual(extra["needs"], "authorize")
+        self.assertEqual(extra["permissions"], {"contents": "read", "actions": "read"})
+        self.assertNotIn("secrets", extra)
+        self.assertEqual(extra["with"]["kind"], "supplement")
+        for key in ("matrix", "plan_id", "plan_sha"):
+            self.assertEqual(extra["with"][key], "${{ needs.authorize.outputs." + key + " }}")
+        product = workflow("agentic_qa_product")["jobs"]
+        for job in ("trial-plan", "verify-trial"):
+            self.assertIn("inputs.kind != 'supplement'", product[job]["if"])
+        self.assertIn("inputs.kind == 'supplement'", product["product"]["if"])
+        self.assertIn("'qa-supplement'", product["product"]["steps"][-1]["with"]["name"])
+
+    def test_reassessment_is_bound_to_both_batches_and_cannot_fall_back(self):
+        jobs = workflow("agentic_qa")["jobs"]
+        job = jobs["reassess"]
+        self.assertEqual(job["needs"], ["adapt", "gate", "authorize", "supplement", "extra_pixels"])
+        parent = "${{ needs.adapt.outputs.plan_sha }}"
+        self.assertEqual(job["env"]["QA_PARENT_SHA"], parent)
+        self.assertEqual(job["env"]["QA_PLAN_SHA"], "${{ needs.authorize.outputs.plan_sha }}")
+        inputs = {s["with"]["path"]: s["with"]["artifact-ids"] for s in job["steps"]
+                  if "artifact-ids" in s.get("with", {})}
+        self.assertEqual(inputs, {"_dist/agentic-qa/report": "${{ needs.authorize.outputs.plan_id }}",
+                                  "_dist/agentic-qa/original": "${{ needs.gate.outputs.initial_id }}"})
+        close = job["steps"][-2]
+        self.assertTrue(close["run"].endswith("controller.py close"))
+        self.assertEqual(close["env"], {"QA_PLAN_SHA": parent, "GH_TOKEN": "${{ github.token }}"})
+        self.assertEqual(job["outputs"]["verdict_sha"], "${{ steps.close.outputs.verdict_sha }}")
+        verify = jobs["verify"]
+        condition = " ".join(verify["if"].split())
+        self.assertIn("!cancelled() && needs.adapt.result == 'success' && needs.gate.result == 'success'", condition)
+        normal, extra = condition.split(" || ")
+        self.assertIn("needs.gate.outputs.supplement == ''", normal)
+        self.assertIn("needs.gate.outputs.supplement == 'true'", extra)
+        for phase in ("authorize", "supplement", "extra_pixels", "reassess"):
+            self.assertIn(f"needs.{phase}.result == 'skipped'", normal)
+            self.assertIn(f"needs.{phase}.result == 'success'", extra)
+        publish = verify["steps"][-1]["env"]
+        self.assertEqual(publish["QA_PLAN_SHA"], parent)
+        self.assertEqual(verify["steps"][-2]["with"]["artifact-ids"], publish["QA_VERDICT_ID"])
+        for field in ("verdict_id", "verdict_sha"):
+            self.assertIn(f"needs.gate.outputs.{field} != ''", normal)
+            self.assertIn(f"needs.reassess.outputs.{field} != ''", extra)
+            self.assertIn(f"needs.reassess.outputs.{field} || needs.gate.outputs.{field}", publish["QA_" + field.upper()])
 
     def test_status_writer_never_runs_product_or_accepts_shadow_for_enforcement(self):
         trigger = workflow("agentic_qa_pr")

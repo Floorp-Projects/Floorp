@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 import cases
-from contract import aggregate, batch, binding, canonical, check_plan, digest, write_plan, read_json, record, require
+from contract import aggregate, batch, binding, canonical, check_plan, digest, execution_targets, write_plan, read_json, record, require
 from evidence_summary import write_summary
 import pr_build
 import stable
@@ -67,8 +67,9 @@ def main():
         return
 
     plan = read_json(WORK / "plan.json")
-    if kind in ("gate", "probe"):
-        require("probe" in plan and ("feedback" in plan) == (kind == "gate"), "Wrong diagnostic phase")
+    if kind in ("gate", "probe", "supplement"):
+        require("probe" in plan and ("feedback" in plan) == (kind != "probe")
+                and ("supplement" in plan) == (kind == "supplement"), "Wrong diagnostic phase")
         check_plan(plan, os.environ["QA_PLAN_SHA"], run, attempt)
     else:
         require(kind in ("pr-trial", "release-trial") and plan["mode"] == kind
@@ -90,6 +91,7 @@ def main():
         require(sys.platform.startswith("linux") and not os.getenv("DISPLAY") and not os.getenv("MOZ_HEADLESS"),
                 "Unexpected display state")
     target = os.environ["QA_TARGET"]
+    require(target in execution_targets(plan), "Unexpected product target")
     build = plan["candidates"][target]
     if command == "fetch":
         fetch_package(build, WORK / "current")
@@ -112,7 +114,7 @@ def main():
     bindings = {case["key"]: digest(binding(plan, target, case)) for case in automated}
     rows = browser.execute(package, prior, build, automated, OUTPUT, bindings)
     record(plan, target, rows, OUTPUT)
-    if kind not in ("gate", "probe"):
+    if kind not in ("gate", "probe", "supplement"):
         (OUTPUT / "trial.json").write_bytes(canonical(plan))
         require(all(row["status"] == "pass" for row in rows), "Incomplete trial")
         print(f"Trial only. {len(rows)} checks on {target} for {build['head']}, BuildID {build['build_id']}")
