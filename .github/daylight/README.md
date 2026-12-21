@@ -23,9 +23,11 @@ absent the reviewed-draft schedule below remains in effect.
 Use a main-branch-only Environment named `daylight-signpath-approval` with
 required reviewers drawn from the authorized maintainers and self-review
 allowed. Store an interactive SignPath API token owned by a trusted approver as
-the Environment secret `SIGNPATH_APPROVER_TOKEN`. Keep the SignPath approval
-policy enabled with one required approval. The CI token `SIGNPATH_API_TOKEN`
-submits requests and downloads signed artifacts; it is not the approver token.
+the Environment secret `SIGNPATH_APPROVER_TOKEN`. The token owner is recorded
+as the SignPath approver, so it must be a SignPath Approver for the signing
+policy; keep the SignPath approval policy enabled with one required approval.
+The CI token `SIGNPATH_API_TOKEN` submits requests and downloads signed
+artifacts; it is not the approver token.
 The Windows jobs submit Core with `wait-for-completion: false`, pause at the
 Environment gate, and the approval job calls SignPath `Approve` once the request
 is waiting for approval. After Core is signed and verified, the installer is
