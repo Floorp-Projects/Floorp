@@ -1,5 +1,17 @@
 name: Daylight OS signing
 on:
+  workflow_call:
+    inputs:
+      mode: {type: string, required: true}
+      machine: {type: string, required: true}
+      artifact: {type: string, required: true}
+      sha256: {type: string, required: true}
+    secrets:
+      SIGNPATH_API_TOKEN: {required: false}
+      SIGNPATH_APPROVER_TOKEN: {required: false}
+      APPLE_DEVELOPER_P12_BASE64: {required: false}
+      APPLE_DEVELOPER_P12_PASSWORD: {required: false}
+      APPLE_DEVELOPER_API_KEY_JSON: {required: false}
   workflow_dispatch:
     inputs:
       mode:
@@ -22,8 +34,13 @@ jobs:
   gate:
     if: >-
       github.repository_id == '437505831' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && github.run_attempt == 1 && github.event.sender.type == 'User' &&
-      (github.actor_id == '73892113' || github.actor_id == '50088655' || github.actor_id == '56744841')
+      github.ref_protected && github.run_attempt == 1 &&
+      ((github.event_name == 'workflow_dispatch' && github.event.sender.type == 'User' &&
+        github.workflow_ref == 'Floorp-Projects/Floorp/.github/workflows/daylight-os-signing.yml@refs/heads/main' &&
+        (github.actor_id == '73892113' || github.actor_id == '50088655' || github.actor_id == '56744841')) ||
+       (github.event_name == 'schedule' &&
+        github.workflow_ref == 'Floorp-Projects/Floorp/.github/workflows/daylight-cycle.yml@refs/heads/main' &&
+        (inputs.mode == 'windows' || inputs.mode == 'macos')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -33,7 +50,7 @@ jobs:
       - name: Test Daylight routing without signing credentials
         run: python3 -B -m unittest discover -s .github/daylight
       - name: Verify the exact product build and reserve capacity for Stable
-        if: inputs.mode != 'check'
+        if: inputs.mode != 'check' && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ inputs.mode }}
@@ -41,12 +58,24 @@ jobs:
           DIGEST: ${{ inputs.sha256 }}
         run: python3 .github/daylight/check.py source "$TARGET" "$ARTIFACT" "$DIGEST"
 
+      - name: Check the scheduled build in this run
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MACHINE_VERSION: ${{ inputs.machine }}
+          TARGET: ${{ inputs.mode }}
+          ARTIFACT: ${{ inputs.artifact }}
+          DIGEST: ${{ inputs.sha256 }}
+        run: python3 -I -B -c 'import sys; sys.path.insert(0, ".github/daylight"); import cycle; cycle.gate()'
+
   windows:
     needs: gate
     if: needs.gate.result == 'success' && inputs.mode == 'windows'
     concurrency: daylight-windows-signing
     runs-on: ubuntu-24.04
-    timeout-minutes: 255
+    timeout-minutes: 30
+    outputs:
+      request: ${{ steps.submit.outputs.signing-request-id }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -65,7 +94,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
-      - name: Sign Daylight binaries
+      - name: Submit Daylight core signing request
+        id: submit
         uses: signpath/github-action-submit-signing-request@3c306158facd969ebdb385c6845dee38afc2ebf9
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -74,9 +104,67 @@ jobs:
           signing-policy-slug: release-signing
           artifact-configuration-slug: daylight-core-signing
           github-artifact-id: ${{ steps.core.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 7200
-          output-artifact-directory: daylight-core
+          wait-for-completion: false
+          wait-for-completion-timeout-in-seconds: 900
+      - name: Inspect the SignPath request for reviewers
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          REQUEST: ${{ steps.submit.outputs.signing-request-id }}
+          ARTIFACT_ID: ${{ steps.core.outputs.artifact-id }}
+        run: python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-core-signing "$ARTIFACT_ID"
+
+  approve-core:
+    needs: windows
+    if: needs.windows.result == 'success' && inputs.mode == 'windows'
+    environment: daylight-signpath-approval
+    concurrency: daylight-windows-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Approve and wait for signed Daylight core
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}
+          REQUEST: ${{ needs.windows.outputs.request }}
+        run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-core-signing
+      - name: Download signed Daylight core
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          REQUEST: ${{ needs.windows.outputs.request }}
+        run: python3 .github/daylight/signpath.py download "$REQUEST" daylight-core setup.exe core/floorp-daylight.exe core/updater.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-windows-core-signed
+          path: daylight-core/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  assemble:
+    needs: approve-core
+    if: needs.approve-core.result == 'success' && inputs.mode == 'windows'
+    concurrency: daylight-windows-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      request: ${{ steps.submit.outputs.signing-request-id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Verify unsigned Windows installer tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ inputs.artifact }}
+          DIGEST: ${{ inputs.sha256 }}
+        run: python3 .github/daylight/check.py unpack "$ARTIFACT" "$DIGEST" windows
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: daylight-windows-core-signed
+          path: daylight-core
       - name: Assemble Daylight installer
         run: |
           set -euo pipefail
@@ -91,7 +179,8 @@ jobs:
           path: floorp-daylight-windows-x86_64.installer.exe
           if-no-files-found: error
           retention-days: 1
-      - name: Sign Daylight installer
+      - name: Submit Daylight installer signing request
+        id: submit
         uses: signpath/github-action-submit-signing-request@3c306158facd969ebdb385c6845dee38afc2ebf9
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -100,9 +189,37 @@ jobs:
           signing-policy-slug: release-signing
           artifact-configuration-slug: daylight-stub-signing
           github-artifact-id: ${{ steps.installer.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 7200
-          output-artifact-directory: daylight-signed
+          wait-for-completion: false
+          wait-for-completion-timeout-in-seconds: 900
+      - name: Inspect the SignPath request for reviewers
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          REQUEST: ${{ steps.submit.outputs.signing-request-id }}
+          ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}
+        run: python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-stub-signing "$ARTIFACT_ID"
+
+  approve-installer:
+    needs: assemble
+    if: needs.assemble.result == 'success' && inputs.mode == 'windows'
+    environment: daylight-signpath-approval
+    concurrency: daylight-windows-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Approve and wait for signed Daylight installer
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}
+          REQUEST: ${{ needs.assemble.outputs.request }}
+        run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-stub-signing
+      - name: Download signed Daylight installer
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          REQUEST: ${{ needs.assemble.outputs.request }}
+        run: python3 .github/daylight/signpath.py download "$REQUEST" daylight-signed floorp-daylight-windows-x86_64.installer.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: daylight-windows-signed
@@ -157,8 +274,8 @@ jobs:
           retention-days: 1
 
   verify-windows:
-    needs: windows
-    if: needs.windows.result == 'success' && inputs.mode == 'windows'
+    needs: approve-installer
+    if: needs.approve-installer.result == 'success' && inputs.mode == 'windows'
     runs-on: windows-2025
     timeout-minutes: 15
     steps:

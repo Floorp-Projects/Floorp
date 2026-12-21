@@ -15,6 +15,7 @@ import secrets
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 
 import backup
@@ -114,15 +115,38 @@ def _install(package, root, expected, *, native_shortcuts=False):
     return binary
 
 
+def _drain_guest(stream):
+    """Drain inherited Windows output handles without storing or forwarding untrusted text."""
+    categories = (b"out of memory", b"failed to launch", b"crash", b"ipc error",
+                  b"channel error", b"timeout", b"assertion", b"failed to start")
+    seen = set()
+    with stream:
+        for line in iter(lambda: stream.readline(8192), b""):
+            sample = line.lower()
+            seen.update(tag for tag in categories if tag in sample)
+    if seen:
+        print("Windows browser diagnostic flags:", ", ".join(tag.decode() for tag in sorted(seen)),
+              flush=True)
+
+
 @contextmanager
 def _browser(binary, profile, port, expected, events):
     with open(os.devnull, "wb") as log:
         # Let the product choose the startup document and restore the selection.
         # A command-line URL requests a competing navigation on every launch.
-        host = native.HostProcess(binary, binary, profile, profile.parent, log, env=_env(), open_blank=False)
+        windows = (platform.system() == "Windows" and os.environ.get("QA_OFFLINE") == "Windows"
+                   and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                   and os.environ.get("GITHUB_ACTIONS") == "true")
+        host = native.HostProcess(binary, binary, profile, profile.parent,
+                                  subprocess.PIPE if windows else log, env=_env(), open_blank=False)
     client = None
     stage = "marionette-session"
+    reader = None
     try:
+        if windows:
+            reader = threading.Thread(target=_drain_guest, args=(host.process.stdout,), daemon=True)
+            reader.start()
+
         def connect():
             code = host.poll()
             if code is not None:
@@ -174,6 +198,8 @@ def _browser(binary, profile, port, expected, events):
                 client.socket.close()
         finally:
             host.close()
+            if reader is not None and reader.ident is not None:
+                reader.join(timeout=1)
 
 
 START_TAB = """
@@ -202,7 +228,7 @@ function check() {
 """
 
 
-def _bind_start_tab(client):
+def _bind_start_tab(client, *, check_home=False):
     """Bind the visible document before the first content action on a fresh profile."""
     _, wait, _, _ = controls(client)
     stage = "inspect-start-tab"
@@ -242,8 +268,10 @@ def _bind_start_tab(client):
         stage = "bind-start-tab"
         client.switch(handle)  # focus=False keeps the user's selection intact.
         stage = "inspect-start-page"
-        wait("missing-visible-start-page", """document.visibilityState === 'visible' &&
-            document.readyState === 'complete'""")
+        visible = "document.visibilityState === 'visible' && document.readyState === 'complete'"
+        if check_home:
+            visible += " && location.href === 'about:robots'"
+        wait("missing-visible-start-page", visible)
         return panel
     except RuntimeError as exc:
         if stage == "inspect-start-page":
@@ -267,13 +295,13 @@ def _bind_settings_tab(client, starter=None):
         raise Mismatch("wrong-settings-starter")
 
 
-def _navigate(client):
+def _navigate(client, *, check_home=False):
     """Exercise a real link with WebDriver and confirm the independent HTTP receipt."""
     _, wait, _, _ = controls(client)
     with local_pages.serve() as pages:
         stage = "bind-start-tab"
         try:
-            panel = _bind_start_tab(client)
+            panel = _bind_start_tab(client, check_home=check_home)
             stage = "navigate-first-page"
             client.navigate(pages.first)
             # Navigation completion alone does not guarantee a rendered link.
@@ -323,9 +351,9 @@ def _navigate(client):
         return {"loaded": selected is True and actual == pages.last and pages.visits == [pages.first, pages.last]}
 
 
-def _act(client, step, marker):
+def _act(client, step, marker, *, check_home=False):
     if step == "navigate":
-        return _navigate(client)
+        return _navigate(client, check_home=check_home)
     outcome = client.command("WebDriver:ExecuteAsyncScript", {"script": ACTIONS, "args": [step, marker]})["value"]
     if not isinstance(outcome, dict) or not outcome or any(type(v) is not bool for v in outcome.values()):
         raise Regression("operation-error")
@@ -477,6 +505,21 @@ def _case(index, case, candidate, binary, previous, output, proof):
                 raise ValueError("Backup settings need a separate profile")
             prefs.update(backup.PREFS)
         starter = None
+        panel_home = (platform.system() == "Windows" and case["fixture"] == "fresh"
+                      and case["key"] in {"panel-sidebar.restored-tabs", "panel-sidebar.vertical-tabs",
+                                          "explore.interaction"}
+                      and steps[:2] == ["startup", "navigate"])
+        if panel_home:
+            # A remote placeholder may have no document to bind on Windows.
+            # Seed a real document before first launch, outside the HTTP ledger.
+            # Never put this in user.js: reapplying it would overwrite the
+            # homepage and restore mode saved by the prefs action on restart.
+            (profile / "prefs.js").write_text(
+                'user_pref("browser.startup.page", 1);\n'
+                'user_pref("browser.startup.homepage", "about:robots");\n'
+                'user_pref("startup.homepage_welcome_url", "");\n'
+                'user_pref("startup.homepage_welcome_url.additional", "");\n',
+                encoding="utf-8")
         if platform.system() == "Windows" and ("recent-backup" in steps or "pwa-cancel" in steps):
             # Never prime the backup history or the app URL. The settings
             # tab uses a separate server, origin and request ledger.
@@ -521,6 +564,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
 
                 with local_pages.serve() as pages:
                     ctx = Scenario(case["key"], profile, prefs, pages, launch, capture)
+                    ctx.steps = tuple(case["steps"])
                     if ctx.key.startswith("pwa.") and not ctx.isolated_guest:
                         raise ValueError("Offline hosted guest required")
                     if case["automation"] == "generated":
@@ -573,7 +617,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
                             values = dict(first_page_saved=True, followed_link=True, manual_backup=True,
                                           current_history=history == backup.EXPECTED_HISTORY)
                         else:
-                            values = _act(client, step, marker)
+                            values = _act(client, step, marker, check_home=panel_home)
                         # Persist the verdict before capture and process shutdown.
                         # Neither can downgrade a product failure to an outage.
                         if not all(values.values()):

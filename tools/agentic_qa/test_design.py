@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import design
-from design_schema import AXES, validate_design
+from design_schema import AXES, compile_case, qualitative, validate_design, verification
 
 
 BASE, HEAD = "a"*40, "b"*40
@@ -80,6 +80,119 @@ class Peer:
                 return answer if isinstance(answer, str) else json.dumps(answer)
 
         return Client()
+
+
+class VerificationTests(unittest.TestCase):
+    def test_step_contract_is_not_a_model_choice(self):
+        case = proposal()["cases"][0]
+        case["steps"].extend([
+            dict(op="panel_off", expect=dict(named=True, tablist=True, panel=False)),
+            dict(op="inspect_accessibility", expect=dict(named=True, tablist=True, page="first",
+                 accessibleName="First", selectedState=True, tabRole=True, listRole=True))])
+        item = compile_case(case)
+        proof = verification(dict(item, visual={}, method="skip"))
+        self.assertEqual(set(proof["visual"]), {"s3"})
+        self.assertEqual([a["at"] for a in proof["assertions"]], ["s" + str(i) for i in range(5)])
+        self.assertEqual([a["expect"] for a in proof["assertions"]], [s["expect"] for s in case["steps"]])
+        self.assertIn("Gecko", proof["assertions"][-1]["method"])
+        self.assertTrue(all(a["evidence"] for a in proof["assertions"]))
+        item["steps"][3]["expect"].pop("panel")
+        with self.assertRaises(ValueError):
+            verification(item)
+
+    def test_fixed_visual_contract_uses_stage_names(self):
+        self.assertEqual(set(qualitative(dict(automation="browser", key="workspaces.reopen-layout", steps=["open"]))),
+                         {"collapsed", "panes"})
+        self.assertIn("*", qualitative(dict(automation="browser", key="unknown")))
+        self.assertEqual(set(qualitative(dict(automation="device", key="daylight.product-isolation", steps=["test"]))),
+                         {"contact", "baseline", "results"})
+
+    def test_machine_only_interactions_and_readability_requirements(self):
+        smoke = dict(automation="auto", steps=["startup", "tabs"], expect=dict(ready=True, tab_roundtrip=True))
+        self.assertEqual(qualitative(smoke), {})
+        restored = dict(automation="auto", steps=["startup", "navigate", "sidebar", "tabs",
+                                                "prefs", "restart", "restore", "restored-sidebar"])
+        self.assertEqual(set(qualitative(restored)), {"5", "8"})
+        backup = dict(automation="browser", key="workspaces.upgrade-workspace-backup", steps=["upgrade"])
+        self.assertEqual(set(qualitative(backup)), {"reopened", "back", "forward"})
+
+
+class FormatTests(unittest.IsolatedAsyncioTestCase):
+    async def complete(self, raw, issues, repaired, budget=None, current=None):
+        schema = design._schema("review", ["1"], paths=["tabs.ts"], case_ids=["test"])
+        tools = [dict(function=dict(name="qa_review", parameters=schema))]
+        self.calls = []
+        calls = self.calls
+
+        class Provider:
+            async def complete_qa_candidate(self, messages, tools):
+                calls.append(messages)
+                return (raw, issues) if len(calls) == 1 else (json.dumps(repaired), [])
+
+        return await (budget or design.FormatBudget()).complete(
+            Provider(), [], tools, ["1"], current or AsyncMock(return_value=True))
+
+    async def test_format_only_and_one_budget_across_turns(self):
+        good = dict(reviewed=["1"], verdict="Passed", path="tabs.ts", case_id="test",
+                    report="Selection has all expected transitions.")
+        budget = design.FormatBudget()
+        raw = json.dumps(dict(good, reviewed=["1", "1"]))
+        issues = [("maxItems", "reviewed"), ("uniqueItems", "reviewed")]
+        self.assertEqual(json.loads(await self.complete(raw, issues, good, budget)), good)
+        self.assertEqual(len(self.calls), 1)
+        self.assertTrue(budget.used)
+        with self.assertRaises(ValueError):
+            await self.complete(raw, issues, good, budget)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(json.loads(await self.complete(raw, issues,
+            dict(good, report="Different statement about tabs."))), good)
+        self.assertEqual(len(self.calls), 1)
+
+        syntax = json.dumps(good)[:-1] + ",}"
+        self.assertEqual(json.loads(await self.complete(syntax, [("invalid-json", "other")], good)), good)
+        with self.assertRaises(ValueError):
+            await self.complete(syntax, [("invalid-json", "other")], dict(good, report="Changed claim"))
+        long = json.dumps(dict(good, report=" " * 400 + good["report"]))
+        self.assertEqual(json.loads(await self.complete(long, [("maxLength", "report")], good)), good)
+
+    async def test_proposal_can_shorten_only_over_budget_prose(self):
+        good = dict(proposal(), reviewed=["1"])
+        original = deepcopy(good)
+        original["cases"][0]["rationale"] *= 12
+        original["impact"][AXES[0]] *= 20
+        tools = [dict(function=dict(name="qa_design", parameters=design._schema("design", ["1"])))]
+
+        class Provider:
+            async def complete_qa_candidate(self, messages, tools):
+                if not messages:
+                    return json.dumps(original), [("maxLength", "impact"), ("maxLength", "rationale")]
+                return json.dumps(after), []
+
+        async def complete():
+            return await design.FormatBudget().complete(Provider(), [], tools, ["1"], AsyncMock(return_value=True))
+
+        after = deepcopy(good)
+        self.assertEqual(json.loads(await complete()), good)
+        after["cases"][0]["steps"][0]["expect"]["named"] = 1
+        with self.assertRaisesRegex(ValueError, "fields"):
+            await complete()
+
+    async def test_no_reassessment_of_unknown_missing_or_rejected_evidence(self):
+        good = dict(reviewed=["1"], verdict="Passed", path="tabs.ts", case_id="test",
+                    report="Selection has all expected transitions.")
+        for change in (dict(verdict="Revise"), dict(verdict="Inconclusive"), dict(reviewed=[]),
+                       dict(reviewed=["2", "2"]), dict(reviewed=["1", "2"])):
+            raw = json.dumps(dict(dict(good, reviewed=["1", "1"]), **change))
+            with self.assertRaises(ValueError):
+                await self.complete(raw, [("uniqueItems", "reviewed")], good)
+            self.assertEqual(len(self.calls), 1)
+        with self.assertRaises(ValueError):
+            await self.complete('{"verdict":"Failed",', [("invalid-json", "other")], good)
+        self.assertEqual(len(self.calls), 1)
+        with self.assertRaises(ValueError):
+            await self.complete(json.dumps(dict(good, reviewed=["1", "1"])), [("uniqueItems", "reviewed")],
+                                good, current=AsyncMock(return_value=False))
+        self.assertEqual(len(self.calls), 1)
 
 
 class DesignTests(unittest.IsolatedAsyncioTestCase):
@@ -175,6 +288,10 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(limits, [1200, 180, 180, 10, 10])
         for (role, _), (system, _) in zip(peer.calls, peer.prompts, strict=True):
             self.assertEqual("full replacement plan" in system, role == "design")
+            self.assertIn("panel_on and panel_off directly write floorp.panelSidebar.enabled", system)
+            self.assertIn("They do not click a UI toggle", system)
+            self.assertIn("PR targets: linux-x64, macos-arm64, windows-x64", system)
+            self.assertIn("Stable only: linux-arm64, macos-x64", system)
 
     async def test_remaining_time_after_freshness_check_bounds_review_even_on_revision(self):
         for remaining in (25.5, 0):
@@ -421,6 +538,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([role for role, _ in peer.calls], ["design", "review"])
         design_input, review = [data for _, data in peer.calls]
         self.assertEqual(review["proposal"], proposal())
+        self.assertEqual(review["verification"], {"select-last": verification(compile_case(proposal()["cases"][0]))})
         self.assertEqual(review["inputs"], design_input["inputs"])
         self.assertEqual(review["description"], DESCRIPTION)
         self.assertEqual([review["base"], review["head"]], [BASE, HEAD])

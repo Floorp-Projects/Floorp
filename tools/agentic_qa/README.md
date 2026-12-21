@@ -14,6 +14,29 @@ exercises adapters and shadow reports a separate status. Neither establishes
 production readiness. Keep the Firefox cohort, native Runtime checks, browser
 integration, signing, bundle verification and release approvals enabled.
 
+## QA infrastructure measurements
+
+The [integration workflow](../../.github/workflows/colocated_runner_test.yml)
+calls the [measurement workflow](../../.github/workflows/qa_infrastructure.yml)
+on every PR and merge group, in parallel with browser checks. The protected
+queue verifier requires successful integration, so a measurement failure
+blocks the queue verdict. This also covers changes that mix browser and QA
+code. It never removes a browser test, platform, device or release requirement.
+The PR run checks the two parents of the proposed merge. The queue run checks
+the queue base and generated revision. Both check the tree before and after
+execution and require a clean tracked checkout.
+
+The [fixed probes](infra_checks.py) exercise receipt validation, device selection,
+offline exclusions, signed recovery, exact execution, preservation of the mandatory matrix, build provenance,
+stale revisions, final revalidation and the product control comparisons. A missing
+test, skip, expected failure or unexpected result fails the job. Review the job
+summary and the `qa-infrastructure-<run>-<attempt>` artifact. It records the base,
+head, checkout revision, tree and outcome of each probe.
+
+This job executes candidate code with read-only permissions. Treat its artifact
+as untrusted CI evidence. It cannot grant a signed Mira verdict, replace a
+protected probe or authorize a merge. A failed audit still blocks promotion.
+
 ## How a PR becomes a test plan
 
 1. [PR QA candidate](../../.github/workflows/pr_qa_candidate.yml) builds
@@ -37,6 +60,8 @@ integration, signing, bundle verification and release approvals enabled.
    nonempty added or removed line from a changed path. The [schema](design_schema.py)
    checks these references and every typed expectation. An unverifiable
    line or unsupported behavior blocks planning.
+   A scenario can match an existing fixed or Stable test when the same
+   behavior matters for the PR. Such a match does not demonstrate new coverage.
 4. A fresh Mira reviewer checks the proposal against every assigned input.
    A multi-part review also checks joint effects after all parts pass.
    `Revise` sends findings to the designer once. The new proposal must
@@ -72,9 +97,11 @@ schema extension before it can receive coverage.
 ### Execution and decision
 
 The [Ubuntu controller](../../.github/workflows/agentic_qa.yml) freezes the
-required cases and their expectations. The [execution role](../../.agents/skills/floorp-qa-run/SKILL.md)
-orders all cases and can add one optional interaction of 2–4 distinct
-operations from applicable affected cases, beginning with startup.
+required cases and their expectations. For PRs the controller schedules every audited case
+once, affected cases first. It derives one additional interaction when a
+single target supports 2–4 distinct affected operations starting with startup.
+The agent designs the PR scenarios and responds to actual probe observations.
+Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md).
 
 - **Probe.** The first generated PR case runs on its first target. Stable
   uses a bounded diagnostic sequence selected from supported actions.
@@ -83,8 +110,9 @@ operations from applicable affected cases, beginning with startup.
   the result and a separate model session inspects the images.
 - **Adapt.** The controller supplies measured observations, image findings,
   impact and operation schema to a fresh session. It proposes one follow-up
-  on the probe target with a stated risk and a different step sequence. A
-  separate auditor must approve it with no findings. The adapted plan binds
+  on the probe target with a stated risk and a cited observation. Repeating
+  a planned sequence in a fresh profile preserves every expected value.
+  The additional execution cannot erase a failure. A separate auditor must approve it with no findings. The adapted plan binds
   the initial digest, probe receipts, observations and follow-up.
 - **Run.** Each applicable target runs the full frozen batch, including
   generated cases and the required follow-up where assigned. The probe
@@ -105,10 +133,17 @@ operations from applicable affected cases, beginning with startup.
   navigation. DOM attributes cannot substitute for these measurements.
 - **Verify.** [The contract](contract.py) checks the returned target set,
   case bindings, action logs, package identity, shutdown, observations and
-  PNGs. [Visual review](visual.py) removes ancillary PNG metadata and requires
-  a specific consistent observation for every submitted image in order.
-  [The pixel reader](vision_report.py) examines each complete screenshot
-  and additionally reads a right-edge crop for generated panel observations.
+  PNGs. [Verification policy](verification.py) derives the expected values,
+  checkpoints, methods and required evidence from each sealed case. Mira
+  audits the design. Every image remains in the bound action log. Machine
+  checks decide state, ordering, persistence, timing and file contents.
+  [The pixel reader](vision_report.py) processes only qualitative checkpoints,
+  such as obscured controls, clipping and visual separation. Only those
+  captures and their local measurements reach individual visual review.
+  Other frames retain hashes without a model judgment. Probe designers can
+  cite any measured step. An independent session reviews the structured
+  results against change intent. Publication reconstructs the complete
+  capture inventory and requires every designated judgment.
   Within the outer 40 pixels, a visible rail must have at least three
   separate bands of contrast (72 levels in a color channel across at least
   three consecutive rows). A flat crop or explicit absence of icons
@@ -132,7 +167,11 @@ operations from applicable affected cases, beginning with startup.
   A fresh read-only job downloads that exact artifact ID, verifies the
   sealed plan and verdict hashes, recomputes every result from the product
   archives and rechecks the current candidate before returning a pass.
-- **Report.** Only the separate status writer has statuses write access.
+- **Report.** The PR and queue writers alone have statuses write access.
+  The PR writer binds its success to the actual build tree and status ID.
+  The queue writer checks the single squash entry, latest status in the same
+  rollout mode, protected run and matching artifacts. The current main, PR
+  head, description and exact queued tree must still agree before publication.
   It checks the live PR and records success or failure on the source head
   with an Actions link when identity can be established. Missing status,
   stale evidence and a blocked required result cannot satisfy enforcement.
@@ -328,7 +367,19 @@ will fit, or that a provider has remaining quota.
 
 - PR design accepts up to 300 changed files, 30,000 additions plus deletions
   and 12,000 characters of title and body combined. Additional related
-  context is limited to eight files, 48 KiB each and 96 KiB total.
+  context is limited to eight files and 96 KiB total. Changed files in
+  `browser-features/chrome/common/` allow 64 KiB each, all others 48 KiB.
+  If any required source is unavailable or exceeds the budget, the device
+  decision requires review. A description edit can refresh the design but
+  retains the signed device decision (including unresolved impact) for
+  the same base, head, change inventory and policy. The refreshed review
+  links the earlier evidence. Operator recovery after a transient static
+  audit failure also retains the prior signed decision for that comparison.
+  A legacy exclusion incompatible with a
+  required full matrix triggers a fresh design within the existing delivery
+  limit. An unresolved decision stays unresolved. Display notes may be
+  shortened to fit the signed design and decision. The controller still
+  validates the decision.
   At most 12 portions, two proposals, 24 portion reviews and two combined
   reviews fit within the **1,200 second** design deadline. Inspection turns allow
   120 seconds. Design and independent review turns allow 180 seconds, each with 160,000 input bytes and 32,768 answer bytes.
@@ -424,16 +475,53 @@ coverage. An applicable PR needs a complete signed delivery from a trusted
 lab before it can pass. Never use unsigned packages, model
 statements, fabricated rows or an exemption to fill the gap.
 
-Only complete changes to the explicitly allowed UI and test paths in
-[daylight_scope.py](daylight_scope.py) can qualify for exclusion. Daylight
-ships Floorp code. Shared updater, authentication, registration, signing,
-packaging, branding, CI, dependencies and unknown changes retain
-the full requirement. After a passing full coverage audit Mira separately
-assesses every file and all nine impact areas. Only a signed
-`DAYLIGHT_SCOPE=UNAFFECTED` plus the controller's independent path check
-allows omission of the known Daylight device cases. Uncertainty keeps
-the matrix. The plan identifies omitted keys. Exclusion never counts as
-execution or changes Stable coverage.
+### PR risk selection
+
+The protected controller and Mira independently evaluate the complete base/head
+comparison. Shared UI still needs all applicable browser checks, including
+restart and interaction tests. Shipping the same code in two products does
+not alone require device evidence. The PR intake summary names each selected
+and excluded device case and links to the signed review. Selection runs again
+against the current diff and receipt before acceptance.
+
+| Evidence | Device obligations |
+| --- | --- |
+| Complete UI changes and signed `DAYLIGHT_SCOPE=UNAFFECTED` | No native cases. All browser checks remain. |
+| Signed branding impact | Product isolation, update route and signed full update. |
+| Signed shared updater impact | Update route, signed full update, elevated and macOS channels, product isolation, scheduled delivery (Linux x64). |
+| Other affected areas, including signing and packaging | All device cases. |
+| Recognized product and delivery changes | Full device matrix regardless of a narrower model recommendation. |
+| Unclassified paths, missing context, unknown impact or invalid receipt | Stop for review. Resolve the evidence gap in a new reviewed revision. A person cannot override the gate. |
+
+The union of all affected areas applies. `daylight_scope.py` checks both
+sides of complete patches, changed import edges, helper reachability, entry
+points and sensitive mechanisms. Only bounded feature-local changes may be
+nominated, including accompanying browser specs, additive scenario steps
+and hosted interaction adapters. Mira checks the changed HEAD sources and
+device definitions for indirect impact in a separate turn. A partial or
+missing response cannot authorize any exclusion. Device selections never
+count as executions. Daylight publication still requires the entire matrix,
+and Stable coverage is unchanged.
+
+For a machine design, one interrupted impact request may be retried before
+signing after rechecking the comparison. Invalid or unknown answers are
+never resampled. Complete content-changing renames between known product
+paths and product patches up to 30,000 changed lines and 1 MiB can only
+require every device. The smaller UI exclusion limits remain unchanged.
+Known product changes alongside verified local UI changes still require the
+full matrix. A partial selection must name the exact complement of the
+retained device cases in the sealed plan. Both worker and controller can
+reconstruct one absent modified-file patch from the matching comparison
+and pinned blobs. Partial or inconsistent patch data still blocks intake.
+On redelivery a signed passing design predating the scope field may be
+refreshed within the existing receipt limit. Negative or explicitly unresolved
+decisions cannot be retried by redelivering the same comparison.
+
+Run `python -m unittest test_mira_worker.Delivery.test_publication_selection_and_legacy_redelivery`
+from this directory with OpenSSL for the local publication contract.
+It uses ephemeral signatures and simulated API responses. Live validation
+requires the signed review, selection summary and run-bound case artifacts
+from the protected workflow for the actual candidate.
 
 **Dedicated lab interface.** The production lab is a separate trust boundary.
 A designated lab must consume only the final `qa-adapt-<run>-<attempt>` plan
@@ -506,6 +594,28 @@ policy with CI. The model process must never receive signing credentials.
 Linux controllers require OpenSSL 3. Use one worker per persistent queue.
 Verify startup identities in the service journal and log only bounded
 stage, revision, portion, size, timing and verdict diagnostics.
+
+### Workspace startup observations
+
+Use `inspect_workspace` in a normal window to check completed startup,
+the document and browser controls, visible tab count and the selected tab's
+membership in the current workspace. This reads the resulting state. The
+window readiness unit tests cover observer timing and cancellation.
+
+### Packaged Web App address checks
+
+The protected runner records the exact drag range before opening the native
+Copy menu inside it. A changed range, missing field and unavailable Copy
+command are distinct failures. Dismiss this menu without copying. The next
+gesture owns the disposable guest clipboard.
+
+The original five steps select all before copying on both launches. The
+additional restart step declared by `auto_address.RESTART_STEP` requires
+a collapsed selection instead on the second launch. Observe the same trusted
+context-menu event before and after the field handler. Require full selection
+before activating Copy and verify the paste in a fresh page. The controller
+preserves mandatory steps across revisions. An unrecognized extension cannot
+fall back to the original five steps. No candidate code is loaded by the runner.
 
 ### Generated Web App address checks
 
