@@ -16,6 +16,7 @@ import {
 import { PanelNavigator } from "../panel-navigator.ts";
 import { getFloatingAutoHeight } from "../components/floating.tsx";
 import { gFlexOrder } from "../../flex-order/flex-order.tsx";
+import { waitFor } from "../../workspaces/test/workspace-last-tab-test-utils.ts";
 import {
   assert,
   assertApprox,
@@ -148,6 +149,56 @@ async function testCompletedResizePersists(): Promise<void> {
       );
     }
   });
+}
+
+async function testExternalPreferenceRoundTrip(): Promise<void> {
+  const pref = "floorp.panelSidebar.enabled";
+  const vertical = "sidebar.verticalTabs";
+  const saved = [pref, vertical].map((name) => ({
+    name,
+    present: Services.prefs.prefHasUserValue(name),
+    value: Services.prefs.getBoolPref(name, false),
+  }));
+  const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+    "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  ) as { PrivateBrowsingUtils: { isWindowPrivate(win: Window): boolean } };
+  const other = (globalThis as unknown as {
+    OpenBrowserWindow(options: { private: boolean }): Window & {
+      gBrowserInit?: { delayedStartupFinished: boolean };
+    };
+  }).OpenBrowserWindow({ private: true });
+  try {
+    await waitFor(
+      () => Boolean(other.gBrowserInit?.delayedStartupFinished),
+      "private window finishes startup",
+      30_000,
+    );
+    assert(PrivateBrowsingUtils.isWindowPrivate(other), "private window");
+    Services.prefs.setBoolPref(vertical, true);
+    for (const enabled of [true, false, true, false, true]) {
+      // Write through the external API, including duplicates before paint.
+      Services.prefs.setBoolPref(pref, enabled);
+      Services.prefs.setBoolPref(pref, enabled);
+      await waitFor(
+        () =>
+          isPanelSidebarEnabled() === enabled &&
+          [document, other.document].every((doc) =>
+            Boolean(doc.getElementById("panel-sidebar-select-box")) === enabled &&
+            doc.getElementById("sidebar-container") !== null
+          ),
+        `both rails follow ${enabled} while preserving vertical tabs`,
+      );
+      assertEquals(Services.prefs.getBoolPref(pref), enabled, "stored value");
+      assert(Services.prefs.getBoolPref(vertical), "vertical tabs stay on");
+    }
+  } finally {
+    other.close();
+    for (const { name, present, value } of saved) {
+      if (present) Services.prefs.setBoolPref(name, value);
+      else Services.prefs.clearUserPref(name);
+    }
+    await nextFrame();
+  }
 }
 
 async function testFeatureToggleWithVerticalTabs(): Promise<void> {
@@ -1283,6 +1334,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "completed resize persists across closing and recreating panels",
       fn: testCompletedResizePersists,
+    },
+    {
+      name: "external panel preference returns to its initial value in both windows",
+      fn: testExternalPreferenceRoundTrip,
     },
     {
       name:
