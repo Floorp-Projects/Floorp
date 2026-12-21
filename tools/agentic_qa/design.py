@@ -444,6 +444,21 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
         messages[0]["content"] += (" Use reference_matrices only as context for assigned specs. "
                                    "Inspect and cite only assigned inputs.")
     size = _size([messages, tools])
+    if role == "design" and data.get("line_choices"):
+        # Only an exhaustive inventory can constrain generation. Keep the
+        # existing exact intake checks even for transports that ignore oneOf.
+        bindings = [
+            dict(properties=dict(path=dict(enum=[path]), line=dict(enum=list(dict.fromkeys(lines)))))
+            for path, lines in data["line_choices"].items() if lines
+        ]
+        if bindings:
+            case = schema["properties"]["cases"]["items"]
+            case["oneOf"] = bindings
+            constrained = _size([messages, tools])
+            if constrained <= LIMIT:
+                size = constrained
+            else:
+                del case["oneOf"]  # Preserve every input and the original budget.
     if size > LIMIT and "reference_matrices" in data:
         # Prefer direct diff evidence to supplemental copies of the matrix.
         messages[0]["content"] = system

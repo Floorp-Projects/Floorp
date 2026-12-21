@@ -391,6 +391,37 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["notes"][0]["report"],
                          "tabs.ts: Changes last tab. Existing tab tests. Check wrap.")
 
+    async def test_complete_citations_bind_paths_to_exact_changed_lines(self):
+        other = dict(CHANGE, filename="second.ts", patch="@@ -1 +1,2 @@\n--nested\n++  nested\n++  nested",
+                     additions=2)
+        peer = Peer()
+        await self.run_plan(peer, changes=[CHANGE, other])
+        schema, = [prompt[1] for (role, _), prompt in zip(peer.calls, peer.prompts) if role == "design"]
+        case = schema["properties"]["cases"]["items"]
+        choices = case["oneOf"]
+        self.assertEqual([item["properties"] for item in choices], [
+            dict(path=dict(enum=["tabs.ts"]), line=dict(enum=["-selected = 1;", "+selected = last;"])),
+            dict(path=dict(enum=["second.ts"]), line=dict(enum=["--nested", "++  nested"])),
+        ])
+
+    async def test_citation_schema_cannot_displace_design_evidence(self):
+        measure = design._size
+
+        def bounded(value):
+            if isinstance(value, list) and len(value) == 2 and isinstance(value[1], list) and value[1]:
+                tool = value[1][0]
+                if isinstance(tool, dict) and tool.get("function", {}).get("name") == "qa_design":
+                    case = tool["function"]["parameters"]["properties"]["cases"]["items"]
+                    if "oneOf" in case:
+                        return design.LIMIT + 1
+            return measure(value)
+
+        peer = Peer()
+        with patch.object(design, "_size", bounded):
+            await self.run_plan(peer)
+        self.assertEqual(peer.calls[0][1]["line_choices"]["tabs.ts"], ["-selected = 1;", "+selected = last;"])
+        self.assertNotIn("oneOf", peer.prompts[0][1]["properties"]["cases"]["items"])
+
     async def test_large_diff_citations_survive_without_copying_code_into_prose(self):
         patch = CHANGE["patch"] + ("\n+long " + "界" * 80) * 500
         other = dict(CHANGE, filename="second.ts", patch="@@ -1 +1 @@\n--nested\n++nested")
@@ -400,6 +431,8 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         data, = [data for role, data in peer.calls if role == "design"]
         self.assertNotIn("changes", data)
         self.assertNotIn("line_choices", data)
+        schema, = [prompt[1] for (role, _), prompt in zip(peer.calls, peer.prompts) if role == "design"]
+        self.assertNotIn("oneOf", schema["properties"]["cases"]["items"])
         examples = data["line_examples"]
         self.assertLessEqual(design._size(examples), 12000)
         self.assertIn("+selected = last;", examples["tabs.ts"])
