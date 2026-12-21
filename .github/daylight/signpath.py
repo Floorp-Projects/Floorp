@@ -18,6 +18,11 @@ ORGANIZATION = "3b13ba3b-8062-4df7-a4a6-217a5ec352c4"
 PROJECT = "Floorp"
 POLICY = "release-signing"
 REPOSITORY = "https://github.com/Floorp-Projects/Floorp"
+GITHUB_REPO = "Floorp-Projects/Floorp"
+ARTIFACT_NAMES = {
+    "daylight-core-signing": "daylight-windows-core",
+    "daylight-stub-signing": "daylight-windows-installer",
+}
 FAILED = {"Failed", "Denied", "Canceled"}
 STATUSES = {"WaitingForArtifactUpload", "InProgress", "WaitingForApproval",
             "Completed", "Failed", "Denied", "Canceled"}
@@ -127,27 +132,73 @@ def verify_request(info, request_id, config, sha):
     return info
 
 
+def github_run_url():
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    repo = os.environ.get("GITHUB_REPOSITORY", GITHUB_REPO)
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    require(re.fullmatch("[1-9][0-9]*", run), "Invalid GitHub run ID")
+    return f"{server}/{repo}/actions/runs/{run}"
+
+
+def verify_build(info, run_url=None):
+    origin = info.get("origin")
+    require(isinstance(origin, dict), "Missing SignPath origin")
+    build = origin.get("buildData")
+    require(isinstance(build, dict), "Missing SignPath build data")
+    url = build.get("url")
+    expected = (github_run_url() if run_url is None else run_url).rstrip("/")
+    require(isinstance(url, str) and
+            (url.rstrip("/") == expected or url.startswith(expected + "/")),
+            "Unexpected SignPath origin build")
+    return info
+
+
+def get_artifact(artifact_id, token):
+    require(re.fullmatch("[1-9][0-9]{0,18}", artifact_id), "Invalid artifact ID")
+    repo = os.environ.get("GITHUB_REPOSITORY", GITHUB_REPO)
+    url = f"https://api.github.com/repos/{repo}/actions/artifacts/{artifact_id}"
+    with _open("GET", url, token, accept="application/vnd.github+json") as response:
+        require(response.status == 200, "Unexpected GitHub artifact response")
+        return json.loads(response.read())
+
+
+def verify_artifact(artifact_id, config, sha, token):
+    require(config in ARTIFACT_NAMES, "Unexpected SignPath configuration")
+    require(token, "Missing GitHub token")
+    artifact = get_artifact(artifact_id, token)
+    require(str(artifact.get("id")) == artifact_id, "Unexpected GitHub artifact")
+    require(artifact.get("name") == ARTIFACT_NAMES[config], "Unexpected GitHub artifact name")
+    require(artifact.get("expired") is False, "Expired GitHub artifact")
+    run = artifact.get("workflow_run")
+    require(isinstance(run, dict), "Missing GitHub artifact run")
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    require(re.fullmatch("[1-9][0-9]*", run_id) and str(run.get("id")) == run_id,
+            "Unexpected GitHub artifact run")
+    require(run.get("head_sha") == sha, "Unexpected GitHub artifact commit")
+    return artifact
+
+
 def inspect(request_id, config, artifact_id, token, sha, summary_path=None):
     request_id = uuid_value(request_id)
     require(re.fullmatch("[1-9][0-9]{0,18}", artifact_id), "Invalid artifact ID")
     info = get_request(request_id, token)
     verify_request(info, request_id, config, sha)
+    verify_build(info)
     require(info.get("status") not in FAILED, "SignPath request already failed")
     require(info.get("unsignedArtifactLink"), "SignPath has not downloaded the unsigned artifact")
+    verify_artifact(artifact_id, config, sha, os.environ["GH_TOKEN"])
     origin = info["origin"]
     repository = origin["repositoryData"]
-    build = origin.get("buildData") or {}
-    run_url = (os.environ.get("GITHUB_SERVER_URL", "https://github.com") + "/" +
-               os.environ.get("GITHUB_REPOSITORY", "Floorp-Projects/Floorp") +
-               "/actions/runs/" + os.environ.get("GITHUB_RUN_ID", ""))
+    build = origin.get("buildData")
+    run_url = github_run_url()
     text = "\n".join([
         f"### SignPath request `{request_id}`",
         f"- Configuration: `{config}`",
         f"- Status: `{info.get('status')}` (`{info.get('workflowStatus')}`)",
         f"- Signing request: {info.get('webLink')}",
         f"- Origin: `{repository.get('url')}` branch `{repository.get('branchName')}` commit `{repository.get('commitId')}`",
-        f"- Build: {build.get('url')}",
-        f"- GitHub run: {run_url} artifact `{artifact_id}`",
+        f"- Build: {build.get('url')} (matches this run)",
+        f"- GitHub run: {run_url} artifact `{artifact_id}` (verified)",
     ]) + "\n"
     print(text, end="")
     if summary_path:
@@ -156,12 +207,15 @@ def inspect(request_id, config, artifact_id, token, sha, summary_path=None):
     return info
 
 
-def approve(request_id, config, approver_token, ci_token, sha):
+def approve(request_id, config, artifact_id, approver_token, ci_token, sha):
     request_id = uuid_value(request_id)
+    require(re.fullmatch("[1-9][0-9]{0,18}", artifact_id), "Invalid artifact ID")
     require(approver_token, "Missing SignPath approver token")
     require(ci_token, "Missing SignPath submitter token")
     info = get_request(request_id, ci_token)
     verify_request(info, request_id, config, sha)
+    verify_build(info)
+    verify_artifact(artifact_id, config, sha, os.environ["GH_TOKEN"])
     if info.get("status") == "Completed" and info.get("isFinalStatus"):
         print("SignPath request already completed")
         return
@@ -247,8 +301,8 @@ def main(argv=None):
         inspect(argv[1], argv[2], argv[3], env["SIGNPATH_API_TOKEN"],
                 env["GITHUB_SHA"], env.get("GITHUB_STEP_SUMMARY"))
     elif argv[0] == "approve":
-        require(len(argv) == 3, "Expected request and configuration")
-        approve(argv[1], argv[2], env["SIGNPATH_APPROVER_TOKEN"],
+        require(len(argv) == 4, "Expected request, configuration and artifact ID")
+        approve(argv[1], argv[2], argv[3], env["SIGNPATH_APPROVER_TOKEN"],
                 env["SIGNPATH_API_TOKEN"], env["GITHUB_SHA"])
         summary = env.get("GITHUB_STEP_SUMMARY")
         if summary:

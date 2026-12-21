@@ -48,6 +48,16 @@ class Receipt(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     audit.verify(9, BASE, HEAD, CHANGES, lambda _: [row])
 
+    def test_only_covered_prs_require_the_infrastructure_policy(self):
+        changes = [dict(CHANGE, filename="tools/agentic_qa/design.py")]
+        digest = hashlib.sha256(audit.POLICY.encode()).hexdigest()
+        self.assertIn(digest, audit.header(9, BASE, HEAD, CHANGES, "Passed"))
+        header = audit.header(9, BASE, HEAD, changes, "Passed")
+        self.assertNotIn(digest, header)
+        self.assertIn(hashlib.sha256(audit.policy_for(changes).encode()).hexdigest(), header)
+        with patch("design_schema.INFRASTRUCTURE", ("different",)):
+            self.assertNotEqual(header, audit.header(9, BASE, HEAD, changes, "Passed"))
+
     def test_only_valid_outdated_description_is_a_refresh_signal(self):
         from test_design import proposal
         pr = dict(title="Tab selection", body="Last tab")

@@ -396,7 +396,7 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
         if len(payload.encode("utf8")) > 160000:
             raise AuditError(stage, "payload-limit")
         messages = [
-            {"role": "system", "content": audit.POLICY + "\n" + task +
+            {"role": "system", "content": audit.policy_for(changes) + "\n" + task +
              " The worker supplies all inventory totals. Do not estimate or restate counts."
              " Use exactly three fields: verdict, report (12-5000 characters), reviewed."
              " Aim for 1800 characters total in report, never more than 5000 including spaces."

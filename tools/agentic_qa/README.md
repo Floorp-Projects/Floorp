@@ -37,6 +37,35 @@ This job executes candidate code with read-only permissions. Treat its artifact
 as untrusted CI evidence. It cannot grant a signed Mira verdict, replace a
 protected probe or authorize a merge. A failed audit still blocks promotion.
 
+### Signed infrastructure requirements
+
+Changes under `tools/agentic_qa/`, `tools/firefox-product-tests/` and the
+candidate, Agentic QA, infrastructure and colocated runner workflows add the
+fixed probe list to the signed design and audit policy digest. Receipts from
+older policies cannot satisfy or suppress the current review. Unrelated PRs
+keep their existing policy digest. Both sides of renames count. Mira
+reviews the combined plan. Browser scenarios, independent review, device
+classification and the entire applicable regression matrix remain mandatory.
+Unclassified impact requires review. Only complete, non-sensitive edits to
+the existing generator and its unit test can enter independent device scope
+analysis as a generator-only change. Stable requirements are unchanged.
+
+The protected controller checks the latest integration run on this head
+and waits up to 12 minutes for the same active attempt during intake.
+It verifies the called workflow revision, merge parents, tree equality,
+artifact digest and exact passing probe inventory. It binds the run, attempt,
+artifact ID and tree to the plan and verifies them again before verdict.
+A rerun, missing report or mismatched scope blocks promotion. The candidate
+never supplies the protected list of probes. Adding a probe requires changing
+both the signer inventory and the measurement registry together.
+
+GitHub pagination, duplicate responses and replacement attempts are
+controller unit tests in `test_infra_evidence.py`. The browser YAML adapter
+cannot observe GitHub API pages or the controller clock. A YAML scenario
+would require a reviewed adapter with a fixture transport, a controllable
+clock and recorded run identities. Never claim browser coverage of those
+controller decisions through a proxy UI action.
+
 ## How a PR becomes a test plan
 
 1. [PR QA candidate](../../.github/workflows/pr_qa_candidate.yml) builds

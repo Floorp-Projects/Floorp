@@ -16,6 +16,7 @@ from contract import (RUNNERS, binding, canonical, check_plan, digest, write_pla
                       inspect_results, positive, read_json)
 import devin
 import design_schema
+import infra_evidence
 import visual
 import verification
 import daylight_scope
@@ -161,7 +162,7 @@ def pr_cases(items, number, base, head, changes, review, *, report=False):
             reason = "Product or delivery dependencies require all device checks."
         else:
             required = minimum | daylight_scope.selected(marker[0])
-            reason = ("Reviewed UI dependencies have no device impact." if not required else
+            reason = ("Reviewed dependencies have no device impact." if not required else
                       "Independent audit identified device dependencies in " + marker[0].split(":")[1])
     except (ValueError, KeyError, TypeError, IndexError, RuntimeError) as error:
         if report:
@@ -263,6 +264,8 @@ def prepare(run, attempt, sha, source_run, bundle):
     if mode == "pr":
         context["design"] = mira_audit.signed_design(
             github_api(f"pulls/{number}/reviews/{review}"), number, base, head, changes, pr, github_api)
+        if "infrastructure" in context["design"]:
+            context["infrastructure"] = infra_evidence.collect(number, base, head, wait=True)
         context["description"] = (pr.get("title", "") + "\n" + (pr.get("body") or ""))[:12000]
     if mode == "stable":
         context.update(base=base, head=head)
@@ -366,6 +369,8 @@ def instructions(plan):
         generated = [design_schema.compile_case(c) for c in design["cases"]]
         items.extend(generated)
         audit.update(review_id=plan["review_id"], design=design)
+        if "infrastructure" in design:
+            audit["infrastructure"] = context["infrastructure"]
         plan["probe"] = dict(generated[0], targets=generated[0]["targets"][:1])
         plan["change"] = dict(diff=context["diff"], description=context["description"])
         if context.get("daylight_excluded"):
@@ -440,6 +445,12 @@ def recheck(plan):
         design = mira_audit.signed_design(github_api(f"pulls/{plan['pr']}/reviews/{review_id}"),
                                           plan["pr"], plan["base"], plan["head"], changes, pr, github_api)
         require(design == plan["audit"]["design"], "Test design changed")
+        if "infrastructure" in design:
+            proof = infra_evidence.collect(plan["pr"], plan["base"], plan["head"])
+            require(canonical(proof) == canonical(plan["audit"].get("infrastructure")),
+                    "Infrastructure measurements changed")
+        else:
+            require("infrastructure" not in plan["audit"], "Unexpected infrastructure evidence")
         expected.extend(design_schema.compile_case(c) for c in design["cases"])
         require(omitted == plan["audit"].get("daylight_excluded", [])
                 and digest(expected) == digest(plan["cases"]), "PR scope or cases changed")

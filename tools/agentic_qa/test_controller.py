@@ -274,6 +274,51 @@ class Controller(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
 
+    def test_generator_scope_requires_signed_device_analysis_and_current_measurement(self):
+        from infra_checks import PROBES
+        self.changes = [dict(filename="tools/agentic_qa/design.py", status="modified",
+                             additions=1, deletions=1, patch="@@ -1 +1 @@\n-old\n+new")]
+        def get(endpoint):
+            if endpoint == "pulls/9/reviews/111":
+                header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
+                return dict(id=111, body=header + "DAYLIGHT_SCOPE=" + marker + "\n<pre>review</pre>")
+            return self.get(endpoint)
+        self.github.side_effect = get
+        signed = dict(cases=[generated()], impact={}, infrastructure=sorted(PROBES))
+        with patch("controller.inventory", return_value=list(TRACKED.values())), \
+                patch("cases.local", return_value=list(TRACKED.values())), \
+                patch("mira_audit.receipt_verdict", return_value="Passed"), \
+                patch("mira_audit.signed_design", return_value=signed), \
+                patch("infra_evidence.collect", return_value=dict(run=123)) as collect:
+            marker = "REVIEW"
+            with self.assertRaisesRegex(ValueError, "manual review"):
+                self.pr_input()
+            collect.assert_not_called()
+            marker = "UNAFFECTED"
+            plan = self.pr_input()
+            self.assertEqual(plan["context"]["daylight_excluded"], sorted(ci.DAYLIGHT))
+            collect.assert_called_once()
+            for line in ("installer", "from deps import runner", "channel", "device", "runtime"):
+                self.changes[0]["patch"] = "@@ -1 +1 @@\n-" + line + "\n+new"
+                with self.assertRaisesRegex(ValueError, "manual review"):
+                    self.pr_input()
+            collect.assert_called_once()
+
+    def test_infrastructure_measurement_is_rechecked(self):
+        from infra_checks import PROBES
+        self.changes[0]["filename"] = "tools/agentic_qa/design.py"
+        signed = dict(cases=[generated()], impact={}, infrastructure=sorted(PROBES))
+        proof = dict(run=123, attempt=1, tree="f" * 40, artifact=42)
+        with patch("mira_audit.signed_design", return_value=signed), patch(
+                "infra_evidence.collect", return_value=proof) as collect:
+            plan = ci.instructions(self.pr_input())
+            self.assertEqual(plan["audit"]["infrastructure"], proof)
+            collect.assert_called_once_with(9, MAIN, HEAD, wait=True)
+            ci.recheck(plan)
+            collect.return_value = dict(proof, attempt=2)
+            with self.assertRaisesRegex(ValueError, "Infrastructure"):
+                ci.recheck(plan)
+
     def test_pr_rechecks_live_head_review_and_package(self):
         plan = self.pr_plan()
         ci.recheck(plan)

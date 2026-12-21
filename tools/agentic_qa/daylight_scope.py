@@ -165,7 +165,7 @@ def _local(row, paths):
 
 
 def isolated_from_daylight(changes: list[dict]) -> bool:
-    """Nominate only complete UI changes. Mira must independently confirm."""
+    """Nominate complete, isolated changes. Mira must independently confirm."""
     if not isinstance(changes, list) or not 0 < len(changes) <= 24:
         return False
     paths = set()
@@ -175,6 +175,14 @@ def isolated_from_daylight(changes: list[dict]) -> bool:
                 or row.get("previous_filename") is not None):
             return False
         paths.add(row["filename"])
+    # Offline plan generation has no packaging or delivery callers. Only
+    # existing generator files qualify; policy, runners and workflows do not.
+    # Treat both sides of every changed line as evidence, including deletions.
+    if paths <= {"tools/agentic_qa/design.py", "tools/agentic_qa/test_design.py"}:
+        return all(row["status"] == "modified" and _complete(row)
+                   and not re.search(r"(?im)^[+-].*(?:device|channel|product|runtime|packag|"
+                                     r"build|dependenc|subprocess|\bopen\b|__|\\[ux])", row["patch"])
+                   for row in changes)
     # New modules must be reachable through a changed existing UI, never
     # nominated solely by adding a file with a plausible suffix.
     features = {p.split("/")[3] for p in paths if _UI.fullmatch(p)}
