@@ -30,15 +30,34 @@ class Gaps(unittest.TestCase):
                 gr.validate_gaps(plan, self.summary, [self.gap])
 
     def test_reassessment_requires_exact_resolution(self):
-        steps = [dict(op="window_private"), dict(op="inspect_sidebar")]
+        steps = [dict(op="window_private", expect=dict(named=True, tablist=True, windows=2, private=True)),
+                 dict(op="inspect_sidebar", expect=dict(named=True, tablist=True, private=True, vertical=True,
+                      panel=True, panelEnabled=True, sidebar=False, sidebarOpen=False, sidebarVisible=False))]
         request = dict(gaps=[self.gap], cases=[dict(id="private", steps=steps)])
-        row = dict(id="g1", case="generated.private", target="linux-x64", step=1,
-                   reason="Measured the private window sidebar on Linux")
-        gr.check_resolution(request, [row])
+        row = dict(id="g1", case="generated.private", target="linux-x64", step=1)
+        trace = [dict(op=s["op"], actual=deepcopy(s["expect"])) for s in steps]
+        measured = dict(key=row["case"], target=row["target"], status="pass", observed=dict(trace=trace))
+        results = dict(results=[measured], investigate=[])
+        bound = gr.bind_resolution(request, [row], results)
+        self.assertEqual(bound, [dict(row, op="inspect_sidebar", actual=steps[1]["expect"])])
+        gr.check_resolution(request, bound, results)
         for bad in ([], [row, row], [dict(row, step=True)], [dict(row, step=2)],
-                    [dict(row, target="macos-arm64")], [dict(row, case="other")]):
+                    [dict(row, target="macos-arm64")], [dict(row, case="other")],
+                    [dict(row, reason="The normal window was also checked")]):
             with self.assertRaises(ValueError):
-                gr.check_resolution(request, bad)
+                gr.bind_resolution(request, bad, results)
+        for forged in (dict(bound[0], actual=dict(bound[0]["actual"], private=False)),
+                       dict(bound[0], step=0), dict(bound[0], op="window_new"), row):
+            with self.assertRaises(ValueError):
+                gr.check_resolution(request, [forged], results)
+        for bad in (dict(measured, status="fail"), dict(measured, key="other"), dict(measured, observed={}),
+                    dict(measured, target="macos-arm64"), dict(measured, observed=dict(trace=trace[::-1]))):
+            with self.assertRaises(ValueError):
+                gr.bind_resolution(request, [row], dict(results, results=[bad]))
+        # Equality of Python bool and int must never authorize fabricated measurements.
+        trace[1]["actual"]["private"] = 1
+        with self.assertRaises(ValueError):
+            gr.bind_resolution(request, [row], results)
 
 
 class Closure(unittest.TestCase):
@@ -68,9 +87,10 @@ class Closure(unittest.TestCase):
         request = ci.design_extra(parent, original, observation)
         extra = gr.compile_plan(parent, request, signature)
         ci.check_plan(extra, ci.digest(extra), parent["run"], parent["attempt"])
-        result = dict(results=[dict(row, key="generated.reverse")], receipts={}, investigate=[])
-        resolution = dict(id="g1", case="generated.reverse", target=TARGET, step=1,
-                          reason="First page was reached from the last page")
+        trace = [dict(op=s["op"], actual=deepcopy(s["expect"])) for s in case["steps"]]
+        result = dict(results=[dict(row, key="generated.reverse", observed=dict(trace=trace))],
+                      receipts={}, investigate=[])
+        resolution = dict(id="g1", case="generated.reverse", target=TARGET, step=1)
         ci.role.return_value = ("fresh", dict(findings=[], resolved=[resolution]))
         self.enterContext(patch.object(ci.visual, "review", return_value=(None, [])))
         full = ci.review_extra(parent, original, observation, extra, result)
@@ -80,7 +100,18 @@ class Closure(unittest.TestCase):
         self.enterContext(patch.object(ci, "check_results", return_value=result))
         self.enterContext(patch.object(gap_mira, "verify", return_value=signature))
         ci.verify_closure(parent, original, full)
+        log = (tmp / "log").read_text(encoding="utf8")
+        self.assertIn("navigate_first", log)
+        self.assertIn('"page":"first"', log)
+        self.assertNotIn('"page":"last"', log)
+        ci.role.return_value = ("fresh", dict(findings=["Missing evidence"], resolved=[resolution]))
+        blocked = ci.review_extra(parent, original, observation, extra, result)
+        self.assertEqual(blocked["closure"]["review"]["findings"], ["Missing evidence"])
+        with self.assertRaises(ValueError):
+            ci.verify_closure(parent, original, blocked)
         for path, value in [
+            (["review", "resolved", 0, "op"], "navigate_last"),
+            (["review", "resolved", 0, "actual", "page"], "last"),
             (["plan", "attempt"], 99), (["plan", "supplement", "signature", "body"], "changed"),
             (["review", "session"], "designer"), (["review", "resolved"], []),
             (["review", "findings"], ["uncertain"]), (["summary", "results"], []),

@@ -156,7 +156,7 @@ def evidence(identity, mode, status_id, run, attempt, root):
                     and request["observation_sha"] == digest(initial) and request["gaps"] == initial["gaps"]
                     and closure["review"]["findings"] == []
                     and gap_mira.verify(request, github_api) == spec["signature"], "Invalid supplemental receipt")
-            gap_review.check_resolution(request, closure["review"]["resolved"])
+            gap_review.check_resolution(request, closure["review"]["resolved"], closure["summary"])
         expected.update(verdict="pass", plan_sha=digest(plan), verdict_id=verdict_id)
     require(canonical(expected) == canonical(receipt), "Receipt does not bind the current queue tree and status")
 

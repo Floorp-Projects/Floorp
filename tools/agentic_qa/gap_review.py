@@ -34,8 +34,9 @@ Review original evidence and the new measurements together against the original 
 Do not change any expectation or request another round. Any defect, missing gap,
 insufficient evidence or uncertainty is blocking. Return {"findings":[short blocking
 findings],"resolved":[{"id":"g1","case":"generated.case-id","target":"linux-x64",
-"step":0,"reason":"what the measurement proves"}]}. Cite a zero-based measured
-step for every resolved gap and target exactly once. No additional fields.
+"step":0}]}. Cite a zero-based measured step for each resolved gap and target
+exactly once. Only cite a step that directly demonstrates the required outcome
+in the relevant window. Only its measured fields are evidence. No additional fields.
 """
 
 
@@ -112,14 +113,36 @@ def validate_supplement(plan):
         [design_schema.compile_case(c) for c in request["cases"]]), "Changed supplemental actions")
 
 
-def check_resolution(request, resolved):
-    expected = {(g["id"], "generated." + c["id"], t): len(c["steps"])
+def bind_resolution(request, citations, results):
+    """The reviewer selects a step. Only the verified trace can supply its facts."""
+    expected = {(g["id"], "generated." + c["id"], t): c["steps"]
                 for g, c in zip(request["gaps"], request["cases"]) for t in g["targets"]}
-    require(type(resolved) is list and len(resolved) == len(expected), "Incomplete reassessment")
-    for row in resolved:
-        require(type(row) is dict and set(row) == {"id", "target", "case", "step", "reason"}
-                and type(row["step"]) is int and 0 <= row["step"] < expected.pop(
-                    (row["id"], row["case"], row["target"]), 0)
-                and type(row["reason"]) is str and 8 <= len(row["reason"].strip())
-                <= len(row["reason"]) <= 500, "Unverified gap resolution")
+    require(type(citations) is list and len(citations) == len(expected)
+            and results["investigate"] == [] and len(results["results"]) == len(expected),
+            "Incomplete reassessment")
+    traces = {}
+    for result in results["results"]:
+        key = (result["key"], result["target"])
+        require(result["status"] == "pass" and key not in traces, "Unverified supplemental result")
+        traces[key] = result["observed"].get("trace")
+    bound = []
+    for row in citations:
+        require(type(row) is dict and set(row) == {"id", "target", "case", "step"}
+                and all(type(row[k]) is str for k in ("id", "target", "case"))
+                and type(row["step"]) is int, "Invalid step citation")
+        steps = expected.pop((row["id"], row["case"], row["target"]), [])
+        index = row["step"]
+        require(0 <= index < len(steps), "Unverified gap resolution")
+        trace = traces.get((row["case"], row["target"]))
+        require(canonical(trace) == canonical([dict(op=s["op"], actual=s["expect"]) for s in steps]),
+                "Supplemental measurements disagree with approved steps")
+        bound.append(dict(row, op=trace[index]["op"], actual=trace[index]["actual"]))
     require(not expected, "Unresolved gap")
+    return bound
+
+
+def check_resolution(request, resolved, results):
+    require(type(resolved) is list and all(type(row) is dict for row in resolved), "Invalid resolutions")
+    citations = [{k: v for k, v in row.items() if k not in {"op", "actual"}} for row in resolved]
+    require(canonical(resolved) == canonical(bind_resolution(request, citations, results)),
+            "Resolution does not match measured step")

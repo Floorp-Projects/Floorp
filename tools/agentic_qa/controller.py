@@ -643,8 +643,9 @@ def review_extra(plan, summary, observation, extra, results):
         measurements=rows, visual=qualitative(reviews)))
     require(type(answer) is dict and set(answer) == {"findings", "resolved"}
             and type(answer["findings"]) is list, "Invalid reassessment")
+    resolved = [] if answer["findings"] else gr.bind_resolution(request, answer["resolved"], results)
     return dict(observation, closure=dict(plan=extra, summary=results, review=dict(
-        session=session, visual=reviews, findings=answer["findings"], resolved=answer["resolved"])))
+        session=session, visual=reviews, findings=answer["findings"], resolved=resolved)))
 
 
 def verify_closure(plan, summary, observation):
@@ -664,7 +665,7 @@ def verify_closure(plan, summary, observation):
     sessions.extend(v["session"] for v in second["visual"].values() if v["session"])
     require(all(type(s) is str and s.strip() for s in sessions)
             and len(sessions) == len(set(sessions)), "Supplement session reuse")
-    gr.check_resolution(request, second["resolved"])
+    gr.check_resolution(request, second["resolved"], results)
     root = WORK / "supplement-results"
     require(canonical(check_results(extra, root)) == canonical(results), "Changed supplemental evidence")
     verification.verify_observation(extra, root, second)
@@ -672,7 +673,9 @@ def verify_closure(plan, summary, observation):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as log:
         print("## Supplemental verification", file=log)
         for row in second["resolved"]:
-            print(f"- {row['id']} → {row['case']} / {row['target']} / step {row['step']}", file=log)
+            # Only signed identifiers and closed-schema fields, never model prose or browser text.
+            print(f"- {row['id']} → {row['case']} / {row['target']} / step {row['step']} "
+                  f"`{row['op']}` measured `{canonical(row['actual']).decode()}`", file=log)
 
 
 def validated_verdict(plan, summary, observation):
