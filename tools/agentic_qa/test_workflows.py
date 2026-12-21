@@ -213,14 +213,17 @@ class Workflows(unittest.TestCase):
         self.assertEqual(extra["needs"], "authorize")
         self.assertEqual(extra["permissions"], {"contents": "read", "actions": "read"})
         self.assertNotIn("secrets", extra)
-        self.assertEqual(extra["with"]["kind"], "supplement")
-        for key in ("matrix", "plan_id", "plan_sha"):
-            self.assertEqual(extra["with"][key], "${{ needs.authorize.outputs." + key + " }}")
-        product = workflow("agentic_qa_product")["jobs"]
-        for job in ("trial-plan", "verify-trial"):
-            self.assertIn("inputs.kind != 'supplement'", product[job]["if"])
-        self.assertIn("inputs.kind == 'supplement'", product["product"]["if"])
-        self.assertIn("'qa-supplement'", product["product"]["steps"][-1]["with"]["name"])
+        self.assertNotIn("secrets.", str(extra))
+        self.assertNotIn("environment", extra)
+        self.assertEqual(extra["env"]["QA_KIND"], "supplement")
+        self.assertEqual(extra["env"]["QA_PLAN_SHA"], "${{ needs.authorize.outputs.plan_sha }}")
+        self.assertEqual(extra["strategy"]["matrix"]["include"], "${{ fromJSON(needs.authorize.outputs.matrix) }}")
+        self.assertEqual(extra["steps"][4]["with"]["artifact-ids"], "${{ needs.authorize.outputs.plan_id }}")
+        product = workflow("agentic_qa_product")["jobs"]["product"]
+        for step in product["steps"]:
+            if step.get("name") in ("Fetch and verify pinned bytes", "Exercise isolated Floorp profiles"):
+                self.assertIn(step, extra["steps"])
+        self.assertTrue(extra["steps"][-1]["with"]["name"].startswith("qa-supplement-"))
 
     def test_reassessment_is_bound_to_both_batches_and_cannot_fall_back(self):
         jobs = workflow("agentic_qa")["jobs"]

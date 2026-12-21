@@ -21,7 +21,7 @@ permissions:
 jobs:
   # Exercise the real plan and evidence transport without any audit credentials.
   trial-plan:
-    if: github.event_name == 'pull_request' && inputs.kind != 'gate' && inputs.kind != 'probe' && inputs.kind != 'supplement'
+    if: github.event_name == 'pull_request' && inputs.kind != 'gate' && inputs.kind != 'probe'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -49,7 +49,7 @@ jobs:
   product:
     needs: trial-plan
     if: >-
-      !cancelled() && (inputs.kind == 'gate' || inputs.kind == 'probe' || inputs.kind == 'supplement' || needs.trial-plan.result == 'success')
+      !cancelled() && (inputs.kind == 'gate' || inputs.kind == 'probe' || needs.trial-plan.result == 'success')
     name: ${{ inputs.kind }} / ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
@@ -135,14 +135,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ inputs.kind == 'gate' && 'qa-results' || inputs.kind == 'probe' && 'qa-probe' || inputs.kind == 'supplement' && 'qa-supplement' || inputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          name: ${{ inputs.kind == 'gate' && 'qa-results' || inputs.kind == 'probe' && 'qa-probe' || inputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
           path: _dist/agentic-qa/evidence
           if-no-files-found: error
           retention-days: 7
 
   verify-trial:
     needs: [trial-plan, product]
-    if: github.event_name == 'pull_request' && inputs.kind != 'gate' && inputs.kind != 'probe' && inputs.kind != 'supplement'
+    if: github.event_name == 'pull_request' && inputs.kind != 'gate' && inputs.kind != 'probe'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:

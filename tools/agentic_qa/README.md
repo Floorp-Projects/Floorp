@@ -144,6 +144,22 @@ Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md)
   A fresh read-only job downloads that exact artifact ID, verifies the
   sealed plan and verdict hashes, recomputes every result from the product
   archives and rechecks the current candidate before returning a pass.
+- **Close a coverage gap once (PR only).** If all measurements and required
+  visual judgments pass, the final reviewer can identify up to three missing
+  scenarios. Each cites a changed path, affected targets and observations.
+  A fresh designer proposes one bounded experiment per gap. The controller
+  rechecks original evidence before uploading the request. Floorp Review
+  needs Actions read access to fetch this artifact from the protected run.
+  Mira checks the proposal against the live diff, original review and
+  measurements and signs a separate decision. A single claim per attempt
+  bounds the audit to 180 seconds. The controller waits up to 420 seconds.
+  Only approved actions execute in fresh profiles on the same build artifacts.
+  For example, `panel_burst` checks four external preference writes and two
+  change notifications under vertical tabs. It cannot count internal calls.
+  A new session reviews both sets of measurements and cites a measured step
+  per gap and target. The publication job verifies both batches and signatures.
+  No defect, absent evidence, missing test or uncertain result can take this
+  path to a pass. No further round is allowed.
 - **Report.** The PR and queue writers alone have statuses write access.
   The PR writer binds its success to the actual build tree and status ID.
   The queue writer checks the single squash entry, latest status in the same
