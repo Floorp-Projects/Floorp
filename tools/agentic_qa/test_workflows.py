@@ -327,6 +327,15 @@ class Workflows(unittest.TestCase):
         self.assertIn("device_delivery.py", docs)
         self.assertIn("AGENTIC_QA_DEVICE_PUBLIC_KEY", docs)
 
+    def test_scope_annotation_cannot_turn_a_failed_intake_into_a_pass(self):
+        steps = workflow("agentic_qa")["jobs"]["plan"]["steps"]
+        intake, = [s for s in steps if s.get("id") == "intake"]
+        self.assertNotIn("continue-on-error", intake)
+        notice = steps[steps.index(intake) + 1]
+        self.assertEqual(notice["if"], "failure() && steps.intake.outputs.device_review == 'required'")
+        self.assertIn("::error", notice["run"])
+        self.assertNotIn("env", notice)
+
     def test_no_human_qa_path(self):
         for name in ("agentic_qa", "agentic_qa_pr", "agentic_qa_product"):
             for forbidden in ("QA_MAINTAINERS", "agentic-qa-pr-evidence", "fingerprint", "controller.py confirm"):

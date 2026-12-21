@@ -69,6 +69,19 @@ def _stage(metadata, folder, root):
     return run, attempt, selected
 
 
+def _device_scope(changes, omitted):
+    if not omitted:
+        return
+    # Offline replay can check reachability, not authenticate Mira's verdict.
+    selections = {frozenset()}
+    for required in daylight_scope.IMPACT.values():
+        selections |= {prior | required for prior in selections}
+    require(set(contract.DAYLIGHT) == daylight_scope.ALL
+            and daylight_scope.isolated_from_daylight(changes)
+            and any(omitted == sorted(daylight_scope.ALL - keep) for keep in selections),
+            "Invalid Daylight scope")
+
+
 def _plan(initial, run, attempt):
     contract.check_plan(initial, digest(initial), run, attempt)
     require(initial["mode"] == "pr" and "feedback" not in initial
@@ -82,8 +95,7 @@ def _plan(initial, run, attempt):
     audit = initial["audit"]
     design_schema.validate_design(audit["design"], changes)
     omitted = audit.get("daylight_excluded", [])
-    require(not omitted or (omitted == sorted(contract.DAYLIGHT)
-                            and daylight_scope.isolated_from_daylight(changes)), "Invalid Daylight scope")
+    _device_scope(changes, omitted)
     fixed = [c for c in cases.local() if "pr" in c["modes"] and c["key"] not in omitted]
     generated = [design_schema.compile_case(c) for c in audit["design"]["cases"]]
     require(canonical(fixed + generated) == canonical(initial["cases"])

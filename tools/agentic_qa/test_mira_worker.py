@@ -310,6 +310,24 @@ class ReconstructedPatch(unittest.IsolatedAsyncioTestCase):
         get = AsyncMock(side_effect=self.responses.__getitem__)
         await worker.restore_patch(get, [self.row] if rows is None else rows, BASE, HEAD, {"ui.ts": self.after})
 
+    def for_path(self, name):
+        self.compare["files"][0]["filename"] = name
+        for path, response in self.responses.items():
+            if path.startswith("git/trees/"):
+                response["tree"][0]["path"] = name
+        return dict(self.row, filename=name, sha=self.after)
+
+    async def test_controller_recovers_same_verified_product_patch(self):
+        import controller
+        from daylight_scope import ALL
+        row = self.for_path("native/installer/run.cpp")
+        with patch.object(controller, "github_api", side_effect=self.responses.__getitem__):
+            self.assertEqual(await asyncio.to_thread(controller.device_floor, [row], BASE, HEAD), ALL)
+            self.assertNotIn("patch", row)
+            row["sha"] = self.before
+            with self.assertRaisesRegex(worker.AuditError, "head-mismatch"):
+                await asyncio.to_thread(controller.device_floor, [row], BASE, HEAD)
+
     async def test_exact_merge_base_and_verified_pair(self):
         await self.restore()
         self.assertEqual(self.row["patch"], "@@ -1,1 +1,1 @@\n-old\n+new")
@@ -409,7 +427,6 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             dict(verdict="Passed", reviewed=["1.1"], report="ui.ts: common.smoke exercises the new UI"))
         self.enterContext(patch.dict(sys.modules, {
             "httpx": SimpleNamespace(AsyncClient=client),
-            "daylight_scope": SimpleNamespace(isolated_from_daylight=lambda _: False),
             "mira.llm": SimpleNamespace(create_llm=lambda _: self.model),
         }))
         self.enterContext(patch.object(worker, "sources", AsyncMock(return_value={
@@ -432,6 +449,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             data = dict(id=len(self.rows)+1, user=dict(login="floorp-review[bot]", type="Bot", id=369911452),
                         state="COMMENTED", commit_id=HEAD, body=payload["body"])
             self.rows.append(data)
+        elif endpoint in getattr(self, "responses", {}):
+            data = self.responses[endpoint]
         elif endpoint.startswith("pulls/9/reviews?per_page=100&page="):
             page = int(endpoint.rsplit("=", 1)[1])
             data = self.rows[(page - 1) * 100:page * 100]
@@ -440,6 +459,15 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         response = Mock()
         response.raise_for_status.return_value.json.return_value = data
         return response
+
+    async def test_initial_oversize_diff_is_a_signed_partition_failure(self):
+        self.pr["additions"] = 30000
+        self.files = [dict(CHANGE, additions=30000)]
+        await worker.review(*self.args)
+        await worker.review(*self.args)
+        row, = self.rows
+        self.assertIn("partition (diff-limit)", row["body"])
+        self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Inconclusive")
 
     async def test_machine_plan_is_bound_to_signed_review_and_exact_diff(self):
         import test_design
@@ -452,6 +480,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))):
             await worker.review(*self.args)
         row, = self.rows
+        self.assertIn("DAYLIGHT_SCOPE=REVIEW\n<pre>", row["body"])
         def verify(pr, receipt=row):
             return audit.signed_design(receipt, 9, BASE, HEAD, CHANGES, pr, None)
         self.assertEqual(await asyncio.to_thread(verify, self.pr), plan)
@@ -459,6 +488,106 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             verify(dict(self.pr, body="altered"))
         with self.assertRaises(ValueError):
             verify(self.pr, dict(row, body=row["body"].replace("QA_DESIGN_V1=", "QA_DESIGN_V1=x")))
+
+    async def test_publication_selection_and_legacy_redelivery(self):
+        import controller
+        import sys
+        import test_design
+        from test_cases import TRACKED
+        from unittest.mock import Mock
+        from daylight_scope import ALL, IMPACT
+
+        matrix = ".github/daylight/_qa/cases.yaml"
+        for path, ratings, expected in (
+            ("browser-features/chrome/common/pwa/address.ts",
+             {"branding": "affected", "shared_updater": "affected"},
+             IMPACT["branding"] | IMPACT["shared_updater"]),
+            ("browser-features/chrome/common/pwa/address.ts",
+             {"branding": "affected", "dependencies": "unknown"}, None),
+            ("browser-features/chrome/common/pwa/address.ts", {}, set()),
+            ("native/installer/file.cpp", {}, ALL),
+            ("browser-features/chrome/common/tab-stacks/product-id.ts", {}, ALL),
+        ):
+            self.rows.clear()
+            self.files = [dict(CHANGE, filename=path)]
+            self.responses = {}
+            if path.endswith("product-id.ts"):
+                fixture = ReconstructedPatch()
+                fixture.setUp()
+                self.files = [fixture.for_path(path)]
+                self.responses = fixture.responses
+            report = "coverage matches"
+            if expected == set():
+                report = "@" * 12000
+            elif expected and expected != ALL:
+                report = "@" * 11599
+            plan = dict(test_design.proposal(), rounds=1, findings=[])
+            plan["cases"][0].update(path=path, line="+new")
+            answer = self.impact() | ratings | dict(reviewed=[path], reason=path + " affects device routing.")
+            independent = AsyncMock()
+            independent.complete_with_tools.return_value = json.dumps(answer)
+            factory = Mock(side_effect=[self.model, independent] * 5)
+            with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser", matrix: "purpose"})), \
+                    patch("design_context.enrich", AsyncMock(return_value={matrix: "purpose", path: "new"})), \
+                    patch("design.generate", AsyncMock(return_value=plan)), \
+                    patch.object(sys.modules["mira.llm"], "create_llm", factory), \
+                    patch.object(worker, "assess", AsyncMock(return_value=("Passed", report))):
+                await worker.review(*self.args)
+                row, = self.rows
+                prefix = audit.header(9, BASE, HEAD, self.files, "Passed")
+                self.assertTrue(row["body"].startswith(prefix + "DAYLIGHT_SCOPE="), row["body"][:300])
+                # Re-sign a legacy design lacking a scope line. Refresh it once only.
+                legacy = prefix + "<pre>" + row["body"].split("<pre>", 1)[1].split(audit.MARK)[0]
+                if path.endswith("product-id.ts"):
+                    legacy = legacy.replace(prefix, prefix + worker.DAYLIGHT_UNAFFECTED, 1)
+                row["body"] = legacy + audit.MARK + self.sign(legacy.encode()).hex() + " -->"
+                self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Passed")
+                if path.endswith("product-id.ts"):
+                    for error in (TimeoutError(), worker.AuditError("patch", "head-mismatch")):
+                        with patch.object(worker, "restore_patch", AsyncMock(side_effect=error)):
+                            with self.assertRaises(type(error)):
+                                await worker.review(*self.args)
+                        self.assertEqual(self.rows, [row])
+                await worker.review(*self.args)
+                await worker.review(*self.args)
+                self.assertEqual(len(self.rows), 2)
+                attempts = independent.complete_with_tools.await_count
+                original = self.rows[-1]["body"][len(prefix):].partition("\n<pre>")[0]
+                if expected is None:
+                    self.assertEqual(original, "DAYLIGHT_SCOPE=REVIEW")
+                elif expected == ALL:
+                    self.assertEqual(original, "DAYLIGHT_SCOPE=FULL")
+                independent.complete_with_tools.return_value = json.dumps(
+                    self.impact() | dict(reviewed=[path], reason=path + " now appears unrelated."))
+                self.pr["title"] = "Reword the description"
+                await worker.review(*self.args)
+                self.assertEqual(independent.complete_with_tools.await_count, attempts)
+                self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
+                self.assertTrue(self.rows[-1]["body"].startswith(prefix + original + "\n<pre>"))
+                if expected != set() and expected != ALL:
+                    # Repeat the edit from the second signed design, this time
+                    # interrupting static review before operator recovery.
+                    self.rows.pop()
+                    with patch.object(worker, "assess", AsyncMock(
+                            side_effect=worker.AuditError("portion-1", "timeout"))):
+                        await worker.review(*self.args)
+                    failed = self.rows[-1]
+                    self.assertTrue(worker.recoverable(failed, 9, BASE, HEAD, self.files, failed["id"]))
+                    await worker.review(*self.args, retry_id=failed["id"])
+                    self.assertEqual(independent.complete_with_tools.await_count, attempts)
+                    self.assertTrue(self.rows[-1]["body"].startswith(prefix + original + "\n<pre>"))
+                    self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
+                self.pr.pop("title")
+            self.responses[f"pulls/9/reviews/{self.rows[-1]['id']}"] = self.rows[-1]
+            with patch.object(controller, "github_api", side_effect=self.responses.__getitem__):
+                args = list(TRACKED.values()), 9, BASE, HEAD, self.files, self.rows[-1]['id']
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError, "manual review"):
+                        controller.pr_cases(*args)
+                else:
+                    kept, omitted = await asyncio.to_thread(controller.pr_cases, *args)
+                    self.assertEqual(set(omitted), ALL - expected)
+                    self.assertIn("pwa.readonly-address", {i["key"] for i in kept})
 
     async def test_description_refresh_is_signed_deduplicated_and_bounded_per_policy(self):
         import test_design
@@ -590,6 +719,70 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         model.complete_with_tools.return_value = json.dumps(answer | {"dependencies": "unknown"})
         self.assertIsNone(await assess(evidence))
         self.assertEqual(factory.call_count, 2)
+        for dependency, expected in (("unknown", []), ("unaffected", ["branding"])):
+            model.complete_with_tools.return_value = json.dumps(
+                answer | {"branding": "affected", "dependencies": dependency})
+            affected = []
+            with patch("daylight_scope.isolated_from_daylight", return_value=True):
+                reason = await worker.daylight_assessment(factory, None, CHANGES, BASE, HEAD, current,
+                                                          sources=evidence, affected=affected)
+            self.assertEqual(affected, expected)
+            self.assertEqual(reason, answer["reason"] if expected else None)
+
+    async def test_transport_error_after_impact_answer_never_resamples(self):
+        answer = self.impact()
+        answer["reviewed"] *= 2
+        calls = []
+
+        class Client:
+            async def complete_qa_candidate(self, messages, tools):
+                calls.append(1)
+                return json.dumps(answer), [("uniqueItems", "reviewed")]
+
+        current = AsyncMock(side_effect=[True, TimeoutError(), True, True])
+        with patch("daylight_scope.isolated_from_daylight", return_value=True), \
+                patch("mira_worker.asyncio.sleep", AsyncMock()):
+            reason = await worker.daylight_assessment(
+                lambda cfg: Client(), None, CHANGES, BASE, HEAD, current, affected=[],
+                sources={"ui.ts": "new", ".github/daylight/_qa/cases.yaml": "matrix"})
+        self.assertIsNone(reason)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(current.await_count, 2)
+
+    async def test_interrupted_format_correction_never_restarts_impact(self):
+        evidence = {"ui.ts": "new", ".github/daylight/_qa/cases.yaml": "matrix"}
+        formatting = worker.FormatBudget()
+
+        async def interrupted(*args):
+            formatting.used = True
+            raise TimeoutError()
+
+        formatting.complete = AsyncMock(side_effect=interrupted)
+        with patch("daylight_scope.isolated_from_daylight", return_value=True), \
+                patch("mira_worker.asyncio.sleep", AsyncMock()):
+            reason = await worker.daylight_assessment(
+                lambda cfg: self.model, None, CHANGES, BASE, HEAD, AsyncMock(return_value=True),
+                sources=evidence, affected=[], formatting=formatting)
+        self.assertIsNone(reason)
+        formatting.complete.assert_awaited_once()
+
+    async def test_interrupted_scope_rechecks_before_retry(self):
+        from unittest.mock import Mock
+        evidence = {"ui.ts": "new", ".github/daylight/_qa/cases.yaml": "matrix"}
+        for active, first, count, ok in (
+            (True, TimeoutError(), 2, True), (False, TimeoutError(), 1, False),
+            (True, json.dumps(self.impact() | {"branding": "unknown"}), 1, False),
+            (True, "{", 1, False),
+        ):
+            model = AsyncMock()
+            model.complete_with_tools.side_effect = [first, json.dumps(self.impact())]
+            current = AsyncMock(side_effect=[True, active])
+            with patch("daylight_scope.isolated_from_daylight", return_value=True), \
+                    patch("mira_worker.asyncio.sleep", AsyncMock()):
+                reason = await worker.daylight_assessment(Mock(return_value=model), None, CHANGES,
+                                                          BASE, HEAD, current, sources=evidence, affected=[])
+            self.assertEqual(model.complete_with_tools.await_count, count)
+            self.assertEqual(reason is not None, ok)
 
     async def test_uncertain_daylight_evidence_keeps_full_scope_without_retry(self):
         answer = self.impact()

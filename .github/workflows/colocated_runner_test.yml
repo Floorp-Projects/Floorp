@@ -37,6 +37,10 @@ permissions:
   contents: read
 
 jobs:
+  infrastructure:
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    uses: ./.github/workflows/qa_infrastructure.yml
+
   workspace-development:
     if: github.event_name == 'workflow_dispatch' && inputs.workspace_six_only && !inputs.workspace_restart_only
     needs: smoke

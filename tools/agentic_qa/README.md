@@ -14,6 +14,29 @@ exercises adapters and shadow reports a separate status. Neither establishes
 production readiness. Keep the Firefox cohort, native Runtime checks, browser
 integration, signing, bundle verification and release approvals enabled.
 
+## QA infrastructure measurements
+
+The [integration workflow](../../.github/workflows/colocated_runner_test.yml)
+calls the [measurement workflow](../../.github/workflows/qa_infrastructure.yml)
+on every PR and merge group, in parallel with browser checks. The protected
+queue verifier requires successful integration, so a measurement failure
+blocks the queue verdict. This also covers changes that mix browser and QA
+code. It never removes a browser test, platform, device or release requirement.
+The PR run checks the two parents of the proposed merge. The queue run checks
+the queue base and generated revision. Both check the tree before and after
+execution and require a clean tracked checkout.
+
+The [fixed probes](infra_checks.py) exercise receipt validation, device selection,
+offline exclusions, signed recovery, exact execution, preservation of the mandatory matrix, build provenance,
+stale revisions, final revalidation and the product control comparisons. A missing
+test, skip, expected failure or unexpected result fails the job. Review the job
+summary and the `qa-infrastructure-<run>-<attempt>` artifact. It records the base,
+head, checkout revision, tree and outcome of each probe.
+
+This job executes candidate code with read-only permissions. Treat its artifact
+as untrusted CI evidence. It cannot grant a signed Mira verdict, replace a
+protected probe or authorize a merge. A failed audit still blocks promotion.
+
 ## How a PR becomes a test plan
 
 1. [PR QA candidate](../../.github/workflows/pr_qa_candidate.yml) builds
@@ -344,7 +367,19 @@ will fit, or that a provider has remaining quota.
 
 - PR design accepts up to 300 changed files, 30,000 additions plus deletions
   and 12,000 characters of title and body combined. Additional related
-  context is limited to eight files, 48 KiB each and 96 KiB total.
+  context is limited to eight files and 96 KiB total. Changed files in
+  `browser-features/chrome/common/` allow 64 KiB each, all others 48 KiB.
+  If any required source is unavailable or exceeds the budget, the device
+  decision requires review. A description edit can refresh the design but
+  retains the signed device decision (including unresolved impact) for
+  the same base, head, change inventory and policy. The refreshed review
+  links the earlier evidence. Operator recovery after a transient static
+  audit failure also retains the prior signed decision for that comparison.
+  A legacy exclusion incompatible with a
+  required full matrix triggers a fresh design within the existing delivery
+  limit. An unresolved decision stays unresolved. Display notes may be
+  shortened to fit the signed design and decision. The controller still
+  validates the decision.
   At most 12 portions, two proposals, 24 portion reviews and two combined
   reviews fit within the **1,200 second** design deadline. Inspection turns allow
   120 seconds. Design and independent review turns allow 180 seconds, each with 160,000 input bytes and 32,768 answer bytes.
@@ -440,16 +475,53 @@ coverage. An applicable PR needs a complete signed delivery from a trusted
 lab before it can pass. Never use unsigned packages, model
 statements, fabricated rows or an exemption to fill the gap.
 
-Only complete changes to the explicitly allowed UI and test paths in
-[daylight_scope.py](daylight_scope.py) can qualify for exclusion. Daylight
-ships Floorp code. Shared updater, authentication, registration, signing,
-packaging, branding, CI, dependencies and unknown changes retain
-the full requirement. After a passing full coverage audit Mira separately
-assesses every file and all nine impact areas. Only a signed
-`DAYLIGHT_SCOPE=UNAFFECTED` plus the controller's independent path check
-allows omission of the known Daylight device cases. Uncertainty keeps
-the matrix. The plan identifies omitted keys. Exclusion never counts as
-execution or changes Stable coverage.
+### PR risk selection
+
+The protected controller and Mira independently evaluate the complete base/head
+comparison. Shared UI still needs all applicable browser checks, including
+restart and interaction tests. Shipping the same code in two products does
+not alone require device evidence. The PR intake summary names each selected
+and excluded device case and links to the signed review. Selection runs again
+against the current diff and receipt before acceptance.
+
+| Evidence | Device obligations |
+| --- | --- |
+| Complete UI changes and signed `DAYLIGHT_SCOPE=UNAFFECTED` | No native cases. All browser checks remain. |
+| Signed branding impact | Product isolation, update route and signed full update. |
+| Signed shared updater impact | Update route, signed full update, elevated and macOS channels, product isolation, scheduled delivery (Linux x64). |
+| Other affected areas, including signing and packaging | All device cases. |
+| Recognized product and delivery changes | Full device matrix regardless of a narrower model recommendation. |
+| Unclassified paths, missing context, unknown impact or invalid receipt | Stop for review. Resolve the evidence gap in a new reviewed revision. A person cannot override the gate. |
+
+The union of all affected areas applies. `daylight_scope.py` checks both
+sides of complete patches, changed import edges, helper reachability, entry
+points and sensitive mechanisms. Only bounded feature-local changes may be
+nominated, including accompanying browser specs, additive scenario steps
+and hosted interaction adapters. Mira checks the changed HEAD sources and
+device definitions for indirect impact in a separate turn. A partial or
+missing response cannot authorize any exclusion. Device selections never
+count as executions. Daylight publication still requires the entire matrix,
+and Stable coverage is unchanged.
+
+For a machine design, one interrupted impact request may be retried before
+signing after rechecking the comparison. Invalid or unknown answers are
+never resampled. Complete content-changing renames between known product
+paths and product patches up to 30,000 changed lines and 1 MiB can only
+require every device. The smaller UI exclusion limits remain unchanged.
+Known product changes alongside verified local UI changes still require the
+full matrix. A partial selection must name the exact complement of the
+retained device cases in the sealed plan. Both worker and controller can
+reconstruct one absent modified-file patch from the matching comparison
+and pinned blobs. Partial or inconsistent patch data still blocks intake.
+On redelivery a signed passing design predating the scope field may be
+refreshed within the existing receipt limit. Negative or explicitly unresolved
+decisions cannot be retried by redelivering the same comparison.
+
+Run `python -m unittest test_mira_worker.Delivery.test_publication_selection_and_legacy_redelivery`
+from this directory with OpenSSL for the local publication contract.
+It uses ephemeral signatures and simulated API responses. Live validation
+requires the signed review, selection summary and run-bound case artifacts
+from the protected workflow for the actual candidate.
 
 **Dedicated lab interface.** The production lab is a separate trust boundary.
 A designated lab must consume only the final `qa-adapt-<run>-<attempt>` plan

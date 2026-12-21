@@ -350,8 +350,8 @@ class FormatBudget:
             # The provider validated every other field and the exact assigned set
             # was checked above. Never let another generation rewrite the report.
             _check(len(before["reviewed"]) == len(ids), "coverage")
-            _check(current is None or await current() is True, "superseded")
             self.used = True
+            _check(current is None or await current() is True, "superseded")
             LOG.info("QA removed repeated coverage IDs locally")
             return _dump(before)
         # Never combine ambiguous syntax with an opportunity to change prose.
@@ -369,8 +369,8 @@ class FormatBudget:
                          "all risks and evidence. Do not change any other field.")
         repair = [dict(role="system", content=guidance), dict(role="user", content=_dump(before))]
         _check(_size([repair, tools]) <= LIMIT, "turn-limit")
-        _check(current is None or await current() is True, "superseded")
         self.used = True
+        _check(current is None or await current() is True, "superseded")
         LOG.info("QA format correction requested")
         fixed, errors = await candidate(client, repair, tools)
         _check(errors == [] and len(fixed.encode()) <= 32768, "fields")

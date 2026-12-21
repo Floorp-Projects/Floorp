@@ -187,15 +187,62 @@ class Controller(unittest.TestCase):
                 patch("mira_audit.valid_signature", return_value=True) as signature:
             def receipt(text):
                 row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
+            receipt(marker + "<pre>")
+            for failure in ("inventory", "receipt"):
+                rows = deepcopy(list(TRACKED.values()))
+                if failure == "inventory":
+                    next(i for i in rows if i["key"] in ci.DAYLIGHT)["source"] = "moved.yaml"
+                output, summary = self.work / failure, self.work / (failure + ".md")
+                with patch.dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary)):
+                    with self.assertRaisesRegex(ValueError, "manual review"):
+                        ci.pr_cases(rows, 9, MAIN, HEAD, self.changes,
+                                    111 if failure == "inventory" else 112, report=True)
+                self.assertIn("device_review=required", output.read_text())
+                self.assertIn("Manual review required", summary.read_text())
             receipt("<pre>" + marker)
-            check_counts(self.pr_input()["context"]["cases"], 39)
+            with self.assertRaisesRegex(ValueError, "manual review"):
+                self.pr_input()
+            for field in ("REVIEW", "AFFECTED:undeclared", "AFFECTED:dependencies,unknown"):
+                receipt("DAYLIGHT_SCOPE=" + field + "\n<pre>")
+                with self.assertRaisesRegex(ValueError, "manual review"):
+                    self.pr_input()
+            self.assertIn("device_review=required", (self.work / "outputs").read_text())
+            receipt("DAYLIGHT_SCOPE=AFFECTED:shared_updater\n<pre>")
+            summary = self.work / "scope.md"
+            with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)):
+                payload = self.pr_input()
+                partial = payload["context"]
+            # Count tracked targets before instructions adds generated.navigate.
+            check_counts(partial["cases"], 36)
+            expected = [i["key"] for i in partial["cases"]] + ["generated.navigate"]
+            sealed = ci.instructions(payload)
+            self.ask.assert_not_called()
+            self.assertCountEqual([i["key"] for i in sealed["cases"]], expected)
+            ci.recheck(sealed)
+            ci.write_plan(ci.ARTIFACT / "plan.json", sealed)
+            for invalid in ([], sorted(ci.DAYLIGHT), ["daylight.update-route"], ["unknown"]):
+                bad = deepcopy(sealed)
+                bad["audit"]["daylight_excluded"] = invalid
+                with self.assertRaisesRegex(ValueError, "Invalid Daylight exclusion"):
+                    check_plan(bad, digest(bad), bad["run"], bad["attempt"])
+            self.assertEqual(partial["daylight_excluded"], ["daylight.full-mar-package"])
+            self.assertEqual({c["key"] for c in partial["cases"] if c["automation"] == "device"},
+                             set(ci.DAYLIGHT) - {"daylight.full-mar-package"})
+            delivery = [c for c in partial["cases"] if c["key"] == "daylight.scheduled-delivery"]
+            self.assertEqual([c["targets"] for c in delivery], [["linux-x64"]])
+            self.assertIs(delivery[0]["required"], True)
+            self.assertIn("daylight.scheduled-delivery - required", summary.read_text())
+            self.assertIn("daylight.signed-full-update - required", summary.read_text())
+            self.assertIn("daylight.full-mar-package - excluded", summary.read_text())
             receipt(marker + "<pre>")
             prepared = self.pr_input()
             items = prepared["context"]["cases"]
             check_counts(items, 24)
             self.assertEqual(prepared["context"]["daylight_excluded"], sorted(ci.DAYLIGHT))
-            self.ask.return_value = "operator", dict(order=[i["key"] for i in items] + ["generated.navigate"], explore=[])
+            expected = [i["key"] for i in items] + ["generated.navigate"]
             plan = ci.instructions(prepared)
+            self.ask.assert_not_called()
+            self.assertCountEqual([i["key"] for i in plan["cases"]], expected)
             ci.recheck(plan)
             # The protected Linux workflow installs pointer dependencies from
             # the complete serialized plan, including during the probe.
@@ -216,6 +263,13 @@ class Controller(unittest.TestCase):
                 self.pr_input()
             signature.return_value = True
             self.changes[0]["filename"] = ".github/workflows/package.yml"
+            with self.assertRaises(ValueError):
+                self.pr_input()
+            header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
+            receipt(marker + "<pre>")
+            with self.assertRaisesRegex(ValueError, "manual review"):
+                self.pr_input()
+            receipt("DAYLIGHT_SCOPE=FULL\n<pre>")
             check_counts(self.pr_input()["context"]["cases"], 39)
             with self.assertRaises(ValueError):
                 ci.recheck(plan)

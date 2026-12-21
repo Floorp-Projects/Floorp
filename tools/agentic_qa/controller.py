@@ -102,24 +102,76 @@ def require_current_main(expected):
             "Cannot confirm the current main branch for this PR candidate")
 
 
-def pr_cases(items, number, base, head, changes, review):
-    """Apply a signed scope decision only to the known Daylight device cases."""
+def scope_summary(number, review, required, reason):
+    # Only fixed policy text and verified identifiers enter the job summary.
+    path = os.getenv("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    with open(path, "a", encoding="utf8") as out:
+        print("### Daylight device selection\n", reason, file=out)
+        print(f"\n[Independent audit](https://github.com/Floorp-Projects/Floorp/pull/{int(number)}"
+              f"#pullrequestreview-{int(review)})\n", file=out)
+        for key in sorted(DAYLIGHT):
+            print(f"- {key} - {'required' if key in required else 'excluded'}", file=out)
+        print("\nAll applicable browser regressions remain required.", file=out)
+
+
+def device_floor(changes, base, head):
+    # Reproduce the worker's bounded recovery against the same pinned blobs.
+    # Keep the raw file list intact for receipt and later comparison checks.
+    if any(not row.get("patch") for row in changes):
+        import asyncio
+        from mira_worker import restore_patch
+
+        async def get(path):
+            return github_api(path)
+
+        changes = [dict(row) for row in changes]
+        blobs = {row["filename"]: row.get("sha") for row in changes}
+        asyncio.run(restore_patch(get, changes, base, head, blobs))
+    return daylight_scope.floor(changes)
+
+
+def pr_cases(items, number, base, head, changes, review, *, report=False):
+    """Apply only signed selections within the protected device policy."""
     applicable = [item for item in items if "pr" in item["modes"]]
     daylight = [item for item in applicable if item["key"] in DAYLIGHT]
-    if (len(daylight) != len(DAYLIGHT)
-            or not all(item["source"] == ".github/daylight/_qa/cases.yaml"
-                       and item["required"] is True and item["automation"] == "device"
-                       for item in daylight)
-            or not daylight_scope.isolated_from_daylight(changes)):
-        return applicable, []
-    receipt = github_api(f"pulls/{number}/reviews/{review}")
-    require(receipt["id"] == review
-            and mira_audit.receipt_verdict(receipt, number, base, head, changes) == "Passed",
-            "Invalid scope receipt")
-    prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE=UNAFFECTED\n<pre>"
-    if not receipt["body"].replace("\r\n", "\n").startswith(prefix):
-        return applicable, []
-    return [item for item in applicable if item["key"] not in DAYLIGHT], sorted(DAYLIGHT)
+    if not daylight:
+        return applicable, []  # No device rows to filter. scope.assess protects baseline cases.
+    try:
+        require(set(DAYLIGHT) == daylight_scope.ALL
+                and {item["key"] for item in daylight} == set(DAYLIGHT)
+                and len(daylight) == len(DAYLIGHT)
+                and all(item["source"] == ".github/daylight/_qa/cases.yaml"
+                        and item["required"] is True and item["automation"] == "device"
+                        for item in daylight), "Device inventory changed: manual review required")
+        minimum = device_floor(changes, base, head)
+        receipt = github_api(f"pulls/{number}/reviews/{review}")
+        require(receipt["id"] == review
+                and mira_audit.receipt_verdict(receipt, number, base, head, changes) == "Passed",
+                "Invalid scope receipt")
+        prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE="
+        body = receipt["body"].replace("\r\n", "\n")
+        marker = body[len(prefix):].partition("\n<pre>") if body.startswith(prefix) else None
+        if minimum is None or not marker or not marker[1]:
+            raise ValueError("Unclassified device scope")
+        if minimum == daylight_scope.ALL:
+            require(marker[0] == "FULL", "Product scope disagreement")
+            required = minimum
+            reason = "Product or delivery dependencies require all device checks."
+        else:
+            required = minimum | daylight_scope.selected(marker[0])
+            reason = ("Reviewed UI dependencies have no device impact." if not required else
+                      "Independent audit identified device dependencies in " + marker[0].split(":")[1])
+    except (ValueError, KeyError, TypeError, IndexError, RuntimeError) as error:
+        if report:
+            scope_summary(number, review, DAYLIGHT, "Manual review required. Scope or dependencies unresolved.")
+            emit(device_review="required")
+        raise ValueError("Daylight impact unresolved: manual review required") from error
+    if report:
+        scope_summary(number, review, required, reason)
+    omitted = sorted(set(DAYLIGHT) - required)
+    return [item for item in applicable if item["key"] not in omitted], omitted
 
 
 def await_design(number, base, head, changes, pr):
@@ -196,7 +248,7 @@ def prepare(run, attempt, sha, source_run, bundle):
             return dict(mode="exempt", reason=reason, head=head, pr=number, base=sha, merge_binding=merge)
         review = await_design(number, sha, head, changes, pr)
         base, mode = sha, "pr"
-        items, omitted = pr_cases(items, number, base, head, changes, review)
+        items, omitted = pr_cases(items, number, base, head, changes, review, report=True)
     else:
         candidates = stable.resolve(bundle, sha, run, attempt)
         head, base = sha, candidates["linux-x64"]["previous"]["head"]

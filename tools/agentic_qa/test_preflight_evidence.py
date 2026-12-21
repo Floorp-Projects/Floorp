@@ -34,6 +34,19 @@ class ArchiveTest(unittest.TestCase):
         self.assertFalse(self.inspect(art)['archive']['passed'])
         self.assertFalse((self.root / 'plan/plan.json').exists())
 
+    def test_only_reachable_device_exclusions_on_isolated_changes(self):
+        from unittest.mock import patch
+        scope = replay.daylight_scope
+        with patch.object(scope, "isolated_from_daylight", return_value=True):
+            for area in ("branding", "shared_updater"):
+                replay._device_scope([], sorted(scope.ALL - scope.IMPACT[area]))
+            replay._device_scope([], sorted(scope.ALL))
+            with self.assertRaisesRegex(ValueError, "Invalid Daylight scope"):
+                replay._device_scope([], ["daylight.scheduled-delivery"])
+        with patch.object(scope, "isolated_from_daylight", return_value=False):
+            with self.assertRaisesRegex(ValueError, "Invalid Daylight scope"):
+                replay._device_scope([], sorted(scope.ALL - scope.UPDATES))
+
     def test_duplicate_artifact(self):
         art = self.artifact()
         self.assertFalse(self.inspect(art, art)['archive']['passed'])
