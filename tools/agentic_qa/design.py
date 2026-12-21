@@ -427,6 +427,10 @@ def _partition(context, rows):
         pivot = count // 2
         chosen[index:index+1] = [part[:pivot], part[pivot:]]
     paired = _paired_layout(rows, 72000 - context_size, len(chosen))
+    if not paired and context_size <= 6000:
+        # A long description can separate an otherwise intact test pair.
+        # Retain the escaped peak and final per-message guards below.
+        paired = _paired_layout(rows, 72000, len(chosen))
     if paired and len(paired) <= len(chosen) and peak(paired) <= 90000:
         chosen = paired
     for i, part in enumerate(chosen, 1):
