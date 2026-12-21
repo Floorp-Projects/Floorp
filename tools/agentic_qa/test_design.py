@@ -746,6 +746,54 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         rows = design._inventory([CHANGE], {f"file{i}.ts": "x\n"*15000 for i in range(16)})
         self.assertEqual(design._partition({}, rows), design._pack(rows, 110000 - design._size({})))
 
+    async def test_oversized_diff_keeps_cited_changes_in_each_review_and_synthesis(self):
+        patch = CHANGE["patch"] + ("\n+unrelatedCode();" * 8200)
+        changes = [dict(CHANGE, patch=patch, additions=8201)]
+        peer = Peer(revise={(1, False)})
+        result = await self.run_plan(peer, changes=changes)
+        self.assertEqual(result["rounds"], 2)
+        inspected = [data["inputs"] for role, data in peer.calls if role == "inspect"]
+        reviews = [data for role, data in peer.calls if role == "review"]
+        self.assertEqual([data["inputs"] for data in reviews if "inputs" in data], inspected * 2)
+        self.assertEqual("".join(row["text"] for part in inspected for row in part
+                                 if row["kind"] == "patch"), patch)
+        self.assertEqual([len(data["reports"]) for data in reviews if "reports" in data], [len(inspected)] * 2)
+        for data in reviews:
+            self.assertNotIn("changes", data)
+            excerpt, = data["cited_changes"]["tabs.ts"]
+            self.assertEqual(excerpt["case_id"], "select-last")
+            self.assertEqual(excerpt["lines"][1:3], ["-selected = 1;", "+selected = last;"])
+            self.assertLessEqual(design._size(design._dump(excerpt["lines"])), 3500)
+
+    async def test_escaped_assignment_retains_exact_citation_near_turn_limit(self):
+        patch = CHANGE["patch"] + ("\n+" + "z" * 399) * 420
+        files = {"a.ts": "\\" * 35800}
+        peer = Peer()
+        await self.run_plan(peer, files=files, changes=[dict(CHANGE, patch=patch, additions=421)])
+        assigned = [data for role, data in peer.calls if role == "review"
+                    and any(row["filename"] == "a.ts" for row in data.get("inputs", []))]
+        self.assertEqual("".join(row["text"] for data in assigned for row in data["inputs"]
+                                 if row["filename"] == "a.ts"), files["a.ts"])
+        for data in assigned:
+            self.assertIn("+selected = last;", data["cited_changes"]["tabs.ts"][0]["lines"])
+
+    def test_cited_context_matches_exact_path_sign_and_spacing_without_cutting_lines(self):
+        changes = [CHANGE, dict(filename="other.ts", patch="@@ -1 +1 @@\n+ selected = last;\n-previous\n"
+                               "+ selected = last;\n+" + "界" * 8000)]
+        cases = [dict(id="one", path="tabs.ts", line="+selected = last;"),
+                 dict(id="two", path="other.ts", line="+ selected = last;"),
+                 dict(id="three", path="other.ts", line="-previous")]
+        excerpts = design._cited_changes(changes, cases)
+        self.assertEqual(excerpts["tabs.ts"][0]["lines"], CHANGE["patch"].split("\n"))
+        first, second = excerpts["other.ts"]
+        self.assertEqual((first["matches"], first["patch_line"]), (2, 2))
+        self.assertIn("-previous", second["lines"])
+        for item in (first, second):
+            self.assertNotIn("界", "".join(item["lines"]))
+        for wrong in (dict(path="other.ts"), dict(line="-selected = last;"), dict(line="+selected")):
+            with self.assertRaisesRegex(ValueError, "diff-anchor"):
+                design._cited_changes(changes, [dict(cases[0], **wrong)])
+
     async def test_escaped_reference_cannot_crowd_out_mandatory_inputs(self):
         patch = CHANGE["patch"] + ("\n+" + "\\"*10 + "x"*25)*1000
         changes = [dict(CHANGE, patch=patch, additions=1001)]
@@ -756,6 +804,9 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("reference_changes" not in data and
                             all(row["kind"] == "source" for row in data["inputs"])
                             for data in inspected))
+        for role, data in peer.calls:
+            if role == "review" and "changes" not in data and "reference_changes" not in data:
+                self.assertIn("+selected = last;", data["cited_changes"]["tabs.ts"][0]["lines"])
         for path, text in {**files, CHANGE["filename"]: patch}.items():
             self.assertEqual("".join(row["text"] for data in inspected
                                      for row in data["inputs"] if row["filename"] == path), text)
