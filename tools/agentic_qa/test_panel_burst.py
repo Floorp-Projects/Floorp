@@ -2,7 +2,7 @@
 """Supplemental panel preference notifications."""
 import subprocess
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import design_schema as design
 import dynamic_browser as browser
@@ -82,10 +82,32 @@ for (const mode of ["transition", "every-write", "missing", "wrong-key", "throw"
 """
         subprocess.run(["node", "-e", js], input=browser.PANEL_BURST, text=True, check=True, timeout=10)
 
+    def test_live_panel_toggle_is_bound_to_the_current_window_and_preference(self):
+        for private in (False, True):
+            before = dict(id="source", private=private, windows=2, vertical=True,
+                          panel=True, panelEnabled=True, named=True, tablist=True)
+            for op in ("panel_off", "panel_off", "panel_on", "panel_on"):
+                enabled = op == "panel_on"
+                after = dict(before, panel=enabled, panelEnabled=enabled)
+                with patch.object(browser, "state", return_value=after):
+                    self.assertEqual(browser.settled(None, None, op, before), after)
+                for change in (dict(private=not private), dict(id="other"), dict(windows=1), dict(vertical=False)):
+                    with patch.object(browser, "state", return_value=dict(after, **change)), self.assertRaises(Mismatch):
+                        browser.settled(None, None, op, before)
+                for change in (dict(panel=not enabled), dict(panelEnabled=not enabled), dict(panelEnabled=None),
+                               dict(panelEnabled=int(enabled))):
+                    with patch.object(browser, "state", return_value=dict(after, **change)), \
+                            patch.object(browser, "wait", side_effect=lambda probe, _: probe()):
+                        self.assertIsNone(browser.settled(None, None, op, before))
+                with patch.object(browser, "state", side_effect=[dict(after, panel=not enabled), after]), \
+                        patch.object(browser.time, "sleep"):
+                    self.assertEqual(browser.settled(None, None, op, before), after)
+                before = after
+
     def test_single_dispatch_and_missing_or_inconsistent_measurements(self):
         ctx = MagicMock()
         client = ctx.launch.return_value.__enter__.return_value
-        state = dict(id="one", tabs=1, page="blank", named=True, tablist=True,
+        state = dict(id="one", private=False, windows=1, tabs=1, page="blank", named=True, tablist=True,
                      vertical=True, panel=True, panelEnabled=True)
         measurements = dict(writes=4, notifications=2)
         client.script.side_effect = [True, state, True, state, True, state, measurements, state]

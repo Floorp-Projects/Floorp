@@ -154,6 +154,14 @@ Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md)
   measurements and signs a separate decision. A single claim per attempt
   bounds the audit to 180 seconds. The controller waits up to 420 seconds.
   Only approved actions execute in fresh profiles on the same build artifacts.
+  The shared panel regression contract applies to ordinary PR scenarios
+  on Linux, Windows and macOS. With vertical tabs enabled, turning the rail
+  off or on, including repeated writes of the same value, must preserve the
+  current window, its privacy, window count and vertical layout. The visible
+  rail and stored setting must converge. The existing `inspect_sidebar` step
+  observes both independently in the active normal or private window.
+  Returning to the original window requires a fresh observation there.
+  These UI checks cannot establish how many notifications fired.
   For example, `panel_burst` checks four external preference writes and two
   change notifications under vertical tabs. It cannot count internal calls.
   This operation belongs exclusively to the supplemental schema. A PR

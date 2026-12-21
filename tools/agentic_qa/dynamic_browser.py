@@ -74,7 +74,7 @@ const rail = item("panel-sidebar-select-box");
 const vertical = !!strip.verticalMode;
 const sidebar = w.SidebarController;
 const inspection = {};
-if (arguments[2] === "panel_burst") {
+if (["panel_on", "panel_off", "panel_burst"].includes(arguments[2])) {
     inspection.panelEnabled = Services.prefs.getBoolPref("floorp.panelSidebar.enabled");
 }
 if (arguments[2] === "inspect_workspace") {
@@ -406,8 +406,14 @@ def settled(ctx, client, op, prior):
             return None
         if op in ("sidebar_open", "sidebar_close") and now["sidebar"] != (op == "sidebar_open"):
             return None
-        if op in ("panel_on", "panel_off", "panel_burst") and now["panel"] != (op != "panel_off"):
-            return None
+        if op in ("panel_on", "panel_off", "panel_burst"):
+            # Preference writes are global. A matching rail in a different
+            # window or a switch between private and normal is not evidence.
+            if any(now[k] != prior[k] for k in ("id", "private", "windows", "vertical")):
+                raise Mismatch("unexpected-panel-window")
+            enabled = op != "panel_off"
+            if now["panel"] is not enabled or now.get("panelEnabled") is not enabled:
+                return None
         if op in ("vertical_on", "vertical_off") and now["vertical"] != (op == "vertical_on"):
             return None
         if op in ("window_new", "window_private", "window_close"):
