@@ -65,6 +65,16 @@ class GapReview(unittest.IsolatedAsyncioTestCase):
                 sig = await gap.assess(self.data, self.files, self.llm, self.key)
                 gap.verify_signature(self.data, dict(id=12, body=sig), verifier=lambda *_: True)
 
+    async def test_negative_receipts_stop_polling_immediately(self):
+        for verdict in ("Failed", "Inconclusive"):
+            self.llm.complete_with_tools.return_value = json.dumps(dict(verdict=verdict, reviewed=["g1"]))
+            signed = await gap.assess(self.data, self.files, self.llm, self.key)
+            review = dict(id=14, body=signed, commit_id=self.data["head"], state="COMMENTED",
+                          user=dict(login="floorp-review[bot]", id=369911452, type="Bot"))
+            with patch.object(gap.time, "sleep", side_effect=AssertionError("retried negative review")):
+                with self.assertRaises(ValueError):
+                    gap.wait(self.data, lambda _: [review])
+
     async def test_case_must_match_gap_and_diff_before_model_access(self):
         for updates in (dict(line="+unknown"), dict(targets=["windows-x64"]), dict(steps=[])):
             data = deepcopy(self.data)

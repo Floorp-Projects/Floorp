@@ -156,6 +156,12 @@ Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md)
   Only approved actions execute in fresh profiles on the same build artifacts.
   For example, `panel_burst` checks four external preference writes and two
   change notifications under vertical tabs. It cannot count internal calls.
+  This operation belongs exclusively to the supplemental schema. A PR
+  introducing an operation runs its initial browser scenarios with the
+  protected base contract. Its new commands can run in isolated diagnostics
+  and become available to protected jobs only after integration.
+  A negative or inconclusive review stops the poll immediately. The timeout
+  only bounds the wait for a receipt that has not yet arrived.
   A new session reviews both sets of measurements and cites a measured step
   per gap and target. The publication job verifies both batches and signatures.
   No defect, absent evidence, missing test or uncertain result can take this

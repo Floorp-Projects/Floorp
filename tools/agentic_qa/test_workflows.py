@@ -194,6 +194,10 @@ class Workflows(unittest.TestCase):
         jobs = workflow("agentic_qa")["jobs"]
         gate = jobs["gate"]
         steps = {step["id"]: step for step in gate["steps"] if "id" in step}
+        self.assertEqual(steps["observe"]["run"], "python3 -B tools/agentic_qa/controller.py observe")
+        self.assertEqual(steps["final"]["run"], "python3 -B tools/agentic_qa/controller.py final")
+        self.assertLess(gate["steps"].index(steps["observe"]), gate["steps"].index(steps["final"]))
+        self.assertLess(gate["steps"].index(steps["final"]), gate["steps"].index(steps["request"]))
         self.assertEqual(gate["outputs"]["supplement"], "${{ steps.observe.outputs.supplement }}")
         self.assertEqual(steps["request"]["if"], "steps.observe.outputs.supplement == 'true'")
         self.assertEqual(steps["request"]["with"]["path"], "_dist/agentic-qa/report/request.json")
