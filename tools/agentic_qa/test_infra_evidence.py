@@ -62,11 +62,16 @@ class Measurement(unittest.TestCase):
             pending = dict(row, status=status, conclusion=None)
             listings = [dict(total_count=1, workflow_runs=[item]) for item in (pending, row)]
             merge = dict(sha=REV, parents=[dict(sha=BASE), dict(sha=HEAD)])
-            with patch.object(evidence, "github_api", return_value=pr), patch(
-                    "pr_build.github_api", return_value=merge), patch(
-                    "infra_evidence.inventory", side_effect=listings), patch.object(evidence.time, "sleep") as sleep:
+            with patch.object(evidence, "github_api", side_effect=[listings[0], pr, listings[1], pr]) as api, \
+                    patch("pr_build.github_api", return_value=merge) as metadata, \
+                    patch.object(evidence.time, "sleep") as sleep:
                 self.assertEqual(evidence.await_run("endpoint", 7, BASE, HEAD), (123, 1, REV))
                 sleep.assert_called_once_with(30)
+                calls = api.call_args_list + metadata.call_args_list
+                self.assertEqual(len(calls), 6)
+                deadlines = {call.kwargs["deadline"] for call in calls}
+                self.assertEqual(len(deadlines), 1)
+                self.assertNotIn(None, deadlines)
             with self.assertRaises(ValueError):
                 select(pending)
         other = dict(row, id=125, pull_requests=[dict(pr, number=8)],
@@ -120,13 +125,25 @@ class Measurement(unittest.TestCase):
         first = dict(total_count=101, workflow_runs=[dict(id=i) for i in range(101, 1, -1)])
         last = dict(total_count=101, workflow_runs=[dict(id=1)])
         with patch.object(evidence, "github_api", side_effect=[first, last]) as api:
-            rows = evidence.inventory("runs?per_page=100")["workflow_runs"]
+            rows = evidence.inventory("runs?per_page=100", deadline=720)["workflow_runs"]
+            self.assertEqual([c.kwargs["deadline"] for c in api.call_args_list], [720, 720])
             self.assertEqual([r["id"] for r in rows], list(range(101, 0, -1)))
             self.assertEqual(api.call_args.args, ("runs?per_page=100&page=2",))
         for bad in (dict(last, total_count=102), dict(last, workflow_runs=[]),
                     dict(last, workflow_runs=[dict(id=2)])):
             with patch.object(evidence, "github_api", side_effect=[first, bad]), self.assertRaises(ValueError):
                 evidence.inventory("runs?per_page=100")
+
+    def test_metadata_calls_consume_a_single_deadline(self):
+        with patch("pr_build.subprocess.run") as run, patch.object(
+                evidence.time, "monotonic", side_effect=[1, 718.5, 720]):
+            run.return_value.stdout = b"{}"
+            evidence.github_api("first", deadline=720)
+            evidence.github_api("last", deadline=720)
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                evidence.github_api("expired", deadline=720)
+            evidence.github_api("ordinary")
+            self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [60, 1.5, 60])
 
     def test_wait_only_for_same_pending_attempt(self):
         identity = (123, 1, REV)

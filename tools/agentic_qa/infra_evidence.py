@@ -15,13 +15,13 @@ from queue_status import CI, REPOSITORY, SHA, artifact, github_api
 PREFIX = REPOSITORY + "/.github/workflows/qa_infrastructure.yml@"
 
 
-def _pages(endpoint, key):
-    first = github_api(endpoint)
+def _pages(endpoint, key, *, deadline=None):
+    first = github_api(endpoint, deadline=deadline)
     total = first["total_count"]
     require(positive(total) and total <= 1000, "Missing or excessive integration inventory")
     rows = []
     for offset in range(0, total, 100):
-        page = first if not offset else github_api(f"{endpoint}&page={offset // 100 + 1}")
+        page = first if not offset else github_api(f"{endpoint}&page={offset // 100 + 1}", deadline=deadline)
         require(page["total_count"] == total and len(page[key]) == min(100, total - offset),
                 "Changed integration inventory")
         rows.extend(page[key])
@@ -29,8 +29,8 @@ def _pages(endpoint, key):
     return rows
 
 
-def inventory(endpoint):
-    rows = _pages(endpoint, "workflow_runs")
+def inventory(endpoint, *, deadline=None):
+    rows = _pages(endpoint, "workflow_runs", deadline=deadline)
     return dict(total_count=len(rows), workflow_runs=rows)
 
 
@@ -47,7 +47,7 @@ def possibly_current(row, number):
     return len(owners) != 1 or number in owners
 
 
-def select(listing, number, base, head, *, pending=False):
+def select(listing, number, base, head, *, pending=False, deadline=None):
     rows = listing["workflow_runs"]
     require(rows and len(rows) == listing["total_count"] and all(positive(r["id"]) for r in rows),
             "Incomplete infrastructure run inventory")
@@ -65,9 +65,9 @@ def select(listing, number, base, head, *, pending=False):
     require(len(refs) == 1 and re.fullmatch(SHA, refs[0]["sha"])
             and refs[0]["path"] == PREFIX + refs[0]["sha"]
             and refs[0]["ref"] == f"refs/pull/{number}/merge", "Unexpected measurement workflow")
-    pr = github_api(f"pulls/{number}")
+    pr = github_api(f"pulls/{number}", deadline=deadline)
     pr_build.verify_pr_identity(row, pr, number)
-    pr_build._merge_binding(pr, row, base, refs[0])
+    pr_build._merge_binding(pr, row, base, refs[0], deadline=deadline)
     identity = row["id"], row["run_attempt"], refs[0]["sha"]
     return (identity, row["status"]) if pending else identity
 
@@ -92,7 +92,8 @@ def await_run(endpoint, number, base, head):
     identity = None
     deadline = time.monotonic() + 720
     while True:
-        observed, status = select(inventory(endpoint), number, base, head, pending=True)
+        rows = inventory(endpoint, deadline=deadline)
+        observed, status = select(rows, number, base, head, pending=True, deadline=deadline)
         require(identity is None or identity == observed, "Infrastructure run replaced")
         remaining = deadline - time.monotonic()
         require(remaining > 0, "Infrastructure wait timed out")
