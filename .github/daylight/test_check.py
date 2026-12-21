@@ -127,8 +127,10 @@ class Routing(unittest.TestCase):
         core = jobs["windows"]
         for expected in (
             "request: ${{ steps.submit.outputs.signing-request-id }}",
+            "artifact: ${{ steps.core.outputs.artifact-id }}",
             "id: submit",
             "id: core",
+            "GH_TOKEN: ${{ github.token }}",
             "REQUEST: ${{ steps.submit.outputs.signing-request-id }}",
             "ARTIFACT_ID: ${{ steps.core.outputs.artifact-id }}",
             'run: python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-core-signing "$ARTIFACT_ID"',
@@ -242,12 +244,16 @@ class Routing(unittest.TestCase):
             installer_request = "${{ steps.submit.outputs.signing-request-id }}"
             for name, command in (
                 ("Approve and wait for signed Daylight core",
-                 'python3 .github/daylight/signpath.py approve "$REQUEST" daylight-core-signing'),
+                 'python3 .github/daylight/signpath.py approve "$REQUEST" daylight-core-signing "$ARTIFACT_ID"'),
                 ("Download signed Daylight core",
                  'python3 .github/daylight/signpath.py download "$REQUEST" daylight-core setup.exe core/floorp-daylight.exe core/updater.exe'),
             ):
                 self.assertEqual(named[name]["request"], core_request)
                 self.assertEqual(named[name]["run"], command)
+            self.assertIn("ARTIFACT_ID: ${{ needs.windows.outputs.artifact }}",
+                          named["Approve and wait for signed Daylight core"]["text"])
+            self.assertIn("GH_TOKEN: ${{ github.token }}",
+                          named["Approve and wait for signed Daylight core"]["text"])
             self.assertEqual(
                 named["Verify unsigned Windows installer tree"]["run"],
                 'python3 .github/daylight/check.py unpack "$ARTIFACT" "$DIGEST" windows',
@@ -272,14 +278,19 @@ class Routing(unittest.TestCase):
             self.assertEqual(inspect["run"],
                              'python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-stub-signing "$ARTIFACT_ID"')
             self.assertIn("ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}", inspect["text"])
+            self.assertIn("GH_TOKEN: ${{ github.token }}", inspect["text"])
             for name, command in (
                 ("Approve and wait for signed Daylight installer",
-                 'python3 .github/daylight/signpath.py approve "$REQUEST" daylight-stub-signing'),
+                 'python3 .github/daylight/signpath.py approve "$REQUEST" daylight-stub-signing "$ARTIFACT_ID"'),
                 ("Download signed Daylight installer",
                  'python3 .github/daylight/signpath.py download "$REQUEST" daylight-signed floorp-daylight-windows-x86_64.installer.exe'),
             ):
                 self.assertEqual(named[name]["request"], installer_request)
                 self.assertEqual(named[name]["run"], command)
+            self.assertIn("ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}",
+                          named["Approve and wait for signed Daylight installer"]["text"])
+            self.assertIn("GH_TOKEN: ${{ github.token }}",
+                          named["Approve and wait for signed Daylight installer"]["text"])
             self.assertEqual(uploads["daylight-windows-installer"]["id"], "installer")
             self.assertEqual(uploads["daylight-windows-signed"]["uses"],
                              "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02")

@@ -76,6 +76,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       request: ${{ steps.submit.outputs.signing-request-id }}
+      artifact: ${{ steps.core.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -109,6 +110,7 @@ jobs:
       - name: Inspect the SignPath request for reviewers
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           REQUEST: ${{ steps.submit.outputs.signing-request-id }}
           ARTIFACT_ID: ${{ steps.core.outputs.artifact-id }}
         run: python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-core-signing "$ARTIFACT_ID"
@@ -128,8 +130,10 @@ jobs:
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
           SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           REQUEST: ${{ needs.windows.outputs.request }}
-        run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-core-signing
+          ARTIFACT_ID: ${{ needs.windows.outputs.artifact }}
+        run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-core-signing "$ARTIFACT_ID"
       - name: Download signed Daylight core
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -170,6 +174,7 @@ jobs:
       - name: Inspect the SignPath request for reviewers
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           REQUEST: ${{ steps.submit.outputs.signing-request-id }}
           ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}
         run: python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-stub-signing "$ARTIFACT_ID"
@@ -177,8 +182,10 @@ jobs:
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
           SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           REQUEST: ${{ steps.submit.outputs.signing-request-id }}
-        run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-stub-signing
+          ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}
+        run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-stub-signing "$ARTIFACT_ID"
       - name: Download signed Daylight installer
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}

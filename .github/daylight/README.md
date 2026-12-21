@@ -32,10 +32,13 @@ The Windows workflow submits Core with `wait-for-completion: false`, then
 pauses once at the Environment gate. The approval job calls SignPath `Approve`
 for Core once the request is waiting, waits for and downloads the signed Core,
 assembles and submits the installer, and then calls SignPath `Approve` for the
-installer without a second Environment gate. Reviewers match the project,
-policy, configuration, protected main commit, run and artifact ID shown in the
-Core request summary before approving; the installer request is inspected and
-approved in the same job after Core is signed.
+installer without a second Environment gate. Before each `Approve`, the helper
+verifies that the request's origin build URL matches the current GitHub
+Actions run and that the uploaded artifact ID belongs to that run with the
+expected name. Reviewers match the project, policy, configuration, protected
+main commit, run and artifact ID shown in the Core request summary before
+approving; the installer request is inspected and approved in the same job
+after Core is signed.
 
 1. **Prepare fortnightly Daylight** checks daily at 06:37 UTC. Manual dispatch
    reports timing only. The first scheduled run at least 336 hours after
@@ -134,7 +137,9 @@ Floorp-Projects/Floorp main commit, daylight-os-signing.yml dispatch, run ID
 and uploaded artifact ID shown in the Core request summary to the corresponding
 GitHub Actions step. Approving the deployment lets the same job call SignPath
 Approve and wait for Core, assemble and submit the installer, then call SignPath
-Approve and wait for the installer, and download the signed artifacts. Never
+Approve and wait for the installer, and download the signed artifacts. The
+helper verifies each request's build URL and artifact ID against this run
+before calling SignPath Approve. Never
 rename the Daylight product to match Stable. The macOS steps reuse the
 Developer ID certificate and notary credentials. For the first macOS Daylight
 release, omit the managed browser passkey entitlement and its application
