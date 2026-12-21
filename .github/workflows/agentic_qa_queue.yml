@@ -4,7 +4,6 @@ on:
   workflow_run:
     workflows: ["(CI) 🧪 Browser Integration + Runner Tests"]
     types: [completed]
-    branches: ['gh-readonly-queue/main/**']
 
 permissions: {}
 
@@ -14,6 +13,7 @@ jobs:
       github.repository == 'Floorp-Projects/Floorp' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.event.workflow_run.event == 'merge_group' &&
+      startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/pr-') &&
       github.event.workflow_run.path == '.github/workflows/colocated_runner_test.yml' &&
       github.event.workflow_run.head_repository.id == github.event.repository.id &&
       (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce')

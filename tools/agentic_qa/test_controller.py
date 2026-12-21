@@ -115,12 +115,12 @@ class Controller(unittest.TestCase):
 
     def pr_plan(self):
         context = self.pr_input()
-        order = [item["key"] for item in reversed(context["context"]["cases"])]
-        self.ask.return_value = "operator", dict(order=order, explore=["startup", "tabs"])
-        order.append("generated.navigate")
-        plan = with_feedback(ci.instructions(context))
-        self.assertIn("floorp-qa-run", self.ask.call_args.args[0])
-        self.assertEqual(plan["order"], order)
+        keys = [item["key"] for item in context["context"]["cases"]] + ["generated.navigate"]
+        with patch.object(ci, "role", side_effect=AssertionError("model scheduling")):
+            plan = with_feedback(ci.instructions(context))
+        order = plan["order"]
+        self.assertCountEqual(order, keys)
+        self.assertIn("generated.navigate", order[:3])
         items = {item["key"]: item for item in [*plan["cases"], plan["exploration"], plan["feedback"]["action"]]}
         for target in plan["candidates"]:
             expected = [key for key in [*order, "explore.interaction"] if target in items[key]["targets"]]
@@ -282,18 +282,17 @@ class Controller(unittest.TestCase):
         order = [item["key"] for item in data["context"]["cases"]] + ["generated.navigate"]
         for keys, explore in ((order[1:], []), (order * 2, []), (order, ["startup", "windows"]),
                               (order, ["startup", "exec"]), (order, ["startup", "tabs", "tabs"])):
-            self.ask.return_value = "operator", dict(order=keys, explore=explore)
-            with self.subTest(keys=keys, explore=explore), self.assertRaises(ValueError):
-                ci.instructions(deepcopy(data))
+            with patch.object(ci, "pr_schedule", return_value=dict(order=keys, explore=explore)):
+                with self.subTest(keys=keys, explore=explore), self.assertRaises(ValueError):
+                    ci.instructions(deepcopy(data))
 
     def test_exploration_cannot_target_an_unaffected_feature(self):
         data = self.pr_input()
         data["context"]["diff"][0]["path"] = "tools/agentic_qa/README.md"
         order = [item["key"] for item in data["context"]["cases"]] + ["generated.navigate"]
-        self.ask.return_value = "operator", dict(order=order, explore=["startup", "sidebar"])
-        with self.assertRaisesRegex(ValueError, "scope"):
-            ci.instructions(deepcopy(data))
-        self.ask.return_value = "operator", dict(order=order, explore=[])
+        with patch.object(ci, "pr_schedule", return_value=dict(order=order, explore=["startup", "sidebar"])):
+            with self.assertRaisesRegex(ValueError, "scope"):
+                ci.instructions(deepcopy(data))
         self.assertNotIn("exploration", ci.instructions(data))
 
     def stable_input(self):
