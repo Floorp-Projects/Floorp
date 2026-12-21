@@ -12,6 +12,10 @@ from unittest.mock import patch
 
 # IDs are stable evidence keys. Never select a subset from candidate metadata.
 PROBES = {
+    "citations": "test_design.DesignTests.test_complete_citations_bind_paths_to_exact_changed_lines",
+    "format": "test_design.FormatTests.test_format_failures_have_fixed_private_diagnostics",
+    "signed_scope": "test_design.DesignTests.test_infrastructure_is_additive_and_signed_for_mixed_changes",
+    "measurement": "test_controller.Controller.test_infrastructure_measurement_is_rechecked",
     "receipt": "test_mira_audit.Receipt.test_delivery_deduplication_binds_revision_scope_and_signed_verdict",
     "selection": "test_controller.Controller.test_daylight_needs_a_signed_scope_header_and_a_complete_isolated_diff",
     "offline_scope": "test_preflight_evidence.ArchiveTest.test_only_reachable_device_exclusions_on_isolated_changes",

@@ -48,8 +48,26 @@ def validate(cases, changes):
         validate_steps(case["steps"])
 
 
+# Shared by the isolated signer and controller. Never load candidate test IDs.
+INFRASTRUCTURE = ("citations", "execution", "final", "format", "matrix", "measurement",
+                  "offline_scope", "order", "product", "provenance", "receipt", "recovery",
+                  "selection", "signed_scope", "stale")
+
+
+def infrastructure(changes):
+    paths = [p for row in changes for p in (row["filename"], row.get("previous_filename")) if p]
+    if any(p.startswith(("tools/agentic_qa/", "tools/firefox-product-tests/")) or p in (
+            ".github/workflows/pr_qa_candidate.yml",
+            ".github/workflows/qa_infrastructure.yml", ".github/workflows/colocated_runner_test.yml")
+           or p.startswith(".github/workflows/agentic_qa") for p in paths):
+        return {"infrastructure": list(INFRASTRUCTURE)}
+    return {}
+
+
 def validate_design(data, changes):
-    require(type(data) is dict and set(data) == {"impact", "cases", "rounds", "findings"})
+    extra = infrastructure(changes)
+    require(type(data) is dict and set(data) == {"impact", "cases", "rounds", "findings"} | set(extra))
+    require(all(data[k] == v for k, v in extra.items()), "infrastructure")
     require(len(json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode()) <= 16384)
     require(type(data["impact"]) is dict and set(data["impact"]) == set(AXES)
             and all(type(v) is str and v.strip() for v in data["impact"].values()))

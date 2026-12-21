@@ -77,6 +77,15 @@ def check_plan(plan, expected, run, attempt):
     require(len(keys) == len(items) <= 48 and all(
         key in keys for key, (modes, _) in COMMON.items() if mode in modes
     ), "Missing or duplicate cases")
+    signed = audit.get("design", {})
+    if "infrastructure" in signed or "infrastructure" in audit:
+        from design_schema import INFRASTRUCTURE
+        proof = audit.get("infrastructure")
+        require(mode == "pr" and signed.get("infrastructure") == list(INFRASTRUCTURE)
+                and isinstance(proof, dict) and set(proof) == {"run", "attempt", "artifact", "tree"}
+                and all(positive(proof[k]) for k in ("run", "attempt", "artifact"))
+                and isinstance(proof["tree"], str) and re.fullmatch("[a-f0-9]{40}", proof["tree"]),
+                "Missing signed infrastructure requirement or measurements")
     if "daylight_excluded" in audit:
         omitted = sorted(set(DAYLIGHT) - keys)
         require(mode == "pr" and omitted and audit["daylight_excluded"] == omitted,
