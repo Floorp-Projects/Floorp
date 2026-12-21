@@ -189,13 +189,11 @@ def _schema(role, ids, *, paths=(), case_ids=()):
         available = REPORT_LIMIT[role] - reserved
         _check(available >= 24, "report")
         if role == "inspect":
-            # Three explicit observations instead of an unbounded file-by-file
-            # narrative. Reserve two spaces when joining them for synthesis.
-            width, extra = divmod(available - 2, 3)
-            _check(width >= 8, "report")
+            # Reserve both separators and the minima of the other observations.
+            # The worker checks the joint limit after joining all three verbatim.
+            _check(available >= 26, "report")
             return _object(**fields, report=_object(**{
-                key: _string(8, width + int(index < extra))
-                for index, key in enumerate(("effect", "coverage", "gap"))
+                key: _string(8, available - 18) for key in ("effect", "coverage", "gap")
             }))
         return _object(**fields, report=_string(24, available))
     # A union of all fields lets a syntactically valid proposal omit a
@@ -457,9 +455,9 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
                    " including every required key with a single typed value."
                    " A revision must return the full replacement plan, never a delta or review fields.")
     elif role == "inspect":
-        cap = min(field["maxLength"] for field in schema["properties"]["report"]["properties"].values())
+        cap = schema["properties"]["report"]["properties"]["effect"]["maxLength"] + 16
         system += (f' Return report as {{"effect":"...","coverage":"...","gap":"..."}}. '
-                   f'Each field: one sentence, 8 to {cap} characters, aim for {min(cap, 120)}. '
+                   f'Each field: one sentence, at least 8 characters, aim for 120. Total at most {cap} characters. '
                    'Summarize user impact and dependencies, existing checks, then the remaining risk. '
                    'Use plain prose without markdown. Escape embedded quotes and backslashes.')
     elif role == "review":
