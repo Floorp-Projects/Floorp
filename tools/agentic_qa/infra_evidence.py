@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from cases import require
 from contract import canonical, positive, read_json
 from infra_checks import PROBES
+import pr_build
 from queue_status import CI, REPOSITORY, SHA, artifact, github_api
 
 
@@ -16,12 +17,9 @@ def select(listing, number, base, head, *, pending=False):
     require(rows and len(rows) == listing["total_count"] and all(positive(r["id"]) for r in rows),
             "Incomplete infrastructure run inventory")
     row = max(rows, key=lambda r: r["id"])
-    prs = row["pull_requests"]
     require(row["path"] == CI and row["event"] == "pull_request"
-            and row["repository"]["full_name"] == row["head_repository"]["full_name"] == REPOSITORY
-            and row["head_sha"] == head and len(prs) == 1 and prs[0]["number"] == number
-            and prs[0]["base"]["ref"] == "main" and prs[0]["base"]["sha"] == base
-            and prs[0]["head"]["sha"] == head and positive(row["run_attempt"])
+            and row["repository"]["full_name"] == REPOSITORY
+            and row["head_sha"] == head and positive(row["run_attempt"])
             and ((row["status"] == "completed" and row["conclusion"] == "success")
                  or (pending and row["status"] in ("queued", "pending", "in_progress")
                      and row["conclusion"] is None)),
@@ -31,6 +29,9 @@ def select(listing, number, base, head, *, pending=False):
     require(len(refs) == 1 and re.fullmatch(SHA, refs[0]["sha"])
             and refs[0]["path"] == prefix + refs[0]["sha"]
             and refs[0]["ref"] == f"refs/pull/{number}/merge", "Unexpected measurement workflow")
+    pr = github_api(f"pulls/{number}")
+    pr_build.verify_pr_identity(row, pr, number)
+    pr_build._merge_binding(pr, row, base, refs[0])
     identity = row["id"], row["run_attempt"], refs[0]["sha"]
     return (identity, row["status"]) if pending else identity
 

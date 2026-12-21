@@ -46,21 +46,52 @@ class Measurement(unittest.TestCase):
     def test_no_fallback_to_older_success(self):
         ref = dict(path=evidence.REPOSITORY + "/.github/workflows/qa_infrastructure.yml@" + REV,
                    ref="refs/pull/7/merge", sha=REV)
-        repo = dict(full_name=evidence.REPOSITORY)
+        repo = dict(full_name=evidence.REPOSITORY, id=1)
+        pr = dict(number=7, state="open", base=dict(sha=BASE, ref="main", repo=repo),
+                  head=dict(sha=HEAD, ref="topic", repo=repo))
         row = dict(id=123, run_attempt=1, status="completed", conclusion="success", path=evidence.CI,
                    referenced_workflows=[ref], repository=repo, head_repository=repo, head_sha=HEAD, event="pull_request",
-                   pull_requests=[dict(number=7, base=dict(sha=BASE, ref="main"), head=dict(sha=HEAD))])
+                   head_branch="topic", pull_requests=[pr])
         def select(*rows):
-            return evidence.select(dict(total_count=len(rows), workflow_runs=list(rows)), 7, BASE, HEAD)
+            merge = dict(sha=REV, parents=[dict(sha=BASE), dict(sha=HEAD)])
+            with patch.object(evidence, "github_api", return_value=pr), patch(
+                    "pr_build.github_api", return_value=merge):
+                return evidence.select(dict(total_count=len(rows), workflow_runs=list(rows)), 7, BASE, HEAD)
         self.assertEqual(select(row), (123, 1, REV))
         for change in (dict(status="queued"), dict(conclusion="failure"), dict(path="other"),
                        dict(head_sha=BASE), dict(pull_requests=[]), dict(run_attempt=True),
                        dict(referenced_workflows=[]), dict(referenced_workflows=[ref, ref]),
                        dict(referenced_workflows=[dict(ref, sha=HEAD)]),
                        dict(referenced_workflows=[dict(ref, ref="refs/pull/8/merge")]),
-                       dict(event="push"), dict(head_repository=dict(full_name="fork"))):
+                       dict(event="push"), dict(head_repository=dict(full_name="fork", id=2))):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 select(dict(row, id=124, **change), row)
+
+    def test_live_fork_requires_exact_repository_and_merge(self):
+        repo = dict(full_name=evidence.REPOSITORY, id=1)
+        fork = dict(full_name="contributor/Floorp", id=2)
+        pr = dict(number=7, state="open", base=dict(sha=BASE, ref="main", repo=repo),
+                  head=dict(sha=HEAD, ref="topic", repo=fork))
+        ref = dict(path=evidence.REPOSITORY + "/.github/workflows/qa_infrastructure.yml@" + REV,
+                   ref="refs/pull/7/merge", sha=REV)
+        row = dict(id=123, run_attempt=1, status="completed", conclusion="success", path=evidence.CI,
+                   referenced_workflows=[ref], repository=repo, head_repository=fork, head_sha=HEAD,
+                   event="pull_request", head_branch="topic", pull_requests=[])
+        def select(**changes):
+            listing = dict(total_count=1, workflow_runs=[dict(row, **changes)])
+            return evidence.select(listing, 7, BASE, HEAD)
+        merge = dict(sha=REV, parents=[dict(sha=BASE), dict(sha=HEAD)])
+        with patch.object(evidence, "github_api", return_value=pr), patch(
+                "pr_build.github_api", return_value=merge):
+            self.assertEqual(select(), (123, 1, REV))
+            self.assertEqual(select(pull_requests=[pr]), (123, 1, REV))
+            for bad in (dict(head_repository=dict(id=3)), dict(head_branch="different"),
+                        dict(pull_requests=[dict(pr, number=8)]), dict(pull_requests=[pr, pr])):
+                with self.assertRaises(ValueError):
+                    select(**bad)
+            merge["parents"].reverse()
+            with self.assertRaises(ValueError):
+                select()
 
     def test_wait_only_for_same_pending_attempt(self):
         identity = (123, 1, REV)

@@ -80,6 +80,20 @@ def _association(run, pr=None):
         number = int(ref[1])
     if pr is None:
         pr = github_api(f"pulls/{number}")
+    verify_pr_identity(run, pr, number)
+    if not refs:
+        # Even if GitHub reports the merge base on an unlinked fork.
+        _merge_binding(pr, run, current_main(), package)
+    return number
+
+
+def verify_pr_identity(run, pr, number):
+    """Bind a workflow to its live PR. Callers must also verify the merge revision."""
+    refs = run["pull_requests"]
+    if (not isinstance(refs, list) or len(refs) > 1
+            or (refs and refs[0]["number"] != number)
+            or (not refs and run["head_repository"]["id"] == run["repository"]["id"])):
+        raise ValueError("Invalid GitHub PR association")
     base, head = pr["base"], pr["head"]
     if (pr["number"] != number or pr["state"] != "open" or base["ref"] != "main"
             or base["repo"]["full_name"] != REPOSITORY or not _positive(base["repo"]["id"])
@@ -96,11 +110,6 @@ def _association(run, pr=None):
                 or any(refs[0][side]["repo"]["id"] != pr[side]["repo"]["id"]
                        or refs[0][side]["ref"] != pr[side]["ref"] for side in ("head", "base"))):
             raise ValueError("GitHub PR association mismatch")
-    else:
-        # Status publication and package selection must verify the same live
-        # merge even if GitHub reports the merge base on an unlinked fork.
-        _merge_binding(pr, run, current_main(), package)
-    return number
 
 
 def associated_pr(run: dict) -> int:
