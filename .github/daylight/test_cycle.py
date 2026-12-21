@@ -227,3 +227,4 @@ class Cycle(unittest.TestCase):
             self.assertIn(f"mode: {target}", prepare)
             self.assertIn("artifact: ${{ needs.pins.outputs." + target + " }}", prepare)
             self.assertIn("sha256: ${{ needs.pins.outputs." + target + "_sha }}", prepare)
+        self.assertIn("SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}", prepare)
