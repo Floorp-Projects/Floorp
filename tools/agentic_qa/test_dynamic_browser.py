@@ -66,6 +66,75 @@ class BrowserScenarios(unittest.TestCase):
         self.assertNotIn("setBoolPref", browser.OBSERVE)
         self.assertNotIn("setStringPref", browser.OBSERVE)
 
+    def test_workspace_readiness_is_window_local_and_never_inferred_from_startup(self):
+        js = """
+        const assert = require("node:assert/strict");
+        const [source, expected] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+        const page = {currentURI:{spec:"about:blank"}, webProgress:{isLoadingDocument:false},
+                      browsingContext:{currentWindowGlobal:{}}};
+        const elements = {mainPopupSet:{isConnected:true},
+                          "PanelUI-menu-button":{getAttribute:()=>"Menu"}};
+        const doc = {readyState:"complete", getElementById:key=>elements[key]};
+        const shown = {ownerDocument:doc, isConnected:true, checkVisibility:()=>true,
+                       getBoundingClientRect:()=>({width:50,height:20})};
+        let owner = "workspace-A";
+        const tab = {...shown, linkedBrowser:page, linkedPanel:"panel",
+                     hasAttribute:key=>key==="selected",
+                     getAttribute:key=>key==="floorpWorkspaceId" ? owner : "name"};
+        const g = {tabContainer:{...shown,getAttribute:()=>"true"}, tabs:[tab], visibleTabs:[tab],
+                   selectedBrowser:page, selectedTab:tab};
+        const funcs = {getSelectedWorkspaceID:()=>"workspace-A"};
+        const w = {gBrowser:g, document:doc, browsingContext:{id:1}, SidebarController:{isOpen:false},
+                   gBrowserInit:{delayedStartupFinished:true},workspacesFuncs:funcs};
+        const services = {wm:{getEnumerator:()=>[w,{workspacesFuncs:funcs}]},
+                          prefs:{getBoolPref:()=>false}};
+        const chrome = {importESModule:()=>({PrivateBrowsingUtils:{isWindowPrivate:win=>!!win.private}})};
+        const execute = Function("window","Services","ChromeUtils","return function(){"+source+"}")(
+            {wrappedJSObject:w}, services, chrome);
+        const read = ()=>execute("first","last","inspect_workspace");
+        for (const [object, key, value] of [[w,"closed",true],[doc,"readyState","loading"],
+            [w.gBrowserInit,"delayedStartupFinished",false],[elements,"mainPopupSet",null],
+            [g,"tabContainer",null],[g,"selectedTab",null],[w,"workspacesFuncs",null]]) {
+            const previous = object[key];
+            object[key] = value;
+            assert.equal(read(),null);
+            object[key] = previous;
+        }
+        w.private = true;
+        assert.deepEqual(read(),{unsupported:true});
+        w.private = false;
+        owner = null;
+        assert.equal(read(),null);
+        owner = "different";
+        assert.equal(read().workspaceMatched,false);
+        owner = "workspace-A";
+        g.visibleTabs = [shown];
+        assert.equal(read().selectedTab,false);
+        g.visibleTabs = [tab,shown,{...shown,hidden:true}];
+        const state = read();
+        for (const [key,value] of Object.entries(expected)) assert.equal(state[key],value,key);
+        assert(!JSON.stringify(state).includes("workspace-A"));
+        """
+        expected = step("inspect_workspace", windows=2, visibleTabs=2)["expect"]
+        subprocess.run(["node", "-e", js], input=json.dumps([browser.OBSERVE, expected]),
+                       text=True, check=True, timeout=10)
+
+    def test_workspace_inspection_keeps_actual_mismatch_and_takes_no_action(self):
+        ctx = MagicMock()
+        client = ctx.launch.return_value.__enter__.return_value
+        steps = [step("inspect_workspace"), step("inspect_workspace")]
+        result = steps[0]["expect"]
+        client.script.side_effect = [True, dict(id="A", tabs=1, page="blank"), result,
+                                     dict(result, workspaceMatched=False)]
+        trace = browser.run(ctx, steps)["trace"]
+        self.assertIs(trace[1]["actual"]["workspaceMatched"], False)
+        self.assertEqual(ctx.capture.call_args_list, [call("s0"), call("s1")])
+        self.assertEqual([c.args[0] for c in client.script.call_args_list], [browser.INITIAL]+[browser.OBSERVE]*3)
+        for bad in (dict(workspaceMatched=False), dict(private=True), dict(visibleTabs=0),
+                    dict(windows=5), dict(readyState="loading")):
+            with self.assertRaises(ValueError):
+                browser.validate([steps[0], step("inspect_workspace", **bad)])
+
     def test_inspect_does_not_dispatch_an_action(self):
         client = Mock()
         client.script.return_value = True

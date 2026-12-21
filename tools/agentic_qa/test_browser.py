@@ -55,9 +55,46 @@ class BrowserTest(unittest.TestCase):
     def run_case(self):
         return browser._case(0, CASE, PACKAGE, self.root / "floorp", None, self.root, "a" * 64)
 
+    def test_windows_output_is_drained_without_forwarding_browser_content(self):
+        import io
+        logs = io.BytesIO(b"secret" * 10000 + b"\nIPC ERROR secret\n::warning::private IPC error")
+        self.host.process.stdout = logs
+        with patch.object(browser.platform, "system", return_value="Windows"), patch.dict(
+                browser.os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                QA_OFFLINE="Windows"), patch("builtins.print") as report:
+            self.assertEqual(self.run_case()["status"], "pass")
+            self.assertEqual(self.launch.call_args.args[4], subprocess.PIPE)
+            self.assertTrue(logs.closed)
+            report.assert_called_once_with("Windows browser diagnostic flags:", "ipc error", flush=True)
+
     def test_product_does_not_inject_a_startup_url(self):
         self.assertEqual(self.run_case()["status"], "pass")
         self.assertIs(self.launch.call_args.kwargs["open_blank"], False)
+
+    def test_windows_panel_starter_is_seeded_once_outside_restart_overrides(self):
+        def inspect_profile(binary, profile, *args):
+            seed = profile / "prefs.js"
+            self.profiles.append((seed.read_text() if seed.exists() else "", (profile / "user.js").read_text()))
+            raise TimeoutError()
+
+        self.profiles = []
+        for os_name, key, seeded in (("Windows", "panel-sidebar.restored-tabs", True),
+                                     ("Windows", "panel-sidebar.vertical-tabs", True),
+                                     ("Windows", "explore.interaction", True),
+                                     ("Linux", "explore.interaction", False),
+                                     ("Windows", "common.smoke", False),
+                                     ("Linux", "panel-sidebar.restored-tabs", False)):
+            case = dict(CASE, key=key, steps=["startup", "navigate"])
+            with self.subTest(os=os_name, key=key), patch.object(browser.platform, "system", return_value=os_name), \
+                    patch.object(browser, "_browser", side_effect=inspect_profile):
+                browser._case(len(self.profiles), case, PACKAGE, self.root / "floorp", None, self.root, "a" * 64)
+                seed, overrides = self.profiles[-1]
+                self.assertNotIn("browser.startup.", overrides)
+                if seeded:
+                    self.assertIn('user_pref("browser.startup.page", 1);', seed)
+                    self.assertIn('user_pref("browser.startup.homepage", "about:robots");', seed)
+                else:
+                    self.assertEqual(seed, "")
 
     def test_navigation_timeout_preserves_delivery_evidence_even_if_context_reset_times_out(self):
         pages = browser.local_pages.Pages("http://127.0.0.1/first", "http://127.0.0.1/last",
@@ -261,6 +298,19 @@ class NavigationTest(unittest.TestCase):
         self.responses = [{"value": {"element-6066-11e4-a52e-4f735466cecf": "link"}}, {},
                           {"value": self.pages.last}]
         self.client.command.side_effect = self.responses
+
+    def test_panel_home_must_be_visible_before_single_navigation(self):
+        self.client.script.side_effect = [True, self.tab, False]
+        with patch("settings_ui.time.monotonic", side_effect=range(0, 80, 8)), \
+                patch("settings_ui.time.sleep"), self.assertRaisesRegex(
+                    browser.Mismatch, "missing-visible-start-page"):
+            browser._act(self.client, "navigate", "", check_home=True)
+        probe = self.client.script.call_args.args[0]
+        self.assertIn("location.href === 'about:robots'", probe)
+        self.assertIn("document.visibilityState", probe)
+        self.assertIn("document.readyState", probe)
+        self.client.navigate.assert_not_called()
+        self.client.command.assert_not_called()
 
     def test_wait_for_visible_link_without_repeating_a_click_or_navigation(self):
         self.client.script.side_effect = [*self.start, False, True, True, True]

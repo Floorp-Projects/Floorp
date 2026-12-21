@@ -348,7 +348,7 @@ class Address(unittest.TestCase):
         url = "http://127.0.0.1/sample/address"
         for result in ([2, 14], [0, len(url)], [3, 15], [2, 2], []):
             client = Mock()
-            client.script.side_effect = [{"range": result}, True]
+            client.script.side_effect = [{"range": result, "ok": True}, True]
             with self.subTest(result=result), patch.object(address, "pointer") as pointer:
                 expected = nullcontext() if result == [2, 14] else self.assertRaisesRegex(
                     Mismatch, "^changed-partial-selection$")
@@ -356,6 +356,24 @@ class Address(unittest.TestCase):
                     address.check_partial_menu(client, url, Mock(return_value=[2, 14]), [2, 14])
                 pointer.assert_called_once_with(client, url, "partial-menu")
                 self.assertEqual(client.script.call_count, 2 if result == [2, 14] else 1)
+
+    def test_signed_restart_step_requires_collapsed_copy(self):
+        original = tuple(TRACKED[KEY]["steps"][:5])
+        self.assertEqual(address.copy_mode("restarted", original), "initial")
+        extended = original + (address.RESTART_STEP,)
+        self.assertEqual(address.copy_mode("initial", extended), "initial")
+        self.assertEqual(address.copy_mode("restarted", extended), "restarted")
+        with self.assertRaisesRegex(Mismatch, "unknown-address-copy-contract"):
+            address.copy_mode("restarted", original + ("other operation",))
+
+    def test_unavailable_copy_is_distinct_from_changed_range(self):
+        for bounds, reason in ((None, "wrong-partial-field"), ([2, 14], "partial-copy-unavailable"),
+                               ([0, 31], "changed-partial-selection")):
+            client = Mock()
+            client.script.return_value = {"range": bounds, "ok": False}
+            with patch.object(address, "pointer"), self.assertRaisesRegex(Mismatch, reason):
+                address.check_partial_menu(client, "http://127.0.0.1/sample/address",
+                                           Mock(return_value=[2, 14]), [2, 14])
 
     def test_partial_menu_stops_before_input_if_drag_lost(self):
         for changed in ([2, 2], [3, 15], None):

@@ -117,7 +117,7 @@ def _verify(plan, target, item, root, public_key, used):
             and contract.positive(doc["duration_ms"]) and type(doc["files"]) is dict
             and set(doc["files"]) == files, "Device manifest or binding mismatch")
     stages = tuple((name, tuple(row.items())) for name, row in doc["stages"].items())
-    records = contract.daylight_proof(key, dict(target=target, stages=stages))
+    records = contract.daylight_proof(key, dict(target=target, stages=stages, head=plan["head"]))
     artifacts = doc["artifacts"]
     require(type(artifacts) is dict and set(artifacts) == {str(r["artifact"]) for r in records.values()}
             and all(artifacts[str(r["artifact"])] == r["input_sha256"] for r in records.values()),

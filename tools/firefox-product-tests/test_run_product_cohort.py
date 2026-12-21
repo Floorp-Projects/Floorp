@@ -180,14 +180,78 @@ class TestRunner(TestCase):
         self.assertFalse(raw([start, assertion, assertion, count,
                               {**end, "status": "FAIL"}])["storage_candidate"])
 
+    def test_diagnostics_cannot_replace_failed_product(self):
+        for case, directory in ((runner.SAVED_GROUPS_TEST, "saved-groups-diagnostic"),
+                                (runner.DUPLICATE_TABS_TEST, "duplicate-tabs-diagnostic")):
+            with self.subTest(case=case):
+                self.check_diagnostic(case, directory)
+
+    def check_diagnostic(self, case, directory):
+        job = {**JOB, "cases": ["previous.js", case], "product_profile": "default"}
+        result = {**job, "outcomes": {"previous.js": "pass", case: "fail"},
+                  "suite_end": True, "teardown_survivors": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("product", "daily"):
+                (root / name).mkdir()
+                (root / name / "floorp").touch()
+                (root / name / "libxul.so").write_bytes(b"same")
+            args = runner.argparse.Namespace(
+                daily_floorp=root / "daily/floorp", floorp=root / "product/floorp",
+                support=root, python=Path(sys.executable), batch_size=16,
+                batch_timeout=20, output=root,
+            )
+            with (patch.object(runner, "product_processes", return_value=[]),
+                  patch.object(runner.cohort, "commands", return_value=[job]) as commands,
+                  patch.object(runner, "run_job") as run):
+                for delta in ({"outcomes": {case: "pass"}}, {"teardown_survivors": [1]},
+                              {"suite_end": False}, {"exit": "timeout"}, {"outcomes": {"other": "fail"}}):
+                    runner.diagnose_failures([{**result, **delta}], args, [])
+                with patch.object(args, "daily_floorp", None):
+                    runner.diagnose_failures([result], args, [])
+                commands.assert_not_called()
+                args.daily_floorp = args.floorp
+                with self.assertRaises(SystemExit):
+                    runner.diagnose_failures([result], args, [])
+                args.daily_floorp = root / "daily/floorp"
+                with patch.object(runner, "product_processes", return_value=[42]):
+                    with self.assertRaises(SystemExit):
+                        runner.diagnose_failures([result], args, [])
+                (root / "daily/libxul.so").write_bytes(b"different")
+                with self.assertRaises(SystemExit):
+                    runner.diagnose_failures([result], args, [])
+                (root / "daily/libxul.so").write_bytes(b"same")
+                with self.assertRaisesRegex(SystemExit, "batch mismatch"):
+                    runner.diagnose_failures([{**result, "cases": [case, "previous.js"]}], args, [])
+                run.assert_not_called()
+                for status in ("pass", "fail"):
+                    args.output = root / status
+                    args.output.mkdir()
+                    run.return_value = {"outcomes": {case: status}}
+                    self.assertIsNone(runner.diagnose_failures([result], args, []))
+                    folder = args.output / directory
+                    self.assertEqual(commands.call_args.args[3:5], (args.daily_floorp.resolve(), folder))
+                    self.assertEqual(run.call_args.args[:2], (job, args.daily_floorp.resolve().parent))
+                    report = json.loads((folder / "comparison.json").read_text())
+                    self.assertEqual(report["baseline"], run.return_value)
+                    self.assertEqual(result["outcomes"][case], "fail")
+                    self.assertEqual(runner.verdict([result], 2)["verdict"], "FAIL")
+
     def test_storage_control_must_be_independent_and_clean(self):
         case = runner.STORAGE_TEST
         companion = "browser/components/sessionstore/test/browser_scrollPositionsReaderMode.js"
-        cases = [companion, case]
+        prior = "browser/components/sessionstore/test/browser_scrollPositions.js"
+        cases = [prior, companion, case]
         result = self.batch(raw([]), cases=cases, discovery="matched", known_assertions=[],
-                            storage_candidate=[runner.STORAGE_ASSERTION] * 2,
-                            outcomes={companion: "pass", case: "fail"},
+                            storage_candidate=[runner.STORAGE_ASSERTION] * 2, start_order=cases.copy(),
+                            outcomes={prior: "pass", companion: "pass", case: "fail"},
                             unexpected=[{"test": case, "subtest": runner.STORAGE_COUNT}])
+        self.assertIsNotNone(runner.storage_match(result))
+        self.assertIsNone(runner.storage_match({k: v for k, v in result.items() if k != "start_order"}))
+        for sequence in (cases[::-1], cases[:-1], cases + cases[:1]):
+            trace = raw([row for test in sequence for row in ran(test)])
+            self.assertEqual(trace["start_order"], sequence)
+            self.assertIsNone(runner.storage_match({**result, "start_order": trace["start_order"]}))
         for change in ({"exit": 1}, {"suite_end": False}, {"crashes": [{}]},
                        {"leaks": [{}]}, {"leak_total_count": 0}, {"teardown_survivors": [42]},
                        {"outcomes": dict.fromkeys(cases, "fail")}, {"storage_candidate": []}):
@@ -204,13 +268,23 @@ class TestRunner(TestCase):
                 batch_timeout=20, output=root,
             )
             cohorts = [{"id": "sessionstore", "tests": cases}]
-            with (patch.object(runner.cohort, "commands", return_value=[{}]),
+            with (patch.object(runner.cohort, "commands", return_value=[{"cases": cases}]) as commands,
                   patch.object(runner, "run_job", return_value=result) as control):
                 accepted = runner.compare_storage(result, args, cohorts)
+                self.assertEqual(commands.call_args.args[0][0]["tests"], cases)
                 self.assertEqual(accepted["outcomes"][case], "pass")
                 self.assertEqual(len(accepted["known_assertions"]), 2)
                 self.assertEqual(result["outcomes"][case], "fail")
                 args.output = root / "other"
+                args.output.mkdir()
+                control.return_value = {**result, "cases": cases[::-1], "start_order": cases[::-1]}
+                self.assertIsNotNone(runner.storage_match(control.return_value))
+                self.assertEqual(runner.compare_storage(result, args, cohorts)["outcomes"][case], "fail")
+                args.output = root / "wrong-starts"
+                args.output.mkdir()
+                control.return_value = {**result, "start_order": cases[::-1]}
+                self.assertEqual(runner.compare_storage(result, args, cohorts)["outcomes"][case], "fail")
+                args.output = root / "bad-exit"
                 args.output.mkdir()
                 control.return_value = {**result, "exit": 1}
                 rejected = runner.compare_storage(result, args, cohorts)

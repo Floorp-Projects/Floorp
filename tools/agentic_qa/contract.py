@@ -78,8 +78,9 @@ def check_plan(plan, expected, run, attempt):
         key in keys for key, (modes, _) in COMMON.items() if mode in modes
     ), "Missing or duplicate cases")
     if "daylight_excluded" in audit:
-        require(mode == "pr" and audit["daylight_excluded"] == sorted(DAYLIGHT)
-                and not keys.intersection(DAYLIGHT), "Invalid Daylight exclusion")
+        omitted = sorted(set(DAYLIGHT) - keys)
+        require(mode == "pr" and omitted and audit["daylight_excluded"] == omitted,
+                "Invalid Daylight exclusion")
     order = plan.get("order")
     require(isinstance(order, list) and len(order) == len(keys) and set(order) == keys,
             "Execution order must cover every audited case exactly once")
@@ -433,6 +434,12 @@ DAYLIGHT = {
         **dict.fromkeys("missing_file missing_key empty stable multiple".split(), "UPDATE_SETTINGS_FILE_CHANNEL"),
         "valid": "updated-once",
     },
+    "daylight.scheduled-delivery": {
+        "manual": "read-only", "early": "read-only", "eligible": "reserved-once",
+        "failure": "no-rebuild", "resume": "five-added", "published": "immutable-non-latest",
+        "stable": "unchanged", "feeds": "unchanged",
+        **dict.fromkeys("busy replay altered missing invalid".split(), "no-publication"),
+    },
     "daylight.full-mar-package": {
         "receipt_match": "matched",
         **dict.fromkeys(("signer_revision", "tree_digest", "helper_mode",
@@ -471,7 +478,7 @@ def daylight_checks(key, target):
                       usb_sign_in="server-verified", platform_prompt="absent")
     system = {"linux-x64": "Linux", "windows-x64": "WINNT", "macos-arm64": "Darwin"}[target]
     cpus = ["x86_64", "aarch64"] if system == "Darwin" else ["x86_64"]
-    if key == "daylight.full-mar-package":
+    if key in {"daylight.full-mar-package", "daylight.scheduled-delivery"}:
         return checks
     expected = {}
     for cpu in cpus:
@@ -491,8 +498,19 @@ LINUX_UPDATE_CHANNELS = {
 }
 
 
+DELIVERY_COUNTS = {
+    "eligible": {"reservations": 1},
+    "failure": {"rebuilds": 0},
+    "resume": {"uploads": 5, "replacements": 0},
+    "published": {"patches": 1, "downloads": 6, "assets": 6, "latest_changes": 0},
+}
+
+
 def daylight_fields(key, target, name):
     fields = set("status artifact input_sha256 before after log_sha256".split())
+    if key == "daylight.scheduled-delivery":
+        fields.add("source_head")
+        fields.update(DELIVERY_COUNTS.get(name, {}))
     if (key == "daylight.signed-full-update" and target == "linux-x64"
             and name in LINUX_UPDATE_CHANNELS):
         fields.update(("channel", "profile_before", "profile_after",
@@ -531,6 +549,12 @@ def daylight_proof(key, data):
                     isinstance(row[k], str) and re.fullmatch("[0-9a-f]{64}", row[k])
                     for k in ("input_sha256", "before", "after", "log_sha256")),
                 "Missing Daylight artifact or hashes")
+        if key == "daylight.scheduled-delivery":
+            require(row["source_head"] == data.get("head") and
+                    isinstance(row["source_head"], str) and re.fullmatch("[a-f0-9]{40}", row["source_head"]),
+                    "Wrong scheduled test revision")
+            for field, count in DELIVERY_COUNTS.get(name, {}).items():
+                require(type(row[field]) is int and row[field] == count, "Wrong delivery API count")
         # Only the Mac harness may demonstrate a channel-specific earlier rejection.
         early = (key == "daylight.macos-channel" and status == "UPDATE_SETTINGS_FILE_CHANNEL"
                  and row["status"] == "early-channel-rejection")

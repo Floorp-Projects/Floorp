@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Queue Agentic QA
+on:
+  workflow_run:
+    workflows: ["(CI) 🧪 Browser Integration + Runner Tests"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  queue:
+    if: >-
+      github.repository == 'Floorp-Projects/Floorp' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event.workflow_run.event == 'merge_group' &&
+      startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/pr-') &&
+      github.event.workflow_run.path == '.github/workflows/colocated_runner_test.yml' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      # workflow_run uses the protected default branch. Never check out
+      # the queue candidate or run a program from a downloaded archive.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Match the attested PR result to the single queued tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_ROLLOUT: ${{ vars.AGENTIC_QA_PR }}
+        run: python3 -B tools/agentic_qa/queue_status.py

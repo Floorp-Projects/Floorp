@@ -331,6 +331,24 @@ def driver_step(label):
         raise ControlUnavailable(label) from None
 
 
+# The trusted controller preserves the existing five operations in order.
+# Never interpret candidate prose as a script or a selector.
+RESTART_STEP = (
+    "For the restarted copy above, start with a collapsed selection. Verify that the trusted context "
+    "menu event expands it to the entire URL before Copy and that the fresh paste matches the full URL."
+)
+
+
+def copy_mode(stage, steps):
+    require(stage in ("initial", "restarted"), "unknown-copy-stage")
+    if stage == "initial":
+        return "initial"
+    if RESTART_STEP in steps:
+        return "restarted"
+    require(len(steps) == 5, "unknown-address-copy-contract")
+    return "initial"  # Original case selects the full address on both launches.
+
+
 def check_partial_menu(client, url, read, selected):
     with driver_step("check-partial-menu"):
         bounds = read("""
@@ -353,11 +371,14 @@ def check_partial_menu(client, url, read, selected):
                 doc.commandDispatcher.focusedElement === field &&
                 item && popup.contains(item) && item.getAttribute("command") === "cmd_copy" &&
                 !item.disabled && !item.hidden && !item.collapsed;
-            const range = ok ? [field.selectionStart, field.selectionEnd] : [];
+            const range = field?.readOnly && field.value === arguments[0]
+                ? [field.selectionStart, field.selectionEnd] : null;
             popup.hidePopup();
-            return {range};
+            return {range, ok: Boolean(ok)};
         """, url))
+        require(observed["range"] is not None, "wrong-partial-field")
         require(observed["range"] == bounds, "changed-partial-selection")
+        require(observed["ok"] is True, "partial-copy-unavailable")
         wait_menu_closed(client)
 
 
@@ -467,7 +488,7 @@ def exercise(ctx, client, url, stage):
     with driver_step("check-selection-position"):
         stationary = position(client) == original
     check_partial_menu(client, url, read, selected)
-    copy_address(client, url, stage, read)
+    copy_address(client, url, copy_mode(stage, ctx.steps), read)
     with driver_step("bind-address-content"):
         bind_address_content(client, url)
     with driver_step("prepare-address-paste"):
