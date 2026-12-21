@@ -661,6 +661,22 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                                      if item["filename"] == "_qa/cases.yaml"), matrix)
             self.assertTrue(any("reference_changes" in data for data in turns))
 
+    def test_related_module_tests_share_complete_bounded_assignments(self):
+        rows = [(dict(kind="patch", filename=f"tools/{prefix}module{i}.py"), "input" * 1400)
+                for prefix in ("", "test_") for i in range(12)]
+        rows.extend((dict(kind="source", filename=f"source{i}.py"), "x" * 36000) for i in range(4))
+        parts = design._partition({}, rows)
+        self.assertLessEqual(len(parts), design.PARTS)
+        assigned = {(r["filename"], r["kind"]): n for n, part in enumerate(parts) for r in part}
+        self.assertCountEqual([(r["filename"], r["kind"], r["text"]) for p in parts for r in p],
+                              [(m["filename"], m["kind"], text) for m, text in rows])
+        for i in range(12):
+            self.assertEqual(assigned[f"tools/module{i}.py", "patch"],
+                             assigned[f"tools/test_module{i}.py", "patch"])
+        self.assertIsNone(design._paired_layout(rows, 100))
+        self.assertIsNone(design._paired_layout(rows + [(dict(kind="source", filename="big"), "y" * 80000)],
+                                                 72000))
+
     def test_dense_patch_assignments_use_spare_slots_without_losing_evidence(self):
         rows = [(dict(kind="patch", filename=f"feature-{i}.ts"), "x" * 3000) for i in range(20)]
         rows.extend((dict(kind="source", filename=f"test-{i}.ts"), "s" * 30000) for i in range(4))
@@ -819,8 +835,12 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             design._bind_indent([dict(path="tabs.ts", line=line)], [CHANGE], budget)
             self.assertFalse(budget.used)
         cases = [dict(path="tabs.ts", line="+  selected = last;") for _ in range(2)]
+        original = deepcopy(cases)
         design._bind_indent(cases, [CHANGE], budget)
-        design._bind_indent(cases, [CHANGE], budget)
+        self.assertEqual(cases, original)
+        self.assertFalse(budget.used)
+        design._bind_indent(cases[:1], [CHANGE], budget)
+        design._bind_indent(cases[1:], [CHANGE], budget)
         self.assertTrue(budget.used)
         self.assertNotEqual(cases[0]["line"], cases[1]["line"])
 

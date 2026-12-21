@@ -178,6 +178,7 @@ def _bind_indent(cases, changes, budget):
     if budget.used or not isinstance(cases, list):
         return
     patches = {r["filename"]: r["patch"].split("\n") for r in changes}
+    unresolved = []
     for case in cases:
         if not isinstance(case, dict) or not isinstance(case.get("path"), str):
             continue
@@ -186,15 +187,18 @@ def _bind_indent(cases, changes, budget):
         if (not isinstance(line, str) or not line.startswith(("+", "-")) or len(line) > 512
                 or not line[1:].strip() or line in rows):
             continue
-        # Include removed, added and unchanged text when checking ambiguity.
-        # Never resolve whitespace-only changes or change the diff direction.
-        matches = [r for r in rows if r.startswith((" ", "+", "-"))
-                   and r[1:].lstrip(" \t") == line[1:].lstrip(" \t")]
-        if len(matches) == 1 and matches[0][0] == line[0] and len(matches[0]) <= 512:
-            case["line"] = matches[0]
-            budget.used = True
-            LOG.info("QA bound a unique changed line by indentation")
+        unresolved.append((case, line, rows))
+    if len(unresolved) != 1:
         return
+    case, line, rows = unresolved[0]
+    # Include removed, added and unchanged text when checking ambiguity.
+    # Never resolve whitespace-only changes or change the diff direction.
+    matches = [r for r in rows if r.startswith((" ", "+", "-"))
+               and r[1:].lstrip(" \t") == line[1:].lstrip(" \t")]
+    if len(matches) == 1 and matches[0][0] == line[0] and len(matches[0]) <= 512:
+        case["line"] = matches[0]
+        budget.used = True
+        LOG.info("QA bound a unique changed line by indentation")
 
 
 def _cited_changes(changes, cases):
@@ -281,6 +285,55 @@ def _inventory(changes, files):
     return rows
 
 
+def _paired_layout(rows, budget, max_parts=PARTS):
+    """Keep a changed module and its direct tests in one assignment.
+
+    Large mixed changes have substantially more reasoning work per byte of
+    patch than per byte of reference text. Allocate reference slots first,
+    then distribute patch families by load without splitting any record.
+    """
+    patches, sources = {}, []
+    for meta, text in rows:
+        item = dict(meta, text=text, segment=1, segments=1)
+        if meta["kind"] == "source":
+            sources.append(item)
+        else:
+            path = meta["filename"]
+            directory, _, name = path.rpartition("/")
+            patches.setdefault((directory, name.removeprefix("test_")), []).append(item)
+    if len(patches) < 8 or not any(len(group) > 1 for group in patches.values()):
+        return None
+
+    def weight(item):
+        return _size(item) + 32
+
+    reference, loads = [], []
+    for item in sorted(sources, key=weight, reverse=True):
+        cost = weight(item)
+        if cost > budget:
+            return None
+        for i, used in enumerate(loads):
+            if used + cost <= budget:
+                break
+        else:
+            i = len(loads)
+            loads.append(0)
+            reference.append([])
+        loads[i] += cost
+        reference[i].append(item)
+    slots = min(len(patches), max_parts - len(reference))
+    if slots < 2:
+        return None
+    groups, loads = [[] for _ in range(slots)], [0] * slots
+    for family in sorted(patches.values(), key=lambda g: -sum(map(weight, g))):
+        i = loads.index(min(loads))
+        loads[i] += sum(map(weight, family))
+        if loads[i] > budget:
+            return None
+        groups[i].extend(family)
+    return groups + reference
+
+
 def _partition(context, rows):
     # Keep a single request for small comparisons. For multi-part audits
     # avoid filling the first model turn with 110 kB of source. Select the
@@ -314,6 +367,9 @@ def _partition(context, rows):
         part = chosen[index]
         pivot = count // 2
         chosen[index:index+1] = [part[:pivot], part[pivot:]]
+    paired = _paired_layout(rows, 72000 - context_size, len(chosen))
+    if paired and len(paired) <= len(chosen) and peak(paired) <= 90000:
+        chosen = paired
     for i, part in enumerate(chosen, 1):
         for j, row in enumerate(part, 1):
             row["id"] = f"{i}.{j}"
