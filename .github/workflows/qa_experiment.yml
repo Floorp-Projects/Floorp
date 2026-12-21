@@ -1,172 +1,66 @@
 # SPDX-License-Identifier: MPL-2.0
-name: Isolated signed Floorp QA preflight (no publication)
+name: Inspect isolated supplemental screenshots
 on:
   push:
     branches: [qa/probe-response-diagnostic]
-
 permissions:
   contents: read
   actions: read
-
 jobs:
-  prepare:
-    if: github.repository == 'Floorp-Projects/Floorp' && github.ref == 'refs/heads/qa/probe-response-diagnostic'
+  inspect:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    outputs:
-      plan_id: ${{ steps.upload.outputs.artifact-id }}
-      plan_sha: ${{ steps.freeze.outputs.plan_sha }}
-      kind: ${{ steps.freeze.outputs.kind }}
-      matrix: ${{ steps.freeze.outputs.matrix }}
-      first: ${{ steps.freeze.outputs.first }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with:
-          python-version: '3.12'
-      - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
-      - name: Verify staging signature and source before execution
-        run: python -B tools/agentic_qa/e2e_product.py check
-      - id: freeze
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python -B tools/agentic_qa/e2e_product.py prepare
-      - id: upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: qa-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: _dist/agentic-qa/report/plan.json
-          retention-days: 7
-          if-no-files-found: error
-
-  product:
-    needs: prepare
-    name: Diagnostic / ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 3
       matrix:
-        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+        target: [linux-x64, macos-arm64, windows-x64]
     env:
       QA_TARGET: ${{ matrix.target }}
-      QA_KIND: ${{ needs.prepare.outputs.kind }}
-      QA_PLAN_SHA: ${{ needs.prepare.outputs.plan_sha }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
-        with:
-          python-version: '3.12'
-      - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
-      - name: Install guest-only popup capture
-        shell: bash
-        run: |
-          req=$(mktemp)
-          trap 'rm -f "$req"' EXIT
-          echo 'mss==10.1.0 --hash=sha256:9179c110cadfef5dc6dc4a041a0cd161c74c379218648e6640b48c6b5cfe8918' > "$req"
-          python -m pip install --only-binary=:all: --no-deps --require-hashes -r "$req"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          artifact-ids: ${{ needs.prepare.outputs.plan_id }}
-          merge-multiple: true
-          path: _dist/agentic-qa
-      - name: Fetch and verify pinned bytes
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python -B tools/agentic_qa/product.py fetch
-      # agentic_qa.yml passes the adapted PR or Stable plan to this same gate job.
-      # Both Linux architectures need native input under Xvfb.
-      - name: Install guest window manager and pointer for native PWA drag checks
-        if: runner.os == 'Linux'
-        run: |
-          grep -Fq '"pwa.readonly-address"' _dist/agentic-qa/plan.json || exit 0
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends openbox xdotool
-      - name: Exercise isolated Floorp profiles
-        shell: bash
-        env:
-          QA_HOST: ${{ runner.environment }}
-        run: |
-          export RUNNER_ENVIRONMENT="$QA_HOST"
-          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]] || exit 70
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            # xvfb-run can return 1 even after invoking its child.
-            # A started product command must never be retried.
-            marker=$(mktemp -d)
-            trap 'rm -f "$marker/started"; rmdir "$marker"' EXIT
-            code=0
-            xvfb-run -a bash -c '
-              touch "$1/started" || exit 70
-              bash tools/agentic_qa/offline.sh || exit 70
-            ' bash "$marker" || code=$?
-            if [[ "$code" == 1 && -d "$marker" && ! -e "$marker/started" ]]; then
-              unset DISPLAY MOZ_HEADLESS
-              python -B tools/agentic_qa/product.py no-display
-            else
-              exit "$code"
-            fi
-          elif [[ "$RUNNER_OS" == macOS ]]; then
-            bash tools/agentic_qa/offline-macos.sh
-          elif [[ "$RUNNER_OS" == Windows ]]; then
-            python -B tools/agentic_qa/product.py run
-          else
-            exit 70
-          fi
-      - name: Check existing LaunchServices ownership tests on macOS
-        if: needs.prepare.outputs.kind == 'release-trial' && runner.os == 'macOS'
-        run: python -B tools/app-shim/test_runtime_launch_test.py
-      - name: Check existing Windows process tests on Windows
-        if: needs.prepare.outputs.kind == 'release-trial' && runner.os == 'Windows'
-        run: python -B tools/app-shim/test_runtime_windows_test.py
-      - name: Keep first-run evidence even on failure
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ${{ needs.prepare.outputs.kind == 'gate' && 'qa-results' || needs.prepare.outputs.kind == 'probe' && 'qa-probe' || needs.prepare.outputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
-          path: _dist/agentic-qa/evidence
-          if-no-files-found: error
-          retention-days: 7
-
-  verify:
-    needs: [prepare, product]
-    name: Check isolated supplemental measurements
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    env:
-      QA_PLAN_SHA: ${{ needs.prepare.outputs.plan_sha }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          ref: ${{ github.sha }}
           persist-credentials: false
       - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          artifact-ids: ${{ needs.prepare.outputs.plan_id }}
-          merge-multiple: true
-          path: _dist/agentic-qa/report
-      - name: Recheck the PR, signed plan and entire product result matrix
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+      - name: Fetch the original diagnostic artifacts by digest
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B tools/agentic_qa/e2e_product.py verify
+        run: |
+          PYTHONPATH=tools/agentic_qa python3 -B - <<'PY'
+          from pathlib import Path
+          import os, transport, contract
+          t=os.environ["QA_TARGET"]
+          def fetch(number, digest, directory):
+              root=Path(directory)
+              root.mkdir()
+              archive=root.with_suffix(".zip")
+              transport.download(f"actions/artifacts/{number}/zip", archive, digest, transport.RESULT_LIMIT)
+              transport.unpack(archive,root,transport.RESULT_LIMIT)
+          fetch(17408388923,"858e8d9f45abc1f2093d5dd97cbb54d3aea99db50d8e40e51f41d467df9d8446","source")
+          sources={
+            "macos-arm64":(17408299910,"c9761b6b7691211fb2729075d3a5f35cb256254eed0d4ad8ebb622fa2f58ed54"),
+            "windows-x64":(17408299839,"f32dc0f30f1b520744567cd4683a2b5784ecc4e736cca86b05c30951ea0a8111"),
+            "linux-x64":(17407699730,"e6ef33a589fb62b5883e390ae82cdcbd6a430ff8a2c0687ba45cd7bc6e313d13")}
+          fetch(*sources[t],"images")
+          PY
+      - name: Read qualitative checkpoints offline
+        run: |
+          PYTHONPATH=tools/agentic_qa python3 -B - <<'PY'
+          from pathlib import Path
+          import os, contract, vision_runtime, vision_report, visual
+          p=contract.read_json(Path("source/plan.json"))
+          assert p["run"]==50732071228 and p["attempt"]==1 and p["mode"]=="pr-trial"
+          t=os.environ["QA_TARGET"]
+          root=Path("images")
+          turns=visual.image_turns(visual.frames(p,root,t))
+          with vision_runtime.Engine() as engine:
+              report=vision_report.describe(engine,p,t,root,turns)
+          vision_report.validate(report,p,t,root,turns)
+          Path(t+".json").write_bytes(contract.canonical(report))
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: qa-verified-${{ github.run_id }}-${{ github.run_attempt }}
-          path: _dist/agentic-qa/report/verified.json
+          name: diagnostic-frames-${{ matrix.target }}
+          path: ${{ matrix.target }}.json
           if-no-files-found: error
           retention-days: 7
