@@ -136,11 +136,21 @@ class Routing(unittest.TestCase):
             self.assertIn(expected, core)
         self.assertNotIn("SIGNPATH_APPROVER_TOKEN", core)
 
-        self.assertEqual(workflow.count("environment: daylight-signpath-approval"), 1)
+        def validate_environment(job):
+            self.assertEqual(re.findall(r"(?m)^    environment: (\S+)$", job),
+                             ["daylight-signpath-approval"])
+
+        validate_environment(workflow)
         token = "SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}"
         approve = jobs["approve-windows"]
         self.assertIn("needs: windows", approve)
-        self.assertIn("environment: daylight-signpath-approval", approve)
+        validate_environment(approve)
+        commented = approve.replace(
+            "    environment: daylight-signpath-approval",
+            "    # environment: daylight-signpath-approval",
+        )
+        with self.assertRaises(AssertionError):
+            validate_environment(commented)
         self.assertEqual(approve.count(token), 2)
         self.assertEqual(approve.count("${{ needs.windows.outputs.request }}"), 2)
         self.assertEqual(approve.count("REQUEST: ${{ needs.windows.outputs.request }}"), 2)
@@ -174,9 +184,23 @@ class Routing(unittest.TestCase):
                 match = re.search(r"^\s+REQUEST: (.+)$", block, re.M)
                 if match:
                     step["request"] = match.group(1)
-                match = re.search(r"^\s+run: (.+)$", block, re.M)
-                if match:
-                    step["run"] = match.group(1)
+                lines = block.splitlines()
+                for index, line in enumerate(lines):
+                    stripped = line.strip()
+                    if stripped == "run: |":
+                        indent = len(line) - len(line.lstrip()) + 2
+                        body = []
+                        for following in lines[index + 1:]:
+                            if following and len(following) - len(following.lstrip()) >= indent:
+                                body.append(following.strip())
+                            else:
+                                break
+                        step["run"] = "\n".join(body)
+                        break
+                    match = re.match(r"\s+run: (.+)$", line)
+                    if match:
+                        step["run"] = match.group(1)
+                        break
                 steps.append(step)
             return steps
 
@@ -210,6 +234,20 @@ class Routing(unittest.TestCase):
             ):
                 self.assertEqual(named[name]["request"], core_request)
                 self.assertEqual(named[name]["run"], command)
+            self.assertEqual(
+                named["Verify unsigned Windows installer tree"]["run"],
+                'python3 .github/daylight/check.py unpack "$ARTIFACT" "$DIGEST" windows',
+            )
+            self.assertEqual(
+                named["Assemble Daylight installer"]["run"],
+                "\n".join((
+                    "set -euo pipefail",
+                    'python3 .github/daylight/windows_tree.py "$RUNNER_TEMP/unsigned" daylight-core',
+                    "python3 .github/daylight/check.py product daylight-core windows",
+                    '(cd daylight-core && 7z a -t7z "$RUNNER_TEMP/app.7z" . -mx=9)',
+                    'cat .github/workflows/assets/windows/7zSD.sfx .github/daylight/app.tag "$RUNNER_TEMP/app.7z" > floorp-daylight-windows-x86_64.installer.exe',
+                )),
+            )
             submit = named["Submit Daylight installer signing request"]
             self.assertEqual(submit["id"], "submit")
             self.assertTrue(submit["uses"].startswith("signpath/github-action-submit-signing-request@"))
@@ -268,6 +306,13 @@ class Routing(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             validate_approve(swapped)
+
+        without_product_check = approve.replace(
+            "          python3 .github/daylight/check.py product daylight-core windows\n", ""
+        )
+        self.assertNotEqual(without_product_check, approve)
+        with self.assertRaises(AssertionError):
+            validate_approve(without_product_check)
 
         verify = jobs["verify-windows"]
         self.assertIn("needs: approve-windows", verify)
