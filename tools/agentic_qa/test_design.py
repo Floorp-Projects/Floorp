@@ -353,7 +353,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                 parts = fields["report"]["properties"]
                 self.assertEqual(set(parts), {"effect", "coverage", "gap"})
                 self.assertTrue(all(field["minLength"] == 8 for field in parts.values()))
-                budget = sum(field["maxLength"] for field in parts.values()) + 2
+                budget = max(field["maxLength"] for field in parts.values()) + 2 * 8 + 2
             else:
                 budget = fields["report"]["maxLength"]
                 self.assertEqual(fields["report"]["minLength"], 24)
@@ -367,7 +367,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
     async def test_inspect_fields_are_required_and_never_truncated_or_retried(self):
         files = {"a.ts": "x" * 64000, "b.ts": "y" * 64000}
         for change in (dict(gap="        "), dict(effect=None), dict(extra="unknown"),
-                       dict(coverage="x" * 1762), dict(effect="x" * 600)):
+                       dict(coverage="x" * 1767), dict(effect="x" * 600, coverage="y" * 600, gap="z" * 600)):
             def edit(role, answer):
                 if role == "inspect":
                     answer["report"].update(change)
@@ -376,6 +376,26 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(change=tuple(change)), self.assertRaisesRegex(ValueError, "^design-report$"):
                 await self.run_plan(peer, files=files)
             self.assertEqual(len(peer.calls), 1)
+
+    async def test_uneven_inspection_preserves_all_fields_and_exact_aggregate_budget(self):
+        files = {"a.ts": "x" * 64000, "b.ts": "y" * 64000}
+        for delta in (0, 1):
+            def edit(role, answer):
+                if role == "inspect":
+                    n = 1800 - len(answer["path"]) - 4 - 302 - 367
+                    answer["report"] = dict(effect="e" * 302, coverage="c" * (n + delta), gap="g" * 367)
+                return answer
+            peer = Peer(edit=edit)
+            if delta:
+                with self.assertRaisesRegex(ValueError, "^design-report$"):
+                    await self.run_plan(peer, files=files)
+                self.assertEqual(len(peer.calls), 1)
+            else:
+                await self.run_plan(peer, files=files)
+                data, = [d for r, d in peer.calls if r == "design"]
+                for note in data["notes"]:
+                    self.assertEqual(len(note["report"]), 1800)
+                    self.assertIn("c" * 1000, note["report"])
 
     async def test_inspect_preserves_each_field_and_supplies_literal_changed_lines(self):
         files = {"a.ts": "x" * 64000, "b.ts": "y" * 64000}
