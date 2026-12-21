@@ -777,6 +777,20 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         rows = design._inventory([CHANGE], {f"file{i}.ts": "x\n"*15000 for i in range(16)})
         self.assertEqual(design._partition({}, rows), design._pack(rows, 110000 - design._size({})))
 
+    async def test_partial_review_gets_dispatch_hunk_without_changing_assignments(self):
+        patch = CHANGE["patch"] + "\n" + "\n".join("+line();" for _ in range(100)) + "\n+dispatch();"
+        other = dict(CHANGE, filename="other.ts", patch=CHANGE["patch"] + "\n+large();" * 15000,
+                     additions=15001)
+        peer = Peer()
+        await self.run_plan(peer, changes=[dict(CHANGE, patch=patch, additions=102), other])
+        reviews = [data for role, data in peer.calls if role == "review"]
+        self.assertGreater(len(reviews), 2)
+        for data in reviews:
+            self.assertEqual(data["cited_patches"], {"tabs.ts": patch})
+            self.assertNotIn("+dispatch();", data["cited_changes"]["tabs.ts"][0]["lines"])
+        self.assertTrue(any(all(r["filename"] != "tabs.ts" for r in d["inputs"])
+                            for d in reviews if "inputs" in d))
+
     async def test_oversized_diff_keeps_cited_changes_in_each_review_and_synthesis(self):
         patch = CHANGE["patch"] + ("\n+unrelatedCode();" * 8200)
         changes = [dict(CHANGE, patch=patch, additions=8201)]
