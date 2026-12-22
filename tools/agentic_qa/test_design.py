@@ -660,6 +660,35 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([i["text"] for i in review["inputs"] if i["kind"] == "patch"], [CHANGE["patch"]])
         self.assertEqual({i["filename"]: i["text"] for i in review["inputs"] if i["kind"] == "source"}, FILES)
 
+    async def test_indexed_address_revision_preserves_the_selected_file(self):
+        # The same changed text appears in both files. A line-only reverse
+        # lookup would send the designer to the last file on revision.
+        changes = [CHANGE, dict(CHANGE, filename="other.ts")]
+
+        def step(op):
+            return dict(op=op, expect={key: values[0] for key, values in design.SCHEMA[op].items()})
+
+        def edit(role, answer):
+            if role == "design":
+                op = "pwa_copy_address" if peer.attempts == 1 else "pwa_copy_selection"
+                answer["cases"][0]["steps"] = dict(prefix=[step("navigate_first")], terminal=step(op))
+            return answer
+
+        peer = Peer(revise={(1, True)}, edit=edit)
+        result = await self.run_plan(peer, changes=changes)
+        previous = peer.calls[2][1]["previous"]["cases"][0]
+        self.assertNotIn("path", previous)
+        self.assertNotIn("line", previous)
+        self.assertEqual(previous["citation"], "c2")
+        self.assertEqual(previous["steps"]["terminal"], step("pwa_copy_address"))
+        for turn, op in ((1, "pwa_copy_address"), (3, "pwa_copy_selection")):
+            case = peer.calls[turn][1]["proposal"]["cases"][0]
+            self.assertNotIn("citation", case)
+            self.assertEqual((case["path"], case["line"]), ("tabs.ts", "+selected = last;"))
+            self.assertEqual(case["steps"], [step("navigate_first"), step(op)])
+        self.assertEqual(result["cases"], peer.calls[3][1]["proposal"]["cases"])
+        validate_design(result, changes)
+
     async def test_address_revision_uses_transport_shape_only_for_designer(self):
         def step(op):
             return dict(op=op, expect={key: values[0] for key, values in design.SCHEMA[op].items()})

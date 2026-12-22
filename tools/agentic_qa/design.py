@@ -600,6 +600,20 @@ def _reference_matrices(files, part):
             and any(spec in assigned for spec in matrix_specs(text))}
 
 
+def _index_previous(previous, indexed):
+    if not previous:
+        return {}
+    lookup = {(path, line): key for path, choices in indexed.items()
+              for key, line in choices.items()}
+    cases = []
+    for original in previous["cases"]:
+        case = original.copy()
+        pair = (case.pop("path"), case.pop("line"))
+        _check(pair in lookup, "invalid-diff-anchor")
+        cases.append(dict(case, citation=lookup[pair]))
+    return dict(previous, cases=cases)
+
+
 def _revision_input(proposal):
     # Only the designer speaks the transport format. Keep validated sequences
     # flat for independent review, execution comparisons and signing.
@@ -668,6 +682,7 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
                 indexed = _indexed_lines(anchors) if len(anchors) > 1 else {}
                 if indexed and _size(data) <= 95000:
                     data["citations"] = indexed
+                    data["previous"] = _index_previous(data["previous"], indexed)
                     task += (" Cite by selecting a citation ID from citations[filename] for each case."
                              " Return only the ID in citation. Do not emit path or line."
                              " The server expands it to the original path and exact changed line.")
