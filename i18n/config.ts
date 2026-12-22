@@ -3,7 +3,7 @@
 import { parse } from "@std/toml";
 import { createRootHMR } from "@nora/solid-xul";
 import i18next from "i18next";
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import type { Resources } from "./default.d.ts";
 
 const { I18nUtils } = ChromeUtils.importESModule(
@@ -38,9 +38,12 @@ for (const path in _meta) {
 // deno-lint-ignore no-explicit-any
 let i18nInitializedPromise: Promise<any> | null = null;
 let pendingLocale: string | null = null;
+let disposed = false;
+let unregisterProvider: (() => void) | undefined;
 
 export function initI18N(namespace: string[], defaultNamespace: string) {
-  i18nInitializedPromise = i18next.init({
+  if (disposed) return;
+  const initialization = i18nInitializedPromise = i18next.init({
     lng: I18nUtils.getPrimaryBrowserLocaleMapped(),
     debug: false,
     resources: modules,
@@ -55,7 +58,8 @@ export function initI18N(namespace: string[], defaultNamespace: string) {
     },
   });
 
-  i18nInitializedPromise.then(() => {
+  initialization.then(() => {
+    if (disposed || initialization !== i18nInitializedPromise) return;
     if (pendingLocale) {
       i18next.changeLanguage(pendingLocale).then(async () => {
         if (!isSupportedLocale(pendingLocale!)) {
@@ -72,10 +76,9 @@ export function initI18N(namespace: string[], defaultNamespace: string) {
     // module imports. This is a best-effort registration; callers should
     // gracefully handle absence of a provider.
     try {
-      if (isWindowClosingOrClosed()) return;
-      translationProvider = {
+      const unregister = I18nUtils.registerTranslationProvider?.({
         t: i18next.t.bind(i18next),
-        isInitializedPromise: i18nInitializedPromise!,
+        isInitializedPromise: initialization,
         changeLanguage: (lng: string) => {
           try {
             return i18next.changeLanguage(lng);
@@ -91,8 +94,9 @@ export function initI18N(namespace: string[], defaultNamespace: string) {
           }
         },
         getI18next: () => i18next,
-      };
-      I18nUtils.registerTranslationProvider?.(translationProvider);
+      });
+      unregisterProvider?.();
+      unregisterProvider = unregister;
     } catch (e) {
       // Keep initialization robust: don't throw if registration fails.
       try {
@@ -105,18 +109,14 @@ export function initI18N(namespace: string[], defaultNamespace: string) {
     }
   });
 }
-const [lang, setLang] = createRootHMR(
-  () => createSignal("ja-JP"),
-  import.meta.hot,
-);
-
-const localeChangeListener = async (newLocale: string) => {
+async function onLocaleChanged(newLocale: string) {
   if (!i18nInitializedPromise) {
     pendingLocale = newLocale;
     return;
   }
 
   await i18nInitializedPromise;
+  if (disposed) return;
   if (!isSupportedLocale(newLocale)) {
     await i18next.changeLanguage(fallbackLng["default"] || "en-US");
     setLang(i18next.language);
@@ -125,50 +125,19 @@ const localeChangeListener = async (newLocale: string) => {
 
   await i18next.changeLanguage(newLocale);
   setLang(newLocale);
-};
-
-type RegisteredTranslationProvider = {
-  t?: (key: string, opts?: Record<string, unknown>) => string | string[];
-  isInitializedPromise?: Promise<unknown>;
-  changeLanguage?: (lng: string) => Promise<unknown> | void;
-  getI18next?: () => unknown;
-};
-let translationProvider: RegisteredTranslationProvider | null = null;
-
-function isOwnWindowUnloadEvent(event: Event): boolean {
-  const target = event.target as unknown;
-  return target === globalThis || target === document;
 }
 
-let windowUnloadStarted = false;
-globalThis.addEventListener(
-  "unload",
-  (event) => {
-    if (isOwnWindowUnloadEvent(event)) {
-      windowUnloadStarted = true;
-    }
-  },
-  { capture: true },
-);
-
-function isWindowClosingOrClosed(): boolean {
-  return windowUnloadStarted ||
-    (globalThis as { closed?: boolean }).closed === true;
-}
-
-if (!isWindowClosingOrClosed()) {
-  I18nUtils.addLocaleChangeListener(localeChangeListener);
-  const unloadListener = (event: Event) => {
-    if (!isOwnWindowUnloadEvent(event)) return;
-    globalThis.removeEventListener("unload", unloadListener, true);
-    I18nUtils.removeLocaleChangeListener(localeChangeListener);
-    if (translationProvider) {
-      I18nUtils.unregisterTranslationProvider(translationProvider);
-      translationProvider = null;
-    }
-  };
-  globalThis.addEventListener("unload", unloadListener, true);
-}
+const [lang, setLang] = createRootHMR(() => {
+  const signal = createSignal("ja-JP");
+  onCleanup(() => {
+    disposed = true;
+    I18nUtils.removeLocaleChangeListener(onLocaleChanged);
+    unregisterProvider?.();
+    unregisterProvider = undefined;
+  });
+  I18nUtils.addLocaleChangeListener(onLocaleChanged);
+  return signal;
+}, import.meta.hot);
 
 /**
  * @param observer

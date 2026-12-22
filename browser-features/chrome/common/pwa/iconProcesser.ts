@@ -140,18 +140,18 @@ export class IconProcesser {
       } catch (scaleErr) {
         console.warn(
           "Icon scaling failed, falling back to original icon:",
-          scaleErr,
+          String(scaleErr),
         );
         return old_base64;
       }
     } catch (e) {
-      console.error("Failed to fetch icon:", e);
+      console.error("Failed to fetch icon:", String(e));
       return "";
     }
   }
 
   private async getIconDirectlyFromPage(browser: Browser): Promise<string> {
-    const actor = browser.browsingContext.currentWindowGlobal.getActor(
+    const actor = browser.browsingContext?.currentWindowGlobal?.getActor(
       "NRProgressiveWebApp",
     );
     if (!actor) {
@@ -162,7 +162,7 @@ export class IconProcesser {
     try {
       iconCandidates = await actor.sendQuery("GetPageIcons");
     } catch (e) {
-      console.error("Failed to collect icon candidates", e);
+      console.error("Failed to collect icon candidates", String(e));
       return "";
     }
 
@@ -173,7 +173,7 @@ export class IconProcesser {
           return dataUri;
         }
       } catch (e) {
-        console.warn("Failed to load icon candidate", e);
+        console.warn("Failed to load icon candidate", String(e));
       }
     }
 

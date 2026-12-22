@@ -8,6 +8,7 @@ import {
   effectiveReleaseNotesMode,
   RELEASE_NOTES_PREFS,
   releaseNotesAudience,
+  releaseNotesUrl,
   shouldShowReleaseNotesChoice,
 } from "../common/release-notes.ts";
 import { launchDevPorts } from "../common/dev-port-offset.ts";
@@ -96,8 +97,10 @@ function getComponentRegistrar(): nsIComponentRegistrar | null {
 }
 
 const executedFunctions = new Set<string>();
-const RELEASE_NOTES_URL =
-  `https://blog.floorp.app/release/${NoranekoConstants.version2}`;
+const RELEASE_NOTES_URL = releaseNotesUrl(
+  AppConstants.MOZ_UPDATE_CHANNEL,
+  NoranekoConstants.version2,
+);
 
 export function executeOnce(id: string, callback: () => void): boolean {
   if (executedFunctions.has(id)) {
@@ -186,6 +189,7 @@ export function onFinalUIStartup(): void {
 }
 
 async function openReleaseNotesInRecentWindow(): Promise<void> {
+  if (RELEASE_NOTES_URL === null) return;
   const { SessionStore } = await ChromeUtils.importESModule(
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   );
@@ -264,6 +268,7 @@ async function openReleaseNotesInRecentWindow(): Promise<void> {
 }
 
 function showReleaseNotesChoice(): void {
+  if (RELEASE_NOTES_URL === null) return;
   if (
     !shouldShowReleaseNotesChoice(
       Services.prefs.getStringPref(RELEASE_NOTES_PREFS.audience, "existing"),

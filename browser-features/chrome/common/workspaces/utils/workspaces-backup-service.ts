@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { captureLayout, restoreLayout } from "./backup-layout.ts";
 import { onCleanup } from "solid-js";
 import { selectedWorkspaceID, workspacesDataStore } from "../data/data.ts";
 import {
@@ -258,6 +259,146 @@ const lookupPrivateContainer = (): PrivateContainerLookup => {
   }
 };
 
+const captureContainerId = (): number | null => {
+  const container = lookupPrivateContainer();
+  if (container.status === "unknown") {
+    throw new Error("private-container-detection-failed");
+  }
+  return container.status === "configured" ? container.userContextId : null;
+};
+
+const excludeFromBackup = (tab: XULElement, privateId: number | null) =>
+  tab.hasAttribute("floorp-disablehistory") ||
+  (privateId !== null &&
+    toNumber(tab.getAttribute("usercontextid")) === privateId);
+
+/**
+ * getTabState reads the parent's cache. A page can already be visible while
+ * the cache still points to the previous history entry. Flush live tabs
+ * together before taking the synchronous snapshot, without waking lazy tabs.
+ */
+const flushTabHistories = async (
+  windows: BrowserWindow[],
+  privateId: number | null,
+  lifetime: AbortSignal,
+  onInterrupted?: (reason: Error) => void,
+): Promise<void> => {
+  if (lifetime.aborted || globalThis.closed) {
+    throw new Error("tab-history-flush-interrupted");
+  }
+  const { TabStateFlusher } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
+  ) as { TabStateFlusher: { flush(browser: unknown): Promise<unknown> } };
+  const updates: Promise<unknown>[] = [];
+  const unchanged: (() => boolean)[] = [];
+  const watched = new Set<unknown>();
+  let navigated = false;
+  const listener = {
+    onLocationChange(browser: unknown, progress: { isTopLevel: boolean }) {
+      if (progress.isTopLevel && watched.has(browser)) navigated = true;
+    },
+  };
+  const detach: (() => void)[] = [];
+  let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  // Other windows can outlive the global that owns the flush promise and
+  // its timeout. Remove their listeners synchronously during owner teardown.
+  const interrupted = Promise.withResolvers<null>();
+  let cancelled = false;
+  let detachFailed = false;
+  const cleanup = () => {
+    globalThis.removeEventListener("unload", cancel);
+    lifetime.removeEventListener("abort", cancel);
+    globalThis.clearTimeout(timer);
+    watched.clear();
+    for (const remove of detach.splice(0)) {
+      try {
+        remove();
+      } catch {
+        // A destroyed browser must not prevent cleanup of surviving peers.
+        detachFailed = true;
+      }
+    }
+  };
+  const cancel = () => {
+    cancelled = true;
+    cleanup();
+    // Nested continuations may never run in the closing window. Settle the
+    // public promise here while the listener is still in the flush phase.
+    onInterrupted?.(new Error("tab-history-flush-interrupted"));
+    interrupted.resolve(null);
+  };
+  globalThis.addEventListener("unload", cancel, { once: true });
+  lifetime.addEventListener("abort", cancel, { once: true });
+  try {
+    for (const win of windows) {
+      const gBrowser = win.gBrowser as
+        | (RestoreTargetBrowser & {
+          addTabsProgressListener(value: typeof listener): void;
+          removeTabsProgressListener(value: typeof listener): void;
+        })
+        | undefined;
+      if (!gBrowser) continue;
+      // Even when Back returns to the same URL the forward history changed.
+      gBrowser.addTabsProgressListener(listener);
+      detach.push(() => {
+        if (!win.closed) gBrowser.removeTabsProgressListener(listener);
+      });
+      const originalTabs = Array.from(gBrowser.tabs);
+      unchanged.push(() =>
+        !win.closed && win.gBrowser === gBrowser &&
+        gBrowser.tabs.length === originalTabs.length &&
+        originalTabs.every((tab, index) => gBrowser.tabs[index] === tab)
+      );
+      for (const tab of originalTabs) {
+        if (excludeFromBackup(tab, privateId)) continue;
+        const live = () =>
+          !!(tab as XULElement & { linkedPanel?: string }).linkedPanel &&
+          !tab.hasAttribute("pending");
+        // A lazy tab may become live while another tab is still flushing.
+        // Never read its newly materialized history without a flush.
+        const wasLive = live();
+        unchanged.push(() => live() === wasLive);
+        if (!wasLive) continue;
+        // A fast tab can navigate again while another tab still owes a
+        // flush. Do not combine a new live URL with the previous history.
+        const browser = gBrowser.getBrowserForTab(tab) as {
+          currentURI?: { spec: string };
+        };
+        watched.add(browser);
+        const url = browser.currentURI?.spec;
+        unchanged.push(() =>
+          gBrowser.getBrowserForTab(tab) === browser &&
+          browser.currentURI?.spec === url
+        );
+        updates.push(TabStateFlusher.flush(browser));
+      }
+    }
+    if (cancelled) throw new Error("tab-history-flush-interrupted");
+    // A hung or crashed tab must not leave a backup running indefinitely or
+    // let a destructive restore proceed with an unreliable safety copy.
+    const results = await Promise.race([
+      Promise.all(updates),
+      interrupted.promise,
+      new Promise<never>((_, reject) => {
+        timer = globalThis.setTimeout(
+          () => reject(new Error("tab-history-flush-timeout")),
+          10_000,
+        );
+      }),
+    ]);
+    if (cancelled || results === null) {
+      throw new Error("tab-history-flush-interrupted");
+    }
+    if (results.includes(false)) throw new Error("tab-history-flush-failed");
+    if (navigated || !unchanged.every((check) => check())) {
+      throw new Error("tab-navigated-during-flush");
+    }
+  } finally {
+    cleanup();
+  }
+  if (detachFailed) throw new Error("tab-history-listener-cleanup-failed");
+};
+
 /* -------------------------------------------------------------------------
  * Window helpers
  * ---------------------------------------------------------------------- */
@@ -448,6 +589,8 @@ export interface RestoreTabsResult {
   outcomes: RestoreTabOutcome[];
   /** Number of captured windows that could not be opened. */
   windowFailures: number;
+  /** Failed native container or selection operations, independent of live tabs. */
+  layoutFailures: number;
   /** Tabs that failed to restore (skipped tabs are not failures). */
   failedCount: number;
   /** Tabs intentionally not opened, e.g. for unsupported URLs. */
@@ -460,6 +603,7 @@ export interface RestoreBackupResult {
   error?: string;
   /** Tabs skipped for unsupported URLs, when an additive restore ran. */
   skippedCount?: number;
+  layoutFailures?: number;
 }
 
 const countFailures = (outcomes: RestoreTabOutcome[]): number =>
@@ -467,6 +611,19 @@ const countFailures = (outcomes: RestoreTabOutcome[]): number =>
 
 const countSkipped = (outcomes: RestoreTabOutcome[]): number =>
   outcomes.filter((outcome) => outcome.skipped === true).length;
+
+// Console storage can outlive the window that scheduled the capture. Never
+// give it a live exception or its object graph, even when a retry is expected.
+export function scheduledBackupDiagnostic(error: unknown): string {
+  try {
+    if (error instanceof Error) {
+      return error.stack ? `${error}\n${error.stack}` : String(error);
+    }
+    return String(error);
+  } catch {
+    return "Scheduled backup error unavailable";
+  }
+}
 
 /**
  * Periodic workspace backup service.
@@ -485,6 +642,7 @@ export class WorkspacesBackupService {
   private readonly enabledObserver: () => void;
   private readonly wakeObserver: () => void;
   private disposed = false;
+  private readonly lifetime = new AbortController();
   private cleanupInFlight: Promise<void> | null = null;
   /**
    * Per-window restore guard. The process-wide lock lives in the parent actor;
@@ -573,16 +731,28 @@ export class WorkspacesBackupService {
     this.scheduleNext(1_000);
   }
 
-  public async backupNow(
+  public backupNow(
     kind: WorkspaceBackupKind = "manual",
   ): Promise<WorkspaceBackupSummary> {
-    // A capture taken mid-restore (in any window: the capture spans all of
-    // them) would record a half-replaced state.
-    if (this.isRestoreInFlightInAnyWindow()) {
-      throw new Error("restore-in-progress");
-    }
-    const { summary } = await this.captureAndWrite(kind);
-    return summary;
+    // A caller in another browser window can outlive this one. Use the
+    // shared chrome global for the public promise and its reaction jobs:
+    // Gecko stops dispatching jobs in the inner window during unload.
+    const shared = Cu.getGlobalForObject(Services) as {
+      Promise: PromiseConstructor;
+      Error: ErrorConstructor;
+    };
+    return new shared.Promise<WorkspaceBackupSummary>((resolve, reject) => {
+      // A capture taken mid-restore would record a half-replaced state.
+      if (this.isRestoreInFlightInAnyWindow()) {
+        throw new Error("restore-in-progress");
+      }
+      const interrupt = (reason: Error) =>
+        reject(new shared.Error(reason.message));
+      this.captureAndWrite(kind, undefined, false, interrupt).then(
+        ({ summary }) => resolve(summary),
+        reject,
+      );
+    });
   }
 
   /**
@@ -598,12 +768,21 @@ export class WorkspacesBackupService {
       workspacesTruncated: boolean;
     }) => boolean,
     deferRetention = false,
+    onInterrupted?: (reason: Error) => void,
   ): Promise<{
     summary: WorkspaceBackupSummary;
     capturedTabs: Set<XULElement>;
     workspacesTruncated: boolean;
     storeFingerprint: string;
   }> {
+    if (this.disposed) {
+      // Preserve validation errors for explicit captures on a stopped
+      // service, without registering listeners or advancing lastRun.
+      if (isWorkspacesEnabled() && !this.captureWorkspaceState().state) {
+        throw new Error("workspace-state-unavailable");
+      }
+      throw new Error("tab-history-flush-interrupted");
+    }
     if (kind !== "pre-restore") {
       // Write the run timestamp before capturing to reduce duplicate runs
       // across windows. See the class comment for the trade-off.
@@ -611,7 +790,7 @@ export class WorkspacesBackupService {
     }
 
     const { file, capturedTabs, workspacesTruncated, storeFingerprint } =
-      await this.captureAllWorkspaces(kind);
+      await this.captureAllWorkspaces(kind, onInterrupted);
     // Validate before writing or applying retention: a rejected pre-restore
     // copy must never enter the backup list nor evict an older usable one.
     if (
@@ -912,10 +1091,16 @@ export class WorkspacesBackupService {
       if (workspacesEnabled) {
         this.refreshTabsVisibility();
       }
-      if (result.windowFailures > 0 || result.failedCount > 0) {
+      if (
+        result.windowFailures > 0 || result.failedCount > 0 ||
+        result.layoutFailures > 0
+      ) {
         return {
           success: false,
           error: "restore-partial-failure",
+          ...(result.layoutFailures
+            ? { layoutFailures: result.layoutFailures }
+            : {}),
           skippedCount: result.skippedCount,
         };
       }
@@ -964,6 +1149,7 @@ export class WorkspacesBackupService {
     }));
     const outcomes: RestoreTabOutcome[] = [];
     let windowFailures = 0;
+    let layoutFailures = 0;
 
     if (!options.splitWindows || windows.length <= 1) {
       const tabs = windows.flatMap((window) => window.tabs);
@@ -971,9 +1157,20 @@ export class WorkspacesBackupService {
         gBrowser: currentBrowser,
         resolveWorkspaceId: () => options.assignWorkspaceId,
       });
+      let offset = 0;
+      for (const captured of windows) {
+        layoutFailures += restoreLayout(
+          currentBrowser,
+          captured.layout,
+          flatOutcomes,
+          offset,
+        );
+        offset += captured.tabs.length;
+      }
       return {
         outcomes: flatOutcomes,
         windowFailures: 0,
+        layoutFailures,
         failedCount: countFailures(flatOutcomes),
         skippedCount: countSkipped(flatOutcomes),
       };
@@ -1000,12 +1197,16 @@ export class WorkspacesBackupService {
       flatIndex += captured.tabs.length;
 
       if (position === 0) {
-        outcomes.push(
-          ...await restoreTabsIntoWindow(captured.tabs, {
-            gBrowser: currentBrowser,
-            resolveWorkspaceId: () => options.assignWorkspaceId,
-          }),
+        const result = await restoreTabsIntoWindow(captured.tabs, {
+          gBrowser: currentBrowser,
+          resolveWorkspaceId: () => options.assignWorkspaceId,
+        });
+        layoutFailures += restoreLayout(
+          currentBrowser,
+          captured.layout,
+          result,
         );
+        outcomes.push(...result);
         continue;
       }
 
@@ -1040,6 +1241,7 @@ export class WorkspacesBackupService {
         gBrowser: newBrowser,
         resolveWorkspaceId: () => options.assignWorkspaceId,
       });
+      layoutFailures += restoreLayout(newBrowser, captured.layout, result);
       outcomes.push(...result);
 
       // Only discard the placeholder tabs once no tab in this window failed and
@@ -1071,6 +1273,7 @@ export class WorkspacesBackupService {
     return {
       outcomes,
       windowFailures,
+      layoutFailures,
       failedCount: countFailures(outcomes),
       skippedCount: countSkipped(outcomes),
     };
@@ -1081,6 +1284,7 @@ export class WorkspacesBackupService {
       return;
     }
     this.disposed = true;
+    this.lifetime.abort();
     if (this.timer !== null) {
       globalThis.clearTimeout(this.timer);
       this.timer = null;
@@ -1572,16 +1776,9 @@ export class WorkspacesBackupService {
     const entries: CapturedTabEntry[] = [];
 
     for (const tab of gBrowser.tabs) {
-      const userContextId = toNumber(tab.getAttribute("usercontextid"));
       // Private containers live in normal windows, so they must be excluded by
       // identity rather than by window privacy.
-      if (
-        privateContainerUserContextId !== null &&
-        userContextId === privateContainerUserContextId
-      ) {
-        continue;
-      }
-      if (tab.hasAttribute("floorp-disablehistory")) {
+      if (excludeFromBackup(tab, privateContainerUserContextId)) {
         continue;
       }
 
@@ -1673,6 +1870,7 @@ export class WorkspacesBackupService {
    */
   private async captureAllWorkspaces(
     kind: WorkspaceBackupKind,
+    onInterrupted?: (reason: Error) => void,
   ): Promise<{
     file: WorkspaceBackupFile;
     capturedTabs: Set<XULElement>;
@@ -1683,18 +1881,22 @@ export class WorkspacesBackupService {
     if (windows.length === 0) {
       throw new Error("no-browser-window");
     }
-    const privateContainer = lookupPrivateContainer();
-    if (privateContainer.status === "unknown") {
-      // Fail closed: without a reliable container identity we cannot tell
-      // private-container tabs apart from normal ones.
+    const sessionStore = await ensureSessionStore();
+    const privateContainerUserContextId = captureContainerId();
+    await flushTabHistories(
+      windows,
+      privateContainerUserContextId,
+      this.lifetime.signal,
+      onInterrupted,
+    );
+    // The scheduler can overlap the start of a restore in another window.
+    // Its safety copy is part of the restore and must still be allowed.
+    if (kind !== "pre-restore" && this.isRestoreInFlightInAnyWindow()) {
+      throw new Error("restore-in-progress");
+    }
+    if (captureContainerId() !== privateContainerUserContextId) {
       throw new Error("private-container-detection-failed");
     }
-    const privateContainerUserContextId =
-      privateContainer.status === "configured"
-        ? privateContainer.userContextId
-        : null;
-
-    const sessionStore = await ensureSessionStore();
     const focusedWindow = Services.wm.getMostRecentWindow(
       "navigator:browser",
     ) as BrowserWindow | null;
@@ -1743,7 +1945,11 @@ export class WorkspacesBackupService {
       for (const entry of kept) {
         capturedTabs.add(entry.tab);
       }
+      const layout = mode === "tabs"
+        ? captureLayout(kept.map(({ tab }) => tab))
+        : [];
       capturedWindows.push({
+        ...(layout.length ? { layout } : {}),
         isFocused: window === focusedWindow,
         tabs: kept.map((entry) => entry.backupTab),
       });
@@ -1826,7 +2032,7 @@ export class WorkspacesBackupService {
         .catch((error): undefined => {
           console.error(
             "WorkspacesBackupService: scheduled backup failed",
-            error,
+            scheduledBackupDiagnostic(error),
           );
           return undefined;
         })
@@ -1868,7 +2074,7 @@ export class WorkspacesBackupService {
     } catch (error) {
       console.error(
         "WorkspacesBackupService: skipping scheduled backup",
-        error,
+        scheduledBackupDiagnostic(error),
       );
       return backoffMs;
     }

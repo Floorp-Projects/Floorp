@@ -35,6 +35,12 @@ async function dismissDialog() {
 export async function route(path: string, selector: string) {
   await dismissDialog();
   await click('a[href="/overview/home"]');
+  // A same-route transition can reuse the previous form if React has not
+  // committed the intermediate page yet. Require the actual home screen.
+  await until(
+    () => document.querySelector("#settings-destinations"),
+    "Settings home did not render",
+  );
   await click(`a[href="/${path}"]`);
   await until(
     () => document.querySelector(selector),
@@ -822,7 +828,11 @@ export async function runPageTests() {
           false,
           "IME-consumed arrow was suppressed",
         );
-        assertEquals(target.value, "61", "IME-consumed arrow stepped the value");
+        assertEquals(
+          target.value,
+          "61",
+          "IME-consumed arrow stepped the value",
+        );
         assertEquals(
           valueAt(MEMORY, "idleThresholdSec"),
           61,

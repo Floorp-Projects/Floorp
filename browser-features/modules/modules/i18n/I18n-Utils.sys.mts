@@ -215,51 +215,42 @@ class i18nUtils {
   // A shared accessor for a translation provider (e.g. i18next) registered
   // by the UI bundle so chrome scripts can synchronously obtain translations
   // without racing on module initialization.
-  private _translationProviders: TranslationProvider[] = [];
+  private readonly translationProviders: Array<
+    { provider: TranslationProvider }
+  > = [];
 
-  public registerTranslationProvider(provider: TranslationProvider): void {
+  public registerTranslationProvider(
+    provider: TranslationProvider,
+  ): () => void {
+    const registration = { provider };
+    this.translationProviders.push(registration);
     try {
-      if (!this._translationProviders.includes(provider)) {
-        this._translationProviders.push(provider);
-      }
-      if (
-        provider?.isInitializedPromise &&
-        typeof provider.isInitializedPromise.then === "function"
-      ) {
-        provider.isInitializedPromise
+      const readiness = provider?.isInitializedPromise;
+      if (typeof readiness?.then === "function") {
+        readiness
           .then(() => {
-            try {
-              // Best-effort notify; some implementations pass null in many
-              // locations so keep this tolerant to environment typing.
-              try {
-                Services.obs.notifyObservers(
-                  null as unknown as object,
-                  "noraneko-i18n-initialized",
-                );
-              } catch {
-                // ignore notify errors
-              }
-            } catch {
-              // swallow
+            if (this.translationProviders.includes(registration)) {
+              Services.obs.notifyObservers(
+                null as unknown as object,
+                "noraneko-i18n-initialized",
+              );
             }
           })
           .catch(() => {
-            // ignore provider init errors here
+            // Readiness notifications are best effort.
           });
       }
     } catch {
-      // keep robust in chrome contexts
+      // A broken readiness promise should not prevent registration or cleanup.
     }
-  }
-
-  public unregisterTranslationProvider(provider: TranslationProvider): void {
-    this._translationProviders = this._translationProviders.filter(
-      (candidate) => candidate !== provider,
-    );
+    return () => {
+      const index = this.translationProviders.indexOf(registration);
+      if (index !== -1) this.translationProviders.splice(index, 1);
+    };
   }
 
   public getTranslationProvider(): TranslationProvider | null {
-    return this._translationProviders.at(-1) ?? null;
+    return this.translationProviders.at(-1)?.provider ?? null;
   }
 
   /**

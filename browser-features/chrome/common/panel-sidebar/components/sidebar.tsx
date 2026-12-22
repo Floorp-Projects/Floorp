@@ -110,14 +110,21 @@ export class PanelSidebarElem {
     else createRoot(execEnabledEffect);
 
     this.setVerticalTabBgColor();
-    const verticalTabsObserver = () => this.setVerticalTabBgColor();
-    Services.prefs.addObserver("sidebar.verticalTabs", verticalTabsObserver);
-    onCleanup(() => {
+    const onVerticalTabsChanged = () => this.setVerticalTabBgColor();
+    const removeVerticalTabsObserver = () => {
       Services.prefs.removeObserver(
         "sidebar.verticalTabs",
-        verticalTabsObserver,
+        onVerticalTabsChanged,
       );
-    });
+    };
+    Services.prefs.addObserver("sidebar.verticalTabs", onVerticalTabsChanged);
+    if (owner) {
+      onCleanup(removeVerticalTabsObserver);
+    } else {
+      globalThis.addEventListener("unload", removeVerticalTabsObserver, {
+        once: true,
+      });
+    }
   }
 
   private async restoreSelectedPanel() {

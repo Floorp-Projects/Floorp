@@ -1,0 +1,1108 @@
+# SPDX-License-Identifier: MPL-2.0
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import mira_audit as audit
+import mira_worker as worker
+
+HEAD = "a" * 40
+BASE = "b" * 40
+CHANGE = dict(filename="ui.ts", status="modified", additions=1, deletions=1,
+              patch="@@ -1 +1 @@\n-old\n+new")
+CHANGES = [CHANGE]
+
+
+class DesignFailureTest(unittest.TestCase):
+    def test_only_known_design_failures_are_disclosed(self):
+        for reason in ("design-unexpressible", "design-invalid-diff-anchor", "design-coverage",
+                       "design-audit-inconclusive", "design-missing-reference"):
+            self.assertEqual(worker.failure(ValueError(reason)), reason)
+        for args in ((), ("design-private",), ("design-coverage\nprivate",),
+                     ("design-coverage", "private"), ({"private": True},)):
+            self.assertEqual(worker.failure(ValueError(*args)), "ValueError")
+
+
+class DesignSourcesTest(unittest.TestCase):
+    def test_scoped_context_preserves_referenced_tests_and_shared_contracts(self):
+        from mira_worker import design_sources
+        a, b = "browser-features/panel/", "browser-features/other/"
+        files = {"_qa/cases.yaml": " spec: global.md", "global.md": "restart",
+                 a+"_qa/cases.yaml": "  spec: external.ts # context", "external.ts": "spec",
+                 b+"_qa/cases.yaml": "spec: unrelated.ts", "unrelated.ts": "other"}
+        enriched = {**files, a+"source.ts": "source", a+"test.ts": "test"}
+        row = dict(filename=a+"source.ts")
+        focused = design_sources([row], files, enriched)
+        self.assertEqual(set(focused), set(enriched)-{b+"_qa/cases.yaml", "unrelated.ts"})
+        for change in (dict(row, previous_filename=b+"old.ts"), dict(filename="shared.ts"),
+                       dict(filename=a+"_qa/cases.yaml")):
+            self.assertEqual(design_sources([change], files, enriched), enriched)
+        self.assertIn("unrelated.ts", files)
+
+
+class StaticQA(unittest.IsolatedAsyncioTestCase):
+    def test_webhook(self):
+        data = dict(action="synchronize", number=9, installation=dict(id=worker.INSTALLATION),
+                    repository=dict(id=437505831, full_name=audit.REPO, private=False),
+                    pull_request=dict(head=dict(sha=HEAD), user=dict(type="Bot")))
+        raw = json.dumps(data).encode()
+        headers = {b"x-github-event": b"pull_request",
+                   b"x-hub-signature-256": b"sha256=" + hmac.digest(b"test", raw, "sha256").hex().encode()}
+        self.assertEqual(worker.event(headers, raw, b"test"), (9, HEAD))
+        self.assertIsNone(worker.event(headers, raw + b" ", b"test"))
+
+        for changes, wanted in (({"title": {"from": "old"}}, True), ({"body": {"from": None}}, True),
+                                ({"base": {}}, False), ({}, False), (None, False)):
+            raw = json.dumps(dict(data, action="edited", changes=changes)).encode()
+            headers[b"x-hub-signature-256"] = b"sha256=" + hmac.digest(b"test", raw, "sha256").hex().encode()
+            with self.subTest(changes=changes):
+                self.assertEqual(worker.event(headers, raw, b"test"), (9, HEAD) if wanted else None)
+                self.assertIsNone(worker.event(headers, raw, b"wrong"))
+
+    async def test_missing_inputs_and_gaps(self):
+        llm = AsyncMock()
+        matrix = {"_qa/cases.yaml": "example"}
+        for result, files, changes, expected in [
+            ("Passed", matrix, CHANGES, "Passed"),
+            ("Passed", matrix, [dict(CHANGE, additions=2)], "Inconclusive"),
+            ("Passed", {}, CHANGES, "Inconclusive"),
+            ("Failed", {}, CHANGES, "Failed"),
+        ]:
+            llm.complete_with_tools.return_value = json.dumps(dict(verdict=result, report="ui.ts: check changed UI behavior", reviewed=["1.1"]))
+            self.assertEqual((await worker.assess(llm, changes, files, BASE, HEAD))[0], expected)
+
+    async def test_reviewer_prompt_binds_the_same_policy_as_the_receipt(self):
+        from infra_checks import PROBES
+        for filename in ("ui.ts", "tools/agentic_qa/design.py"):
+            changes = [dict(CHANGE, filename=filename)]
+            llm = AsyncMock()
+            llm.complete_with_tools.return_value = json.dumps(dict(
+                verdict="Passed", report=filename + ": checked behavior", reviewed=["1.1"]))
+            await worker.assess(llm, changes, {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+            self.assertTrue(llm.complete_with_tools.call_count)
+            for call in llm.complete_with_tools.call_args_list:
+                system = call.args[0][0]["content"]
+                self.assertTrue(system.startswith(audit.policy_for(changes) + "\n"))
+                self.assertEqual(", ".join(sorted(PROBES)) in system, filename != "ui.ts")
+
+    async def test_generated_plan_is_additive_and_visible_to_every_reviewer(self):
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Failed" if i == 0 else "Passed",
+                            report="ui.ts, a and b: case live-toggle misses false", reviewed=ids))
+            for i, ids in enumerate((["1.1"], ["2.1", "2.2"], ["1", "2"]))]
+        proposal = {"cases": [{"id": "live-toggle", "rationale": "untrusted-plan-text"}]}
+        files = {"_qa/cases.yaml": "mandatory", "a": "x"*90000, "b": "y"*90000}
+        verdict, _ = await worker.assess(llm, CHANGES, files, BASE, HEAD, proposal=proposal)
+        self.assertEqual(verdict, "Failed")
+        self.assertEqual(llm.complete_with_tools.call_count, 3)
+        for call in llm.complete_with_tools.call_args_list:
+            system, user = call.args[0]
+            self.assertNotIn("untrusted-plan-text", system["content"])
+            self.assertIn("never replace", system["content"])
+            data = json.loads(user["content"])
+            self.assertEqual(data["generated_plan"], proposal)
+            self.assertEqual(data["matrix"], {"_qa/cases.yaml": "mandatory"})
+
+    async def test_all_portions_and_summary_include_revision_and_mode_policy(self):
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Passed", report="ui.ts, a and b: coverage checked", reviewed=ids))
+            for ids in (["1.1"], ["2.1", "2.2"], ["1", "2"])]
+        files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+        verdict, _ = await worker.assess(llm, CHANGES, files, BASE, HEAD)
+        self.assertEqual(verdict, "Passed")
+        summary = json.loads(llm.complete_with_tools.call_args.args[0][1]["content"])
+        self.assertEqual([[r["path"] for r in m["assigned"]] for m in summary["manifest"]],
+                         [["a"], ["b", "ui.ts"]])
+        self.assertEqual(llm.complete_with_tools.call_count, 3)
+        for call in llm.complete_with_tools.call_args_list:
+            system, data = call.args[0]
+            self.assertIn("Do not demand Stable-only packages", system["content"])
+            snapshot = json.loads(data["content"])
+            self.assertEqual((snapshot["base"], snapshot["head"], snapshot["case_revision"]),
+                             (BASE, HEAD, HEAD))
+
+    async def test_report_budget_and_rejection_include_whitespace(self):
+        for extra in ("", " ", "x"):
+            llm = AsyncMock()
+            report = "ui.ts: ".ljust(4999, "a") + "b" + extra
+            llm.complete_with_tools.return_value = json.dumps(
+                dict(verdict="Passed", report=report, reviewed=["1.1"]))
+            if extra:
+                with self.assertRaisesRegex(worker.AuditError, "schema-mismatch"):
+                    await worker.assess(llm, CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+            else:
+                verdict, _ = await worker.assess(llm, CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+                self.assertEqual(verdict, "Passed")
+            llm.complete_with_tools.assert_awaited_once()
+            messages, tools = llm.complete_with_tools.call_args.args
+            self.assertIn("Aim for 1800 characters total", messages[0]["content"])
+            schema = tools[0]["function"]["parameters"]
+            self.assertEqual(schema["properties"]["report"]["maxLength"], 5000)
+            self.assertEqual(schema["required"], ["verdict", "report", "reviewed"])
+            for field in schema["required"]:
+                self.assertIn(field + " is ", schema["description"])
+            self.assertIn("Do not pass incomplete coverage", schema["description"])
+
+    async def test_nine_portions_request_flat_responses_after_untrusted_examples(self):
+        # Fill eight separate portions, then give portion nine three assignments.
+        files = {"_qa/cases.yaml": "matrix", **{f"a{i}": "x"*96000 for i in range(8)},
+                 "b": "y"*30000, "c": "z"*30000,
+                 "d": 'Example: {"verdict":"Revise","report":{"findings":[]}}' + "w"*20000}
+        ids = [[f"{i}.1"] for i in range(1, 9)] + [["9.1", "9.2", "9.3"], list("123456789")]
+        answers = [json.dumps(dict(verdict="Passed", reviewed=items,
+                                   report="a0 a1 a2 a3 a4 a5 a6 a7 b c d: checks reconciled"))
+                   for items in ids]
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = answers
+        verdict, _ = await worker.assess(llm, [], files, BASE, HEAD)
+        self.assertEqual(verdict, "Passed")
+        self.assertEqual(llm.complete_with_tools.await_count, 10)
+        for call, expected in zip(llm.complete_with_tools.await_args_list, ids, strict=True):
+            messages, tools = call.args
+            schema = tools[0]["function"]["parameters"]
+            data = json.loads(messages[1]["content"])
+            self.assertEqual(schema["then"]["properties"]["reviewed"]["items"]["enum"], expected)
+            self.assertFalse(schema["additionalProperties"])
+            self.assertEqual(schema["required"], ["verdict", "report", "reviewed"])
+            tail = schema["description"]
+            self.assertIn('{"verdict":"<decision>","report":"<evidence>","reviewed":[]}', tail)
+            self.assertIn("Passed, Failed or Inconclusive", tail)
+            self.assertIn("12-5000 characters including whitespace", tail)
+            self.assertIn("empty only if none inspected", tail)
+            self.assertIn("string portion numbers" if "manifest" in data else "dotted string IDs", tail)
+            self.assertNotIn("Revise", tail)
+            if data.get("portion") == 9:
+                self.assertEqual([a["id"] for a in data["assigned"]], expected)
+                self.assertEqual([a["file"] for a in data["inputs"]], ["b", "c", "d"])
+                self.assertIn("Revise", data["inputs"][-1]["source"])
+
+        for invalid in ('{"verdict":"Passed","report":{"text":"coverage checked"},"reviewed":[]}',
+                        '{"verdict":"Failed","verdict":"Passed","report":"b: checked coverage",'
+                        '"reviewed":["9.1","9.2","9.3"]}'):
+            llm = AsyncMock()
+            llm.complete_with_tools.side_effect = [*answers[:8], invalid]
+            with self.assertRaises(worker.AuditError) as exc:
+                await worker.assess(llm, [], files, BASE, HEAD)
+            self.assertEqual(exc.exception.stage, "portion-9")
+            self.assertEqual(llm.complete_with_tools.await_count, 9)
+
+    async def test_assignment_and_synthesis_namespaces_are_explicit_and_disjoint(self):
+        files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+        ids = [["1.1"], ["2.1"], ["1", "2"]]
+        for index, wrong in [(0, ["1"]), (1, ["2"]), (2, ["1.1", "2.1"]),
+                             (2, [1, 2]), (2, ["1", "1"]), (2, ["2", "1"])]:
+            llm = AsyncMock()
+            llm.complete_with_tools.side_effect = [
+                json.dumps(dict(verdict="Passed", report="a and b: coverage checked",
+                                reviewed=wrong if i == index else values))
+                for i, values in enumerate(ids)]
+            verdict, _ = await worker.assess(llm, [], files, BASE, HEAD)
+            self.assertEqual(verdict, "Passed" if wrong == ["2", "1"] else "Inconclusive")
+            self.assertEqual(llm.complete_with_tools.await_count, 3)
+            for call, expected in zip(llm.complete_with_tools.call_args_list, ids, strict=True):
+                messages, tools = call.args
+                self.assertIn("Required IDs for complete coverage: " + json.dumps(expected),
+                              messages[0]["content"])
+                schema = tools[0]["function"]["parameters"]
+                self.assertEqual(schema["if"]["properties"]["verdict"], {"const": "Passed"})
+                coverage = schema["then"]["properties"]["reviewed"]
+                self.assertEqual(coverage["items"]["enum"], expected)
+                self.assertTrue(coverage["uniqueItems"])
+                self.assertEqual((coverage["minItems"], coverage["maxItems"]),
+                                 (len(expected), len(expected)))
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_malformed_answers_and_findings_are_not_retried(self, sleep):
+        for raw in ("", "{", "{}", worker.AuditError("portion-1", "schema-mismatch"),
+                    worker.AuditError("portion-1", "empty-response")):
+            llm = AsyncMock()
+            llm.complete_with_tools.side_effect = [raw]
+            with self.assertRaises(worker.AuditError):
+                await worker.assess(llm, CHANGES, {}, BASE, HEAD)
+            llm.complete_with_tools.assert_awaited_once()
+        llm = AsyncMock()
+        llm.complete_with_tools.return_value = json.dumps(
+            dict(verdict="Failed", report="ui.ts: absent assertion", reviewed=["1"]))
+        verdict, report = await worker.assess(llm, CHANGES, {}, BASE, HEAD)
+        self.assertEqual(verdict, "Failed")
+        self.assertIn("absent assertion", report)
+        llm.complete_with_tools.assert_awaited_once()
+        sleep.assert_not_awaited()
+
+    async def test_static_format_correction_uses_original_deadline_without_retry(self):
+        class Provider:
+            config = type("Config", (), {"devin_timeout_seconds": 10})
+
+            async def complete_qa_candidate(self, messages, tools):
+                return await call(messages, tools)
+
+        valid = dict(verdict="Passed", report="ui.ts checks coverage.", reviewed=["1.1"])
+        draft = (json.dumps(dict(valid, reviewed=["1.1", "1.1"])), [("uniqueItems", "reviewed")])
+        call = AsyncMock(side_effect=[draft, (json.dumps(valid), [])])
+        verdict, _ = await worker.assess(Provider(), CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+        self.assertEqual((verdict, call.await_count), ("Passed", 1))
+        malformed = (json.dumps(valid)[:-1] + ",}", [("invalid-json", "other")])
+        call = AsyncMock(side_effect=[malformed, TimeoutError()])
+        with self.assertRaisesRegex(worker.AuditError, "timeout"):
+            await worker.assess(Provider(), CHANGES, {}, BASE, HEAD)
+        self.assertEqual(call.await_count, 2)
+
+    async def test_missing_duplicate_and_cross_portion_ids_block_success(self):
+        files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+        for index, bad in [(0, []), (1, ["2.1", "2.1"]), (1, ["1.1", "2.2"]), (2, ["1"])]:
+            ids = [["1.1"], ["2.1", "2.2"], ["1", "2"]]
+            ids[index] = bad
+            llm = AsyncMock()
+            llm.complete_with_tools.side_effect = [
+                json.dumps(dict(verdict="Passed", report="ui.ts, a and b: coverage checked", reviewed=v)) for v in ids]
+            verdict, report = await worker.assess(llm, CHANGES, files, BASE, HEAD)
+            self.assertEqual(verdict, "Inconclusive")
+            self.assertIn("inspection IDs", report)
+
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_failed_portion_survives_synthesis_timeout(self, sleep):
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Failed", report="a: absent assertion", reviewed=["1.1"])),
+            json.dumps(dict(verdict="Passed", report="b and ui.ts checked", reviewed=["2.1", "2.2"])),
+            TimeoutError(), TimeoutError()]
+        files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+        verdict, report = await worker.assess(llm, CHANGES, files, BASE, HEAD)
+        self.assertEqual(verdict, "Failed")
+        self.assertIn("absent assertion", report)
+        self.assertIn("synthesis incomplete", report)
+
+    async def test_large_assignment_is_complete_and_bounded(self):
+        files = {"_qa/cases.yaml": "matrix", **{str(i): "x"*90000 for i in range(12)}}
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Passed", report=f"file {path} behavior checked", reviewed=[f"{i}.1"]))
+            for i, path in enumerate(sorted(map(str, range(12))), 1)] + [json.dumps(dict(verdict="Passed",
+                report="file 0 cross-checked", reviewed=list(map(str, range(1, 13)))))]
+        verdict, report = await worker.assess(llm, [], files, BASE, HEAD)
+        self.assertEqual(verdict, "Passed")
+        self.assertIn("12 specs, 1 case files, 12 portions", report)
+        manifest = json.loads(llm.complete_with_tools.call_args.args[0][1]["content"])["manifest"]
+        self.assertCountEqual([a["path"] for m in manifest for a in m["assigned"]], map(str, range(12)))
+        files["13"] = "z"*90000
+        with self.assertRaisesRegex(worker.AuditError, "portion-count-limit"):
+            await worker.assess(llm, [], files, BASE, HEAD)
+
+
+class ReconstructedPatch(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.responses = {}
+        self.merge = "c" * 40
+
+        def put(commit, tree, raw):
+            sha = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+            self.responses["git/commits/" + commit] = dict(sha=commit, tree=dict(sha=tree))
+            node = dict(path="ui.ts", type="blob", mode="100644", sha=sha, size=len(raw))
+            self.responses[f"git/trees/{tree}?recursive=1"] = dict(sha=tree, truncated=False, tree=[node])
+            self.responses["git/blobs/" + sha] = dict(
+                sha=sha, size=len(raw), encoding="base64", content=base64.b64encode(raw).decode())
+            return sha
+
+        self.before = put(self.merge, "d"*40, b"old\n")
+        self.after = put(HEAD, "e"*40, b"new\n")
+        self.row = {k: v for k, v in CHANGE.items() if k != "patch"}
+        self.compare = dict(base_commit=dict(sha=BASE), merge_base_commit=dict(sha=self.merge),
+                            commits=[dict(sha=HEAD)], files=[dict(self.row, sha=self.after)])
+        self.responses[f"compare/{BASE}...{HEAD}"] = self.compare
+
+    async def restore(self, rows=None):
+        get = AsyncMock(side_effect=self.responses.__getitem__)
+        await worker.restore_patch(get, [self.row] if rows is None else rows, BASE, HEAD, {"ui.ts": self.after})
+
+    def for_path(self, name):
+        self.compare["files"][0]["filename"] = name
+        for path, response in self.responses.items():
+            if path.startswith("git/trees/"):
+                response["tree"][0]["path"] = name
+        return dict(self.row, filename=name, sha=self.after)
+
+    async def test_controller_recovers_same_verified_product_patch(self):
+        import controller
+        from daylight_scope import ALL
+        row = self.for_path("native/installer/run.cpp")
+        with patch.object(controller, "github_api", side_effect=self.responses.__getitem__):
+            self.assertEqual(await asyncio.to_thread(controller.device_floor, [row], BASE, HEAD), ALL)
+            self.assertNotIn("patch", row)
+            row["sha"] = self.before
+            with self.assertRaisesRegex(worker.AuditError, "head-mismatch"):
+                await asyncio.to_thread(controller.device_floor, [row], BASE, HEAD)
+
+    async def test_exact_merge_base_and_verified_pair(self):
+        await self.restore()
+        self.assertEqual(self.row["patch"], "@@ -1,1 +1,1 @@\n-old\n+new")
+        self.assertEqual(self.row["reconstructed"], dict(
+            merge_base=self.merge, before=self.before, after=self.after))
+        self.assertTrue(worker.complete(self.row))
+        self.assertEqual(audit.header(9, BASE, HEAD, [self.row], "Passed"),
+                         audit.header(9, BASE, HEAD, CHANGES, "Passed"))
+
+    async def test_reject_unverified_inventory_tree_or_blob(self):
+        tree = self.responses[f"git/trees/{'d'*40}?recursive=1"]
+        blob = self.responses["git/blobs/" + self.before]
+        for target, edit in [
+            (self.compare["base_commit"], dict(sha=HEAD)),
+            (self.compare["commits"][0], dict(sha=BASE)),
+            (self.compare["files"][0], dict(filename="other.ts")),
+            (self.compare["files"][0], dict(sha=self.before)),
+            (self.responses["git/commits/" + self.merge], dict(sha=BASE)),
+            (tree, dict(truncated=True)), (tree, dict(sha=HEAD)),
+            (tree["tree"][0], dict(mode="120000")), (tree["tree"][0], dict(size=128001)),
+            (blob, dict(content=base64.b64encode(b"bad\n").decode())),
+            (blob, dict(encoding="unknown")), (blob, dict(sha=HEAD)),
+        ]:
+            with self.subTest(edit=edit), patch.dict(target, edit), self.assertRaises(worker.AuditError):
+                await self.restore()
+            self.assertNotIn("patch", self.row)
+        self.row["additions"] = self.compare["files"][0]["additions"] = 2
+        with self.assertRaisesRegex(worker.AuditError, "line-count-mismatch"):
+            await self.restore()
+        self.assertNotIn("patch", self.row)
+
+    async def test_reject_binary_and_unbounded_inputs_even_with_valid_blob_ids(self):
+        tree = self.responses[f"git/trees/{'d'*40}?recursive=1"]
+        for raw in (b"old\0\n", b"old", b"old\r\n", b"old\n"*1801):
+            sha = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+            tree["tree"][0].update(size=len(raw), sha=sha)
+            self.responses["git/blobs/" + sha] = dict(
+                sha=sha, size=len(raw), encoding="base64", content=base64.b64encode(raw).decode())
+            with self.assertRaisesRegex(worker.AuditError, "unsupported-text"):
+                await self.restore()
+            self.assertNotIn("patch", self.row)
+
+    async def test_never_fill_partial_rename_or_multiple_gaps(self):
+        for rows in ([dict(self.row, patch="@@ partial")], [dict(self.row, status="renamed")],
+                     [self.row, dict(self.row, filename="two.ts")]):
+            with self.assertRaisesRegex(worker.AuditError, "unsupported-gap"):
+                await self.restore(rows)
+
+    async def test_unicode_bytes_and_indivisible_hunks(self):
+        before = ["A"*40000, *map(str, range(10)), "B"*40000]
+        after = ["Ж"*18000, *map(str, range(10)), "Ї"*18000]
+        hunks = worker.text_hunks(before, after)
+        self.assertEqual(len(hunks), 2)
+        row = dict(self.row, additions=2, deletions=2, patch="\n".join(hunks),
+                   reconstructed={"merge_base": self.merge, "before": self.before, "after": self.after})
+        self.assertTrue(worker.complete(row))
+        parts = list(worker.patch_inputs([row]))
+        self.assertEqual([part["patch"] for part in parts], hunks)
+        self.assertEqual([part["patch_part"] for part in parts], [1, 2])
+        self.assertGreater(len(json.dumps(parts[0])), 147000)
+        self.assertLess(worker.encoded_size(parts[0]), 80000)
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = [
+            json.dumps(dict(verdict="Passed", report="ui.ts translations checked", reviewed=ids))
+            for ids in (["1.1"], ["2.1"], ["1", "2"])]
+        verdict, report = await worker.assess(llm, [row], {"_qa/cases.yaml": "matrix"}, BASE, HEAD)
+        self.assertEqual(verdict, "Passed")
+        self.assertIn("1 changed paths, 0 specs", report)
+        manifest = json.loads(llm.complete_with_tools.call_args.args[0][1]["content"])["manifest"]
+        self.assertEqual([(entry["patch_part"], entry["patch_parts"]) for portion in manifest
+                          for entry in portion["assigned"]], [(1, 2), (2, 2)])
+        with self.assertRaisesRegex(worker.AuditError, "item-size-limit"):
+            await worker.assess(llm, [dict(CHANGE, patch="@@ original\n-old\n+" + "Ж"*80000)],
+                                {}, BASE, HEAD)
+
+
+class Delivery(unittest.IsolatedAsyncioTestCase):
+    """Exercise publication and replay with ephemeral OpenSSL keys and no network."""
+
+    def setUp(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.openssl("genpkey", "-algorithm", "ED25519", "-out", "test-key")
+        public = self.openssl("pkey", "-in", "test-key", "-pubout").decode()
+        self.enterContext(patch.object(audit, "PUBLIC", public))
+        self.pr = dict(changed_files=1, additions=1, deletions=1, state="open",
+                       head=dict(sha=HEAD), base=dict(sha=BASE))
+        self.rows = []
+        self.files = CHANGES
+        client = MagicMock()
+        client.return_value.__aenter__.return_value.request = self.request
+        self.model = AsyncMock()
+        self.model.complete_with_tools.return_value = json.dumps(
+            dict(verdict="Passed", reviewed=["1.1"], report="ui.ts: common.smoke exercises the new UI"))
+        self.enterContext(patch.dict(sys.modules, {
+            "httpx": SimpleNamespace(AsyncClient=client),
+            "mira.llm": SimpleNamespace(create_llm=lambda _: self.model),
+        }))
+        self.enterContext(patch.object(worker, "sources", AsyncMock(return_value={
+            "_qa/cases.yaml": "area: common\nitems:\n  - id: smoke"})))
+        self.args = 9, HEAD, AsyncMock(), SimpleNamespace(llm=None), self
+
+    def openssl(self, *args):
+        return subprocess.check_output(["openssl", *args], cwd=self.root)
+
+    def sign(self, msg):
+        (self.root / "test-message").write_bytes(msg)
+        return self.openssl("pkeyutl", "-sign", "-inkey", "test-key", "-rawin", "-in", "test-message")
+
+    async def request(self, method, endpoint, **kwargs):
+        from unittest.mock import Mock
+
+        if method == "POST":
+            payload = kwargs["json"]
+            self.assertEqual((payload["event"], payload["commit_id"]), ("COMMENT", HEAD))
+            data = dict(id=len(self.rows)+1, user=dict(login="floorp-review[bot]", type="Bot", id=369911452),
+                        state="COMMENTED", commit_id=HEAD, body=payload["body"])
+            self.rows.append(data)
+        elif endpoint in getattr(self, "responses", {}):
+            data = self.responses[endpoint]
+        elif endpoint.startswith("pulls/9/reviews?per_page=100&page="):
+            page = int(endpoint.rsplit("=", 1)[1])
+            data = self.rows[(page - 1) * 100:page * 100]
+        else:
+            data = {"pulls/9": self.pr, "pulls/9/files?per_page=100&page=1": self.files}[endpoint]
+        response = Mock()
+        response.raise_for_status.return_value.json.return_value = data
+        return response
+
+    async def test_initial_oversize_diff_is_a_signed_partition_failure(self):
+        self.pr["additions"] = 30000
+        self.files = [dict(CHANGE, additions=30000)]
+        await worker.review(*self.args)
+        await worker.review(*self.args)
+        row, = self.rows
+        self.assertIn("partition (diff-limit)", row["body"])
+        self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Inconclusive")
+
+    async def test_infrastructure_plan_is_covered_by_the_real_receipt_signature(self):
+        import test_design
+        from infra_checks import PROBES
+        path = "tools/agentic_qa/design.py"
+        self.files = [dict(CHANGE, filename=path)]
+        self.pr["title"] = "Plan citation validation"
+        plan = dict(test_design.proposal(), rounds=1, findings=[], infrastructure=sorted(PROBES))
+        plan["cases"][0].update(path=path, line="+new")
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})), \
+                patch("design.generate", AsyncMock(return_value=plan)), \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))):
+            await worker.review(*self.args)
+        row, = self.rows
+        verified = await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files, self.pr, None)
+        self.assertEqual(verified, plan)
+
+    async def test_machine_plan_is_bound_to_signed_review_and_exact_diff(self):
+        import test_design
+        self.pr["title"] = "Tab selection"
+        plan = dict(test_design.proposal(), rounds=1, findings=[])
+        plan["cases"][0].update(path="ui.ts", line="+new")
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})), \
+                patch("design.generate", AsyncMock(return_value=plan)), \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))):
+            await worker.review(*self.args)
+        row, = self.rows
+        self.assertIn("DAYLIGHT_SCOPE=REVIEW\n<pre>", row["body"])
+        def verify(pr, receipt=row):
+            return audit.signed_design(receipt, 9, BASE, HEAD, CHANGES, pr, None)
+        self.assertEqual(await asyncio.to_thread(verify, self.pr), plan)
+        with self.assertRaises(ValueError):
+            verify(dict(self.pr, body="altered"))
+        with self.assertRaises(ValueError):
+            verify(self.pr, dict(row, body=row["body"].replace("QA_DESIGN_V1=", "QA_DESIGN_V1=x")))
+
+    async def test_publication_selection_and_legacy_redelivery(self):
+        import controller
+        import sys
+        import test_design
+        from test_cases import TRACKED
+        from unittest.mock import Mock
+        from daylight_scope import ALL, IMPACT
+
+        matrix = ".github/daylight/_qa/cases.yaml"
+        for path, ratings, expected in (
+            ("browser-features/chrome/common/pwa/address.ts",
+             {"branding": "affected", "shared_updater": "affected"},
+             IMPACT["branding"] | IMPACT["shared_updater"]),
+            ("browser-features/chrome/common/pwa/address.ts",
+             {"branding": "affected", "dependencies": "unknown"}, None),
+            ("browser-features/chrome/common/pwa/address.ts", {}, set()),
+            ("native/installer/file.cpp", {}, ALL),
+            ("browser-features/chrome/common/tab-stacks/product-id.ts", {}, ALL),
+        ):
+            self.rows.clear()
+            self.files = [dict(CHANGE, filename=path)]
+            self.responses = {}
+            if path.endswith("product-id.ts"):
+                fixture = ReconstructedPatch()
+                fixture.setUp()
+                self.files = [fixture.for_path(path)]
+                self.responses = fixture.responses
+            report = "coverage matches"
+            if expected == set():
+                report = "@" * 12000
+            elif expected and expected != ALL:
+                report = "@" * 11599
+            plan = dict(test_design.proposal(), rounds=1, findings=[])
+            plan["cases"][0].update(path=path, line="+new")
+            answer = self.impact() | ratings | dict(reviewed=[path], reason=path + " affects device routing.")
+            independent = AsyncMock()
+            independent.complete_with_tools.return_value = json.dumps(answer)
+            factory = Mock(side_effect=[self.model, independent] * 5)
+            with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser", matrix: "purpose"})), \
+                    patch("design_context.enrich", AsyncMock(return_value={matrix: "purpose", path: "new"})), \
+                    patch("design.generate", AsyncMock(return_value=plan)), \
+                    patch.object(sys.modules["mira.llm"], "create_llm", factory), \
+                    patch.object(worker, "assess", AsyncMock(return_value=("Passed", report))):
+                await worker.review(*self.args)
+                row, = self.rows
+                prefix = audit.header(9, BASE, HEAD, self.files, "Passed")
+                self.assertTrue(row["body"].startswith(prefix + "DAYLIGHT_SCOPE="), row["body"][:300])
+                # Re-sign a legacy design lacking a scope line. Refresh it once only.
+                legacy = prefix + "<pre>" + row["body"].split("<pre>", 1)[1].split(audit.MARK)[0]
+                if path.endswith("product-id.ts"):
+                    legacy = legacy.replace(prefix, prefix + worker.DAYLIGHT_UNAFFECTED, 1)
+                row["body"] = legacy + audit.MARK + self.sign(legacy.encode()).hex() + " -->"
+                self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Passed")
+                if path.endswith("product-id.ts"):
+                    for error in (TimeoutError(), worker.AuditError("patch", "head-mismatch")):
+                        with patch.object(worker, "restore_patch", AsyncMock(side_effect=error)):
+                            with self.assertRaises(type(error)):
+                                await worker.review(*self.args)
+                        self.assertEqual(self.rows, [row])
+                await worker.review(*self.args)
+                await worker.review(*self.args)
+                self.assertEqual(len(self.rows), 2)
+                attempts = independent.complete_with_tools.await_count
+                original = self.rows[-1]["body"][len(prefix):].partition("\n<pre>")[0]
+                if expected is None:
+                    self.assertEqual(original, "DAYLIGHT_SCOPE=REVIEW")
+                elif expected == ALL:
+                    self.assertEqual(original, "DAYLIGHT_SCOPE=FULL")
+                independent.complete_with_tools.return_value = json.dumps(
+                    self.impact() | dict(reviewed=[path], reason=path + " now appears unrelated."))
+                self.pr["title"] = "Reword the description"
+                await worker.review(*self.args)
+                self.assertEqual(independent.complete_with_tools.await_count, attempts)
+                self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
+                self.assertTrue(self.rows[-1]["body"].startswith(prefix + original + "\n<pre>"))
+                if expected != set() and expected != ALL:
+                    # Repeat the edit from the second signed design, this time
+                    # interrupting static review before operator recovery.
+                    self.rows.pop()
+                    with patch.object(worker, "assess", AsyncMock(
+                            side_effect=worker.AuditError("portion-1", "timeout"))):
+                        await worker.review(*self.args)
+                    failed = self.rows[-1]
+                    self.assertTrue(worker.recoverable(failed, 9, BASE, HEAD, self.files, failed["id"]))
+                    await worker.review(*self.args, retry_id=failed["id"])
+                    self.assertEqual(independent.complete_with_tools.await_count, attempts)
+                    self.assertTrue(self.rows[-1]["body"].startswith(prefix + original + "\n<pre>"))
+                    self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
+                self.pr.pop("title")
+            self.responses[f"pulls/9/reviews/{self.rows[-1]['id']}"] = self.rows[-1]
+            with patch.object(controller, "github_api", side_effect=self.responses.__getitem__):
+                args = list(TRACKED.values()), 9, BASE, HEAD, self.files, self.rows[-1]['id']
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError, "manual review"):
+                        controller.pr_cases(*args)
+                else:
+                    kept, omitted = await asyncio.to_thread(controller.pr_cases, *args)
+                    self.assertEqual(set(omitted), ALL - expected)
+                    self.assertIn("pwa.readonly-address", {i["key"] for i in kept})
+
+    async def test_description_refresh_is_signed_deduplicated_and_bounded_per_policy(self):
+        import test_design
+        plan = dict(test_design.proposal(), rounds=1, findings=[])
+        plan["cases"][0].update(path="ui.ts", line="+new")
+        self.pr["title"] = "Initial"
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})), \
+                patch("design.generate", AsyncMock(return_value=plan)) as generate, \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))):
+            with patch.object(audit, "POLICY", "earlier policy"):
+                await worker.review(*self.args)
+            for edit in ({}, {"body": "new body"}, {"title": "new title"}):
+                self.pr.update(edit)
+                await worker.review(*self.args)
+                await worker.review(*self.args)
+                self.assertTrue(audit.description_matches(self.rows[-1], self.pr))
+                if not edit:
+                    self.rows.extend(dict(self.rows[0], id=i, body="Ordinary review") for i in range(3, 101))
+            self.pr["body"] = "fourth design request"
+            await worker.review(*self.args)
+            self.assertFalse(audit.description_matches(self.rows[-1], self.pr))
+            self.assertEqual(generate.await_count, 4)
+            self.assertEqual([call.args[6] for call in generate.await_args_list],
+                             ["Initial\n", "Initial\n", "Initial\nnew body", "new title\nnew body"])
+        self.assertEqual(len(self.rows), 102)
+        for row in [self.rows[1], *self.rows[100:]]:
+            self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, CHANGES), "Passed")
+
+    async def test_edits_do_not_retry_negative_receipts(self):
+        for verdict in ("Failed", "Inconclusive"):
+            self.rows.clear()
+            self.pr["title"] = "before"
+            with patch.object(worker, "assess", AsyncMock(return_value=(verdict, "missing coverage"))) as assess:
+                await worker.review(*self.args)
+                self.pr["title"] = "after"
+                await worker.review(*self.args)
+                assess.assert_awaited_once()
+            self.assertEqual(len(self.rows), 1)
+
+    async def test_reported_ancestor_needs_verified_current_merge(self):
+        current, merge = "c"*40, "d"*40
+        pr = dict(self.pr, merge_commit_sha=merge, base=dict(ref="main", sha=BASE))
+        parents = [dict(sha=current), dict(sha=HEAD)]
+        async def get(endpoint):
+            return {"branches/main": dict(commit=dict(sha=current)),
+                    "git/commits/" + merge: dict(sha=merge, parents=parents),
+                    f"compare/{current}...{HEAD}?per_page=1": dict(status="diverged", behind_by=1, ahead_by=1,
+                        base_commit=dict(sha=current), merge_base_commit=dict(sha=BASE))}[endpoint]
+        self.assertEqual(await worker.effective_base(pr, get), current)
+        parents.reverse()
+        with self.assertRaises(worker.AuditError):
+            await worker.effective_base(pr, get)
+
+    def impact(self):
+        return dict.fromkeys(worker.DAYLIGHT_AREAS, "unaffected") | {
+            "reviewed": ["ui.ts"], "reason": "ui.ts only changes an isolated local test fixture."}
+
+    async def test_daylight_scope_uses_separate_turn_and_signed_field(self):
+        import sys
+        from unittest.mock import Mock
+
+        independent = AsyncMock()
+        independent.complete_with_tools.return_value = json.dumps(self.impact())
+        factory = Mock(side_effect=[self.model, independent])
+        with patch.object(sys.modules["mira.llm"], "create_llm", factory), \
+                patch("daylight_scope.isolated_from_daylight", return_value=True) as eligible:
+            await worker.review(*self.args)
+            await worker.review(*self.args)
+        eligible.assert_called_once_with(CHANGES)
+        self.assertEqual(factory.call_count, 2)
+        self.model.complete_with_tools.assert_awaited_once()
+        independent.complete_with_tools.assert_awaited_once()
+        messages, tools = independent.complete_with_tools.call_args.args
+        self.assertEqual(json.loads(messages[1]["content"]), dict(base=BASE, head=HEAD, changes=CHANGES))
+        self.assertEqual(set(tools[0]["function"]["parameters"]["required"]), set(self.impact()))
+        header = audit.header(9, BASE, HEAD, CHANGES, "Passed")
+        row, = self.rows
+        self.assertTrue(row["body"].startswith(header + "DAYLIGHT_SCOPE=UNAFFECTED\n<pre>"))
+        self.assertEqual(audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows), 1)
+        edited = dict(row, body=row["body"].replace(worker.DAYLIGHT_UNAFFECTED, ""))
+        self.assertIsNone(audit.receipt_verdict(edited, 9, BASE, HEAD, CHANGES))
+
+    async def test_daylight_correction_never_overrides_uncertainty_or_coverage(self):
+        class Provider:
+            def __init__(self, cfg):
+                pass
+
+            async def complete_qa_candidate(self, messages, tools):
+                return await call()
+
+        good = self.impact()
+        for delta in ({}, {"registration": "unknown"}, {"branding": "affected"}, {"reviewed": []}):
+            draft = good | {"reviewed": ["ui.ts", "ui.ts"]} | delta
+            call = AsyncMock(side_effect=[(json.dumps(draft), [("uniqueItems", "reviewed")]),
+                                          (json.dumps(good), [])])
+            with patch("daylight_scope.isolated_from_daylight", return_value=True):
+                result = await worker.daylight_assessment(Provider, None, CHANGES, BASE, HEAD,
+                                                         AsyncMock(return_value=True))
+            self.assertEqual(result, None if delta else good["reason"])
+            self.assertEqual(call.await_count, 1)
+
+    async def test_device_assessment_uses_only_complete_head_sources_and_device_matrix(self):
+        from unittest.mock import Mock
+        matrix = ".github/daylight/_qa/cases.yaml"
+        evidence = {matrix: "id: update-route", "ui.ts": "new"}
+        answer = self.impact()
+        model = AsyncMock()
+        model.complete_with_tools.return_value = json.dumps(answer)
+        factory, current = Mock(return_value=model), AsyncMock(return_value=True)
+
+        async def assess(sources):
+            with patch("daylight_scope.isolated_from_daylight", return_value=True):
+                return await worker.daylight_assessment(factory, None, CHANGES, BASE, HEAD, current,
+                                                        sources=sources)
+
+        for bad in ({}, {"ui.ts": "only"}, {matrix: "only"}, evidence | {"ui.ts": "  "},
+                    evidence | {"ui.ts": "X"*120000}, evidence | {"ui.ts": 'password="example"'}):
+            self.assertIsNone(await assess(bad))
+        factory.assert_not_called()
+        self.assertEqual(await assess(evidence | {"unrelated.ts": "ignored"}), answer["reason"])
+        messages, tools = model.complete_with_tools.call_args.args
+        reason = tools[0]["function"]["parameters"]["properties"]["reason"]
+        self.assertEqual((reason["minLength"], reason["maxLength"]), (24, 800))
+        self.assertIn("350 characters", reason["description"])
+        self.assertIn("800 maximum", messages[0]["content"])
+        self.assertEqual(json.loads(messages[1]["content"]),
+                         dict(base=BASE, head=HEAD, changes=CHANGES, files_at_head=evidence))
+        model.complete_with_tools.return_value = json.dumps(answer | {"dependencies": "unknown"})
+        self.assertIsNone(await assess(evidence))
+        self.assertEqual(factory.call_count, 2)
+        for dependency, expected in (("unknown", []), ("unaffected", ["branding"])):
+            model.complete_with_tools.return_value = json.dumps(
+                answer | {"branding": "affected", "dependencies": dependency})
+            affected = []
+            with patch("daylight_scope.isolated_from_daylight", return_value=True):
+                reason = await worker.daylight_assessment(factory, None, CHANGES, BASE, HEAD, current,
+                                                          sources=evidence, affected=affected)
+            self.assertEqual(affected, expected)
+            self.assertEqual(reason, answer["reason"] if expected else None)
+
+    async def test_transport_error_after_impact_answer_never_resamples(self):
+        answer = self.impact()
+        answer["reviewed"] *= 2
+        calls = []
+
+        class Client:
+            async def complete_qa_candidate(self, messages, tools):
+                calls.append(1)
+                return json.dumps(answer), [("uniqueItems", "reviewed")]
+
+        current = AsyncMock(side_effect=[True, TimeoutError(), True, True])
+        with patch("daylight_scope.isolated_from_daylight", return_value=True), \
+                patch("mira_worker.asyncio.sleep", AsyncMock()):
+            reason = await worker.daylight_assessment(
+                lambda cfg: Client(), None, CHANGES, BASE, HEAD, current, affected=[],
+                sources={"ui.ts": "new", ".github/daylight/_qa/cases.yaml": "matrix"})
+        self.assertIsNone(reason)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(current.await_count, 2)
+
+    async def test_interrupted_format_correction_never_restarts_impact(self):
+        evidence = {"ui.ts": "new", ".github/daylight/_qa/cases.yaml": "matrix"}
+        formatting = worker.FormatBudget()
+
+        async def interrupted(*args):
+            formatting.used = True
+            raise TimeoutError()
+
+        formatting.complete = AsyncMock(side_effect=interrupted)
+        with patch("daylight_scope.isolated_from_daylight", return_value=True), \
+                patch("mira_worker.asyncio.sleep", AsyncMock()):
+            reason = await worker.daylight_assessment(
+                lambda cfg: self.model, None, CHANGES, BASE, HEAD, AsyncMock(return_value=True),
+                sources=evidence, affected=[], formatting=formatting)
+        self.assertIsNone(reason)
+        formatting.complete.assert_awaited_once()
+
+    async def test_interrupted_scope_rechecks_before_retry(self):
+        from unittest.mock import Mock
+        evidence = {"ui.ts": "new", ".github/daylight/_qa/cases.yaml": "matrix"}
+        for active, first, count, ok in (
+            (True, TimeoutError(), 2, True), (False, TimeoutError(), 1, False),
+            (True, json.dumps(self.impact() | {"branding": "unknown"}), 1, False),
+            (True, "{", 1, False),
+        ):
+            model = AsyncMock()
+            model.complete_with_tools.side_effect = [first, json.dumps(self.impact())]
+            current = AsyncMock(side_effect=[True, active])
+            with patch("daylight_scope.isolated_from_daylight", return_value=True), \
+                    patch("mira_worker.asyncio.sleep", AsyncMock()):
+                reason = await worker.daylight_assessment(Mock(return_value=model), None, CHANGES,
+                                                          BASE, HEAD, current, sources=evidence, affected=[])
+            self.assertEqual(model.complete_with_tools.await_count, count)
+            self.assertEqual(reason is not None, ok)
+
+    async def test_uncertain_daylight_evidence_keeps_full_scope_without_retry(self):
+        answer = self.impact()
+        normal = self.model.complete_with_tools.return_value
+        incomplete = answer.copy()
+        del incomplete["related_ci"]
+        for raw in [
+            TimeoutError(), "{", json.dumps(incomplete), json.dumps(answer | {"unexpected": True}),
+            json.dumps(answer | {"reviewed": ["ui.ts", "ui.ts"]}), json.dumps(answer | {"reviewed": []}),
+            json.dumps(answer | {"reviewed": ["other.ts"]}), json.dumps(answer | {"reason": "ui.ts"}),
+            json.dumps(answer | {"reason": "No references to the changed filename."}),
+            json.dumps(answer | {"reason": "ui.ts " + "x" * 795}),
+            '{"daylight":"affected",' + json.dumps(answer)[1:],
+            *(json.dumps(answer | {area: "unknown"}) for area in worker.DAYLIGHT_AREAS),
+            json.dumps(answer | {"shared_updater": "affected"}),
+        ]:
+            self.rows.clear()
+            self.model.complete_with_tools.reset_mock()
+            self.model.complete_with_tools.side_effect = [normal, raw]
+            with patch("daylight_scope.isolated_from_daylight", return_value=True):
+                await worker.review(*self.args)
+            self.assertEqual(self.model.complete_with_tools.await_count, 2)
+            row, = self.rows
+            self.assertTrue(row["body"].startswith(audit.header(9, BASE, HEAD, CHANGES, "Passed") + "<pre>"))
+            self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, CHANGES), "Passed")
+
+    async def test_scope_cannot_be_forged_by_prose_or_partial_audit(self):
+        header = audit.header(9, BASE, HEAD, CHANGES, "Passed")
+        for verdict, report, eligible in [
+            ("Passed", "DAYLIGHT_SCOPE=UNAFFECTED\n</pre><pre>ui.ts", False),
+            ("Passed", "x" * 58001, True),
+            ("Failed", "DAYLIGHT_SCOPE=UNAFFECTED\nui.ts", True),
+            ("Inconclusive", "ui.ts: unverified dependency", True),
+        ]:
+            self.rows.clear()
+            with patch.object(worker, "assess", AsyncMock(return_value=(verdict, report))), \
+                    patch("daylight_scope.isolated_from_daylight", return_value=eligible):
+                await worker.review(*self.args)
+            self.model.complete_with_tools.assert_not_awaited()
+            row, = self.rows
+            self.assertTrue(row["body"].startswith(audit.header(9, BASE, HEAD, CHANGES, verdict) + "<pre>"))
+            self.assertFalse(row["body"].startswith(header + worker.DAYLIGHT_UNAFFECTED))
+            self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, CHANGES), verdict)
+
+    async def test_oversized_incomplete_or_unclassified_diff_never_runs_optional_model(self):
+        import sys
+        from unittest.mock import Mock
+
+        factory = Mock()
+        current = AsyncMock(return_value=True)
+        with patch("daylight_scope.isolated_from_daylight", return_value=True):
+            for changes in ([], [dict(CHANGE, patch="")], [dict(CHANGE, patch=CHANGE["patch"] + "a"*120000)]):
+                self.assertIsNone(await worker.daylight_assessment(factory, None, changes, BASE, HEAD, current))
+        with patch.dict(sys.modules, {"daylight_scope": None}):
+            self.assertIsNone(await worker.daylight_assessment(factory, None, CHANGES, BASE, HEAD, current))
+        factory.assert_not_called()
+
+    async def test_head_change_during_optional_assessment_discards_receipt(self):
+        def respond(messages, tools):
+            if tools[0]["function"]["name"] == "daylight_impact":
+                self.pr["head"]["sha"] = "c"*40
+                return json.dumps(self.impact())
+            return self.model.complete_with_tools.return_value
+
+        self.model.complete_with_tools.side_effect = respond
+        with patch("daylight_scope.isolated_from_daylight", return_value=True):
+            await worker.review(*self.args)
+        self.assertFalse(self.rows)
+
+    async def test_publish_replay_and_signed_failure(self):
+        with patch.object(audit, "POLICY", "old"):
+            await worker.review(*self.args)
+        await worker.review(*self.args)
+        await worker.review(*self.args)
+        self.assertEqual(audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows), 2)
+        self.assertEqual(self.model.complete_with_tools.await_count, 2)
+        # An independent later failure must supersede even a valid pass.
+        self.rows.append(dict(self.rows[-1], id=3, state="DISMISSED"))
+        self.model.complete_with_tools.return_value = json.dumps(
+            dict(verdict="Failed", reviewed=["1.1"], report="ui.ts: missing assertion"))
+        await worker.review(*self.args)
+        await worker.review(*self.args)
+        self.assertEqual(len(self.rows), 4)
+        self.assertEqual(audit.receipt_verdict(self.rows[-1], 9, BASE, HEAD, CHANGES), "Failed")
+        with self.assertRaises(ValueError):
+            audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows)
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_only_latest_signed_infrastructure_error_can_be_recovered_once(self, sleep):
+        self.model.complete_with_tools.side_effect = TimeoutError()
+        await worker.review(*self.args)
+        self.assertEqual(self.model.complete_with_tools.await_count, 1)
+        sleep.assert_not_awaited()
+        original = self.rows[0].copy()
+        for change in [dict(body=original["body"] + "!"), dict(state="DISMISSED")]:
+            self.assertFalse(worker.recoverable(dict(original, **change), 9, BASE, HEAD, CHANGES, 1))
+        self.assertFalse(worker.recoverable(original, 9, HEAD, HEAD, CHANGES, 1))
+        await worker.review(*self.args)
+        await worker.review(*self.args, retry_id=2)
+        self.assertEqual(self.rows, [original])
+        await worker.review(*self.args, retry_id=1)
+        await worker.review(*self.args, retry_id=1)
+        await worker.review(*self.args, retry_id=2)
+        self.assertEqual(len(self.rows), 2)
+        self.assertEqual(self.rows[0], original)
+        self.assertIn("Recovery of review 1", self.rows[1]["body"])
+        self.assertEqual(self.model.complete_with_tools.await_count, 2)
+        sleep.assert_not_awaited()
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_recovery_appends_a_fresh_signed_review(self, sleep):
+        self.model.complete_with_tools.side_effect = TimeoutError()
+        await worker.review(*self.args)
+        self.model.complete_with_tools.side_effect = None
+        await worker.review(*self.args, retry_id=1)
+        await worker.review(*self.args, retry_id=2)
+        self.assertEqual(audit.verify(9, BASE, HEAD, CHANGES, lambda _: self.rows), 2)
+
+    async def test_payload_limit_after_failure_signs_failed_and_blocks_recovery(self):
+        dumps = json.dumps
+        for target in ("portion", "synthesis"):
+            self.rows.clear()
+            self.model.complete_with_tools.reset_mock()
+            self.model.complete_with_tools.side_effect = [
+                dumps(dict(verdict="Failed", report="a: absent assertion", reviewed=["1.1"])),
+                dumps(dict(verdict="Passed", report="b and ui.ts checked", reviewed=["2.1", "2.2"]))]
+
+            def oversized(data, **kwargs):
+                payload = dumps(data, **kwargs)
+                if isinstance(data, dict) and (
+                    (target == "portion" and data.get("portion") == 2)
+                    or (target == "synthesis" and "manifest" in data)
+                ):
+                    return payload + " " * 160001
+                return payload
+
+            files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+            with patch.object(worker, "sources", AsyncMock(return_value=files)), \
+                    patch.object(worker.json, "dumps", oversized):
+                await worker.review(*self.args)
+            await worker.review(*self.args, retry_id=1)
+            self.assertEqual(len(self.rows), 1)
+            self.assertEqual(audit.receipt_verdict(self.rows[0], 9, BASE, HEAD, CHANGES), "Failed")
+            self.assertIn("absent assertion", self.rows[0]["body"])
+            self.assertIn("payload-limit", self.rows[0]["body"])
+            self.assertNotIn("No prior failed portions", self.rows[0]["body"])
+
+    async def test_operator_cannot_replay_a_completed_verdict(self):
+        for verdict in ("Failed", "Inconclusive", "Passed"):
+            self.rows.clear()
+            self.model.complete_with_tools.return_value = json.dumps(dict(
+                verdict=verdict, reviewed=["1.1"], report="ui.ts: check assertion"))
+            await worker.review(*self.args)
+            await worker.review(*self.args, retry_id=1)
+            self.assertEqual(len(self.rows), 1)
+
+    async def test_incomplete_inventory_never_signed(self):
+        for files in ([], [dict(CHANGE, additions=2)]):
+            self.files = files
+            with self.assertRaises(worker.AuditError):
+                await worker.review(*self.args)
+        self.assertFalse(self.rows)
+        self.model.complete_with_tools.assert_not_awaited()
+
+    async def test_head_moves_during_review(self):
+        def moved(*_):
+            self.pr["head"]["sha"] = "c"*40
+            return json.dumps(dict(verdict="Passed", reviewed=["1.1"], report="ui.ts: text changed"))
+        self.model.complete_with_tools.side_effect = moved
+        await worker.review(*self.args)
+        self.assertFalse(self.rows)
+
+    @patch("mira_worker.asyncio.sleep", new_callable=AsyncMock)
+    async def test_id_only_and_malformed_response(self, sleep):
+        for raw in ("{", "{}", json.dumps(dict(verdict="Passed", reviewed=["1.1"],
+                                               report="Everything looks good"))):
+            self.rows.clear()
+            self.model.complete_with_tools.return_value = raw
+            await worker.review(*self.args)
+            self.assertEqual(audit.receipt_verdict(self.rows[-1], 9, BASE, HEAD, CHANGES), "Inconclusive")
+
+    async def test_retry_is_bounded_and_safe(self):
+        with patch.object(worker.asyncio, "sleep", AsyncMock()) as sleep:
+            operation = AsyncMock(side_effect=[TimeoutError("private"), "ok"])
+            self.assertEqual(await worker.retry("files", operation), "ok")
+            operation = AsyncMock(side_effect=TimeoutError("private"))
+            with self.assertRaises(worker.AuditError) as error:
+                await worker.retry("tree", operation)
+            self.assertEqual(str(error.exception), "tree: timeout")
+            self.assertEqual(operation.await_count, 3)
+            self.assertEqual(sleep.await_count, 3)
+
+
+class Intake(unittest.IsolatedAsyncioTestCase):
+    def test_signed_events_still_require_the_expected_scope(self):
+        repo = dict(id=437505831, full_name=audit.REPO, private=False)
+        data = dict(action="opened", number=9, installation=dict(id=worker.INSTALLATION),
+                    repository=repo, pull_request=dict(head=dict(sha=HEAD)))
+        for change in [dict(action="closed"), dict(installation=dict(id=0)),
+                       dict(repository=dict(repo, private=True)), dict(repository=dict(repo, id=0)),
+                       dict(number=True), dict(pull_request=dict(head=dict(sha="short")))]:
+            raw = json.dumps(dict(data, **change)).encode()
+            headers = {b"x-github-event": b"pull_request",
+                       b"x-hub-signature-256": b"sha256=" + hmac.digest(b"test", raw, "sha256").hex().encode()}
+            with self.subTest(change=change):
+                self.assertIsNone(worker.event(headers, raw, b"test"))
+
+    async def test_sources_require_complete_tracked_matrix_and_spec(self):
+        files = {"_qa/cases.yaml": 'items:\n  - id: first\n    spec: ui.ts\n  - id: second\n'
+                                   '    spec: "ui.ts" # source file', "ui.ts": "content"}
+        nodes = [dict(path=k, mode="100644", type="blob", sha=str(i)*40, size=len(v))
+                 for i, (k, v) in enumerate(files.items())]
+        blobs = [dict(sha=n["sha"], content=base64.b64encode(files[n["path"]].encode()).decode())
+                 for n in nodes]
+        tree = dict(truncated=False, tree=nodes)
+        get = AsyncMock(side_effect=[tree, *blobs])
+        self.assertEqual(await worker.sources(get, HEAD), files)
+        self.assertEqual([call.args[0] for call in get.await_args_list],
+                         [f"git/trees/{HEAD}?recursive=1", *["git/blobs/" + n["sha"] for n in nodes]])
+        for responses in [[dict(tree, truncated=True)], [dict(tree, tree=nodes[:1]), blobs[0]],
+                          [tree, dict(blobs[0], sha=HEAD)], [tree, blobs[0], dict(blobs[1], content="")],
+                          [dict(tree, tree=[dict(nodes[0], mode="120000")])]]:
+            with self.assertRaises(worker.AuditError):
+                await worker.sources(AsyncMock(side_effect=responses), HEAD)
+
+    async def test_recovery_is_claimed_once_even_if_delivery_is_ambiguous(self):
+        companion = object.__new__(worker.Companion)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        companion.queue, companion.args = root, ()
+        companion.wake = asyncio.Event()
+        job = root / f"retry-9-{HEAD}-17"
+        with patch.object(worker, "review", AsyncMock(side_effect=TimeoutError)) as review:
+            for _ in range(2):
+                job.touch()
+                with patch.object(companion.wake, "wait", AsyncMock(side_effect=asyncio.CancelledError)):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await companion.drain()
+                self.assertTrue(job.with_suffix(".claimed").exists())
+                self.assertFalse(job.exists())
+            review.assert_awaited_once_with(9, HEAD, retry_id=17)
+
+    async def test_edit_arriving_during_design_is_not_lost(self):
+        import os
+        companion = object.__new__(worker.Companion)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        companion.queue, companion.args = root, ()
+        companion.wake = asyncio.Event()
+        job = root / f"9-{HEAD}"
+        job.touch()
+        os.utime(job, (1, 1))
+
+        async def edited(*args):
+            job.touch()
+
+        with patch.object(companion.wake, "wait", AsyncMock(side_effect=asyncio.CancelledError)):
+            with patch.object(worker, "review", AsyncMock(side_effect=edited)):
+                with self.assertRaises(asyncio.CancelledError):
+                    await companion.drain()
+            self.assertTrue(job.exists())
+            with patch.object(worker, "review", AsyncMock()) as review:
+                with self.assertRaises(asyncio.CancelledError):
+                    await companion.drain()
+                review.assert_awaited_once_with(9, HEAD)
+            self.assertFalse(job.exists())
+
+    async def test_queue_persists_failures_across_restarts_and_holds_after_three(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        job = root / f"9-{HEAD}"
+        job.touch()
+
+        async def drain_once():
+            companion = object.__new__(worker.Companion)
+            companion.queue, companion.args = root, ()
+            companion.wake = asyncio.Event()
+            with patch.object(companion.wake, "wait", AsyncMock(side_effect=asyncio.CancelledError)):
+                with self.assertRaises(asyncio.CancelledError):
+                    await companion.drain()
+
+        with patch.object(worker, "review", AsyncMock(side_effect=TimeoutError)) as review:
+            for count in ("1", "2"):
+                await drain_once()
+                self.assertEqual(job.read_text(), count)
+            await drain_once()
+            self.assertFalse(job.exists())
+            self.assertTrue(job.with_suffix(".held").exists())
+            await drain_once()
+            self.assertEqual(review.await_count, 3)
+        job.touch()
+        with patch.object(worker, "review", AsyncMock()) as review:
+            await drain_once()
+            review.assert_awaited_once_with(9, HEAD)
+            self.assertFalse(job.exists())

@@ -1,0 +1,22 @@
+--- a/toolkit/modules/UpdateUtils.sys.mjs
++++ b/toolkit/modules/UpdateUtils.sys.mjs
+@@ -75,11 +75,14 @@
+     return url.replace(/%(\w+)%/g, (match, name) => {
+       let replacement = match;
+       switch (name) {
+-        case "NORA_UPDATE_HOST":
+-          replacement = `
+-            REPLACE_THIS_NORA_UPDATE_HOST_TARGET_PLACEHOLDER
+-          `.trim();
+-          break;
++        case "NORA_UPDATE_HOST": {
++          const { OS, XPCOMABI } = Services.appinfo;
++          const target = OS + "/" + XPCOMABI.split("-")[0];
++          if (this.UpdateChannel !== "daylight" || !["Linux/x86_64", "Linux/aarch64", "WINNT/x86_64", "Darwin/x86_64", "Darwin/aarch64"].includes(target)) {
++            throw new Error("Unexpected Daylight update target");
++          }
++          return "updates.floorp.app/browser/daylight/" + target + "/";
++        }
+         case "PRODUCT":
+           replacement = Services.appinfo.name;
+           break;
