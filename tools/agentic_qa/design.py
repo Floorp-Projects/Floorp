@@ -76,8 +76,8 @@ DESIGN = """Design 1-3 PR-specific executable scenarios. Each step fixes exact
 post-action measurements and a bound screenshot. Machine checks enforce every
 field. Only rail, sidebar and tab layout steps receive additional qualitative
 visual review. Choose observations that can prove the requirement. Explain concrete
-effects or evidence of non-impact for each axis. Cite exact changed filenames and
-nonblank diff lines including the leading + or - and all whitespace. Explain the
+effects or evidence of non-impact for each axis. Identify a specific changed line
+using the requested citation format. Explain the
 regression each case catches and why the chosen targets suffice. Exercise a
 realistic sequence with independently observable expectations. Never fill space with an unrelated smoke test. Address every review
 finding by changing the executable design when revising. Keep each reason brief.
@@ -129,6 +129,19 @@ def _operations():
     for op, outcomes in SCHEMA.items():
         groups.setdefault(_dump(outcomes), []).append(op)
     return [dict(ops=ops, expect=json.loads(encoded)) for encoded, ops in groups.items()]
+
+
+def _indexed_lines(anchors):
+    indexed = {}
+    keys = []
+    for path, lines in anchors.items():
+        indexed[path] = {}
+        for line in dict.fromkeys(lines):
+            key = f"c{len(keys) + 1}"
+            indexed[path][key] = line
+            keys.append(key)
+    # Account for both the prompt and the schema enum. Never truncate a table.
+    return indexed if keys and _size([indexed, keys]) <= 12000 else {}
 
 
 def _line_examples(anchors):
@@ -399,6 +412,14 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
     paths = tuple(dict.fromkeys(row["filename"] for row in data.get("inputs", data["manifest"])))
     case_ids = tuple(case["id"] for case in data["proposal"]["cases"]) if role == "review" else ()
     schema = _schema(role, ids, paths=paths, case_ids=case_ids)
+    citations = {}
+    if role == "design" and "citations" in data:
+        citations = {key: (path, line) for path, choices in data["citations"].items()
+                     for key, line in choices.items()}
+        items = schema["properties"]["cases"]
+        fields = dict(items["items"]["properties"])
+        del fields["path"], fields["line"]
+        items["items"] = _object(**fields, citation=dict(type="string", enum=list(citations)))
     schema["properties"]["reviewed"]["description"] = (
         "Check coverage before submitting. Each assigned ID occurs once even if an input is cited repeatedly.")
     schema["description"] = (
@@ -410,7 +431,8 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
          "review": "Copy the relevant exact filename into path and a proposed ID into case_id. "
                    "In report give one short sentence identifying the deciding evidence or necessary correction. "
                    "Do not repeat the checklist. If material gaps cannot be conveyed, use Inconclusive.",
-         "design": 'For each case quote one exact changed line (with +/- and indentation). '
+         "design": ('Choose one exact citation ID per case. ' if citations else
+                    'For each case give the exact filename and nonblank changed line with +/- and all whitespace. ') +
                    'Use concise impact strings of 20-120 characters. Prefer one focused 4-8 step test if it can exercise the risk. Do not duplicate JSON keys. '
                    'Use exact expect fields. For Web App address cases steps MUST be an object with '
                    'prefix (1-11 ordinary allowed steps) and terminal (one PWA copy step). '
@@ -522,6 +544,11 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
         _check(type(answer["cases"]) is list, "cases")
         for case in answer["cases"]:
             _check(type(case) is dict, "case")
+            if citations:
+                key = case.pop("citation", None)
+                _check(type(key) is str and key in citations and "line" not in case and "path" not in case,
+                       "invalid-diff-anchor")
+                case["path"], case["line"] = citations[key]
             steps = case.get("steps")
             if type(steps) is dict:
                 _check(set(steps) == {"prefix", "terminal"} and type(steps["prefix"]) is list
@@ -636,9 +663,18 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
                        if line.startswith(("+", "-")) and line[1:].strip() and len(line) <= 512]
                        for r in changes}
             if _size(anchors) <= 12000 and _size(data) <= 110000:
-                data["line_choices"] = anchors
-                task += (" Copy path and a corresponding line exactly from line_choices, "
-                         "including both leading signs in nested patches and every space.")
+                # Never require the designer to re-escape nested code to identify
+                # a file/line pair. Keep the literal route for oversized tables.
+                indexed = _indexed_lines(anchors) if len(anchors) > 1 else {}
+                if indexed and _size(data) <= 95000:
+                    data["citations"] = indexed
+                    task += (" Cite by selecting a citation ID from citations[filename] for each case."
+                             " Return only the ID in citation. Do not emit path or line."
+                             " The server expands it to the original path and exact changed line.")
+                else:
+                    data["line_choices"] = anchors
+                    task += (" Copy path and a corresponding line exactly from line_choices, "
+                             "including both leading signs in nested patches and every space.")
             elif combined and "changes" not in data:
                 data["line_examples"] = _line_examples(anchors)
                 task += (" line_examples are non-exhaustive literal citations, not evidence of coverage. "

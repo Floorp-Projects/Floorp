@@ -64,6 +64,11 @@ class Peer:
                 if role == "design":
                     owner.attempts += 1
                     answer = proposal(owner.attempts > 1)
+                    if "citations" in data:
+                        for case in answer["cases"]:
+                            choices = data["citations"][case.pop("path")]
+                            line = case.pop("line")
+                            case["citation"], = [key for key, value in choices.items() if value == line]
                 elif role == "inspect":
                     answer = dict(path=path, report=dict(effect="Select last.", coverage="Test tab state.",
                                                          gap="Check wrap."))
@@ -436,14 +441,50 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         other = dict(CHANGE, filename="second.ts", patch="@@ -1 +1,2 @@\n--nested\n++  nested\n++  nested",
                      additions=2)
         peer = Peer()
-        await self.run_plan(peer, changes=[CHANGE, other])
+        result = await self.run_plan(peer, changes=[CHANGE, other])
+        self.assertEqual(result["cases"], proposal()["cases"])
+        data, = [data for role, data in peer.calls if role == "design"]
+        system, = [p[0] for (r, _), p in zip(peer.calls, peer.prompts) if r == "design"]
+        self.assertIn("Do not emit path or line", system)
+        self.assertNotIn("Cite exact changed filenames", system)
+        self.assertEqual(data["citations"], {
+            "tabs.ts": {"c1": "-selected = 1;", "c2": "+selected = last;"},
+            "second.ts": {"c3": "--nested", "c4": "++  nested"},
+        })
         schema, = [prompt[1] for (role, _), prompt in zip(peer.calls, peer.prompts) if role == "design"]
         case = schema["properties"]["cases"]["items"]
-        choices = case["oneOf"]
+        self.assertEqual(case["properties"]["citation"]["enum"], ["c1", "c2", "c3", "c4"])
+        self.assertIn("citation", case["required"])
+        self.assertNotIn("path", case["properties"])
+        self.assertNotIn("line", case["properties"])
+
+        # The literal fallback still binds each path to its own complete set.
+        with patch.object(design, "_indexed_lines", return_value={}):
+            fallback = Peer()
+            self.assertEqual(await self.run_plan(fallback, changes=[CHANGE, other]), result)
+        schema, = [p[1] for (r, _), p in zip(fallback.calls, fallback.prompts) if r == "design"]
+        choices = schema["properties"]["cases"]["items"]["oneOf"]
         self.assertEqual([item["properties"] for item in choices], [
             dict(path=dict(enum=["tabs.ts"]), line=dict(enum=["-selected = 1;", "+selected = last;"])),
             dict(path=dict(enum=["second.ts"]), line=dict(enum=["--nested", "++  nested"])),
         ])
+
+    def test_citation_index_never_truncates(self):
+        self.assertEqual(design._indexed_lines({"a": ["+" + str(i) for i in range(1000)]}), {})
+        self.assertEqual(design._indexed_lines({"a": [], "b": []}), {})
+
+    async def test_indexed_citations_reject_unknown_mixed_or_untyped_answers(self):
+        for change in (dict(citation="c0"), dict(citation=1), dict(path="tabs.ts"),
+                       dict(line="+selected = last;"), dict(citation=["c1"])):
+            def edit(role, answer):
+                if role == "design":
+                    answer["cases"][0].update(change)
+                return answer
+
+            peer = Peer(edit=edit)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "design-invalid-diff-anchor"):
+                await self.run_plan(peer, changes=[CHANGE, dict(CHANGE, filename="other.ts")])
+            self.assertEqual(peer.attempts, 1)
 
     async def test_citation_schema_cannot_displace_design_evidence(self):
         measure = design._size

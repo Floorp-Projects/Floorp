@@ -89,6 +89,10 @@ controller decisions through a proxy UI action.
    nonempty added or removed line from a changed path. The [schema](design_schema.py)
    checks these references and every typed expectation. An unverifiable
    line or unsupported behavior blocks planning.
+   For multi-file diffs that fit the citation budget, the designer selects
+   a local ID for a specific path and changed line. The worker expands it
+   before validation, independent review and signing. Unknown IDs and mixed
+   ID/literal answers fail. Larger inputs retain literal citations.
    A scenario can match an existing fixed or Stable test when the same
    behavior matters for the PR. Such a match does not demonstrate new coverage.
 4. A fresh Mira reviewer checks the proposal against every assigned input.
