@@ -66,6 +66,9 @@ class QueueContract(unittest.TestCase):
             self.posts.append(args)
 
         def unpack(archive, folder, limit, name):
+            if name == "offline.json":
+                (folder / name).write_bytes(canonical(self.offline))
+                return
             blobs = {"receipt": self.receipt} if name else dict(plan=self.plan, observations=self.visual,
                                                                verified=self.verified, verdict=self.verdict)
             for key, obj in blobs.items():
@@ -87,6 +90,23 @@ class QueueContract(unittest.TestCase):
         self.assertEqual(self.posts[0][0], f"repos/{q.REPOSITORY}/statuses/{QUEUE}")
         self.assertIn("state=success", self.posts[0])
         self.assertIn("context=" + q.CONTEXT["enforce"], self.posts[0])
+
+    def test_offline_queue_checks_exact_current_measurements(self):
+        from design_schema import INFRASTRUCTURE
+        proof = dict(artifact=333, attempt=1, run=23, tree=TREE)
+        self.offline = {k: self.receipt[k] for k in ("base", "head", "pr", "description_sha", "run", "attempt")}
+        self.offline.update(mode="offline-qa", review_id=91, source_run=55, measurement=proof,
+                            design=dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE)))
+        self.items[1]["name"] = f"qa-plan-{RUN}-{ATTEMPT}"
+        self.receipt.update(verdict="offline-qa", plan_sha=digest(self.offline))
+        with patch("infra_evidence.collect", return_value=proof) as collect:
+            self.run_event()
+            self.assertIn("state=success", self.posts[-1])
+            for edit in (dict(head=BASE), dict(review_id=0), dict(design={}), dict(attempt=ATTEMPT+1)):
+                with patch.dict(self.offline, edit), patch.dict(self.receipt, plan_sha=digest(self.offline)):
+                    self.blocked()
+            collect.return_value = dict(proof, attempt=2)
+            self.blocked()
 
     def test_exempt_still_requires_a_bound_receipt(self):
         self.receipt.update(verdict="exempt", plan_sha="", verdict_id=0)

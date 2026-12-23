@@ -483,6 +483,38 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertIn("partition (diff-limit)", row["body"])
         self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Inconclusive")
 
+    async def test_signed_offline_plan_keeps_all_source_portions(self):
+        from design_schema import offline_plan
+        names = ["tools/agentic_qa/" + n for n in ("design.py", "test_design.py", "README.md")]
+        self.files = [dict(CHANGE, filename=n) for n in names]
+        self.pr.update(title="Offline citations", changed_files=len(names), additions=3, deletions=3)
+        sources = {n: "x"*51000 for n in names}
+        sources[".github/daylight/_qa/cases.yaml"] = "matrix"
+        plan = offline_plan(self.files)
+        self.assertEqual(audit.policy_for(self.files), audit.policy_for([dict(c, patch=None) for c in self.files]))
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value=sources)), \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))) as assess, \
+                patch.object(worker, "daylight_assessment", AsyncMock(return_value="No device impact")):
+            await worker.review(*self.args)
+            self.assertTrue(set(names) <= set(assess.call_args.args[2]))
+        row, = self.rows
+        verified = await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files, self.pr, None)
+        self.assertEqual(verified, plan)
+        model = AsyncMock()
+        answers = [self.impact() | dict(reviewed=names, reason=n + " only changes an isolated fixture.") for n in names]
+        async def check():
+            model.complete_with_tools.side_effect = [json.dumps(a) for a in answers]
+            return await worker.daylight_assessment(lambda cfg: model, None, self.files, BASE, HEAD,
+                                                   AsyncMock(return_value=True), sources=sources)
+        self.assertEqual(await check(), "\n".join(a["reason"] for a in answers))
+        for call, name in zip(model.complete_with_tools.call_args_list, names, strict=True):
+            payload = json.loads(call.args[0][1]["content"])
+            self.assertEqual(payload["changes"], self.files)
+            self.assertEqual(payload["files_at_head"][name], sources[name])
+        answers[-1][next(iter(worker.DAYLIGHT_AREAS))] = "unknown"
+        self.assertIsNone(await check())
+
     async def test_infrastructure_plan_is_covered_by_the_real_receipt_signature(self):
         import test_design
         from infra_checks import PROBES

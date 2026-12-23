@@ -13,6 +13,14 @@ from unittest.mock import patch
 # IDs are stable evidence keys. Never select a subset from candidate metadata.
 PROBES = {
     "citations": "test_design.DesignTests.test_complete_citations_bind_paths_to_exact_changed_lines",
+    "indexed": "test_design.DesignTests.test_indexed_citations_reject_unknown_mixed_or_untyped_answers",
+    "revision": "test_design.DesignTests.test_indexed_address_revision_preserves_the_selected_file",
+    "offline_plan": "test_design.DesignTests.test_offline_scope_is_closed_and_requires_full_measurement",
+    "offline_source": "test_design_context.Context.test_complete_offline_sources_exceed_normal_neighbour_budget",
+    "offline_receipt": "test_mira_worker.Delivery.test_signed_offline_plan_keeps_all_source_portions",
+    "offline_fresh": "test_controller.Controller.test_offline_rechecks_signed_scope_and_measurement",
+    "offline_queue": "test_queue_status.QueueContract.test_offline_queue_checks_exact_current_measurements",
+    "offline_workflow": "test_workflows.Workflows.test_offline_is_reverified_on_protected_main",
     "format": "test_design.FormatTests.test_format_failures_have_fixed_private_diagnostics",
     "signed_scope": "test_design.DesignTests.test_infrastructure_is_additive_and_signed_for_mixed_changes",
     "measurement": "test_controller.Controller.test_infrastructure_measurement_is_rechecked",

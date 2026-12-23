@@ -122,7 +122,24 @@ def evidence(identity, mode, status_id, run, attempt, root):
     artifact(items["artifacts"], run, identity["base"], "qa-status-" + suffix, root, 16384, "receipt.json")
     receipt = read_json(root / "receipt.json", 8192)
     expected = dict(identity, schema=1, mode=mode, run=run, attempt=attempt, status_id=status_id)
-    if receipt["verdict"] == "exempt":
+    if receipt["verdict"] == "offline-qa":
+        from design_schema import INFRASTRUCTURE
+        identifier = artifact(items["artifacts"], run, identity["base"], "qa-plan-" + suffix,
+                              root, 16384, "offline.json")
+        record = read_json(root / "offline.json", 16384)
+        proof = record["measurement"]
+        require(record["mode"] == "offline-qa" and positive(record["review_id"])
+                and positive(record["source_run"]) and positive(proof["artifact"])
+                and positive(proof["run"]) and positive(proof["attempt"])
+                and proof["tree"] == identity["tree"]
+                and record["design"] == dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE))
+                and all(record[k] == expected[k] for k in ("base", "head", "pr", "description_sha", "run", "attempt")),
+                "Unbound offline QA result")
+        from infra_evidence import collect
+        require(canonical(collect(identity["pr"], identity["base"], identity["head"])) == canonical(proof),
+                "Superseded offline measurements")
+        expected.update(verdict="offline-qa", plan_sha=digest(record), verdict_id=identifier)
+    elif receipt["verdict"] == "exempt":
         expected.update(verdict="exempt", plan_sha="", verdict_id=0)
     else:
         require(receipt["verdict"] == "pass", "Invalid verdict")

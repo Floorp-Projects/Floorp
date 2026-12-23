@@ -64,6 +64,11 @@ class Peer:
                 if role == "design":
                     owner.attempts += 1
                     answer = proposal(owner.attempts > 1)
+                    if "citations" in data:
+                        for case in answer["cases"]:
+                            choices = data["citations"][case.pop("path")]
+                            line = case.pop("line")
+                            case["citation"], = [key for key, value in choices.items() if value == line]
                 elif role == "inspect":
                     answer = dict(path=path, report=dict(effect="Select last.", coverage="Test tab state.",
                                                          gap="Check wrap."))
@@ -220,6 +225,25 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         args = dict(changes=[CHANGE], files=FILES, description=DESCRIPTION, base=BASE, head=HEAD,
                     current=AsyncMock(return_value=True))
         return await design.generate(peer, "fixture", **dict(args, **overrides))
+
+    async def test_offline_scope_is_closed_and_requires_full_measurement(self):
+        from design_schema import offline_plan, INFRASTRUCTURE
+        row = dict(CHANGE, filename="tools/agentic_qa/design.py")
+        docs = dict(row, filename="tools/agentic_qa/README.md")
+        plan = dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE))
+        self.assertEqual(await self.run_plan(Peer(), changes=[row, docs]), plan)
+        validate_design(plan, [row, docs])
+        for other in (CHANGE, row, dict(docs, previous_filename="tabs.ts"),
+                      dict(docs, status="added"), dict(docs, additions=2),
+                      dict(docs, filename=".github/workflows/package.yml"),
+                      dict(docs, filename="tools/agentic_qa/auto_tabs.py"),
+                      dict(docs, patch=docs["patch"] + " installer")):
+            self.assertIsNone(offline_plan([row, other]))
+            with self.assertRaises(ValueError):
+                validate_design(plan, [row, other])
+        for bad in (dict(plan, infrastructure=[]), dict(plan, cases=[]), dict(plan, scope="pr")):
+            with self.assertRaises(ValueError):
+                validate_design(bad, [row])
 
     async def test_infrastructure_is_additive_and_signed_for_mixed_changes(self):
         from infra_checks import PROBES
@@ -436,14 +460,50 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         other = dict(CHANGE, filename="second.ts", patch="@@ -1 +1,2 @@\n--nested\n++  nested\n++  nested",
                      additions=2)
         peer = Peer()
-        await self.run_plan(peer, changes=[CHANGE, other])
+        result = await self.run_plan(peer, changes=[CHANGE, other])
+        self.assertEqual(result["cases"], proposal()["cases"])
+        data, = [data for role, data in peer.calls if role == "design"]
+        system, = [p[0] for (r, _), p in zip(peer.calls, peer.prompts) if r == "design"]
+        self.assertIn("Do not emit path or line", system)
+        self.assertNotIn("Cite exact changed filenames", system)
+        self.assertEqual(data["citations"], {
+            "tabs.ts": {"c1": "-selected = 1;", "c2": "+selected = last;"},
+            "second.ts": {"c3": "--nested", "c4": "++  nested"},
+        })
         schema, = [prompt[1] for (role, _), prompt in zip(peer.calls, peer.prompts) if role == "design"]
         case = schema["properties"]["cases"]["items"]
-        choices = case["oneOf"]
+        self.assertEqual(case["properties"]["citation"]["enum"], ["c1", "c2", "c3", "c4"])
+        self.assertIn("citation", case["required"])
+        self.assertNotIn("path", case["properties"])
+        self.assertNotIn("line", case["properties"])
+
+        # The literal fallback still binds each path to its own complete set.
+        with patch.object(design, "_indexed_lines", return_value={}):
+            fallback = Peer()
+            self.assertEqual(await self.run_plan(fallback, changes=[CHANGE, other]), result)
+        schema, = [p[1] for (r, _), p in zip(fallback.calls, fallback.prompts) if r == "design"]
+        choices = schema["properties"]["cases"]["items"]["oneOf"]
         self.assertEqual([item["properties"] for item in choices], [
             dict(path=dict(enum=["tabs.ts"]), line=dict(enum=["-selected = 1;", "+selected = last;"])),
             dict(path=dict(enum=["second.ts"]), line=dict(enum=["--nested", "++  nested"])),
         ])
+
+    def test_citation_index_never_truncates(self):
+        self.assertEqual(design._indexed_lines({"a": ["+" + str(i) for i in range(1000)]}), {})
+        self.assertEqual(design._indexed_lines({"a": [], "b": []}), {})
+
+    async def test_indexed_citations_reject_unknown_mixed_or_untyped_answers(self):
+        for change in (dict(citation="c0"), dict(citation=1), dict(path="tabs.ts"),
+                       dict(line="+selected = last;"), dict(citation=["c1"])):
+            def edit(role, answer):
+                if role == "design":
+                    answer["cases"][0].update(change)
+                return answer
+
+            peer = Peer(edit=edit)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "design-invalid-diff-anchor"):
+                await self.run_plan(peer, changes=[CHANGE, dict(CHANGE, filename="other.ts")])
+            self.assertEqual(peer.attempts, 1)
 
     async def test_citation_schema_cannot_displace_design_evidence(self):
         measure = design._size
@@ -618,6 +678,35 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([review["base"], review["head"]], [BASE, HEAD])
         self.assertEqual([i["text"] for i in review["inputs"] if i["kind"] == "patch"], [CHANGE["patch"]])
         self.assertEqual({i["filename"]: i["text"] for i in review["inputs"] if i["kind"] == "source"}, FILES)
+
+    async def test_indexed_address_revision_preserves_the_selected_file(self):
+        # The same changed text appears in both files. A line-only reverse
+        # lookup would send the designer to the last file on revision.
+        changes = [CHANGE, dict(CHANGE, filename="other.ts")]
+
+        def step(op):
+            return dict(op=op, expect={key: values[0] for key, values in design.SCHEMA[op].items()})
+
+        def edit(role, answer):
+            if role == "design":
+                op = "pwa_copy_address" if peer.attempts == 1 else "pwa_copy_selection"
+                answer["cases"][0]["steps"] = dict(prefix=[step("navigate_first")], terminal=step(op))
+            return answer
+
+        peer = Peer(revise={(1, True)}, edit=edit)
+        result = await self.run_plan(peer, changes=changes)
+        previous = peer.calls[2][1]["previous"]["cases"][0]
+        self.assertNotIn("path", previous)
+        self.assertNotIn("line", previous)
+        self.assertEqual(previous["citation"], "c2")
+        self.assertEqual(previous["steps"]["terminal"], step("pwa_copy_address"))
+        for turn, op in ((1, "pwa_copy_address"), (3, "pwa_copy_selection")):
+            case = peer.calls[turn][1]["proposal"]["cases"][0]
+            self.assertNotIn("citation", case)
+            self.assertEqual((case["path"], case["line"]), ("tabs.ts", "+selected = last;"))
+            self.assertEqual(case["steps"], [step("navigate_first"), step(op)])
+        self.assertEqual(result["cases"], peer.calls[3][1]["proposal"]["cases"])
+        validate_design(result, changes)
 
     async def test_address_revision_uses_transport_shape_only_for_designer(self):
         def step(op):

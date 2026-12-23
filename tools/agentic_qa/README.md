@@ -21,7 +21,7 @@ calls the [measurement workflow](../../.github/workflows/qa_infrastructure.yml)
 on every PR and merge group, in parallel with browser checks. The protected
 queue verifier requires successful integration, so a measurement failure
 blocks the queue verdict. This also covers changes that mix browser and QA
-code. It never removes a browser test, platform, device or release requirement.
+code. Product, mixed and release changes retain all applicable obligations.
 The PR run checks the two parents of the proposed merge. The queue run checks
 the queue base and generated revision. Both check the tree before and after
 execution and require a clean tracked checkout.
@@ -44,11 +44,26 @@ candidate, Agentic QA, infrastructure and colocated runner workflows add the
 fixed probe list to the signed design and audit policy digest. Receipts from
 older policies cannot satisfy or suppress the current review. Unrelated PRs
 keep their existing policy digest. Both sides of renames count. Mira
-reviews the combined plan. Browser scenarios, independent review, device
-classification and the entire applicable regression matrix remain mandatory.
-Unclassified impact requires review. Only complete, non-sensitive edits to
-the existing generator and its unit test can enter independent device scope
-analysis as a generator-only change. Stable requirements are unchanged.
+reviews the combined plan. For product and mixed changes, browser scenarios,
+independent review, device classification and the applicable regression
+matrix remain mandatory. Stable requirements are unchanged.
+
+For a PR confined to the existing offline design generator, context loader,
+their tests and this README, the protected controller can accept a signed
+`offline-qa` design with the complete fixed probe inventory. The allowlist
+in daylight_scope.py requires complete modified patches. New paths, moves,
+sensitive changes, workflow and runner edits cannot qualify. Mira must
+independently audit all changes and confirm no browser or device impact.
+Missing evidence or uncertainty blocks approval. Large source sets are
+reviewed one full source per turn with the entire diff and device matrix.
+
+Only this scope omits browser actions from Agentic QA. Normal CI, package
+provenance and the product cohort still apply. A fresh protected job rebuilds
+the record from the live comparison, signed review, description and measurements.
+The PR status binds the verified plan artifact, digest and head. Queue reuse
+checks the exact tree, status receipt and current measurement attempt.
+Inspect the plan job summary and offline.json for the scope and evidence.
+This route does not grant a prose exemption or change release requirements.
 
 The protected controller checks the latest integration run on this head
 and waits up to 12 minutes for the same active attempt during intake.
@@ -89,6 +104,10 @@ controller decisions through a proxy UI action.
    nonempty added or removed line from a changed path. The [schema](design_schema.py)
    checks these references and every typed expectation. An unverifiable
    line or unsupported behavior blocks planning.
+   For multi-file diffs that fit the citation budget, the designer selects
+   a local ID for a specific path and changed line. The worker expands it
+   before validation, independent review and signing. Unknown IDs and mixed
+   ID/literal answers fail. Larger inputs retain literal citations.
    A scenario can match an existing fixed or Stable test when the same
    behavior matters for the PR. Such a match does not demonstrate new coverage.
 4. A fresh Mira reviewer checks the proposal against every assigned input.
