@@ -121,7 +121,8 @@ def _design_record(review):
             or json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode() != raw
             or not isinstance(data, dict) or set(data) != {"design", "description"}
             or not isinstance(data["design"], dict)
-            or set(data["design"]) not in ({"impact", "cases", "rounds", "findings"},
+            or set(data["design"]) not in ({"fixed", "cases"},
+                                           {"impact", "cases", "rounds", "findings"},
                                            {"impact", "cases", "rounds", "findings", "infrastructure"})
             or not isinstance(data["description"], str)
             or not re.fullmatch("[a-f0-9]{64}", data["description"])):

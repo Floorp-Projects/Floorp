@@ -31,7 +31,11 @@ branches and Firefox behavior outside Floorp sources. Map each material
 effect to a stable area.id and tracked specification or regression test.
 Preserve IDs across moves. Require a mandatory local _qa case per new
 feature and concrete coverage for changed behavior and regressions. Check
-common launch, browsing and tabs on all PR platforms. Challenge unsupported
+common launch, browsing and tabs on all PR platforms unless generated_plan.fixed
+selects a subset. For that route independently check that the selected OS
+targets and fixed case areas suffice without generated or exploratory tests.
+Reject material gaps and significant risks. Accept minor limitations as WARN
+when documented in the proposal. Never treat a proposal as execution evidence. Challenge unsupported
 exclusions, lost assertions, skipped tests and unjustified scope reductions.
 Preserve existing deterministic and Firefox-derived tests and thresholds.
 

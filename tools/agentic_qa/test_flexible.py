@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: MPL-2.0
+import json
+import unittest
+from copy import deepcopy
+from unittest.mock import AsyncMock, patch
+
+import controller
+import design_schema
+import mira_worker
+import scope
+import test_controller
+from contract import batch, check_plan, digest
+from test_contract import RUN, ATTEMPT, TARGET
+
+CHANGE = dict(filename="browser-features/chrome/common/panel-sidebar/components/header.css",
+              status="modified", additions=1, deletions=1, changes=2,
+              patch="@@ -1 +1 @@\n-color: blue;\n+color: red;")
+CHOICE = dict(areas=["common", "panel-sidebar"], targets=[TARGET],
+              reason="Check the sidebar on Linux. Minor theme differences remain.", decision="WARN")
+DESIGN = dict(cases=[], fixed=CHOICE)
+
+
+class Selection(unittest.IsolatedAsyncioTestCase):
+    def test_scope(self):
+        design_schema.validate_design(DESIGN, [CHANGE])
+        css = dict(CHANGE, filename="browser-features/chrome/common/workspaces/toolbar/styles.css",
+                   patch="@@ -1 +1 @@\n-.foo,\n+.workspaceRestoreToggle,")
+        design_schema.validate_design(DESIGN, [css])
+        self.assertFalse(design_schema.fixed_eligible([dict(css, filename=css["filename"] + ".ts")]))
+        for edit in (dict(filename="native/main.ts"), dict(status="renamed"),
+                     dict(patch="@@ -1 +1 @@\n-ok\n+restoreSession()"), dict(patch=""),
+                     dict(filename=".github/workflows/agentic_qa.yml")):
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                design_schema.validate_design(DESIGN, [dict(CHANGE, **edit)])
+        for edit in (dict(targets=[]), dict(targets=["other"]), dict(areas=["common"]),
+                     dict(decision="BLOCK"), dict(targets=[TARGET, TARGET])):
+            with self.assertRaises(ValueError):
+                design_schema.validate_design(dict(cases=[], fixed=dict(CHOICE, **edit)), [CHANGE])
+
+    def test_readme(self):
+        row = dict(CHANGE, filename="README.md", changes=1,
+                   patch="@@ -0,0 +1 @@\n+- Nix flake (NixOS): https://github.com/Floorp-Projects/Floorp-Nix")
+        self.assertFalse(scope.assess([row], [], [])[0])
+        self.assertTrue(scope.assess([dict(row, patch=row["patch"] + "<script>")], [], [])[0])
+
+    async def test_model(self):
+        for first in (TimeoutError(), "{"):
+            client = AsyncMock()
+            client.complete_with_tools.side_effect = [first, json.dumps(CHOICE)]
+            result = await mira_worker.choose_fixed(lambda _: client, None, [CHANGE], {}, "",
+                                                    AsyncMock(return_value=True))
+            self.assertEqual(result, DESIGN)
+            self.assertEqual(client.complete_with_tools.await_count, 2)
+        client = AsyncMock()
+        client.complete_with_tools.return_value = json.dumps(dict(CHOICE, decision="BLOCK"))
+        with self.assertRaisesRegex(ValueError, "blocking-finding"):
+            await mira_worker.choose_fixed(lambda _: client, None, [CHANGE], {}, "", AsyncMock(return_value=True))
+        self.assertEqual(client.complete_with_tools.await_count, 1)
+
+
+class Execution(unittest.TestCase):
+    def test_signed_fixed_plan(self):
+        fixture = test_controller.Controller()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.changes = [dict(CHANGE, patch=CHANGE["patch"] + " " * 3100)]
+        with patch("mira_audit.signed_design", return_value=DESIGN):
+            plan = controller.instructions(fixture.pr_input())
+            self.assertEqual(set(plan["candidates"]), {TARGET})
+            self.assertNotIn("exploration", plan)
+            self.assertEqual([c["key"] for c in batch(plan, TARGET)], ["common.smoke"])
+            row = dict(target=TARGET, key="common.smoke", observed={}, status="pass")
+            summary = dict(results=[row], investigate=[], receipts={})
+            final = controller.adapt(plan, summary)
+            controller.verification.validate_plan(final)
+            check_plan(final, digest(final), RUN, ATTEMPT)
+            controller.recheck(final)
+            self.assertNotIn("action", final["feedback"])
+            self.assertIn("panel-sidebar.vertical-tabs", [c["key"] for c in batch(final, TARGET)])
+            fixture.ask.assert_not_called()
+            fixture.evidence(final)
+            verified = controller.check_results(final)
+            controller.recheck_evidence(final, verified)
+            self.assertEqual(len(verified["results"]), len(final["cases"]))
+            altered = deepcopy(final)
+            altered["audit"]["design"]["fixed"]["targets"].append("windows-x64")
+            with self.assertRaises(ValueError):
+                check_plan(altered, digest(altered), RUN, ATTEMPT)
+            with self.assertRaises(ValueError):
+                controller.adapt(plan, dict(summary, results=[dict(row, status="fail")]))
+            with self.assertRaises(ValueError):
+                controller.validated_verdict(final, summary, dict(session="observer", findings=["broken"]))

@@ -59,6 +59,21 @@ def check_plan(plan, expected, run, attempt):
     mode = plan["mode"]
     require(mode in {"pr", "stable"}, "A trial cannot qualify a candidate")
     targets = PR if mode == "pr" else STABLE
+    fixed = plan["audit"].get("design", {}).get("fixed")
+    if fixed is not None:
+        import design_schema
+        require(mode == "pr" and "exploration" not in plan, "Unexpected fixed selection")
+        rows = []
+        for row in plan["change"]["diff"]:
+            require(row["incomplete"] is False, "Incomplete fixed change")
+            lines = row["patch"].splitlines()
+            rows.append(dict(row, filename=row["path"], additions=sum(l.startswith("+") for l in lines),
+                             deletions=sum(l.startswith("-") for l in lines)))
+        design_schema.validate_design(plan["audit"]["design"], rows)
+        targets = set(fixed["targets"])
+        require(design_schema.fixed_cases(plan["cases"], fixed) == plan["cases"]
+                and plan["probe"] == design_schema.fixed_probe(plan["cases"], fixed),
+                "Changed fixed selection")
     require(set(plan["candidates"]) == targets and re.fullmatch("[a-f0-9]{40}", plan["head"]),
             "Incomplete candidate matrix")
     for target, build in plan["candidates"].items():
@@ -108,7 +123,7 @@ def check_plan(plan, expected, run, attempt):
                 and positive(plan["pr"]) and positive(plan.get("pr_author")), "Missing PR identity or dedicated review")
         require(positive(plan["source_run"]) and {c["run"] for c in plan["candidates"].values()} ==
                 {plan["source_run"]} and len({c["attempt"] for c in plan["candidates"].values()}) == 1
-                and len({c["artifact"] for c in plan["candidates"].values()}) == len(PR),
+                and len({c["artifact"] for c in plan["candidates"].values()}) == len(targets),
                 "Mixed or duplicate PR candidates")
     else:
         sessions = [audit["author"], audit["reviewer"], plan["executor"]]
@@ -204,7 +219,7 @@ def batch(plan, target):
     ordered = [items[k] for k in plan.get("order", items)]
     if "exploration" in plan:
         ordered.append(plan["exploration"])
-    if "feedback" in plan:
+    if "action" in plan.get("feedback", {}):
         ordered.append(plan["feedback"]["action"])
     return [item for item in ordered if target in item["targets"]]
 

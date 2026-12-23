@@ -25,6 +25,8 @@ on:
         value: ${{ jobs.adapt.outputs.plan_id }}
       plan_sha:
         value: ${{ jobs.adapt.outputs.plan_sha }}
+      advisory:
+        value: ${{ jobs.verify.outputs.advisory }}
       verified_binding:
         value: ${{ jobs.verify.outputs.verified_binding }}
       verdict_id:
@@ -275,6 +277,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       verdict: ${{ steps.publish.outputs.verdict }}
+      advisory: ${{ steps.publish.outputs.advisory }}
       verified_binding: ${{ steps.publish.outputs.verified_binding }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5

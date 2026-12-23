@@ -66,6 +66,34 @@ would require a reviewed adapter with a fixture transport, a controllable
 clock and recorded run identities. Never claim browser coverage of those
 controller decisions through a proxy UI action.
 
+## Phase 1 PR selection
+
+Mira may propose an existing test matrix for a small modification to a
+recognized UI component. The protected controller independently applies
+[the eligibility rules](design_schema.py) to the complete patches. Changes
+to sensitive behavior, new files, unknown paths and ambiguous device impact
+cannot receive reduced coverage. Stable keeps its full matrix.
+
+A fixed proposal selects one or more OS targets and case areas. Common
+tests always run, and sidebar and vertical tab changes also require the
+sidebar area. The independent coverage audit must pass and the signed
+Daylight decision must exclude all device work. The controller still
+checks all candidate packages, probes startup, navigation and tabs on the
+first selected target, then runs the selected areas. There are no generated
+cases, extra interaction or adaptive follow-up on this path.
+
+PASS and WARN proposals require identical execution evidence. A minor
+limitation appears in the signed audit or the warnings array in
+observations.json. GitHub shows WARN only after successful verification.
+Blocking findings, unverified results and machine failures cannot be
+downgraded. FULL selects the generated route below. BLOCK stops planning.
+
+A transient timeout or invalid model format may retry once during scope
+selection or the first draft. An unavailable selection falls back to the
+full designer. Review verdicts are never rerolled. Deploy the eight trusted
+worker files and controller from the same revision. A policy change requires
+fresh signed receipts for affected PRs.
+
 ## How a PR becomes a test plan
 
 1. [PR QA candidate](../../.github/workflows/pr_qa_candidate.yml) builds
@@ -89,6 +117,8 @@ controller decisions through a proxy UI action.
    nonempty added or removed line from a changed path. The [schema](design_schema.py)
    checks these references and every typed expectation. An unverifiable
    line or unsupported behavior blocks planning.
+   On the fixed path the signed selection replaces steps 3 and 4 of design,
+   retaining the independent coverage audit.
    A scenario can match an existing fixed or Stable test when the same
    behavior matters for the PR. Such a match does not demonstrate new coverage.
 4. A fresh Mira reviewer checks the proposal against every assigned input.
@@ -132,12 +162,12 @@ single target supports 2–4 distinct affected operations starting with startup.
 The agent designs the PR scenarios and responds to actual probe observations.
 Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md).
 
-- **Probe.** The first generated PR case runs on its first target. Stable
+- **Probe.** Fixed plans use common.smoke. The first generated PR case runs on its first target. Stable
   uses a bounded diagnostic sequence selected from supported actions.
   The [product runner](../../.github/workflows/agentic_qa_product.yml)
   verifies plan and package digests before launch. The controller validates
   the result and a separate model session inspects the images.
-- **Adapt.** The controller supplies measured observations, image findings,
+- **Adapt (generated and Stable plans).** The controller supplies measured observations, image findings,
   impact and operation schema to a fresh session. It proposes one follow-up
   on the probe target with a stated risk and a cited observation. Repeating
   a planned sequence in a fresh profile preserves every expected value.
@@ -734,7 +764,8 @@ exceptions, credentials or signed URLs.
   it to a persistent `.claimed` file. Keep it even if publication is
   ambiguous and inspect GitHub before intervening. The new signed review
   cites the original. Recovery cannot chain or override a substantive failure.
-  Design errors do not qualify for this mechanism.
+  Design errors do not qualify for this operator mechanism. Initial draft
+  retries occur before signing.
 - Record actual billed runner minutes by OS from Actions and service-user
   ACUs from Devin Costs. Track retries, confirmed defects, false alarms and
   missed regressions by head and case. Unknown charges remain unknown.

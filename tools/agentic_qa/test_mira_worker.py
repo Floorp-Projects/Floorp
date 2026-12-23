@@ -500,6 +500,25 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         verified = await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files, self.pr, None)
         self.assertEqual(verified, plan)
 
+    async def test_signed_fixed_scope_requires_independent_audit(self):
+        from test_flexible import CHANGE, CHOICE, DESIGN
+        self.files = [CHANGE]
+        self.model.complete_with_tools.return_value = json.dumps(CHOICE)
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})), \
+                patch("design.generate", side_effect=AssertionError("unexpected generation")), \
+                patch.object(worker, "daylight_assessment", AsyncMock(return_value="isolated UI")), \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))) as check:
+            await worker.review(*self.args)
+        self.assertEqual(check.await_args.kwargs["proposal"], DESIGN)
+        row, = self.rows
+        self.assertIn("Fixed test proposal (WARN)", row["body"])
+        verified = await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files, self.pr, None)
+        self.assertEqual(verified, DESIGN)
+        with self.assertRaises(ValueError):
+            await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files,
+                                    dict(self.pr, title="changed"), None)
+
     async def test_machine_plan_is_bound_to_signed_review_and_exact_diff(self):
         import test_design
         self.pr["title"] = "Tab selection"

@@ -60,6 +60,7 @@ jobs:
           PR_NUMBER: ${{ needs.qa.outputs.pr }}
           MERGE_BINDING: ${{ needs.qa.outputs.merge_binding }}
           ROLLOUT: ${{ vars.AGENTIC_QA_PR }}
+          ADVISORY: ${{ needs.qa.outputs.advisory }}
           VERDICT: ${{ needs.qa.outputs.verdict }}
           TREE: ${{ needs.qa.outputs.tree }}
           PLAN_SHA: ${{ needs.qa.outputs.plan_sha }}
@@ -106,6 +107,7 @@ jobs:
               state: pending ? "pending" : ok ? "success" : "failure",
               target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
               description: pending ? "Evaluating current PR and test design" : ok ? (process.env.VERDICT === "exempt" ? "Verified prose-only change" :
+                process.env.ADVISORY === "true" ? "WARN: verified with limitations. See audit and observations." :
                 "All required observations verified") : "Blocked or failed. Inspect the QA run."
             });
             if (pending) return;

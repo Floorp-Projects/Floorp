@@ -617,8 +617,9 @@ class Controller(unittest.TestCase):
         self.ask.return_value = "observer", {"findings": ["Inconsistent restored tab"]}
         with self.assertRaisesRegex(ValueError, "investigation"):
             ci.finalize(plan, summary, ci.observe(plan, summary))
-        self.ask.return_value = "observer", {"findings": []}
+        self.ask.return_value = "observer", {"findings": [], "warnings": ["Minor theme difference"]}
         observation = ci.observe(plan, summary)
+        self.assertEqual(observation["warnings"], ["Minor theme difference"])
         with self.assertRaisesRegex(ValueError, "Independent observer"):
             ci.finalize(plan, summary, dict(observation, session=plan["executor"]))
         with patch.dict(self.status, id=222), self.assertRaises(ValueError):

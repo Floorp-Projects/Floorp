@@ -502,7 +502,20 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
         limit = min(cap, max(0, deadline - monotonic()))
         if not limit:
             raise TimeoutError()
-        raw = await asyncio.wait_for(budget.complete(factory(config), messages, tools, ids, current), timeout=limit)
+        try:
+            raw = await asyncio.wait_for(budget.complete(factory(config), messages, tools, ids, current), timeout=limit)
+        except Exception as exc:
+            # Retry only an interrupted or malformed first draft, never a reviewer
+            # verdict or a revision. The original whole-plan deadline still applies.
+            from mira_worker import failure
+            if (role != "design" or round_number != 1 or budget.used
+                    or failure(exc) not in {"timeout", "schema-mismatch", "invalid-json"}):
+                raise
+            _check(await current() is True, "superseded")
+            limit = min(cap, max(0, deadline - monotonic()))
+            if not limit:
+                raise TimeoutError()
+            raw = await asyncio.wait_for(budget.complete(factory(config), messages, tools, ids, current), timeout=limit)
         state = "received"
     except TimeoutError:
         state = "current-timeout" if state == "current-error" else "turn-timeout"
