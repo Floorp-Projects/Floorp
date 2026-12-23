@@ -76,6 +76,12 @@ async function testAboutDialogWindowTitle(): Promise<void> {
 
   const existingWindow = getOpenAboutDialogWindow();
   existingWindow?.close();
+  if (existingWindow) {
+    await waitForCondition(
+      () => getOpenAboutDialogWindow() === null,
+      "Pre-existing About dialog should close before the test",
+    );
+  }
 
   openAboutDialog();
   let aboutWindow: AboutDialogWindow | null = null;
@@ -90,6 +96,7 @@ async function testAboutDialogWindowTitle(): Promise<void> {
     ) as { AppConstants: { platform?: string } };
 
     if (AppConstants.platform === "macosx") {
+      await sleep(100);
       assertEquals(
         aboutWindow.document.title,
         "",
