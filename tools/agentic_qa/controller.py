@@ -114,7 +114,7 @@ def scope_summary(number, review, required, reason):
               f"#pullrequestreview-{int(review)})\n", file=out)
         for key in sorted(DAYLIGHT):
             print(f"- {key} - {'required' if key in required else 'excluded'}", file=out)
-        print("\nAll applicable browser regressions remain required.", file=out)
+        print("\nBrowser scope is evaluated separately from device selection.", file=out)
 
 
 def recovered_changes(changes, base, head):
@@ -137,7 +137,7 @@ def device_floor(changes, base, head):
     return daylight_scope.floor(recovered_changes(changes, base, head))
 
 
-def pr_cases(items, number, base, head, changes, review, *, report=False):
+def pr_cases(items, number, base, head, changes, review, *, report=False, offline=False):
     """Apply only signed selections within the protected device policy."""
     applicable = [item for item in items if "pr" in item["modes"]]
     daylight = [item for item in applicable if item["key"] in DAYLIGHT]
@@ -150,7 +150,8 @@ def pr_cases(items, number, base, head, changes, review, *, report=False):
                 and all(item["source"] == ".github/daylight/_qa/cases.yaml"
                         and item["required"] is True and item["automation"] == "device"
                         for item in daylight), "Device inventory changed: manual review required")
-        minimum = device_floor(changes, base, head)
+        minimum = (frozenset() if offline and daylight_scope.offline_only(changes)
+                   else device_floor(changes, base, head))
         receipt = github_api(f"pulls/{number}/reviews/{review}")
         require(receipt["id"] == review
                 and mira_audit.receipt_verdict(receipt, number, base, head, changes) == "Passed",
@@ -222,7 +223,7 @@ def existing_build(event):
     return latest["id"]
 
 
-def prepare(run, attempt, sha, source_run, bundle):
+def prepare(run, attempt, sha, source_run, bundle, *, fresh=False):
     require(bool(source_run) != bool(bundle), "Select exactly one source")
     merge = ""
     if source_run:
@@ -251,10 +252,14 @@ def prepare(run, attempt, sha, source_run, bundle):
         require_current_main(sha)
         if not needed:
             return dict(mode="exempt", reason=reason, head=head, pr=number, base=sha, merge_binding=merge)
-        review = await_design(number, sha, head, changes, pr)
+        review = (mira_audit.verify(number, sha, head, changes, github_api) if fresh
+                  else await_design(number, sha, head, changes, pr))
         base, mode = sha, "pr"
         changes = recovered_changes(changes, base, head)
-        items, omitted = pr_cases(items, number, base, head, changes, review, report=True)
+        signed = mira_audit.signed_design(
+            github_api(f"pulls/{number}/reviews/{review}"), number, base, head, changes, pr, github_api)
+        items, omitted = pr_cases(items, number, base, head, changes, review, report=True,
+                                  offline=signed.get("scope") == "offline-qa")
     else:
         candidates = stable.resolve(bundle, sha, run, attempt)
         head, base = sha, candidates["linux-x64"]["previous"]["head"]
@@ -267,15 +272,24 @@ def prepare(run, attempt, sha, source_run, bundle):
     if mode == "pr" and omitted:
         context["daylight_excluded"] = omitted
     if mode == "pr":
-        context["design"] = mira_audit.signed_design(
-            github_api(f"pulls/{number}/reviews/{review}"), number, base, head, changes, pr, github_api)
+        context["design"] = signed
         if "fixed" in context["design"]:
             # Replay needs the entire eligible patch, even beyond the UI summary limit.
             for entry, change in zip(context["diff"], changes, strict=True):
                 require(change.get("patch"), "Missing fixed plan patch")
                 entry.update(patch=change["patch"], incomplete=False)
         if "infrastructure" in context["design"]:
-            context["infrastructure"] = infra_evidence.collect(number, base, head, wait=True)
+            context["infrastructure"] = infra_evidence.collect(number, base, head, wait=not fresh)
+        if context["design"].get("scope") == "offline-qa":
+            require(context["design"] == design_schema.offline_plan(changes)
+                    and omitted == sorted(DAYLIGHT) and omitted
+                    and context["infrastructure"]["tree"] == build_tree(dict(mode="pr", head=head)),
+                    "Offline QA requires complete tool-only patches and signed unaffected scope")
+            require_current_main(base)
+            return dict(mode="offline-qa", run=run, attempt=attempt, pr=number, base=base, head=head,
+                        merge_binding=merge, source_run=source_run, candidates=digest(candidates),
+                        review_id=review, design=context["design"], measurement=context["infrastructure"],
+                        description_sha=hashlib.sha256(mira_audit.description(pr).encode()).hexdigest())
         context["description"] = (pr.get("title", "") + "\n" + (pr.get("body") or ""))[:12000]
     if mode == "stable":
         context.update(base=base, head=head)
@@ -701,6 +715,14 @@ def build_tree(data):
     return tree
 
 
+def verify_offline(record, run, attempt, base, source_run, artifact_id, expected):
+    require(re.fullmatch("[1-9][0-9]*", artifact_id) and source_run and record["mode"] == "offline-qa"
+            and digest(record) == expected, "Invalid offline QA artifact")
+    live = prepare(run, attempt, base, source_run, None, fresh=True)
+    require(canonical(record) == canonical(live), "Offline QA evidence changed")
+    return f"{artifact_id}:{expected}:{live['head']}"
+
+
 def main():
     run, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
     ARTIFACT.mkdir(parents=True, exist_ok=True)
@@ -708,6 +730,17 @@ def main():
     if command == "prepare":
         data = prepare(run, attempt, os.environ["GITHUB_SHA"], int(os.environ["SOURCE_RUN"] or 0),
                        json.loads(os.environ["BUNDLE"] or "null"))
+        if data["mode"] == "offline-qa":
+            (ARTIFACT / "offline.json").write_bytes(canonical(data))
+            emit(plan_sha=digest(data), description_sha=data["description_sha"], mode=data["mode"],
+                 tree=data["measurement"]["tree"], pr=data["pr"], merge_binding=data["merge_binding"])
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as summary:
+                print("### Offline QA tooling only", file=summary)
+                print("Complete changes confined to offline tools. Mira confirmed no browser or "
+                      "device impact. Browser scenarios excluded. Fresh verification required.", file=summary)
+                print(f"Review {data['review_id']}, probes {data['measurement']['run']}, "
+                      f"artifact {data['measurement']['artifact']}", file=summary)
+            return
         if data["mode"] == "exempt":
             print(data["reason"])
             (ARTIFACT / "exempt.json").write_bytes(canonical(data))
@@ -716,6 +749,12 @@ def main():
         emit(mode=data["mode"], tree=build_tree(data), pr=data["pr"] or "", merge_binding=data.get("merge_binding", ""),
              description_sha=hashlib.sha256(data["context"]["description"].encode()).hexdigest()
              if data["mode"] == "pr" else "")
+    elif command == "verify-offline":
+        verified = verify_offline(read_json(ARTIFACT / "offline.json", 16384), run, attempt,
+                                  os.environ["GITHUB_SHA"], int(os.environ["SOURCE_RUN"]),
+                                  os.environ["QA_VERDICT_ID"], os.environ["QA_PLAN_SHA"])
+        emit(verdict="offline-qa", verified_binding=verified, plan_sha=os.environ["QA_PLAN_SHA"],
+             verdict_id=os.environ["QA_VERDICT_ID"])
     elif command == "plan":
         plan = instructions(read_json(WORK / "input.json", 2 * 1024**2))
         write_plan(ARTIFACT / "plan.json", plan)

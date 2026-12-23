@@ -227,6 +227,41 @@ _PRODUCT = re.compile(
     r"daylight|updater|update[-_]?(?:service|route|channel)|installer|signing|branding|product[-_]?id", re.I)
 
 
+# Only QA control-plane code. Never admit product runners, build definitions,
+# release files, case matrices, or the workflow that produces measurements.
+_OFFLINE = frozenset("tools/agentic_qa/" + name for name in (
+    "README.md", "controller.py", "contract.py", "daylight_scope.py", "design.py",
+    "design_context.py", "design_schema.py", "evidence_summary.py", "infra_checks.py",
+    "mira_audit.py", "mira_policy.md", "mira_worker.py", "preflight_evidence.py",
+    "queue_status.py", "scope.py", "verification.py", "test_controller.py",
+    "test_design.py", "test_flexible.py", "test_mira_worker.py", "test_queue_status.py",
+    "test_workflows.py", "test_design_context.py", "test_mira_audit.py",
+)) | {".github/workflows/agentic_qa.yml", ".github/workflows/agentic_qa_pr.yml"}
+
+
+def offline_paths(changes):
+    if type(changes) is not list or not 0 < len(changes) <= len(_OFFLINE):
+        return False
+    seen = set()
+    for row in changes:
+        if type(row) is not dict:
+            return False
+        path = row.get("filename")
+        if (type(path) is not str or path not in _OFFLINE or path in seen
+                or row.get("previous_filename") is not None
+                or not (row.get("status") == "modified" or
+                        row.get("status") == "added" and path.startswith("tools/agentic_qa/test_"))):
+            return False
+        seen.add(path)
+    return True
+
+
+def offline_only(changes):
+    return (offline_paths(changes)
+            and all(_complete(row, scan=False, product=True) for row in changes)
+            and sum(len(row["patch"].encode()) for row in changes) <= 110000)
+
+
 def floor(changes):
     """Return None for unclassified changes. Never infer safety from silence."""
     if isolated_from_daylight(changes):

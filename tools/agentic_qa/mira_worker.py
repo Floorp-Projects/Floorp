@@ -289,7 +289,12 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
     paths = [[c["status"], c.get("previous_filename"), c["filename"]] for c in changes]
     context = {"base": base, "head": head, "case_revision": head,
                "paths": paths, "matrix": matrix}
-    if proposal is not None:
+    offline = proposal is not None and proposal.get("scope") == "offline-qa"
+    if offline:
+        from design_schema import validate_design
+        validate_design(proposal, changes)
+        context["offline_plan"] = proposal
+    elif proposal is not None:
         # A separate, validated machine input. A similarly named source file
         # from the PR cannot substitute for the independently audited plan.
         from design_schema import _FIXED, _VISUAL_OPS
@@ -362,8 +367,12 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
 
     async def inspect_stage(stage, task, data, required):
         fixed = proposal is not None and "fixed" in proposal
-        report_limit = 12000 if fixed else SCHEMA["properties"]["report"]["maxLength"]
-        if fixed:
+        report_limit = 12000 if fixed or offline else SCHEMA["properties"]["report"]["maxLength"]
+        if offline:
+            task += (" Independently confirm no shipping or device impact. Check every changed "
+                     "QA path against contract tests and expected probes, not browser gestures. "
+                     "Cite changed filenames and test names. No execution verdict.")
+        elif fixed:
             task += (" Check the proposed existing case areas and OS targets in generated_plan.fixed. "
                      "Only these PR areas and targets run. No generated or exploratory case is planned. "
                      "Assess the actual assertions against material risks. Summarize unaffected specs "
@@ -879,13 +888,20 @@ async def review(number, head, auth, cfg, key, retry_id=None):
             if re.search(r"""(?m)^\s*automation\s*:\s*["']?browser\b""", files.get("_qa/cases.yaml", "")):
                 import design
                 import design_context
-                from design_schema import validate_design
+                from design_schema import offline_plan, validate_design
                 stage = "design"
-                enriched = await design_context.enrich(get, changes, files, head)
+                proposal = offline_plan(changes)
+                if proposal:
+                    # The complete unified patches are audited below. Keep the
+                    # tracked case inventory but omit unrelated browser specs.
+                    files = {k: v for k, v in files.items() if "_qa" in k.split("/")}
+                else:
+                    enriched = await design_context.enrich(get, changes, files, head)
                 description = audit.description(pr)
                 if len(description) > 12000:
                     raise AuditError(stage, "description-limit")
-                proposal = await choose_fixed(create_llm, cfg.llm, changes, files, description, current)
+                if proposal is None:
+                    proposal = await choose_fixed(create_llm, cfg.llm, changes, files, description, current)
                 if proposal is None:
                     proposal = await asyncio.wait_for(design.generate(
                         create_llm, cfg.llm, changes, design_sources(changes, files, enriched),
@@ -928,7 +944,10 @@ async def review(number, head, auth, cfg, key, retry_id=None):
         scope = ""
         if len(safe) > 58000:
             safe = safe[:58000] + "\n[Additional portion notes omitted from display.]"
-        if verdict == "Passed" and proposal is not None and previous_scope:
+        if verdict == "Passed" and proposal and proposal.get("scope") == "offline-qa":
+            # Passing the dedicated audit explicitly attests device isolation.
+            scope = DAYLIGHT_UNAFFECTED
+        elif verdict == "Passed" and proposal is not None and previous_scope:
             field, prior_id = previous_scope
             scope = field + "\n"
             safe = (f"Device decision unchanged from signed review {prior_id} on the same "

@@ -506,7 +506,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
     async def test_infrastructure_plan_is_covered_by_the_real_receipt_signature(self):
         import test_design
         from infra_checks import PROBES
-        path = "tools/agentic_qa/design.py"
+        path = "tools/agentic_qa/product.py"
         self.files = [dict(CHANGE, filename=path)]
         self.pr["title"] = "Plan citation validation"
         plan = dict(test_design.proposal(), rounds=1, findings=[], infrastructure=sorted(PROBES))
@@ -531,6 +531,25 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         row, = self.rows
         self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Failed")
         self.assertIn("Sidebar broken &lt;test&gt; &#64;user QA_DESIGN_V1:", row["body"])
+
+    async def test_signed_offline_scope(self):
+        import design_schema
+        row = dict(filename="tools/agentic_qa/controller.py", status="modified",
+                   additions=1, deletions=1, patch="@@ -1 +1 @@\n-old\n+new")
+        self.files = [row]
+        for changes in ([row, dict(row, filename="ui.ts")], [dict(row, previous_filename="ui.ts")],
+                        [dict(row, additions=2)], [dict(row, filename="tools/agentic_qa/other.py")],
+                        [dict(row, status="removed")], [row, row]):
+            self.assertIsNone(design_schema.offline_plan(changes))
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design.generate", side_effect=AssertionError("unexpected generation")), \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "no product impact"))) as check:
+            await worker.review(*self.args)
+        receipt, = self.rows
+        self.assertIn("DAYLIGHT_SCOPE=UNAFFECTED\n<pre>", receipt["body"])
+        verified = await asyncio.to_thread(audit.signed_design, receipt, 9, BASE, HEAD, self.files, self.pr, None)
+        self.assertEqual(verified["scope"], "offline-qa")
+        self.assertEqual(verified, check.await_args.kwargs["proposal"])
 
     async def test_signed_fixed_scope_requires_independent_audit(self):
         from test_flexible import CHANGE, CHOICE, DESIGN

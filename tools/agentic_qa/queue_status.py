@@ -115,6 +115,21 @@ def artifact(items, run, base, name, root, limit, filename=None):
     return item["id"]
 
 
+def current_review(record):
+    import controller
+    import mira_audit
+    number, base, head = (record[k] for k in ("pr", "base", "head"))
+    pr = github_api(f"pulls/{number}")
+    changes = controller.pr_changes(number, pr)
+    review = mira_audit.verify(number, base, head, changes, github_api)
+    require(review == record["review_id"], "Superseded offline review")
+    row = github_api(f"pulls/{number}/reviews/{review}")
+    prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE=UNAFFECTED\n<pre>"
+    require(row["id"] == review and row["body"].replace("\r\n", "\n").startswith(prefix)
+            and mira_audit.signed_design(row, number, base, head, changes, pr, github_api) == record["design"],
+            "Offline review no longer matches")
+
+
 def evidence(identity, mode, status_id, run, attempt, root):
     items = github_api(f"actions/runs/{run}/artifacts?per_page=100")
     require(len(items["artifacts"]) == items["total_count"], "Partial artifact inventory")
@@ -122,7 +137,25 @@ def evidence(identity, mode, status_id, run, attempt, root):
     artifact(items["artifacts"], run, identity["base"], "qa-status-" + suffix, root, 16384, "receipt.json")
     receipt = read_json(root / "receipt.json", 8192)
     expected = dict(identity, schema=1, mode=mode, run=run, attempt=attempt, status_id=status_id)
-    if receipt["verdict"] == "exempt":
+    if receipt["verdict"] == "offline-qa":
+        from design_schema import INFRASTRUCTURE
+        identifier = artifact(items["artifacts"], run, identity["base"], "qa-plan-" + suffix,
+                              root, 16384, "offline.json")
+        record = read_json(root / "offline.json", 16384)
+        proof = record["measurement"]
+        require(record["mode"] == "offline-qa" and positive(record["review_id"])
+                and positive(record["source_run"]) and positive(proof["artifact"])
+                and positive(proof["run"]) and positive(proof["attempt"])
+                and proof["tree"] == identity["tree"]
+                and record["design"] == dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE))
+                and all(record[k] == expected[k] for k in ("base", "head", "pr", "description_sha", "run", "attempt")),
+                "Unbound offline QA result")
+        current_review(record)
+        from infra_evidence import collect
+        require(canonical(collect(identity["pr"], identity["base"], identity["head"])) == canonical(proof),
+                "Superseded offline measurements")
+        expected.update(verdict="offline-qa", plan_sha=digest(record), verdict_id=identifier)
+    elif receipt["verdict"] == "exempt":
         expected.update(verdict="exempt", plan_sha="", verdict_id=0)
     else:
         require(receipt["verdict"] == "pass", "Invalid verdict")

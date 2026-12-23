@@ -50,6 +50,7 @@ def validate(cases, changes):
 
 # Shared by the isolated signer and controller. Never load candidate test IDs.
 INFRASTRUCTURE = ("citations", "execution", "final", "format", "matrix", "measurement",
+                  "offline_publish", "offline_queue", "offline_receipt",
                   "offline_scope", "order", "product", "provenance", "receipt", "recovery",
                   "selection", "signed_scope", "stale")
 
@@ -102,7 +103,16 @@ def fixed_probe(items, selection):
     return dict(smoke, targets=selection["targets"][:1])
 
 
+def offline_plan(changes):
+    from daylight_scope import offline_only
+    if offline_only(changes):
+        return dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE))
+
+
 def validate_design(data, changes):
+    if type(data) is dict and "scope" in data:
+        require(data == offline_plan(changes), "offline-scope")
+        return
     if isinstance(data, dict) and "fixed" in data:
         require(set(data) == {"fixed", "cases"} and data["cases"] == [] and fixed_eligible(changes),
                 "fixed-scope")
