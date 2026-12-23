@@ -25,6 +25,18 @@ def policy_for(changes):
     probes = infrastructure(changes).get("infrastructure")
     if not probes:
         return POLICY
+    # Header/deduplication use metadata before any missing patch is restored.
+    from daylight_scope import offline_paths
+    if offline_paths(changes):
+        return POLICY + ("\nIf the signed proposal is offline-qa, require independent confirmation that no browser, "
+                         "shipping or device behavior is affected, including indirect dependencies. "
+                         "No browser execution is proposed. Trace each change to effective regression "
+                         "tests and the fixed probes. Block missing coverage or uncertainty. "
+                         "The indexed and revision probes validate citation selection and correction. "
+                         "Offline probes check classification, complete source delivery, signed scope, "
+                         "fresh measurements, protected workflow and queue reuse. "
+                         "For a browser proposal require the full browser plan as well. "
+                         "Mandatory probes: " + ", ".join(probes) + ".")
     return POLICY + ("\nRequire the signed infrastructure inventory alongside browser "
                      "coverage. Challenge any missing or ineffective probe. These planned "
                      "checks are not observed passes. Mandatory probes: " + ", ".join(probes) + ".")
@@ -121,7 +133,8 @@ def _design_record(review):
             or json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode() != raw
             or not isinstance(data, dict) or set(data) != {"design", "description"}
             or not isinstance(data["design"], dict)
-            or set(data["design"]) not in ({"impact", "cases", "rounds", "findings"},
+            or set(data["design"]) not in ({"scope", "infrastructure"},
+                                           {"impact", "cases", "rounds", "findings"},
                                            {"impact", "cases", "rounds", "findings", "infrastructure"})
             or not isinstance(data["description"], str)
             or not re.fullmatch("[a-f0-9]{64}", data["description"])):

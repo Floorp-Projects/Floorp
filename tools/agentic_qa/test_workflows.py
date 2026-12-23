@@ -39,6 +39,20 @@ class Workflows(unittest.TestCase):
             self.assertTrue(commands[i - 1].endswith("controller.py " + phase))
             self.assertTrue(0 < int(steps[i]["timeout-minutes"]) <= 90)
 
+    def test_offline_is_reverified_on_protected_main(self):
+        qa = workflow("agentic_qa")
+        job = qa["jobs"]["offline"]
+        self.assertEqual(job["needs"], "plan")
+        self.assertIn("needs.plan.outputs.mode == 'offline-qa'", job["if"])
+        self.assertIn("inputs.bundle == ''", job["if"])
+        self.assertNotIn("secrets.", str(job))
+        self.assertEqual(job["steps"][0]["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(job["steps"][-2]["with"]["artifact-ids"], "${{ needs.plan.outputs.plan_id }}")
+        self.assertTrue(job["steps"][-1]["run"].endswith("controller.py verify-offline"))
+        for key in ("verdict", "verdict_id", "plan_sha", "verified_binding"):
+            self.assertIn("jobs.offline.outputs." + key, qa["on"]["workflow_call"]["outputs"][key]["value"])
+            self.assertEqual(job["outputs"][key], "${{ steps.check.outputs." + key + " }}")
+
     def test_only_stable_planning_needs_history(self):
         jobs = workflow("agentic_qa")["jobs"]
         checkout = jobs["plan"]["steps"][0]["with"]
@@ -186,7 +200,7 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("secrets.", str(verify))
         self.assertIn("needs.gate.outputs.verdict_id", verify["steps"][-2]["with"]["artifact-ids"])
         self.assertIn("needs.gate.outputs.verdict_sha", verify["steps"][-1]["env"]["QA_VERDICT_SHA"])
-        self.assertEqual(outputs["verdict_id"]["value"], "${{ jobs.gate.outputs.verdict_id }}")
+        self.assertEqual(outputs["verdict_id"]["value"], "${{ jobs.offline.outputs.verdict_id || jobs.gate.outputs.verdict_id }}")
 
     def test_status_writer_never_runs_product_or_accepts_shadow_for_enforcement(self):
         trigger = workflow("agentic_qa_pr")
@@ -210,7 +224,7 @@ class Workflows(unittest.TestCase):
         self.assertIn("github.event.workflow_run.head_sha", binding)
         qa = workflow("agentic_qa")
         self.assertEqual(qa["on"]["workflow_call"]["outputs"]["verified_binding"]["value"],
-                         "${{ jobs.verify.outputs.verified_binding }}")
+                         "${{ jobs.offline.outputs.verified_binding || jobs.verify.outputs.verified_binding }}")
         self.assertEqual(qa["jobs"]["verify"]["outputs"]["verified_binding"],
                          "${{ steps.publish.outputs.verified_binding }}")
         script = writer["steps"][0]["with"]["script"]
@@ -302,6 +316,10 @@ class Workflows(unittest.TestCase):
           await check("failure", main, "", merge, "true", "success", "shadow", "Edited");
           await check("success", main, "");
           await check("success", main, "", merge, "true", "success", "enforce");
+          await check("success", main, "", merge, "true", "success", "enforce", "Original", {VERDICT:"offline-qa"});
+          await check("failure", main, "", merge, "true", "success", "enforce", "Edited", {VERDICT:"offline-qa"});
+          await check("failure", main, "", merge, "true", "success", "enforce", "Original",
+                      {VERDICT:"offline-qa", VERDICT_ID:""});
           await check("success", main, "", merge, "true", "success", "shadow", "Original", {}, null);
           await check("success", main, "", merge, "true", "success", "shadow", "Updated prose",
                       {VERDICT:"exempt", PLAN_SHA:"", VERDICT_ID:""});

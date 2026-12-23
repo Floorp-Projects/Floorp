@@ -304,6 +304,40 @@ class Controller(unittest.TestCase):
                     self.pr_input()
             collect.assert_called_once()
 
+    def test_offline_rechecks_signed_scope_and_measurement(self):
+        self.changes = [dict(filename="tools/agentic_qa/design.py", status="modified",
+                             additions=1, deletions=1, patch="@@ -1 +1 @@\n-old\n+new")]
+        signed = ci.design_schema.offline_plan(self.changes)
+        proof = dict(run=123, attempt=1, tree="f" * 40, artifact=42)
+        def get(endpoint):
+            if endpoint == "pulls/9/reviews/111":
+                header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
+                return dict(id=111, body=header + "DAYLIGHT_SCOPE=" + marker + "\n<pre>review</pre>")
+            return self.get(endpoint)
+        self.github.side_effect = get
+        with patch("controller.inventory", return_value=list(TRACKED.values())), \
+                patch("cases.local", return_value=list(TRACKED.values())), \
+                patch("mira_audit.receipt_verdict", return_value="Passed"), \
+                patch("mira_audit.signed_design", return_value=signed), \
+                patch("infra_evidence.collect", return_value=proof) as collect:
+            marker = "UNAFFECTED"
+            record = self.pr_input()
+            self.assertEqual(record["mode"], "offline-qa")
+            def verify():
+                return ci.verify_offline(record, RUN, ATTEMPT, MAIN, 42, "7", digest(record))
+            self.assertEqual(verify(), f"7:{digest(record)}:{HEAD}")
+            collect.assert_called_with(9, MAIN, HEAD, wait=False)
+            with patch.dict(self.pr.pr, title="edited"), self.assertRaises(ValueError):
+                verify()
+            collect.return_value = dict(proof, attempt=2)
+            with self.assertRaisesRegex(ValueError, "evidence changed"):
+                verify()
+            collect.return_value = proof
+            for marker in ("REVIEW", "AFFECTED:branding", "FULL"):
+                with self.assertRaises(ValueError):
+                    verify()
+            self.ask.assert_not_called()
+
     def test_infrastructure_measurement_is_rechecked(self):
         from infra_checks import PROBES
         self.changes[0]["filename"] = "tools/agentic_qa/design.py"

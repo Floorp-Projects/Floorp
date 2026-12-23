@@ -226,6 +226,25 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                     current=AsyncMock(return_value=True))
         return await design.generate(peer, "fixture", **dict(args, **overrides))
 
+    async def test_offline_scope_is_closed_and_requires_full_measurement(self):
+        from design_schema import offline_plan, INFRASTRUCTURE
+        row = dict(CHANGE, filename="tools/agentic_qa/design.py")
+        docs = dict(row, filename="tools/agentic_qa/README.md")
+        plan = dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE))
+        self.assertEqual(await self.run_plan(Peer(), changes=[row, docs]), plan)
+        validate_design(plan, [row, docs])
+        for other in (CHANGE, row, dict(docs, previous_filename="tabs.ts"),
+                      dict(docs, status="added"), dict(docs, additions=2),
+                      dict(docs, filename=".github/workflows/package.yml"),
+                      dict(docs, filename="tools/agentic_qa/auto_tabs.py"),
+                      dict(docs, patch=docs["patch"] + " installer")):
+            self.assertIsNone(offline_plan([row, other]))
+            with self.assertRaises(ValueError):
+                validate_design(plan, [row, other])
+        for bad in (dict(plan, infrastructure=[]), dict(plan, cases=[]), dict(plan, scope="pr")):
+            with self.assertRaises(ValueError):
+                validate_design(bad, [row])
+
     async def test_infrastructure_is_additive_and_signed_for_mixed_changes(self):
         from infra_checks import PROBES
         infra = dict(CHANGE, filename="tools/agentic_qa/design.py")

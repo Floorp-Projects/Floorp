@@ -164,6 +164,40 @@ def _local(row, paths):
     return True
 
 
+# Offline tooling has no shipping entrypoint. Keep runners, delivery,
+# policy and the measurement collector out of this nomination.
+_OFFLINE = frozenset("tools/agentic_qa/" + f for f in (
+    "design.py", "test_design.py", "design_context.py", "test_design_context.py",
+    "README.md",
+))
+
+
+def offline_paths(changes):
+    if not isinstance(changes, list) or not 0 < len(changes) <= len(_OFFLINE):
+        return False
+    paths = set()
+    for row in changes:
+        if (not isinstance(row, dict) or not isinstance(row.get("filename"), str)
+                or row["filename"] not in _OFFLINE or row["filename"] in paths
+                or row.get("previous_filename") is not None or row.get("status") != "modified"):
+            return False
+        paths.add(row["filename"])
+    return True
+
+
+def offline_only(changes):
+    if not offline_paths(changes):
+        return False
+    for row in changes:
+        if (not _complete(row, scan=False)
+                or any(_SENSITIVE.search(line.replace(".update(", "("))
+                       for line in row["patch"].split("\n") if line.startswith(("+", "-")))
+                or re.search(r"(?im)^[+-].*(?:device|channel|product|runtime|packag|"
+                             r"build|dependenc|subprocess|\bopen\b|__|\\[ux])", row["patch"])):
+            return False
+    return True
+
+
 def isolated_from_daylight(changes: list[dict]) -> bool:
     """Nominate complete, isolated changes. Mira must independently confirm."""
     if not isinstance(changes, list) or not 0 < len(changes) <= 24:
@@ -175,14 +209,8 @@ def isolated_from_daylight(changes: list[dict]) -> bool:
                 or row.get("previous_filename") is not None):
             return False
         paths.add(row["filename"])
-    # Offline plan generation has no packaging or delivery callers. Only
-    # existing generator files qualify; policy, runners and workflows do not.
-    # Treat both sides of every changed line as evidence, including deletions.
-    if paths <= {"tools/agentic_qa/design.py", "tools/agentic_qa/test_design.py"}:
-        return all(row["status"] == "modified" and _complete(row)
-                   and not re.search(r"(?im)^[+-].*(?:device|channel|product|runtime|packag|"
-                                     r"build|dependenc|subprocess|\bopen\b|__|\\[ux])", row["patch"])
-                   for row in changes)
+    if offline_only(changes):
+        return True
     # New modules must be reachable through a changed existing UI, never
     # nominated solely by adding a file with a plausible suffix.
     features = {p.split("/")[3] for p in paths if _UI.fullmatch(p)}

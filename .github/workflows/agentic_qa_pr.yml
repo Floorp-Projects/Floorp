@@ -52,7 +52,7 @@ jobs:
           # the audited plan and live head after recomputing all evidence.
           VERIFIED: >-
             ${{ needs.qa.result == 'success' && (needs.qa.outputs.verdict == 'exempt' ||
-                (needs.qa.outputs.verdict == 'pass' && needs.qa.outputs.verdict_id != '' &&
+                ((needs.qa.outputs.verdict == 'pass' || needs.qa.outputs.verdict == 'offline-qa') && needs.qa.outputs.verdict_id != '' &&
                  needs.qa.outputs.plan_sha != '' && needs.qa.outputs.verified_binding ==
                  format('{0}:{1}:{2}', needs.qa.outputs.verdict_id, needs.qa.outputs.plan_sha,
                         github.event.workflow_run.head_sha))) }}
@@ -93,7 +93,7 @@ jobs:
             const validId = n => Number.isSafeInteger(n) && n > 0;
             const verified = process.env.VERIFIED === "true" && source.conclusion === "success" &&
               validId(context.runId) && validId(attempt) && ["shadow", "enforce"].includes(ROLLOUT) &&
-              /^[0-9a-f]{40}$/.test(TREE) && (exempt || (VERDICT === "pass" &&
+              /^[0-9a-f]{40}$/.test(TREE) && (exempt || (["pass", "offline-qa"].includes(VERDICT) &&
                 descriptionSha === process.env.DESCRIPTION_SHA && /^[0-9a-f]{64}$/.test(PLAN_SHA) &&
                 /^[1-9][0-9]*$/.test(VERDICT_ID) && validId(Number(VERDICT_ID))));
             const ok = pr.base.sha === context.sha
@@ -106,7 +106,7 @@ jobs:
               state: pending ? "pending" : ok ? "success" : "failure",
               target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
               description: pending ? "Evaluating current PR and test design" : ok ? (process.env.VERDICT === "exempt" ? "Verified prose-only change" :
-                "All required observations verified") : "Blocked or failed. Inspect the QA run."
+                VERDICT === "offline-qa" ? "Signed offline QA and probes verified" : "All required observations verified") : "Blocked or failed. Inspect the QA run."
             });
             if (pending) return;
             if (!ok || !validId(status.id)) {

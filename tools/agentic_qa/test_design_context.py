@@ -42,6 +42,16 @@ class Context(unittest.IsolatedAsyncioTestCase):
             return self.tree
         return self.blobs[endpoint]
 
+    async def test_complete_offline_sources_exceed_normal_neighbour_budget(self):
+        rows = []
+        for name in ("design.py", "test_design.py", "README.md"):
+            path = "tools/agentic_qa/" + name
+            self.add(path, b"x"*52000)
+            rows.append(dict(filename=path, status="modified", additions=1, deletions=1,
+                             patch="@@ -1 +1 @@\n-old\n+new"))
+        result = await context.enrich(self.get, rows, {}, HEAD)
+        self.assertEqual(result, {row["filename"]: "x"*52000 for row in rows})
+
     async def test_changed_ui_source_budget(self):
         name = "browser-features/chrome/common/tab-stacks/index.ts"
         neighbour = name.replace("index", "helper")

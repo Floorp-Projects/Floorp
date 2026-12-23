@@ -641,7 +641,14 @@ async def generate(create_llm, cfg_llm, changes, files, base, head, description,
     _check(base != head and all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (base, head)), "comparison")
     extra_checks = infrastructure(changes)
     context = dict(base=base, head=head, description=description, **extra_checks)
-    parts = _partition(context, _inventory(changes, files))
+    inventory = _inventory(changes, files)
+    from design_schema import offline_plan
+    fixed = offline_plan(changes)
+    if fixed:
+        # Deterministic proposal only. Mira still audits the full diff and scope.
+        _check(await current() is True, "superseded")
+        return fixed
+    parts = _partition(context, inventory)
     manifest = [{k: item[k] for k in ("id", "kind", "filename", "previous_filename",
                                       "status", "segment", "segments") if k in item}
                 for part in parts for item in part]

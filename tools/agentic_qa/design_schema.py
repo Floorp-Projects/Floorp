@@ -49,9 +49,10 @@ def validate(cases, changes):
 
 
 # Shared by the isolated signer and controller. Never load candidate test IDs.
-INFRASTRUCTURE = ("citations", "execution", "final", "format", "matrix", "measurement",
-                  "offline_scope", "order", "product", "provenance", "receipt", "recovery",
-                  "selection", "signed_scope", "stale")
+INFRASTRUCTURE = ("citations", "execution", "final", "format", "indexed", "matrix", "measurement",
+                  "offline_fresh", "offline_plan", "offline_queue", "offline_receipt",
+                  "offline_scope", "offline_source", "offline_workflow", "order", "product",
+                  "provenance", "receipt", "recovery", "revision", "selection", "signed_scope", "stale")
 
 
 def infrastructure(changes):
@@ -64,7 +65,16 @@ def infrastructure(changes):
     return {}
 
 
+def offline_plan(changes):
+    from daylight_scope import offline_only
+    if offline_only(changes):
+        return dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE))
+
+
 def validate_design(data, changes):
+    if type(data) is dict and "scope" in data:
+        require(data == offline_plan(changes), "offline-scope")
+        return
     extra = infrastructure(changes)
     require(type(data) is dict and set(data) == {"impact", "cases", "rounds", "findings"} | set(extra))
     require(all(data[k] == v for k, v in extra.items()), "infrastructure")

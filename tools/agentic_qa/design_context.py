@@ -202,8 +202,17 @@ async def enrich(get, changes, files, head):
     if len(nodes) != len(tree["tree"]):
         raise ValueError("Ambiguous design context tree")
     result = dict(files)
-    available, reads = MAX_BYTES, 0
-    for path in _inventory(changes, files, nodes, result):
+    from daylight_scope import offline_only
+    offline = offline_only(changes)
+    if offline:
+        # Only the bounded, complete tool sources. No neighbours or candidate imports.
+        paths = [row["filename"] for row in changes]
+        if not all(_candidate(p, nodes, MAX_CHANGED_UI_BYTES) for p in paths):
+            raise ValueError("Incomplete offline QA source inventory")
+    else:
+        paths = _inventory(changes, files, nodes, result)
+    available, reads = (len(paths) * MAX_CHANGED_UI_BYTES if offline else MAX_BYTES), 0
+    for path in paths:
         node = nodes[path]
         if reads == MAX_FILES:
             break
