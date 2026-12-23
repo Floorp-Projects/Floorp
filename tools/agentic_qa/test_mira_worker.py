@@ -130,6 +130,24 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((snapshot["base"], snapshot["head"], snapshot["case_revision"]),
                              (BASE, HEAD, HEAD))
 
+    async def test_fixed_report_keeps_long_findings_and_coverage(self):
+        from test_flexible import DESIGN
+        for verdict in ("Passed", "Failed"):
+            llm = AsyncMock()
+            text = "ui.ts " + "evidence " * 800
+            llm.complete_with_tools.return_value = json.dumps(
+                dict(verdict=verdict, reviewed=["1.1"], report=text))
+            actual, report = await worker.assess(llm, CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD, proposal=DESIGN)
+            self.assertEqual(actual, verdict)
+            self.assertIn(text.rstrip(), report)
+            messages, tools = llm.complete_with_tools.call_args.args
+            self.assertIn("Only these PR areas", messages[0]["content"])
+            self.assertEqual(tools[0]["function"]["parameters"]["properties"]["report"]["maxLength"], 12000)
+            llm.complete_with_tools.return_value = json.dumps(
+                dict(verdict=verdict, reviewed=["1.1"], report="a" * 12001))
+            with self.assertRaises(worker.AuditError):
+                await worker.assess(llm, CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD, proposal=DESIGN)
+
     async def test_report_budget_and_rejection_include_whitespace(self):
         for extra in ("", " ", "x"):
             llm = AsyncMock()
