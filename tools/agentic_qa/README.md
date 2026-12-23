@@ -85,8 +85,9 @@ For eligible stylesheet-only changes Mira considers existing cases first for
 cosmetic edits. FULL and BLOCK still take precedence. A fixed proposal still
 requires an independent review and all selected execution evidence.
 
-If all portions passed, one malformed JSON synthesis can use the remaining
-format correction budget to repeat the same synthesis on a current comparison.
+If all portions passed and the synthesis starts with an explicit Passed verdict
+but ends inside the report string, one retry can use the remaining format
+correction budget on the same current comparison.
 Valid verdicts, missing inspections and negative decisions are never retried.
 A QA processing error or unresolved coverage leaves the gate Inconclusive.
 Neither is a product verdict. A blocking finding remains Failed.

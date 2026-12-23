@@ -316,6 +316,12 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             call = AsyncMock(side_effect=[*parts, answer(["1", "2"], verdict), final])
             self.assertEqual((await worker.assess(Provider(), CHANGES, files, BASE, HEAD))[0], verdict)
             self.assertEqual(call.await_count, 3)
+        for first, inputs in ((answer(["1.1"], "Inconclusive"), files),
+                              (parts[0], {k: v for k, v in files.items() if k in ("a", "b")})):
+            call = AsyncMock(side_effect=[first, parts[1], malformed, final])
+            with self.assertRaisesRegex(worker.AuditError, "invalid-json"):
+                await worker.assess(Provider(), CHANGES, inputs, BASE, HEAD)
+            self.assertEqual(call.await_count, 3)
         call = AsyncMock(side_effect=[answer(["1.1"], "Failed"), parts[1], malformed, final])
         self.assertEqual((await worker.assess(Provider(), CHANGES, files, BASE, HEAD))[0], "Failed")
         self.assertEqual(call.await_count, 3)

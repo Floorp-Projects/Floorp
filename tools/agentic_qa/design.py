@@ -341,14 +341,14 @@ class FormatBudget:
             try:
                 raw = _syntax_candidate(raw)
             except ValueError:
-                # Do not resample a negative or ambiguous decision, including
-                # escaped verdicts. Other schema and repair errors stay final.
-                if (role == "audit" and isinstance(raw, str)
-                        and not re.search(r"failed|inconclusive|\\u", raw, re.I)):
-                    try:
-                        json.loads(raw)
-                    except json.JSONDecodeError:
-                        raise MalformedAnswer("design-fields") from None
+                # Only an explicit, complete Passed followed by a truncated
+                # report string. No missing, partial, duplicate or escaped
+                # verdict can match. Never repeat a parsed decision.
+                if (role == "audit" and re.fullmatch(
+                        r'\s*\{\s*"verdict"\s*:\s*"Passed"\s*,\s*"report"\s*:\s*"'
+                        r'(?:[^"\\\x00-\x1f]|\\["\\/bfnrt])*', raw)
+                        and not re.search(r"failed|inconclusive", raw, re.I)):
+                    raise MalformedAnswer("design-fields") from None
                 raise
         else:
             _format_check(all((rule in ("maxItems", "uniqueItems") and name == "reviewed")

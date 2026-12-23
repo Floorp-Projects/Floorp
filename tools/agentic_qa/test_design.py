@@ -141,6 +141,11 @@ class FormatTests(unittest.IsolatedAsyncioTestCase):
         for raw, used, retryable in (
             ('{"verdict":"Passed","report":"unfinished', False, True),
             ('{"verdict":"Inconclusive"', False, False),
+            ('{"verdict":"Fai', False, False),
+            ('{"verdict":"Inc', False, False),
+            ('{"verdict":"Pass', False, False),
+            ('{"report":"No decision yet', False, False),
+            ('{"verdict":"Passed","verdict":"Fai', False, False),
             (r'{"verdict":"F\u0061iled"', False, False),
             ('{"verdict":"Passed"', True, False),
             ('{"verdict":"Passed","verdict":"Failed"}', False, False),
