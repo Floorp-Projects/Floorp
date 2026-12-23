@@ -281,6 +281,9 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False):
         if "infrastructure" in context["design"]:
             context["infrastructure"] = infra_evidence.collect(number, base, head, wait=not fresh)
         if context["design"].get("scope") == "offline-qa":
+            runner = "tools/agentic_qa/infra_checks.py"
+            require(pr_build._source(runner, head) == Path(__file__).with_name("infra_checks.py").read_bytes(),
+                    "Offline measurement runner differs from protected controller")
             require(context["design"] == design_schema.offline_plan(changes)
                     and omitted == sorted(DAYLIGHT) and omitted
                     and context["infrastructure"]["tree"] == build_tree(dict(mode="pr", head=head)),

@@ -321,6 +321,10 @@ class Controller(unittest.TestCase):
                 patch("mira_audit.signed_design", return_value=signed), \
                 patch("infra_evidence.collect", return_value=proof) as collect:
             marker = "UNAFFECTED"
+            source = f"contents/tools/agentic_qa/infra_checks.py?ref={HEAD}"
+            self.pr.sources[source] = ci.Path(ci.__file__).with_name("infra_checks.py").read_bytes()
+            with patch.dict(self.pr.sources, {source: b"changed"}), self.assertRaisesRegex(ValueError, "runner"):
+                self.pr_input()
             record = self.pr_input()
             self.assertEqual(record["mode"], "offline-qa")
             def verify():

@@ -528,7 +528,7 @@ DAYLIGHT_AREAS = ("daylight", "shared_updater", "signing", "packaging", "brandin
 def unique_fields(pairs):
     data = dict(pairs)
     if len(data) != len(pairs):
-        raise ValueError("Duplicate assessment fields")
+        raise ValueError("design-duplicate-field")
     return data
 
 
@@ -686,6 +686,30 @@ def design_sources(changes, sources, enriched):
     return {p: v for p, v in enriched.items() if p in keep}
 
 
+async def offline_sources(get, changes, files, head):
+    """Read companion assertions as inert text from the same immutable revision."""
+    result = {k: v for k, v in files.items() if "_qa" in k.split("/")}
+    changed = {row["filename"] for row in changes}
+    companions = {
+        "controller.py": "test_controller.py", "queue_status.py": "test_queue_status.py",
+        "design.py": "test_design.py", "design_schema.py": "test_design.py",
+        "design_context.py": "test_design_context.py", "mira_worker.py": "test_mira_worker.py",
+        "mira_audit.py": "test_mira_audit.py", "mira_policy.md": "test_mira_worker.py",
+        "daylight_scope.py": "test_controller.py", "contract.py": "test_controller.py",
+        "agentic_qa.yml": "test_workflows.py", "agentic_qa_pr.yml": "test_workflows.py",
+        "scope.py": "test_flexible.py", "verification.py": "test_flexible.py",
+        "preflight_evidence.py": "test_flexible.py", "evidence_summary.py": "test_flexible.py",
+    }
+    names = {companions[p.split("/")[-1]] for p in changed if p.split("/")[-1] in companions}
+    for name in sorted(names | {"infra_checks.py"}):
+        path = "tools/agentic_qa/" + name
+        if path in changed and name != "infra_checks.py":
+            continue  # The complete test patch is already an audit assignment.
+        _, lines = await text_blob(get, head, path)
+        result[path] = "\n".join(lines) + "\n"
+    return result
+
+
 async def choose_fixed(factory, cfg, changes, files, description, current):
     """A bounded proposal, never a substitute for the independent coverage audit."""
     from design_schema import AREAS, TARGETS, fixed_eligible, validate_design
@@ -719,7 +743,7 @@ lifecycle or other significant risks. Never label missing critical evidence a mi
             raw = await asyncio.wait_for(factory(cfg).complete_with_tools(messages, tools), timeout=120)
             choice = json.loads(raw, object_pairs_hook=unique_fields)
         except Exception as exc:
-            if failure(exc) not in {"timeout", "schema-mismatch", "invalid-json", "unexpected-eof"}:
+            if failure(exc) not in {"design-duplicate-field", "timeout", "schema-mismatch", "invalid-json", "unexpected-eof"}:
                 raise
             if attempt:
                 return None
@@ -894,7 +918,7 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                 if proposal:
                     # The complete unified patches are audited below. Keep the
                     # tracked case inventory but omit unrelated browser specs.
-                    files = {k: v for k, v in files.items() if "_qa" in k.split("/")}
+                    files = await offline_sources(get, changes, files, head)
                 else:
                     enriched = await design_context.enrich(get, changes, files, head)
                 description = audit.description(pr)

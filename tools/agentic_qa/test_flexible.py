@@ -55,7 +55,7 @@ class Selection(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(result)
 
     async def test_model(self):
-        for first in (TimeoutError(), "{"):
+        for first in (TimeoutError(), "{", '{"decision":"PASS","decision":"BLOCK"}'):
             client = AsyncMock()
             client.complete_with_tools.side_effect = [first, json.dumps(CHOICE)]
             result = await mira_worker.choose_fixed(lambda _: client, None, [CHANGE], {}, "",

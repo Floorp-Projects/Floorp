@@ -543,8 +543,12 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(design_schema.offline_plan(changes))
         with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
                 patch("design.generate", side_effect=AssertionError("unexpected generation")), \
+                patch.object(worker, "text_blob", AsyncMock(return_value=(HEAD, ["assertion"]))) as blob, \
                 patch.object(worker, "assess", AsyncMock(return_value=("Passed", "no product impact"))) as check:
             await worker.review(*self.args)
+        self.assertEqual([c.args[1:] for c in blob.await_args_list],
+                         [(HEAD, "tools/agentic_qa/" + f) for f in ("infra_checks.py", "test_controller.py")])
+        self.assertEqual(check.await_args.args[2]["tools/agentic_qa/test_controller.py"], "assertion\n")
         receipt, = self.rows
         self.assertIn("DAYLIGHT_SCOPE=UNAFFECTED\n<pre>", receipt["body"])
         verified = await asyncio.to_thread(audit.signed_design, receipt, 9, BASE, HEAD, self.files, self.pr, None)

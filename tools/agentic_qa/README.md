@@ -1,18 +1,19 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 
-### QA infrastructure PRs
+# Floorp Agentic QA runbook
+
+## QA infrastructure PRs
 
 Only complete patches on the explicit control-plane allowlist in
 `daylight_scope.py` qualify for `offline-qa`. Mixed product edits, renames,
 deletions and unknown paths do not qualify. Mira must independently confirm
 no browser or device impact and sign the plan and PR description. The protected
 controller requires candidate provenance and the full integration probe set
-for the same tree. It rechecks before publication. Queue admission checks the
+for the same tree. The probe runner must match the protected copy byte for
+byte. Changes to the runner require a separate migration. It rechecks before publication. Queue admission checks the
 latest signed review and measurements again. A missing observation blocks
 this route. No browser or device pass is inferred from these measurements.
 
-
-# Floorp Agentic QA runbook
 
 Each new PR head starts a fresh comparison. The design service proposes tests
 for the change, Mira challenges the plan, and packaged Floorp runs both the
