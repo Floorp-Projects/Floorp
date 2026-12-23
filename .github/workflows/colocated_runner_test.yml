@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 
-name: "(CI) 🧪 Browser Integration + Runner Tests"
+# Keep the two spaces. The previous main's workflow_run glob interpreted
+# " + " as one or more spaces followed by another space during rollout.
+name: "(CI) 🧪 Browser Integration  Runner Tests"
 
 on:
   schedule:

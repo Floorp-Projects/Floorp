@@ -2,7 +2,7 @@
 name: Queue Agentic QA
 on:
   workflow_run:
-    workflows: ["(CI) 🧪 Browser Integration + Runner Tests"]
+    workflows: ["(CI) 🧪 Browser Integration  Runner Tests"]
     types: [completed]
 
 permissions: {}

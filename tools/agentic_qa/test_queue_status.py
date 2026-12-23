@@ -187,7 +187,12 @@ class QueueContract(unittest.TestCase):
         self.assertEqual(flow["on"]["workflow_run"]["types"], ["completed"])
         self.assertNotIn("branches", flow["on"]["workflow_run"])
         source = yaml.load((path.parent / "colocated_runner_test.yml").read_bytes(), Loader=yaml.BaseLoader)
-        self.assertEqual(flow["on"]["workflow_run"]["workflows"], [source["name"]])
+        # GitHub treats workflows as globs. Raw equality alone passed when
+        # the literal plus in the CI title prevented every notification.
+        pattern, = flow["on"]["workflow_run"]["workflows"]
+        self.assertEqual(pattern, source["name"])
+        self.assertFalse(set(pattern).intersection(r"\*?+![]"))
+        self.assertIn("merge_group", source["on"])
         job = flow["jobs"]["queue"]
         self.assertIn("github.event.workflow_run.event == 'merge_group'", job["if"])
         self.assertIn("startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/pr-')", job["if"])
