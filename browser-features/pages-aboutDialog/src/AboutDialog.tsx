@@ -127,6 +127,30 @@ export function AboutDialog() {
     }
   }, []);
 
+  useEffect(() => {
+    if (AppConstants.platform === "macosx") return;
+
+    let cancelled = false;
+    const applyWindowTitle = async () => {
+      const { l10n } = document as Document & {
+        l10n?: { ready?: Promise<unknown> };
+      };
+      await (l10n?.ready ?? Promise.resolve()).catch(() => undefined);
+      if (cancelled) return;
+
+      // Fluent exposes the upstream window title only as the root title attribute.
+      const fluentTitle = document.documentElement.getAttribute("title");
+      document.title = fluentTitle || t("aboutDialog.ariaLabel", {
+        defaultValue: "About Floorp",
+      });
+    };
+    void applyWindowTitle();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [AppConstants, t]);
+
   // ── Initialise ──────────────────────────────────────────────────────────────
 
   useEffect(() => {
