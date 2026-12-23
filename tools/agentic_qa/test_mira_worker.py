@@ -288,7 +288,15 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
         malformed = ('{"verdict":"Passed","report":"unfinished', [("invalid-json", "other")])
         final = answer(["1", "2"])
         call = AsyncMock(side_effect=[*parts, malformed, final])
-        verdict, _ = await worker.assess(Provider(), CHANGES, files, BASE, HEAD)
+        budget = worker.FormatBudget()
+        # Keep the event loop's real monotonic clock separate from the worker.
+        from types import SimpleNamespace
+        clock = SimpleNamespace(monotonic=lambda: 9 if call.await_count >= 3 else 0)
+        with patch.object(worker, "time", clock), patch.object(
+                asyncio, "wait_for", wraps=asyncio.wait_for) as wait:
+            verdict, _ = await worker.assess(Provider(), CHANGES, files, BASE, HEAD, formatting=budget)
+        self.assertEqual(wait.await_args.kwargs["timeout"], 1)
+        self.assertTrue(budget.used)
         self.assertEqual(verdict, "Passed")
         self.assertEqual(call.await_count, 4)
         self.assertEqual(call.await_args_list[2], call.await_args_list[3])

@@ -132,6 +132,28 @@ class FormatTests(unittest.IsolatedAsyncioTestCase):
         return await (budget or design.FormatBudget()).complete(
             Provider(), [], tools, ["1"], current or AsyncMock(return_value=True))
 
+    async def test_malformed_audit_candidate_is_narrow_and_budgeted(self):
+        # The deployed adapter returns this issue for a truncated JSON draft.
+        class Provider:
+            async def complete_qa_candidate(self, messages, tools):
+                return raw, [("invalid-json", "other")]
+
+        for raw, used, retryable in (
+            ('{"verdict":"Passed","report":"unfinished', False, True),
+            ('{"verdict":"Inconclusive"', False, False),
+            (r'{"verdict":"F\u0061iled"', False, False),
+            ('{"verdict":"Passed"', True, False),
+            ('{"verdict":"Passed","verdict":"Failed"}', False, False),
+        ):
+            with self.subTest(raw=raw, used=used):
+                budget = design.FormatBudget()
+                budget.used = used
+                tools = [dict(function=dict(name="audit", parameters={}))]
+                with self.assertRaises(ValueError) as error:
+                    await budget.complete(Provider(), [], tools, ["1"], None)
+                self.assertEqual(isinstance(error.exception, design.MalformedAnswer), retryable)
+                self.assertEqual(budget.used, used)
+
     async def test_format_failures_have_fixed_private_diagnostics(self):
         good = dict(reviewed=["1"], verdict="Passed", path="tabs.ts", case_id="test",
                     report="private-marker must never reach the log.")

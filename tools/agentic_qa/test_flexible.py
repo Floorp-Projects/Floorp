@@ -67,6 +67,13 @@ class Selection(unittest.IsolatedAsyncioTestCase):
             if hint:
                 self.assertIn("workspaces", prompt)
         self.assertEqual(client.complete_with_tools.await_count, 2)
+        mixed = [CHANGE, dict(CHANGE, filename=CHANGE["filename"][:-4] + ".ts")]
+        self.assertTrue(design_schema.fixed_eligible(mixed))
+        client.complete_with_tools.reset_mock()
+        self.assertIsNone(await mira_worker.choose_fixed(lambda _: client, None, mixed, {}, "",
+                                                         AsyncMock(return_value=True)))
+        client.complete_with_tools.assert_awaited_once()
+        self.assertNotIn("Prefer existing cases", client.complete_with_tools.await_args.args[0][0]["content"])
 
     async def test_model(self):
         for first in (TimeoutError(), "{", '{"decision":"PASS","decision":"BLOCK"}'):
