@@ -43,6 +43,17 @@ class Selection(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(scope.assess([row], [], [])[0])
         self.assertTrue(scope.assess([dict(row, patch=row["patch"] + "<script>")], [], [])[0])
 
+    async def test_malformed_choice_falls_back_before_decision(self):
+        for value in ([], None, {}, {"decision": "BLOCK"}, dict(CHOICE, decision="UNKNOWN"),
+                      dict(CHOICE, decision="BLOCK", reason=""), dict(CHOICE, targets=[{}]),
+                      dict(CHOICE, decision="BLOCK", areas=["unknown"]), dict(CHOICE, extra=True)):
+            with self.subTest(value=value):
+                client = AsyncMock()
+                client.complete_with_tools.return_value = json.dumps(value)
+                result = await mira_worker.choose_fixed(lambda _: client, None, [CHANGE], {}, "",
+                                                        AsyncMock(return_value=True))
+                self.assertIsNone(result)
+
     async def test_model(self):
         for first in (TimeoutError(), "{"):
             client = AsyncMock()
@@ -59,6 +70,20 @@ class Selection(unittest.IsolatedAsyncioTestCase):
 
 
 class Execution(unittest.TestCase):
+    def test_non_linux_summary(self):
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        for target in ("windows-x64", "macos-arm64"):
+            with self.subTest(target=target), TemporaryDirectory() as folder:
+                path = Path(folder) / "summary"
+                plan = dict(mode="pr", audit={}, run=RUN, attempt=ATTEMPT, head="a" * 40,
+                            candidates={target: dict(run=RUN, artifact=1, build_id="123")})
+                with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(path)):
+                    controller.write_summary(plan, dict(results=[], investigate=[]),
+                                             {target: dict(artifact=2, digest="a" * 64)})
+                self.assertIn(target, path.read_text(encoding="utf8"))
+
     def test_signed_fixed_plan(self):
         fixture = test_controller.Controller()
         self.addCleanup(fixture.doCleanups)

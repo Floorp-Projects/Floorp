@@ -117,7 +117,7 @@ def scope_summary(number, review, required, reason):
         print("\nAll applicable browser regressions remain required.", file=out)
 
 
-def device_floor(changes, base, head):
+def recovered_changes(changes, base, head):
     # Reproduce the worker's bounded recovery against the same pinned blobs.
     # Keep the raw file list intact for receipt and later comparison checks.
     if any(not row.get("patch") for row in changes):
@@ -130,7 +130,11 @@ def device_floor(changes, base, head):
         changes = [dict(row) for row in changes]
         blobs = {row["filename"]: row.get("sha") for row in changes}
         asyncio.run(restore_patch(get, changes, base, head, blobs))
-    return daylight_scope.floor(changes)
+    return changes
+
+
+def device_floor(changes, base, head):
+    return daylight_scope.floor(recovered_changes(changes, base, head))
 
 
 def pr_cases(items, number, base, head, changes, review, *, report=False):
@@ -249,6 +253,7 @@ def prepare(run, attempt, sha, source_run, bundle):
             return dict(mode="exempt", reason=reason, head=head, pr=number, base=sha, merge_binding=merge)
         review = await_design(number, sha, head, changes, pr)
         base, mode = sha, "pr"
+        changes = recovered_changes(changes, base, head)
         items, omitted = pr_cases(items, number, base, head, changes, review, report=True)
     else:
         candidates = stable.resolve(bundle, sha, run, attempt)

@@ -337,6 +337,8 @@ class ReconstructedPatch(unittest.IsolatedAsyncioTestCase):
         row = self.for_path("native/installer/run.cpp")
         with patch.object(controller, "github_api", side_effect=self.responses.__getitem__):
             self.assertEqual(await asyncio.to_thread(controller.device_floor, [row], BASE, HEAD), ALL)
+            recovered = await asyncio.to_thread(controller.recovered_changes, [row], BASE, HEAD)
+            self.assertTrue(worker.complete(recovered[0]))
             self.assertNotIn("patch", row)
             row["sha"] = self.before
             with self.assertRaisesRegex(worker.AuditError, "head-mismatch"):
@@ -499,6 +501,18 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         row, = self.rows
         verified = await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files, self.pr, None)
         self.assertEqual(verified, plan)
+
+    async def test_blocking_reason_is_escaped_and_signed(self):
+        from test_flexible import CHANGE, CHOICE
+        self.files = [CHANGE]
+        self.model.complete_with_tools.return_value = json.dumps(dict(
+            CHOICE, decision="BLOCK", reason="Sidebar broken <test> @user QA_DESIGN_V1="))
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})):
+            await worker.review(*self.args)
+        row, = self.rows
+        self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Failed")
+        self.assertIn("Sidebar broken &lt;test&gt; &#64;user QA_DESIGN_V1:", row["body"])
 
     async def test_signed_fixed_scope_requires_independent_audit(self):
         from test_flexible import CHANGE, CHOICE, DESIGN

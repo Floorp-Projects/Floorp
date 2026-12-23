@@ -36,6 +36,14 @@ class AuditError(ValueError):
         super().__init__(stage + ": " + code)
 
 
+class BlockingFinding(AuditError):
+    """Only the escaped signed report may contain the validated reason."""
+
+    def __init__(self, reason):
+        super().__init__("design", "blocking-finding")
+        self.reason = reason
+
+
 # Never include arbitrary exception text, even with a design- prefix.
 _DESIGN_FAILURES = frozenset("design-" + suffix for suffix in (
     "duplicate-field", "change-count", "missing-context", "missing-patch", "partial-patch",
@@ -699,8 +707,22 @@ lifecycle or other significant risks. Never label missing critical evidence a mi
             if attempt:
                 return None
             continue
+        # Validate the envelope even if the provider skipped tool validation.
+        # FULL and BLOCK never reach the fixed-plan validator below.
+        if (type(choice) is not dict or choice.keys() != fields.keys()
+                or choice["decision"] not in fields["decision"]["enum"]
+                or type(choice["reason"]) is not str
+                or not 8 <= len(choice["reason"].strip()) <= len(choice["reason"]) <= 800):
+            return None
+        for name in ("targets", "areas"):
+            values = choice[name]
+            allowed = fields[name]["items"]["enum"]
+            if (type(values) is not list or len(values) > len(allowed)
+                    or any(type(v) is not str or v not in allowed for v in values)
+                    or len(set(values)) != len(values)):
+                return None
         if choice["decision"] == "BLOCK":
-            raise AuditError("design", "blocking-finding")
+            raise BlockingFinding(choice["reason"])
         if choice["decision"] == "FULL":
             return None
         proposal = dict(cases=[], fixed=choice)
@@ -877,6 +899,8 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                 raise
             verdict = "Failed" if code == "blocking-finding" else "Inconclusive"
             report = f"Static audit incomplete at {stage} ({code})."
+            if isinstance(exc, BlockingFinding):
+                report = "Blocking finding: " + exc.reason
             if re.fullmatch(r"portion-[1-9][0-9]*|synthesis", stage):
                 report = "No prior failed portions. " + report
         if not await current():
