@@ -130,6 +130,19 @@ export async function run(
       ],
       path.join(PROJECT_ROOT, "bridge/loader-features"),
     ],
+    [
+      [
+        deno,
+        "run",
+        "-A",
+        path.join(PROJECT_ROOT, "tools/vite-build.ts"),
+        "--config",
+        "vite.config.ts",
+        "--base",
+        "chrome://noraneko-pages-aboutdialog/content",
+      ],
+      path.join(PROJECT_ROOT, "browser-features/pages-aboutDialog"),
+    ],
   ];
 
   const prodCommands: CommandTuple[] = [
