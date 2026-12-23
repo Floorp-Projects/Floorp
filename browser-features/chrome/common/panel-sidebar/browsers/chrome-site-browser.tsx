@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { onCleanup } from "solid-js";
 import { STATIC_PANEL_DATA } from "../data/static-panels.ts";
 import type { Panel } from "../utils/type.ts";
 import type { ChromePanelBrowser } from "./types.ts";
@@ -71,9 +72,59 @@ function applyPanelZoomWhenReady(panelId: string, zoom: number): void {
   globalThis.requestAnimationFrame(applyWhenReady);
 }
 
+const EDIT_COMMAND_IDS = new Set([
+  "cmd_undo",
+  "cmd_redo",
+  "cmd_cut",
+  "cmd_copy",
+  "cmd_paste",
+  "cmd_pasteNoFormatting",
+  "cmd_delete",
+  "cmd_selectAll",
+]);
+
+export function isProductionNotesPanel(
+  url: string | null | undefined,
+  panelUrl: string | null | undefined,
+): boolean {
+  return url === "floorp//notes" &&
+    panelUrl === "chrome://noraneko-notes/content/index.html";
+}
+
+export function focusPanelBrowserForEditCommand(
+  panelId: string,
+  event: Event,
+): void {
+  const target = event.target as XULElement | null;
+  if (!target || !EDIT_COMMAND_IDS.has(target.id)) return;
+
+  const browser = document.getElementById(`sidebar-panel-${panelId}`);
+  if (!browser) return;
+
+  const contextMenu = globalThis.gContextMenu as
+    | { browser?: unknown }
+    | undefined;
+  if (contextMenu?.browser === browser) {
+    (browser as unknown as HTMLElement).focus();
+  }
+}
+
+// Native edit commands resolve through chrome focus, which otherwise stays
+// on the main browser while the Notes context menu is open.
+function installContextMenuFocusBridge(panelId: string): void {
+  const onCommand = (event: Event) =>
+    focusPanelBrowserForEditCommand(panelId, event);
+  document.addEventListener("command", onCommand, true);
+  onCleanup(() => document.removeEventListener("command", onCommand, true));
+}
+
 export function ChromeSiteBrowser({ id, url, zoomLevel }: Panel) {
   const panel = STATIC_PANEL_DATA[url as keyof typeof STATIC_PANEL_DATA];
   const zoom = zoomLevel ?? panel.defaultFullZoom;
+  const isProductionNotes = isProductionNotesPanel(url, panel.url);
+  if (isProductionNotes) {
+    installContextMenuFocusBridge(id);
+  }
   if (zoom) {
     applyPanelZoomWhenReady(id, zoom);
   }
@@ -96,6 +147,8 @@ export function ChromeSiteBrowser({ id, url, zoomLevel }: Panel) {
           remote: "true",
           maychangeremoteness: "true",
         }
+        : isProductionNotes
+        ? { type: "content" }
         : {})}
       src={panel.url}
     />
