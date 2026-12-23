@@ -264,7 +264,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                     rf"assigned={count} bytes=[1-9][0-9]* turn_limit_s={limit} state={state} elapsed_ms=[0-9]+$")
                 self.assertIsNone(entry.exc_info)
 
-    async def test_turn_timeout_and_model_error_are_sanitized_and_not_retried(self):
+    async def test_only_first_draft_timeout_retries_once_and_errors_are_sanitized(self):
         for error, state in ((TimeoutError, "turn-timeout"), (RuntimeError, "model-error")):
             def fail(*args):
                 raise error("private peer response")
@@ -272,7 +272,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             peer = Peer(edit=fail)
             with self.assertLogs(design.LOG, level="INFO") as captured, self.assertRaises(error):
                 await self.run_plan(peer)
-            self.assertEqual(len(peer.calls), 1)
+            self.assertEqual(len(peer.calls), 2 if error is TimeoutError else 1)
             self.assertEqual(len(captured.records), 2)
             self.assertIn("role=design round=1 portion=1/1", captured.output[-1])
             self.assertIn("state=" + state, captured.output[-1])
@@ -847,14 +847,14 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(logs.output[-1], r"role=inspect round=0 portion=1/\d+ assigned=\d+ bytes=\d+ turn_limit_s=120 state=turn-timeout elapsed_ms=\d+$")
         self.assertNotIn("private", str(logs.output))
 
-    async def test_no_transport_retry_or_truncated_design(self):
+    async def test_bounded_transport_retry_and_no_truncated_design(self):
         def timeout(*args):
             raise TimeoutError()
 
         peer = Peer(edit=timeout)
         with self.assertRaises(TimeoutError):
             await self.run_plan(peer)
-        self.assertEqual(len(peer.calls), 1)
+        self.assertEqual(len(peer.calls), 2)
 
         def oversize(role, data):
             if role == "design":

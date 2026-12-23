@@ -24,13 +24,15 @@ on:
       plan_id:
         value: ${{ jobs.adapt.outputs.plan_id }}
       plan_sha:
-        value: ${{ jobs.adapt.outputs.plan_sha }}
+        value: ${{ jobs.offline.outputs.plan_sha || jobs.adapt.outputs.plan_sha }}
+      advisory:
+        value: ${{ jobs.verify.outputs.advisory }}
       verified_binding:
-        value: ${{ jobs.verify.outputs.verified_binding }}
+        value: ${{ jobs.offline.outputs.verified_binding || jobs.verify.outputs.verified_binding }}
       verdict_id:
-        value: ${{ jobs.gate.outputs.verdict_id }}
+        value: ${{ jobs.offline.outputs.verdict_id || jobs.gate.outputs.verdict_id }}
       verdict:
-        value: ${{ jobs.verify.outputs.verdict || jobs.plan.outputs.exempt }}
+        value: ${{ jobs.offline.outputs.verdict || jobs.verify.outputs.verdict || jobs.plan.outputs.exempt }}
 
 jobs:
   plan:
@@ -49,7 +51,7 @@ jobs:
       tree: ${{ steps.intake.outputs.tree }}
       exempt: ${{ steps.intake.outputs.mode == 'exempt' && 'exempt' || '' }}
       plan_id: ${{ steps.upload.outputs.artifact-id }}
-      plan_sha: ${{ steps.controller.outputs.plan_sha }}
+      plan_sha: ${{ steps.intake.outputs.plan_sha || steps.controller.outputs.plan_sha }}
       diagnostic: ${{ steps.controller.outputs.diagnostic }}
       matrix: ${{ steps.controller.outputs.matrix }}
     steps:
@@ -76,11 +78,11 @@ jobs:
         if: failure() && steps.intake.outputs.device_review == 'required'
         run: |
           echo "::error title=Daylight scope needs review::Inspect the signed assessment and the case selection summary. Resolve the missing evidence before resubmitting. No manual pass is available."
-      - if: steps.intake.outputs.mode != 'exempt'
+      - if: steps.intake.outputs.mode == 'pr' || steps.intake.outputs.mode == 'stable'
         run: python3 -B tools/agentic_qa/devin.py install
       - name: Seal audited action batches
         id: controller
-        if: steps.intake.outputs.mode != 'exempt'
+        if: steps.intake.outputs.mode == 'pr' || steps.intake.outputs.mode == 'stable'
         # Scope controller authentication to planning. The product job gets no secrets.
         env:
           WINDSURF_API_KEY: ${{ secrets.WINDSURF_API_KEY }}
@@ -92,6 +94,36 @@ jobs:
           path: _dist/agentic-qa/report
           retention-days: 7
           if-no-files-found: error
+
+  offline:
+    name: Revalidate signed offline QA and measurements
+    needs: plan
+    if: needs.plan.outputs.mode == 'offline-qa' && inputs.source_run != '' && inputs.bundle == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      verdict: ${{ steps.check.outputs.verdict }}
+      verdict_id: ${{ steps.check.outputs.verdict_id }}
+      verified_binding: ${{ steps.check.outputs.verified_binding }}
+      plan_sha: ${{ steps.check.outputs.plan_sha }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa/report
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+          QA_PLAN_SHA: ${{ needs.plan.outputs.plan_sha }}
+          QA_VERDICT_ID: ${{ needs.plan.outputs.plan_id }}
+        run: python3 -B tools/agentic_qa/controller.py verify-offline
 
   probe:
     needs: plan
@@ -275,6 +307,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       verdict: ${{ steps.publish.outputs.verdict }}
+      advisory: ${{ steps.publish.outputs.advisory }}
       verified_binding: ${{ steps.publish.outputs.verified_binding }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5

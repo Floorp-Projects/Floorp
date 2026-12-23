@@ -130,6 +130,24 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((snapshot["base"], snapshot["head"], snapshot["case_revision"]),
                              (BASE, HEAD, HEAD))
 
+    async def test_fixed_report_keeps_long_findings_and_coverage(self):
+        from test_flexible import DESIGN
+        for verdict in ("Passed", "Failed"):
+            llm = AsyncMock()
+            text = "ui.ts " + "evidence " * 800
+            llm.complete_with_tools.return_value = json.dumps(
+                dict(verdict=verdict, reviewed=["1.1"], report=text))
+            actual, report = await worker.assess(llm, CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD, proposal=DESIGN)
+            self.assertEqual(actual, verdict)
+            self.assertIn(text.rstrip(), report)
+            messages, tools = llm.complete_with_tools.call_args.args
+            self.assertIn("Only these PR areas", messages[0]["content"])
+            self.assertEqual(tools[0]["function"]["parameters"]["properties"]["report"]["maxLength"], 12000)
+            llm.complete_with_tools.return_value = json.dumps(
+                dict(verdict=verdict, reviewed=["1.1"], report="a" * 12001))
+            with self.assertRaises(worker.AuditError):
+                await worker.assess(llm, CHANGES, {"_qa/cases.yaml": "matrix"}, BASE, HEAD, proposal=DESIGN)
+
     async def test_report_budget_and_rejection_include_whitespace(self):
         for extra in ("", " ", "x"):
             llm = AsyncMock()
@@ -337,6 +355,8 @@ class ReconstructedPatch(unittest.IsolatedAsyncioTestCase):
         row = self.for_path("native/installer/run.cpp")
         with patch.object(controller, "github_api", side_effect=self.responses.__getitem__):
             self.assertEqual(await asyncio.to_thread(controller.device_floor, [row], BASE, HEAD), ALL)
+            recovered = await asyncio.to_thread(controller.recovered_changes, [row], BASE, HEAD)
+            self.assertTrue(worker.complete(recovered[0]))
             self.assertNotIn("patch", row)
             row["sha"] = self.before
             with self.assertRaisesRegex(worker.AuditError, "head-mismatch"):
@@ -486,7 +506,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
     async def test_infrastructure_plan_is_covered_by_the_real_receipt_signature(self):
         import test_design
         from infra_checks import PROBES
-        path = "tools/agentic_qa/design.py"
+        path = "tools/agentic_qa/product.py"
         self.files = [dict(CHANGE, filename=path)]
         self.pr["title"] = "Plan citation validation"
         plan = dict(test_design.proposal(), rounds=1, findings=[], infrastructure=sorted(PROBES))
@@ -499,6 +519,60 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         row, = self.rows
         verified = await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files, self.pr, None)
         self.assertEqual(verified, plan)
+
+    async def test_blocking_reason_is_escaped_and_signed(self):
+        from test_flexible import CHANGE, CHOICE
+        self.files = [CHANGE]
+        self.model.complete_with_tools.return_value = json.dumps(dict(
+            CHOICE, decision="BLOCK", reason="Sidebar broken <test> @user QA_DESIGN_V1="))
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})):
+            await worker.review(*self.args)
+        row, = self.rows
+        self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Failed")
+        self.assertIn("Sidebar broken &lt;test&gt; &#64;user QA_DESIGN_V1:", row["body"])
+
+    async def test_signed_offline_scope(self):
+        import design_schema
+        row = dict(filename="tools/agentic_qa/controller.py", status="modified",
+                   additions=1, deletions=1, patch="@@ -1 +1 @@\n-old\n+new")
+        self.files = [row]
+        for changes in ([row, dict(row, filename="ui.ts")], [dict(row, previous_filename="ui.ts")],
+                        [dict(row, additions=2)], [dict(row, filename="tools/agentic_qa/other.py")],
+                        [dict(row, status="removed")], [row, row]):
+            self.assertIsNone(design_schema.offline_plan(changes))
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design.generate", side_effect=AssertionError("unexpected generation")), \
+                patch.object(worker, "text_blob", AsyncMock(return_value=(HEAD, ["assertion"]))) as blob, \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "no product impact"))) as check:
+            await worker.review(*self.args)
+        self.assertEqual([c.args[1:] for c in blob.await_args_list],
+                         [(HEAD, "tools/agentic_qa/" + f) for f in ("infra_checks.py", "test_controller.py")])
+        self.assertEqual(check.await_args.args[2]["tools/agentic_qa/test_controller.py"], "assertion\n")
+        receipt, = self.rows
+        self.assertIn("DAYLIGHT_SCOPE=UNAFFECTED\n<pre>", receipt["body"])
+        verified = await asyncio.to_thread(audit.signed_design, receipt, 9, BASE, HEAD, self.files, self.pr, None)
+        self.assertEqual(verified["scope"], "offline-qa")
+        self.assertEqual(verified, check.await_args.kwargs["proposal"])
+
+    async def test_signed_fixed_scope_requires_independent_audit(self):
+        from test_flexible import CHANGE, CHOICE, DESIGN
+        self.files = [CHANGE]
+        self.model.complete_with_tools.return_value = json.dumps(CHOICE)
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})), \
+                patch("design.generate", side_effect=AssertionError("unexpected generation")), \
+                patch.object(worker, "daylight_assessment", AsyncMock(return_value="isolated UI")), \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))) as check:
+            await worker.review(*self.args)
+        self.assertEqual(check.await_args.kwargs["proposal"], DESIGN)
+        row, = self.rows
+        self.assertIn("Fixed test proposal (WARN)", row["body"])
+        verified = await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files, self.pr, None)
+        self.assertEqual(verified, DESIGN)
+        with self.assertRaises(ValueError):
+            await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files,
+                                    dict(self.pr, title="changed"), None)
 
     async def test_machine_plan_is_bound_to_signed_review_and_exact_diff(self):
         import test_design

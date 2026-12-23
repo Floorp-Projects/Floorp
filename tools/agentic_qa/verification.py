@@ -19,6 +19,10 @@ def validate_plan(plan):
     require(canonical(plan["verification"]) == canonical(expected), "Changed verification contract")
     if "feedback" in plan:
         feedback = plan["feedback"]
+        if plan["mode"] == "pr" and "fixed" in plan["audit"]["design"]:
+            require(set(feedback) == {"initial", "receipts", "observations", "images", "sessions"},
+                    "Unexpected fixed feedback")
+            return
         require(canonical(feedback["verification"]) == canonical(design_schema.verification(feedback["action"])),
                 "Changed exploration contract")
 

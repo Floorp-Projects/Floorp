@@ -29,7 +29,7 @@ def write_summary(plan, report, receipts):
         print(f"- Tested build `{plan['head']}`", file=out)
         if plan.get("workflow_head", plan["head"]) != plan["head"]:
             print(f"- Trial implementation `{plan['workflow_head']}`", file=out)
-        previous = plan["candidates"]["linux-x64"].get("previous")
+        previous = plan["candidates"].get("linux-x64", {}).get("previous")
         if previous:
             print(f"- Previous Stable `{previous['head']}`", file=out)
         comparison = plan.get("audit", {}).get("comparison")
