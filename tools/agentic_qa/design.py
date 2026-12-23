@@ -315,6 +315,10 @@ def _compact_prose(answer, schema, role):
     return [(obj, key, limits) for obj, key, limits in prose if len(obj[key]) > limits["maxLength"]]
 
 
+class MalformedAnswer(ValueError):
+    """Invalid JSON before any format correction, with no negative verdict."""
+
+
 class FormatBudget:
     """One optional format-only correction shared by all phases of one review."""
 
@@ -334,7 +338,18 @@ class FormatBudget:
         role, schema = tool["name"], tool["parameters"]
         syntax = issues == [("invalid-json", "other")]
         if syntax:
-            raw = _syntax_candidate(raw)
+            try:
+                raw = _syntax_candidate(raw)
+            except ValueError:
+                # Only an explicit, complete Passed followed by a truncated
+                # report string. No missing, partial, duplicate or escaped
+                # verdict can match. Never repeat a parsed decision.
+                if (role == "audit" and re.fullmatch(
+                        r'\s*\{\s*"verdict"\s*:\s*"Passed"\s*,\s*"report"\s*:\s*"'
+                        r'(?:[^"\\\x00-\x1f]|\\["\\/bfnrt])*', raw)
+                        and not re.search(r"failed|inconclusive", raw, re.I)):
+                    raise MalformedAnswer("design-fields") from None
+                raise
         else:
             _format_check(all((rule in ("maxItems", "uniqueItems") and name == "reviewed")
                        or (rule == "maxLength" and name in

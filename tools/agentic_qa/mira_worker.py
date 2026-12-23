@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import time
 
-from design import FormatBudget
+from design import FormatBudget, MalformedAnswer
 from design_context import matrix_specs
 import mira_audit as audit
 
@@ -55,6 +55,8 @@ _DESIGN_FAILURES = frozenset("design-" + suffix for suffix in (
 
 
 def failure(exc):
+    if isinstance(exc, MalformedAnswer):
+        return "invalid-json"
     if isinstance(exc, AuditError):
         return exc.code
     status = getattr(getattr(exc, "response", None), "status_code", None)
@@ -446,7 +448,8 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
             # Formatting shares the provider deadline with the original answer.
             pending = formatting.complete(llm, messages, tools, required, current)
             if getattr(type(llm), "complete_qa_candidate", None) is not None:
-                result = await asyncio.wait_for(pending, timeout=llm.config.devin_timeout_seconds)
+                remaining = llm.config.devin_timeout_seconds - (time.monotonic() - start)
+                result = await asyncio.wait_for(pending, timeout=remaining)
             else:
                 result = await pending
             try:
@@ -460,7 +463,20 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
                 raise AuditError(stage, "schema-mismatch")
             return answer
 
-        answer = await retry(stage, invoke, attempts=1)
+        async def synthesize():
+            try:
+                return await invoke()
+            except MalformedAnswer:
+                if (stage != "synthesis" or formatting.used or notes
+                        or any(p["verdict"] != "Passed" for p in parts)):
+                    raise
+                # Spend the shared format budget. Reuse the exact manifest,
+                # reports and schema. invoke rechecks the live comparison.
+                formatting.used = True
+                LOG.warning("QA head=%.12s retrying malformed synthesis once", head)
+                return await invoke()
+
+        answer = await retry(stage, synthesize, attempts=1)
         inspected = answer.get("reviewed")
         if (not isinstance(inspected, list) or not all(isinstance(i, str) for i in inspected)
                 or sorted(inspected) != sorted(required)):
@@ -628,6 +644,9 @@ async def daylight_assessment(create_llm, cfg, changes, base, head, current, *, 
     return None
 
 
+PROCESSING_ERROR = "QA processing error. No product verdict. "
+
+
 def recoverable(review, number, base, head, changes, retry_id):
     if (not review or review["id"] != retry_id
             or audit.receipt_verdict(review, number, base, head, changes) != "Inconclusive"):
@@ -635,7 +654,8 @@ def recoverable(review, number, base, head, changes, retry_id):
     body = review["body"].replace("\r\n", "\n").rpartition(audit.MARK)[0]
     prefix = audit.header(number, base, head, changes, "Inconclusive")
     return bool(re.fullmatch(
-        r"<pre>No prior failed portions\. Static audit incomplete at (?:portion-[1-9][0-9]*|synthesis) "
+        r"<pre>(?:" + re.escape(PROCESSING_ERROR) + r")?"
+        r"No prior failed portions\. Static audit incomplete at (?:portion-[1-9][0-9]*|synthesis) "
         r"\((?:timeout|unexpected-eof|transport-or-protocol-failure|worker-exited)\)\.</pre>",
         body.removeprefix(prefix)))
 
@@ -736,6 +756,13 @@ PASS proposes fixed tests, WARN also reports a minor limitation. BLOCK a concret
 Choose FULL for unknown impact, missing material coverage, platform uncertainty, security, data,
 lifecycle or other significant risks. Never label missing critical evidence a minor limitation."""),
                 dict(role="user", content=payload)]
+    if all(row["filename"].endswith((".css", ".scss")) for row in changes):
+        messages[0]["content"] += (
+            " Prefer existing cases for purely cosmetic spacing, color, border or hover changes. "
+            "For workspace popup styling consider common, workspaces and panel-sidebar on all three OSes. "
+            "Use WARN for minor visual differences outside those assertions. Choose FULL if visibility, "
+            "hit testing, interaction, accessibility or platform impact is uncertain, or material coverage "
+            "is missing. Keep BLOCK for serious defects.")
     for attempt in range(2):
         if not await current():
             raise AuditError("design", "superseded")
@@ -951,6 +978,11 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                 report = "Blocking finding: " + exc.reason
             if re.fullmatch(r"portion-[1-9][0-9]*|synthesis", stage):
                 report = "No prior failed portions. " + report
+            if code in {"design-unexpressible", "design-coverage", "design-audit-inconclusive",
+                        "design-rejected", "design-unchanged", "design-verdict"}:
+                report = "Test coverage unresolved. " + report
+            elif verdict == "Inconclusive":
+                report = PROCESSING_ERROR + report
         if not await current():
             LOG.info("QA #%d superseded head=%s", number, head)
             return

@@ -79,6 +79,19 @@ would require a reviewed adapter with a fixture transport, a controllable
 clock and recorded run identities. Never claim browser coverage of those
 controller decisions through a proxy UI action.
 
+## Phase 1.1 review handling
+
+For eligible stylesheet-only changes Mira considers existing cases first for
+cosmetic edits. FULL and BLOCK still take precedence. A fixed proposal still
+requires an independent review and all selected execution evidence.
+
+If all portions passed and the synthesis starts with an explicit Passed verdict
+but ends inside the report string, one retry can use the remaining format
+correction budget on the same current comparison.
+Valid verdicts, missing inspections and negative decisions are never retried.
+A QA processing error or unresolved coverage leaves the gate Inconclusive.
+Neither is a product verdict. A blocking finding remains Failed.
+
 ## Phase 1 PR selection
 
 Mira may propose an existing test matrix for a small modification to a
@@ -759,8 +772,8 @@ exceptions, credentials or signed URLs.
   accepts exact portion numbers such as `1`. Missing, repeated or foreign
   IDs block a pass. A manifest proves input distribution only.
   Transient service reads have up to three attempts and static audit
-  transport failures up to two. Never retry a completed verdict or malformed
-  response for a preferred result. Check receipts after an ambiguous POST.
+  transport failures up to two. The Phase 1.1 syntax retry shares the original
+  deadline. Never retry a completed verdict. Check receipts after an ambiguous POST.
   Three queue failures move the job to a `.held` file.
 - After a reviewed policy update, redeliver the original synchronize event
   for current HEAD on the trusted host. The latest matching signed receipt
