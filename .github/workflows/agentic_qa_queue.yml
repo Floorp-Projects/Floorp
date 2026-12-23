@@ -2,7 +2,8 @@
 name: Queue Agentic QA
 on:
   workflow_run:
-    workflows: ["(CI) 🧪 Browser Integration  Runner Tests"]
+    # Workflow names are globs. Single quotes preserve the literal-plus escape.
+    workflows: ['(CI) 🧪 Browser Integration \+ Runner Tests']
     types: [completed]
 
 permissions: {}

@@ -190,8 +190,8 @@ class QueueContract(unittest.TestCase):
         # GitHub treats workflows as globs. Raw equality alone passed when
         # the literal plus in the CI title prevented every notification.
         pattern, = flow["on"]["workflow_run"]["workflows"]
-        self.assertEqual(pattern, source["name"])
-        self.assertFalse(set(pattern).intersection(r"\*?+![]"))
+        self.assertFalse(set(source["name"]).intersection(r"\*?![]"))
+        self.assertEqual(pattern, source["name"].replace("+", r"\+"))
         self.assertIn("merge_group", source["on"])
         job = flow["jobs"]["queue"]
         self.assertIn("github.event.workflow_run.event == 'merge_group'", job["if"])
