@@ -274,6 +274,44 @@ class StaticQA(unittest.IsolatedAsyncioTestCase):
             await worker.assess(Provider(), CHANGES, {}, BASE, HEAD)
         self.assertEqual(call.await_count, 2)
 
+    async def test_synthesis_syntax_retry_preserves_portions_and_budget(self):
+        files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
+        class Provider:
+            config = type("Config", (), {"devin_timeout_seconds": 10})
+
+            async def complete_qa_candidate(self, messages, tools):
+                return await call(messages, tools)
+
+        def answer(ids, verdict="Passed"):
+            return json.dumps(dict(verdict=verdict, report="a and b and ui.ts checked", reviewed=ids)), []
+        parts = [answer(["1.1"]), answer(["2.1", "2.2"])]
+        malformed = ('{"verdict":"Passed","report":"unfinished', [("invalid-json", "other")])
+        final = answer(["1", "2"])
+        call = AsyncMock(side_effect=[*parts, malformed, final])
+        verdict, _ = await worker.assess(Provider(), CHANGES, files, BASE, HEAD)
+        self.assertEqual(verdict, "Passed")
+        self.assertEqual(call.await_count, 4)
+        self.assertEqual(call.await_args_list[2], call.await_args_list[3])
+        for responses, count in (([malformed, malformed], 4),
+                                 ([(malformed[0].replace("Passed", "Failed"), malformed[1])], 3),
+                                 ([TimeoutError()], 3)):
+            call = AsyncMock(side_effect=[*parts, *responses, final])
+            with self.assertRaises(worker.AuditError):
+                await worker.assess(Provider(), CHANGES, files, BASE, HEAD)
+            self.assertEqual(call.await_count, count)
+        call = AsyncMock(side_effect=[*parts, malformed, final])
+        with self.assertRaisesRegex(worker.AuditError, "superseded"):
+            await worker.assess(Provider(), CHANGES, files, BASE, HEAD,
+                                AsyncMock(side_effect=[True, True, True, False]))
+        self.assertEqual(call.await_count, 3)
+        for verdict in ("Failed", "Inconclusive"):
+            call = AsyncMock(side_effect=[*parts, answer(["1", "2"], verdict), final])
+            self.assertEqual((await worker.assess(Provider(), CHANGES, files, BASE, HEAD))[0], verdict)
+            self.assertEqual(call.await_count, 3)
+        call = AsyncMock(side_effect=[answer(["1.1"], "Failed"), parts[1], malformed, final])
+        self.assertEqual((await worker.assess(Provider(), CHANGES, files, BASE, HEAD))[0], "Failed")
+        self.assertEqual(call.await_count, 3)
+
     async def test_missing_duplicate_and_cross_portion_ids_block_success(self):
         files = {"_qa/cases.yaml": "matrix", "a": "x"*90000, "b": "y"*90000}
         for index, bad in [(0, []), (1, ["2.1", "2.1"]), (1, ["1.1", "2.2"]), (2, ["1"])]:
@@ -519,6 +557,17 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         row, = self.rows
         verified = await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files, self.pr, None)
         self.assertEqual(verified, plan)
+
+    async def test_unexpressible_coverage_is_not_a_processing_error(self):
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})), \
+                patch("design.generate", AsyncMock(side_effect=ValueError("design-unexpressible"))):
+            await worker.review(*self.args)
+        row, = self.rows
+        self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Inconclusive")
+        self.assertIn("Test coverage unresolved", row["body"])
+        self.assertNotIn("QA processing error", row["body"])
+        self.assertFalse(worker.recoverable(row, 9, BASE, HEAD, self.files, 1))
 
     async def test_blocking_reason_is_escaped_and_signed(self):
         from test_flexible import CHANGE, CHOICE
@@ -982,6 +1031,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.model.complete_with_tools.await_count, 1)
         sleep.assert_not_awaited()
         original = self.rows[0].copy()
+        self.assertIn("QA processing error", original["body"])
+        self.assertIn("Inconclusive", original["body"])
         for change in [dict(body=original["body"] + "!"), dict(state="DISMISSED")]:
             self.assertFalse(worker.recoverable(dict(original, **change), 9, BASE, HEAD, CHANGES, 1))
         self.assertFalse(worker.recoverable(original, 9, HEAD, HEAD, CHANGES, 1))

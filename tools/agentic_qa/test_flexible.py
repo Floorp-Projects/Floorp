@@ -54,6 +54,20 @@ class Selection(unittest.IsolatedAsyncioTestCase):
                                                         AsyncMock(return_value=True))
                 self.assertIsNone(result)
 
+    async def test_stylesheet_guidance_keeps_full_and_block(self):
+        client = AsyncMock()
+        css = dict(CHANGE, filename="browser-features/chrome/common/workspaces/toolbar/styles.css")
+        for row, hint in ((css, True), (dict(CHANGE, filename=CHANGE["filename"][:-4] + ".ts"), False)):
+            client.complete_with_tools.return_value = json.dumps(dict(CHOICE, decision="FULL"))
+            self.assertIsNone(await mira_worker.choose_fixed(lambda _: client, None, [row], {}, "",
+                                                             AsyncMock(return_value=True)))
+            self.assertTrue(design_schema.fixed_eligible([row]))
+            prompt = client.complete_with_tools.await_args.args[0][0]["content"]
+            self.assertEqual("Prefer existing cases" in prompt, hint)
+            if hint:
+                self.assertIn("workspaces", prompt)
+        self.assertEqual(client.complete_with_tools.await_count, 2)
+
     async def test_model(self):
         for first in (TimeoutError(), "{", '{"decision":"PASS","decision":"BLOCK"}'):
             client = AsyncMock()
