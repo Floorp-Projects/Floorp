@@ -59,7 +59,7 @@ class NotesContextMenu(unittest.TestCase):
 
         def page_menu(ctx, opened):
             calls.append("page")
-            return True
+            return True, True
 
         ctx = SimpleNamespace(
             key=KEY,
@@ -69,11 +69,13 @@ class NotesContextMenu(unittest.TestCase):
         with patch.object(notes, "open_notes", open_notes), \
                 patch.object(notes, "create_note", create), \
                 patch.object(notes, "exercise_notes", exercise), \
-                patch.object(notes, "check_normal_page_menu", page_menu):
+                patch.object(notes, "check_normal_page_menu", page_menu), \
+                patch.object(notes, "js", return_value=True) as chrome_js:
             measured = notes.run(ctx)
         self.assertEqual(calls, ["open", "create", "exercise", "page"])
         self.assertEqual(ctx.launch.call_count, 1)
         self.assertIs(ctx.prefs["floorp.panelSidebar.enabled"], True)
+        self.assertIn("clearClipboard()", chrome_js.call_args.args[1])
         check_stages(KEY, tuple(measured["stages"].items()))
 
     def test_right_click_uses_trusted_pointer_input(self):

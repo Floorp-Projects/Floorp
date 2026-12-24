@@ -26,6 +26,9 @@ function setClipboard(value) {
   Cc['@mozilla.org/widget/clipboardhelper;1']
     .getService(Ci.nsIClipboardHelper).copyString(value);
 }
+function clearClipboard() {
+  Services.clipboard.emptyClipboard(Services.clipboard.kGlobalClipboard);
+}
 function clipboardText() {
   try {
     const trans=Cc['@mozilla.org/widget/transferable;1'].createInstance(Ci.nsITransferable);
@@ -96,9 +99,20 @@ def type_text(client, text):
 
 def notes_point(client):
     point = js(client, """
+        const selection=content?.getSelection?.();
+        let selectionRect=null;
+        if (selection && !selection.isCollapsed && selection.rangeCount) {
+          const rects=Array.from(selection.getRangeAt(0).getClientRects())
+            .filter(r=>r.width>0 && r.height>0);
+          selectionRect=rects[0] ?? null;
+        }
         if (!panel || !editor) return null;
         const outer=panel.getBoundingClientRect(), inner=editor.getBoundingClientRect();
         if (!outer.width || !inner.width) return null;
+        if (selectionRect) {
+          return [Math.round(outer.left+selectionRect.left+Math.min(12, selectionRect.width/2)),
+                  Math.round(outer.top+selectionRect.top+selectionRect.height/2)];
+        }
         return [Math.round(outer.left+inner.left+Math.min(48, inner.width/2)),
                 Math.round(outer.top+inner.top+Math.min(24, inner.height/2))];
     """)
@@ -121,7 +135,7 @@ def page_point(client):
 
 
 def wait_menu_closed(client):
-    wait(client, "notes-menu-open", "popup?.state !== 'open'")
+    wait(client, "notes-menu-still-open", "popup?.state !== 'open'")
 
 
 def open_menu(client, point):
@@ -229,6 +243,45 @@ def exercise_notes(ctx, client, stages):
     wait_menu_closed(client)
 
 
+def select_normal_page_heading(client):
+    client.context("content")
+    try:
+        point = client.script("""
+            const heading=document.querySelector('h1');
+            if (!heading) return null;
+            const range=document.createRange();
+            range.selectNodeContents(heading);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            const rect=heading.getBoundingClientRect();
+            if (!rect.width || !rect.height) return null;
+            return [Math.round(rect.left+rect.width/2), Math.round(rect.top+rect.height/2)];
+        """)
+    finally:
+        client.context("chrome")
+    require(isinstance(point, list) and len(point) == 2 and all(type(v) is int and v >= 0 for v in point),
+            "missing-normal-page-selection")
+    frame = js(client, """
+        const rect=w.gBrowser?.selectedBrowser?.getBoundingClientRect();
+        if (!rect?.width || !rect?.height) return null;
+        return [Math.round(rect.left), Math.round(rect.top)];
+    """)
+    require(isinstance(frame, list) and len(frame) == 2 and all(type(v) is int and v >= 0 for v in frame),
+            "missing-normal-page-frame")
+    return [frame[0] + point[0], frame[1] + point[1]]
+
+
+def activate_page_item(client, item_id):
+    activated = js(client, """
+        const item=id(arguments[0]);
+        if (!selectable(item) || w.gContextMenu?.browser !== w.gBrowser.selectedBrowser) return false;
+        popup.activateItem(item);
+        return true;
+    """, item_id)
+    require(activated is True, "unavailable-page-" + item_id)
+    wait_menu_closed(client)
+
+
 def check_normal_page_menu(ctx, client):
     first = ctx.pages.first
     loaded = js(client, """
@@ -254,7 +307,18 @@ def check_normal_page_menu(ctx, client):
     require(ordinary is True, "normal-page-menu-changed")
     keys(client, ["\ue00c"])
     wait_menu_closed(client)
-    return True
+
+    x, y = select_normal_page_heading(client)
+    pointer(client, x, y, 2)
+    wait(client, "missing-normal-selection-menu", """
+        popup?.state==='open' && w.gContextMenu?.browser===w.gBrowser.selectedBrowser
+    """)
+    copy_enabled = js(client, "return selectable(id('context-copy'));")
+    require(copy_enabled is True, "normal-page-copy-unavailable")
+    js(client, "setClipboard(arguments[0]);", SENTINEL)
+    activate_page_item(client, "context-copy")
+    wait(client, "normal-page-copy-changed", "clipboardText()==='First'")
+    return True, True
 
 
 def run(ctx):
@@ -266,7 +330,8 @@ def run(ctx):
         stages["production_browser"] = open_notes(ctx, client)
         create_note(client)
         exercise_notes(ctx, client, stages)
-        stages["normal_page_menu"] = check_normal_page_menu(ctx, client)
+        stages["normal_page_menu"], stages["normal_page_copy"] = check_normal_page_menu(ctx, client)
+        js(client, "clearClipboard(); return true;")
     try:
         return dict(stages=check_stages(KEY, tuple(stages.items())))
     except ValueError:

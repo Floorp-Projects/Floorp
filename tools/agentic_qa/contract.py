@@ -389,7 +389,7 @@ def history_checkpoints(data, key):
 CHECKPOINTS = {
     "panel-sidebar.notes-context-menu": dict(production_browser=True, menu_open=True,
         copy_enabled=True, copied=True, cut=True, pasted_once=True, select_all=True,
-        normal_page_menu=True),
+        normal_page_menu=True, normal_page_copy=True),
     "pwa.readonly-address": {
         phase + "_" + observation: True
         for phase in ("initial", "restarted")
