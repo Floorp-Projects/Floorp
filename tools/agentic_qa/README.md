@@ -7,8 +7,21 @@
 Only complete patches on the explicit control-plane allowlist in
 `daylight_scope.py` qualify for `offline-qa`. Mixed product edits, renames,
 deletions and unknown paths do not qualify. The queue listener and its
-regression tests qualify. The integration workflow and reusable measurement
-workflow remain outside this scope. Mira must independently confirm
+regression tests qualify. The separate host runner protocol requires an
+exact set of three modified files with complete patches. It covers only
+Intel runner selection, ad hoc signing of the disposable Intel test app,
+the retry protocol and companion tests reviewed in
+[the source diff](https://github.com/Floorp-Projects/Floorp/compare/913b83780747e313413658e5f4e351ba5d458f53...6d6194e3ebed99b78bc47d7c3287a7c27b90af3a).
+No PR number or branch grants admission. Any new edit, missing file or
+mixed policy change falls outside this protocol. The signed audit, current
+build, full measurements and required checks still apply.
+
+To reproduce each SHA-256 entry in `daylight_scope.py`, run
+`git diff --no-color --no-ext-diff -U3 --inter-hunk-context=1 913b837 6d6194e -- <path>`
+in the source checkout. Hash the UTF-8 text starting at the first hunk
+header, without the final newline. Compare this with the corresponding
+GitHub file patch. Review the complete source before changing the protocol.
+The measurement workflow remains outside this scope. Mira must independently confirm
 no browser or device impact and sign the plan and PR description. The protected
 controller requires candidate provenance and the full integration probe set
 for the same tree. The probe runner must match the protected copy byte for

@@ -58,6 +58,7 @@ INFRASTRUCTURE = ("citations", "execution", "final", "format", "matrix", "measur
 def infrastructure(changes):
     paths = [p for row in changes for p in (row["filename"], row.get("previous_filename")) if p]
     if any(p.startswith(("tools/agentic_qa/", "tools/firefox-product-tests/")) or p in (
+            "tools/src/colocated_test_runner.ts", "tools/src/colocated_test_runner.test.ts",
             ".github/workflows/pr_qa_candidate.yml",
             ".github/workflows/qa_infrastructure.yml", ".github/workflows/colocated_runner_test.yml")
            or p.startswith(".github/workflows/agentic_qa") for p in paths):
