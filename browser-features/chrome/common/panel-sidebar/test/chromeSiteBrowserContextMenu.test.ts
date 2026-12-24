@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 
+import { createRoot } from "solid-js";
 import {
   focusPanelBrowserForEditCommand,
+  installContextMenuFocusBridge,
+  isNotesPanel,
   isProductionNotesPanel,
 } from "../browsers/chrome-site-browser.tsx";
+import { PRODUCTION_NOTES_URL } from "../data/static-panels.ts";
 import {
   assert,
   assertEquals,
@@ -14,10 +18,14 @@ import {
 const testPanelId = "notes-context-menu-regression";
 const globalScope = globalThis as unknown as { gContextMenu?: unknown };
 
-function commandEvent(id: string): Event {
+function commandElement(id: string): XULElement {
   const command = document.getElementById(id);
   assert(command, `#${id} should exist in the browser document`);
-  return { target: command } as unknown as Event;
+  return command as unknown as XULElement;
+}
+
+function commandEvent(id: string): Event {
+  return { target: commandElement(id) } as unknown as Event;
 }
 
 function createPanelHost(): XULElement {
@@ -34,9 +42,19 @@ function removePanelHost(): void {
 
 function testProductionNotesDetection(): void {
   assertEquals(
+    isNotesPanel("floorp//notes"),
+    true,
+    "the edit command focus bridge should apply to production and development Notes",
+  );
+  assertEquals(
+    isNotesPanel("floorp//downloads"),
+    false,
+    "the edit command focus bridge must not apply to other panels",
+  );
+  assertEquals(
     isProductionNotesPanel(
       "floorp//notes",
-      "chrome://noraneko-notes/content/index.html",
+      PRODUCTION_NOTES_URL,
     ),
     true,
     "production Notes should use the content browser type",
@@ -49,7 +67,7 @@ function testProductionNotesDetection(): void {
   assertEquals(
     isProductionNotesPanel(
       "floorp//downloads",
-      "chrome://noraneko-notes/content/index.html",
+      PRODUCTION_NOTES_URL,
     ),
     false,
     "the Notes content browser type must not apply to other panels",
@@ -85,6 +103,45 @@ function testEditCommandFocusesContextBrowser(): void {
       );
     }
   } finally {
+    globalScope.gContextMenu = originalContextMenu;
+    removePanelHost();
+  }
+}
+
+function testInstalledBridgeHandlesDocumentCommandEvents(): void {
+  const host = createPanelHost();
+  const originalContextMenu = globalScope.gContextMenu;
+  let focusCount = 0;
+  let disposeBridge = () => {};
+  Object.defineProperty(host, "focus", {
+    configurable: true,
+    value: () => focusCount++,
+  });
+  createRoot((dispose) => {
+    installContextMenuFocusBridge(testPanelId);
+    disposeBridge = dispose;
+  });
+  try {
+    globalScope.gContextMenu = { browser: host };
+    commandElement("cmd_copy").dispatchEvent(
+      new Event("command", { bubbles: true }),
+    );
+    assertEquals(
+      focusCount,
+      1,
+      "the installed bridge should handle command events from the document",
+    );
+    disposeBridge();
+    commandElement("cmd_copy").dispatchEvent(
+      new Event("command", { bubbles: true }),
+    );
+    assertEquals(
+      focusCount,
+      1,
+      "disposing the panel should remove the installed command listener",
+    );
+  } finally {
+    disposeBridge();
     globalScope.gContextMenu = originalContextMenu;
     removePanelHost();
   }
@@ -143,6 +200,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "edit command focuses the Notes browser",
       fn: testEditCommandFocusesContextBrowser,
+    },
+    {
+      name: "installed bridge handles document command events",
+      fn: testInstalledBridgeHandlesDocumentCommandEvents,
     },
     {
       name: "another context browser does not focus Notes",
