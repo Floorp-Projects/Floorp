@@ -228,10 +228,10 @@ def recovery_target(run, mode, base):
     number = int(match[1])
     rid, attempt, head = run["id"], run["run_attempt"], run["head_sha"]
     pr = github_api(f"pulls/{number}")
-    if (pr["state"] != "open" or pr["head"]["sha"] != head
-            or pr["base"]["ref"] != "main" or pr["base"]["sha"] != base):
+    if pr["state"] != "open" or pr["head"]["sha"] != head or pr["base"]["ref"] != "main":
         return
     pr_build.verify_pr_identity(run, pr, number)
+    # GitHub may report the common ancestor. Verify the real merge parents.
     pr_build._merge_binding(pr, run, base, ref)
     rows = evidence.inventory(f"actions/workflows/colocated_runner_test.yml/runs?event=pull_request&head_sha={head}&per_page=100")
     latest_run = max((r for r in rows["workflow_runs"] if evidence.possibly_current(r, number)), key=lambda r: r["id"])
@@ -282,13 +282,23 @@ def recover():
     require(mode in CONTEXT and env["GITHUB_REPOSITORY"] == REPOSITORY
             and env["GITHUB_REF"] == "refs/heads/main" and env["GITHUB_REF_PROTECTED"] == "true"
             and current_main() == base, "Expected protected main")
-    if env["GITHUB_EVENT_NAME"] == "workflow_run":
-        event = read_json(Path(env["GITHUB_EVENT_PATH"]), 4 * 1024**2)
-        require(event["action"] == "completed", "Expected completed CI")
-        ids = [event["workflow_run"]["id"]]
+    require(env["GITHUB_EVENT_NAME"] == "workflow_run", "Unexpected recovery event")
+    event = read_json(Path(env["GITHUB_EVENT_PATH"]), 4 * 1024**2)
+    require(event["action"] == "completed", "Expected completed CI")
+    source = event["workflow_run"]
+    require(positive(source["id"]), "Invalid event ID")
+    if source["path"] == PR_QA:
+        # Both completion orders are possible, including CI finishing just
+        # before the pending status is posted. Read metadata only.
+        qa = source["id"]
+        listing = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
+        ids = [int(m[1]) for item in listing["artifacts"]
+               if (m := re.fullmatch(f"qa-waiting-{qa}-[1-9][0-9]*-([1-9][0-9]*)", item["name"]))]
+    elif source["path"] == CI and source["event"] == "pull_request":
+        ids = [source["id"]]
     else:
-        require(env["GITHUB_EVENT_NAME"] == "schedule", "Unexpected recovery event")
-        since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=6)
+        require(source["path"] == CI and source["event"] == "schedule", "Unexpected recovery event")
+        since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=36)
         recent = github_api("actions/workflows/colocated_runner_test.yml/runs?event=pull_request"
                             f"&created=%3E%3D{since:%Y-%m-%dT%H:%M:%SZ}&per_page=100")
         ids = [r["id"] for r in recent["workflow_runs"] if r["status"] == "completed"]

@@ -183,13 +183,14 @@ class QueueContract(unittest.TestCase):
     def test_only_protected_main_is_checked_out(self):
         path = Path(__file__).resolve().parents[2] / ".github/workflows/agentic_qa_queue.yml"
         flow = yaml.load(path.read_bytes(), Loader=yaml.BaseLoader)
-        self.assertEqual(set(flow["on"]), {"workflow_run", "schedule"})
+        self.assertEqual(set(flow["on"]), {"workflow_run"})
         self.assertEqual(flow["on"]["workflow_run"]["types"], ["completed"])
         self.assertNotIn("branches", flow["on"]["workflow_run"])
         source = yaml.load((path.parent / "colocated_runner_test.yml").read_bytes(), Loader=yaml.BaseLoader)
         # GitHub treats workflows as globs. Raw equality alone passed when
         # the literal plus in the CI title prevented every notification.
-        pattern, = flow["on"]["workflow_run"]["workflows"]
+        pattern, qa = flow["on"]["workflow_run"]["workflows"]
+        self.assertEqual(qa, "PR Agentic QA")
         self.assertFalse(set(source["name"]).intersection(r"\*?![]"))
         self.assertEqual(pattern, source["name"].replace("+", r"\+"))
         self.assertEqual(source["on"]["merge_group"]["types"], ["checks_requested"])
@@ -250,6 +251,10 @@ class Recovery(unittest.TestCase):
                 self.assertIsNone(self.target())
         with patch.dict(self.api, {"actions/runs/23/artifacts?per_page=100": dict(artifacts=[])}):
             self.assertIsNone(self.target())
+        with patch.dict(self.pr["base"], sha=TREE):
+            self.assertEqual(self.target(), "runs/23/rerun")
+            with patch("pr_build._merge_binding", side_effect=ValueError("bad merge")), self.assertRaises(ValueError):
+                self.target()
         self.writer.return_value = 2
         self.assertIsNone(self.target())
 

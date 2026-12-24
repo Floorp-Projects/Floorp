@@ -6,9 +6,9 @@
 
 When signed PR QA needs infrastructure measurements, a verified active
 integration run leaves a pending status and a waiting artifact instead of
-holding a runner. The protected recovery job listens for PR integration
-completion. Every half hour it also checks up to 100 runs created in the
-last six hours for missed events. Only the matching protected first QA
+holding a runner. The protected recovery job listens for both integration
+and PR QA completion. Each daily scheduled integration completion also
+checks up to 100 runs created in the last 36 hours for missed events. Only the matching protected first QA
 attempt can resume. It repeats intake and validation before issuing a receipt.
 
 For same-repository PRs, the recovery job can rerun a cancelled, unassigned

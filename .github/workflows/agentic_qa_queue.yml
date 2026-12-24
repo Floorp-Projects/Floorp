@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
 name: Queue Agentic QA
 on:
-  schedule:
-    - cron: '17,47 * * * *'
   workflow_run:
     # Workflow names are globs. Single quotes preserve the literal-plus escape.
-    workflows: ['(CI) 🧪 Browser Integration \+ Runner Tests']
+    workflows: ['(CI) 🧪 Browser Integration \+ Runner Tests', 'PR Agentic QA']
     types: [completed]
 
 permissions: {}
@@ -46,8 +44,11 @@ jobs:
       github.repository == 'Floorp-Projects/Floorp' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce') &&
-      (github.event_name == 'schedule' ||
-       (github.event.workflow_run.event == 'pull_request' &&
+      ((github.event.workflow_run.event == 'workflow_run' &&
+        github.event.workflow_run.path == '.github/workflows/agentic_qa_pr.yml' &&
+        github.event.workflow_run.head_sha == github.sha &&
+        github.event.workflow_run.conclusion == 'success') ||
+       ((github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'schedule') &&
         github.event.workflow_run.path == '.github/workflows/colocated_runner_test.yml'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
