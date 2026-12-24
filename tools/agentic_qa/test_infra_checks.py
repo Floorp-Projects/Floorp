@@ -73,7 +73,8 @@ class Measurement(unittest.TestCase):
         })
         for event in ("pull_request", "merge_group"):
             self.assertFalse({"paths", "paths-ignore"} & set(caller["on"][event] or {}))
-        self.assertIn(caller["name"], workflow("agentic_qa_queue")["on"]["workflow_run"]["workflows"])
+        filters = workflow("agentic_qa_queue")["on"]["workflow_run"]["workflows"]
+        self.assertIn(caller["name"].replace("+", r"\+"), filters)
         job = config["jobs"]["measure"]
         for key in ("if", "continue-on-error", "environment"):
             self.assertNotIn(key, job)
