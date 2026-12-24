@@ -52,6 +52,10 @@ class NotesContextMenu(unittest.TestCase):
         def create(opened):
             calls.append("create")
 
+        def note_list(opened):
+            calls.append("note-list")
+            return True
+
         def exercise(ctx, opened, stages):
             calls.append("exercise")
             stages.update(menu_open=True, copy_enabled=True, copied=True, cut=True,
@@ -69,11 +73,12 @@ class NotesContextMenu(unittest.TestCase):
         )
         with patch.object(notes, "open_notes", open_notes), \
                 patch.object(notes, "create_note", create), \
+                patch.object(notes, "check_note_list_delete_confirmation", note_list), \
                 patch.object(notes, "exercise_notes", exercise), \
                 patch.object(notes, "check_normal_page_menu", page_menu), \
                 patch.object(notes, "js", return_value=True) as chrome_js:
             measured = notes.run(ctx)
-        self.assertEqual(calls, ["open", "create", "exercise", "page"])
+        self.assertEqual(calls, ["open", "create", "note-list", "exercise", "page"])
         self.assertEqual(ctx.launch.call_count, 1)
         self.assertIs(ctx.prefs["floorp.panelSidebar.enabled"], True)
         self.assertIn("clearClipboard()", chrome_js.call_args.args[1])
@@ -119,6 +124,18 @@ class NotesContextMenu(unittest.TestCase):
         self.assertEqual(point, [130, 240])
         client.switch.assert_called_once_with("selected-handle")
         self.assertEqual([call.args[0] for call in client.context.call_args_list], ["content", "chrome"])
+
+    def test_note_list_right_click_requires_confirmation_without_native_menu(self):
+        client = Mock()
+        client.script.return_value = True
+        with patch.object(notes, "note_row_point", return_value=[1, 2]), \
+                patch.object(notes, "delete_cancel_point", return_value=[3, 4]), \
+                patch.object(notes, "wait"), \
+                patch.object(notes, "pointer") as pointer_input:
+            self.assertIs(notes.check_note_list_delete_confirmation(client), True)
+        self.assertEqual(pointer_input.call_args_list,
+                         [call(client, 1, 2, 2), call(client, 3, 4)])
+        self.assertIn("popup?.state !== 'open'", client.script.call_args_list[-1].args[0])
 
     def test_keyboard_selection_uses_the_platform_accelerator(self):
         for system, accelerator in (("Linux", "\ue009"), ("Darwin", "\ue03d")):

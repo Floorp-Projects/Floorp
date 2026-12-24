@@ -148,6 +148,36 @@ def page_point(client):
     return point
 
 
+def note_row_point(client):
+    point = js(client, """
+        const row=Array.from(content?.querySelectorAll('[data-testid="notes-row"]')??[])
+          .find(row=>row.textContent.includes(arguments[0]));
+        if (!panel || !row) return null;
+        const outer=panel.getBoundingClientRect(), rect=row.getBoundingClientRect();
+        if (!rect.width || !rect.height) return null;
+        return [Math.round(outer.left+rect.left+rect.width/2),
+                Math.round(outer.top+rect.top+rect.height/2)];
+    """, TEXT)
+    require(isinstance(point, list) and len(point) == 2 and all(type(v) is int and v >= 0 for v in point),
+            "missing-note-row-point")
+    return point
+
+
+def delete_cancel_point(client):
+    point = js(client, """
+        const dialog=content?.querySelector('dialog');
+        const button=Array.from(dialog?.querySelectorAll('button')??[])
+          .find(item=>item.type==='button' && !item.matches('[data-testid="notes-delete-confirm"]'));
+        if (!panel || !dialog?.open || !button?.checkVisibility?.()) return null;
+        const outer=panel.getBoundingClientRect(), rect=button.getBoundingClientRect();
+        return [Math.round(outer.left+rect.left+rect.width/2),
+                Math.round(outer.top+rect.top+rect.height/2)];
+    """)
+    require(isinstance(point, list) and len(point) == 2 and all(type(v) is int and v >= 0 for v in point),
+            "missing-delete-cancel-point")
+    return point
+
+
 def wait_menu_closed(client):
     wait(client, "notes-menu-still-open", "popup?.state !== 'open'")
 
@@ -241,6 +271,27 @@ def select_all_with_keyboard(client):
     pointer(client, x, y)
     keys(client, [("\ue03d" if platform.system() == "Darwin" else "\ue009"), "a"])
     wait(client, "notes-text-not-selected", "content.getSelection()?.toString()===arguments[0]", TEXT)
+
+
+def check_note_list_delete_confirmation(client):
+    js(client, "content.getSelection()?.removeAllRanges(); return true;")
+    x, y = note_row_point(client)
+    pointer(client, x, y, 2)
+    wait(client, "notes-list-delete-confirmation-missing", """
+        !!content.querySelector('dialog')?.open &&
+        !!content.querySelector('[data-testid="notes-delete-confirm"]')?.checkVisibility?.()
+    """)
+    require(js(client, "return popup?.state !== 'open' && w.gContextMenu?.browser !== panel;") is True,
+            "notes-list-opened-native-menu")
+    x, y = delete_cancel_point(client)
+    pointer(client, x, y)
+    wait(client, "notes-list-delete-confirmation-not-cancelled", """
+        !content.querySelector('dialog')?.open &&
+        editor.textContent===arguments[0] &&
+        Array.from(content.querySelectorAll('[data-testid="notes-row"]'))
+          .some(row=>row.textContent.includes(arguments[0]))
+    """, TEXT)
+    return True
 
 
 def exercise_notes(ctx, client, stages):
@@ -381,6 +432,7 @@ def run(ctx):
     with ctx.launch() as client:
         stages["production_browser"] = open_notes(ctx, client)
         create_note(client)
+        stages["note_list_delete_confirm"] = check_note_list_delete_confirmation(client)
         exercise_notes(ctx, client, stages)
         stages["normal_page_menu"], stages["normal_page_copy"] = check_normal_page_menu(ctx, client)
         js(client, "clearClipboard(); return true;")
