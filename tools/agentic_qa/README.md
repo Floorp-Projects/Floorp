@@ -9,14 +9,15 @@ Only complete patches on the explicit control-plane allowlist in
 deletions and unknown paths do not qualify. The queue listener and its
 regression tests qualify. The separate host runner protocol requires an
 exact set of three modified files with complete patches. It covers only
-the Intel runner selection, retry protocol and companion tests reviewed in
-[the source diff](https://github.com/Floorp-Projects/Floorp/compare/913b83780747e313413658e5f4e351ba5d458f53...f42948ae98c8463839e80b75afc6cc71591a17ac).
+Intel runner selection, ad hoc signing of the disposable Intel test app,
+the retry protocol and companion tests reviewed in
+[the source diff](https://github.com/Floorp-Projects/Floorp/compare/913b83780747e313413658e5f4e351ba5d458f53...6d6194e3ebed99b78bc47d7c3287a7c27b90af3a).
 No PR number or branch grants admission. Any new edit, missing file or
 mixed policy change falls outside this protocol. The signed audit, current
 build, full measurements and required checks still apply.
 
 To reproduce each SHA-256 entry in `daylight_scope.py`, run
-`git diff --no-color --no-ext-diff -U3 --inter-hunk-context=1 913b837 f42948a -- <path>`
+`git diff --no-color --no-ext-diff -U3 --inter-hunk-context=1 913b837 6d6194e -- <path>`
 in the source checkout. Hash the UTF-8 text starting at the first hunk
 header, without the final newline. Compare this with the corresponding
 GitHub file patch. Review the complete source before changing the protocol.

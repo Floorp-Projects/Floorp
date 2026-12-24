@@ -246,7 +246,7 @@ _OFFLINE = frozenset("tools/agentic_qa/" + name for name in (
 # This only selects the audit plan. Never infer approval from a matching digest.
 # Reproduction and source revisions are documented in README.md.
 _RUNNER_PROTOCOL = {
-    ".github/workflows/colocated_runner_test.yml": "5e7a6548095c86dd2412b14e9cd49f5a5fd55edb5661dac98b9891dfdef6ac58",
+    ".github/workflows/colocated_runner_test.yml": "47a3c3e6f1424ae658ae516618e9d0002382a4919454d7f32057b27a222b9fa2",
     "tools/src/colocated_test_runner.ts": "50f12a9a7ad05fb29404a59897e7f2315cbaf579a89b3cfe4fcde230857af04b",
     "tools/src/colocated_test_runner.test.ts": "7bcbe09de6aabc407c7ef54cf9fc03a29a1a4db0f817501616a7bf7646858fae",
 }
