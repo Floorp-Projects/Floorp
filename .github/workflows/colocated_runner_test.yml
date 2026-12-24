@@ -446,7 +446,7 @@ jobs:
             _dist/profile/test/nora-tests-control.json \
             logs/test/latest.log
 
-          deno task test \
+          FLOORP_CI_RETRY=collect deno task test \
             --layer all \
             --timeout-ms 1800000 \
             --startup-timeout-ms 180000 \
@@ -531,7 +531,9 @@ jobs:
             exit 1
           fi
 
-          wait "$TEST_PID"
+          suite_status=0
+          wait "$TEST_PID" || suite_status=$?
+          if [[ "$suite_status" != 0 && "$suite_status" != 75 ]]; then exit "$suite_status"; fi
           deno run \
             --allow-net=127.0.0.1 \
             --allow-read=_dist \
@@ -545,6 +547,11 @@ jobs:
             --allow-read=_dist \
             --allow-run=xdotool \
             tools/src/mouse_gesture_wheel_x11_e2e.ts
+          if [[ "$suite_status" == 75 ]]; then
+            cleanup
+            unset FELES_PID
+            FLOORP_CI_RETRY=resume deno task test --layer all --timeout-ms 1800000 --startup-timeout-ms 180000
+          fi
 
       - name: Verify downloaded Firefox execution coverage
         if: matrix.runner == 'ubuntu-24.04'
@@ -559,7 +566,10 @@ jobs:
             ]);
             const expectedFileCount = lock.source.tests.count;
             const expectedTaskCount = lock.source.tests.totalTasks;
-            const coverage = [...log.matchAll(
+            const retried = log.includes("[META] retry=true");
+            const fullRun = retried ? await Deno.readTextFile("logs/test/first-attempt.log") : log;
+            if (retried && !fullRun.trimEnd().endsWith("[META] exitCode=75")) throw new Error("Missing retry request");
+            const coverage = [...fullRun.matchAll(
               /^\[[^\r\n]+\] \[INFO\] Downloaded Firefox coverage: (\d+) file\(s\), (\d+) task\(s\), (\d+) passed$/gm,
             )];
             if (coverage.length !== 1) {
@@ -595,7 +605,7 @@ jobs:
         with:
           name: test-logs-${{ matrix.runner }}
           path: |
-            logs/test/latest.log
+            logs/test/*.log
             _dist/ci-combined-browser-test.log
             _dist/ci-feles-build-test.log
             logs/vite-*.log
@@ -609,7 +619,7 @@ jobs:
     if: >-
       needs.smoke.outputs.mac == 'true' &&
       !inputs.workspace_six_only && !inputs.workspace_extended_only && !inputs.workspace_restart_only
-    runs-on: macos-latest
+    runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5

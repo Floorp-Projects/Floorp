@@ -20,10 +20,14 @@ import {
   captureWindowsReadyBrowser,
   clearBrowserTestControlPrefs,
   createWindowsAutoStartState,
+  exactCollection,
   parseOptions,
   parseWindowsListenerSnapshot,
   parseWindowsProcessSnapshot,
   reconcileWindowsFloorpOwnership,
+  retryFiles,
+  rotateTestProfile,
+  runWithRetry,
   selectWindowsDenoIdentity,
   selectWindowsListenerRoot,
   stopWindowsAutoStartedBrowser,
@@ -1467,4 +1471,121 @@ Deno.test("batch restart waits for port release and rejects a persistent listene
     Error,
     "Previous test browser still listening",
   );
+});
+
+const suite = [
+  "browser-features/chrome/a.test.ts",
+  "browser-features/pages-settings/b.test.ts",
+];
+function collection() {
+  return {
+    results: suite.map((file, i) => ({
+      file,
+      ok: i === 0,
+      durationMs: 10,
+      mode: "runAllTests" as const,
+    })),
+    discoveredFiles: [...suite],
+  };
+}
+Deno.test("retry selects only failed files from one complete run", () => {
+  const c = collection();
+  c.results[1].file = "/" + suite[1];
+  assertEquals(retryFiles(c, suite), [suite[1]]);
+  assertEquals(retryFiles({ ...c, aborted: true }, suite), []);
+  assertEquals(retryFiles({ ...c, discoveredFiles: [suite[0]] }, suite), []);
+  assertEquals(
+    retryFiles({ ...c, results: [c.results[1], c.results[1]] }, suite),
+    [],
+  );
+  assertEquals(retryFiles({ ...c, results: c.results.slice(1) }, suite), []);
+  assertEquals(
+    retryFiles({ ...c, results: [...c.results, c.results[0]] }, suite),
+    [],
+  );
+  for (
+    const extra of [{ timedOut: true }, {
+      source: "downloaded-firefox" as const,
+    }, { ok: true }]
+  ) {
+    assertEquals(
+      retryFiles({
+        ...c,
+        results: [c.results[0], { ...c.results[1], ...extra }],
+      }, suite),
+      [],
+    );
+  }
+});
+Deno.test("retry is bounded, rotates before retry, and reports only recovered failures", async () => {
+  for (const code of [0, 1, 75]) {
+    const calls: string[] = [];
+    const outcome = await runWithRetry([suite[1]], () => {
+      calls.push("rotate");
+      return Promise.resolve();
+    }, (files) => {
+      calls.push(...files);
+      return Promise.resolve(code);
+    }, (file) => calls.push("flaky:" + file));
+    assertEquals(calls, [
+      "rotate",
+      suite[1],
+      ...(code === 0 ? ["flaky:" + suite[1]] : []),
+    ]);
+    assertEquals(outcome, code === 0 ? 0 : 1);
+  }
+  await assertRejects(
+    () =>
+      runWithRetry(
+        [suite[1]],
+        () => Promise.reject(new Error("still running")),
+        () => Promise.resolve(0),
+        () => {},
+      ),
+    Error,
+    "still running",
+  );
+});
+
+Deno.test("retry rejects timeout, duplicate discovery and non-executable imports", () => {
+  const c = collection();
+  assertEquals(exactCollection(c, suite), true);
+  assertEquals(
+    exactCollection({ ...c, discoveredFiles: [suite[0], suite[0]] }, suite),
+    false,
+  );
+  assertEquals(
+    retryFiles({
+      ...c,
+      results: [c.results[0], { ...c.results[1], mode: "import" }],
+    }, suite),
+    [],
+  );
+  assertEquals(
+    retryFiles({
+      ...c,
+      results: [{ ...c.results[0], timedOut: true }, c.results[1]],
+    }, suite),
+    [],
+  );
+  assertEquals(
+    exactCollection({ ...c, results: [c.results[1]] }, [suite[1]]),
+    false,
+  );
+});
+Deno.test("profile rotation archives the failed profile and starts empty", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const profile = root + "/test";
+    await Deno.mkdir(profile);
+    await Deno.writeTextFile(profile + "/prefs.js", "old");
+    const archive = await rotateTestProfile(
+      profile,
+      () => Promise.resolve(false),
+    );
+    assertEquals(await Deno.readTextFile(archive + "/first/prefs.js"), "old");
+    assertEquals([...Deno.readDirSync(profile)], []);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
 });
