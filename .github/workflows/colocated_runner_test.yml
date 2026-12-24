@@ -658,6 +658,16 @@ jobs:
           done
           test -f "$resources/browser/chrome/browser/content/browser/browser-init.js"
           test -f "$resources/moz-src/browser/components/BrowserGlue.sys.mjs"
+      - name: Sign the disposable Intel test host for native PWA identity checks
+        if: runner.arch == 'X64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=_dist/bin/floorp/Floorp.app
+          # Intel executables can lack the linker signature present on ARM.
+          # Only sign this expanded CI copy. Do not use distribution credentials.
+          /usr/bin/codesign --force --deep --sign - --timestamp=none "$app"
+          /usr/bin/codesign --verify --strict "$app"
       - name: Run all colocated integration tests in Floorp
         env:
           FLOORP_ISOLATE_WINDOW_TESTS: "1"
