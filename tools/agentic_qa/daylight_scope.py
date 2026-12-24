@@ -248,10 +248,10 @@ _MAC_SELECTOR = ("    runs-on: ${{ (github.event_name == 'pull_request' || "
                  "github.event_name == 'merge_group') && 'macos-26-intel' || 'macos-latest' }}")
 
 
-def _launch_edits(patch):
+def _launch_contract():
     # Match contiguous replacements, never arbitrary commands in a run block.
     # Require the Linux collect, wait, resume, coverage and log edits together.
-    allowed = {
+    return {
         "mac": ("needs.smoke.outputs.mac == 'true'", "-    runs-on: macos-latest\n+" + _MAC_SELECTOR),
         "collect": ("--layer all", "-          deno task test \\\n+          FLOORP_CI_RETRY=collect deno task test \\"),
         "wait": ("--allow-net=127.0.0.1", """-          wait "$TEST_PID"
@@ -274,6 +274,10 @@ def _launch_edits(patch):
 +            const coverage = [...fullRun.matchAll("""),
         "logs": ("_dist/ci-combined-browser-test.log", "-            logs/test/latest.log\n+            logs/test/*.log"),
     }
+
+
+def _launch_edits(patch):
+    allowed = _launch_contract()
     if not isinstance(patch, str) or not patch.startswith("@@ "):
         return False
     seen = set()
@@ -284,13 +288,51 @@ def _launch_edits(patch):
             return False
         block = "\n".join(lines[changed[0]:changed[-1] + 1])
         for name, (anchor, replacement) in allowed.items():
+            context = lines[changed[-1] + 1:] if name in {"collect", "wait", "logs"} else lines[:changed[0]]
+            if name == "resume":
+                context = context[-1:]
             if block == replacement and name not in seen and any(
-                    line.startswith(" ") and anchor in line for line in lines):
+                    line.startswith(" ") and anchor in line for line in context):
                 seen.add(name)
                 break
         else:
             return False
     return seen in ({"mac"}, set(allowed) - {"mac"}, set(allowed))
+
+
+def _host_edits(row):
+    # Scope limits, not a proof of TypeScript semantics. The signed audit and
+    # live CI still have to examine and execute the implementation.
+    hunks = [h.split("\n")[1:] for h in row["patch"].rstrip("\n").split("\n@@ ")]
+    removed = [line[1:] for h in hunks for line in h if line.startswith("-")]
+    added = [[line[1:] for line in h if line.startswith("+")] for h in hunks]
+    if row["filename"].endswith(".test.ts"):
+        if removed or len(hunks) != 2 or row["additions"] > 250:
+            return False
+        imports, tests = added
+        return (imports == ["  exactCollection,", "  retryFiles,", "  rotateTestProfile,", "  runWithRetry,"]
+                and hunks[1][:3] == ['     "Previous test browser still listening",', '   );', ' });']
+                and all(line.startswith("+") for line in hunks[1][3:])
+                and sum(line.startswith('Deno.test("') for line in tests) >= 3
+                and any("assertRejects(" in line for line in tests)
+                and not any("Deno.exit" in line or ".ignore" in line for line in tests))
+    if (len(hunks) != 4 or row["additions"] > 250 or
+            removed != ["async function main(batch?: string[]): Promise<number> {",
+                        "      if (await main(batch) !== 0) failed = true;"]):
+        return False
+    helpers, collection, failure, dispatch = added
+    return ("   const startedAt = new Date();" in hunks[0]
+            and "const RETRY = 75;" in helpers and "async function main(" in helpers
+            and "       const browserResults = browserCollection.results;" in hunks[1]
+            and collection[:1] == ["      if (retrying && !exactCollection(browserCollection, targetRels)) {"]
+            and "        throw new Error(" in collection
+            and hunks[2][1:3] == ["       if (failed > 0) {", "         exitCode = 1;"]
+            and "          if (retry.length) exitCode = RETRY;" in failure
+            and "     if (failed) Deno.exit(1);" in hunks[3]
+            and "        if (await retryBrowserFiles(retry)) failed = true;" in dispatch
+            and "    Deno.exit(await retryBrowserFiles(files));" in dispatch
+            and not any(re.search(r"Deno\.exit\s*\(\s*0|exitCode\s*=\s*0|Deno\.Command", line)
+                        for block in added for line in block))
 
 
 def offline_paths(changes):
@@ -300,8 +342,10 @@ def offline_paths(changes):
         paths = [row.get("filename") for row in changes if type(row) is dict]
         return (len(paths) == len(changes) and all(type(p) is str for p in paths)
                 and len(set(paths)) == len(paths) and set(paths) <= _HOST | {_INTEGRATION}
+                and (not _HOST.intersection(paths) or _HOST.issubset(paths))
                 and all(row.get("status") == "modified" and row.get("previous_filename") is None
-                        and (row["filename"] != _INTEGRATION or _launch_edits(row.get("patch")))
+                        and _complete(row, scan=False, product=True)
+                        and (_launch_edits(row["patch"]) if row["filename"] == _INTEGRATION else _host_edits(row))
                         for row in changes))
     seen = set()
     for row in changes:

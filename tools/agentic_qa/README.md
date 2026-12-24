@@ -9,6 +9,10 @@ Only complete patches on the explicit control-plane allowlist in
 deletions and unknown paths do not qualify. The queue listener and its
 regression tests qualify. A separate group covers only modifications to
 the host colocated runner, its unit test and constrained launch settings.
+Runner edits must include the companion tests. Only bounded retry hunks,
+the corresponding imports and appended regression tests qualify. The
+structural checks cannot validate code semantics. Review the implementation
+and original failure evidence before accepting any retry changes.
 The integration caller accepts only the explicit macOS selector transition
 or the complete Linux retry protocol in their original contexts. No mixing
 with policy changes is permitted. The reusable measurement workflow remains

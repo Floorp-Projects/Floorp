@@ -621,8 +621,10 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         patch = ("@@ -10,2 +10,2 @@ jobs:\n       needs.smoke.outputs.mac == 'true' &&\n"
                  "-    runs-on: macos-latest\n+" + day._MAC_SELECTOR)
         launcher = dict(runner, filename=day._INTEGRATION, patch=patch)
-        for rows in ([runner], [tests], [launcher], [runner, tests, launcher]):
-            self.assertEqual(schema.offline_plan(rows), schema.infrastructure(rows) | {"scope": "offline-qa"})
+        for rows in ([runner], [tests], [runner, tests], [runner, tests, launcher]):
+            self.assertIsNone(schema.offline_plan(rows))
+        self.assertEqual(schema.offline_plan([launcher]),
+                         schema.infrastructure([launcher]) | {"scope": "offline-qa"})
         for path in ("tools/agentic_qa/controller.py", "tools/src/defines.ts",
                      ".github/workflows/qa_infrastructure.yml", "browser-features/ui.ts"):
             self.assertIsNone(schema.offline_plan([runner, dict(tests, filename=path)]))
@@ -637,6 +639,32 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(day.offline_paths([dict(launcher, patch=(
             "@@ -10,2 +10,2 @@\n             --layer all \\\n-          deno task test \\\n"
             "+          FLOORP_CI_RETRY=collect deno task test \\"))]))
+
+    def test_launch_edits_require_complete_protocol_with_correct_order(self):
+        import daylight_scope as day
+        import design_schema as schema
+
+        def fixture(mac=False, misplaced=False):
+            hunks = []
+            for i, (name, (anchor, change)) in enumerate(day._launch_contract().items(), 1):
+                if name == "mac" and not mac:
+                    continue
+                lines = change.splitlines()
+                after = name in {"collect", "wait", "logs"} or (misplaced and name == "resume")
+                lines.insert(len(lines) if after else 0, " " + anchor)
+                old = sum(not s.startswith("+") for s in lines)
+                new = sum(not s.startswith("-") for s in lines)
+                hunks.extend([f"@@ -{i*20},{old} +{i*20},{new} @@", *lines])
+            return dict(filename=day._INTEGRATION, status="modified", patch="\n".join(hunks),
+                        additions=sum(s.startswith("+") for s in hunks),
+                        deletions=sum(s.startswith("-") for s in hunks))
+
+        for include_mac in (True, False):
+            row = fixture(include_mac)
+            self.assertEqual(schema.offline_plan([row])["scope"], "offline-qa")
+            self.assertIsNone(schema.offline_plan([fixture(include_mac, misplaced=True)]))
+            for field in ("--layer all", "suite_status=0", "cleanup", "exitCode=75", "logs/test/*.log"):
+                self.assertIsNone(schema.offline_plan([dict(row, patch=row["patch"].replace(field, "changed"))]))
 
     async def test_signed_offline_scope(self):
         import design_schema
