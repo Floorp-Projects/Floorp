@@ -149,25 +149,27 @@ def page_point(client):
 
 
 def note_row_point(client):
-    point = js(client, """
-        const row=Array.from(content?.querySelectorAll('[data-testid="notes-row"]')??[])
-          .find(row=>row.textContent.includes(arguments[0]));
-        if (!panel || !row) return null;
-        const outer=panel.getBoundingClientRect(), rect=row.getBoundingClientRect();
-        if (!rect.width || !rect.height) return null;
-        return [Math.round(outer.left+rect.left+rect.width/2),
-                Math.round(outer.top+rect.top+rect.height/2)];
-    """, TEXT)
-    require(isinstance(point, list) and len(point) == 2 and all(type(v) is int and v >= 0 for v in point),
-            "missing-note-row-point")
-    return point
+    def probe():
+        point = js(client, """
+            const row=Array.from(content?.querySelectorAll('[data-testid="notes-row"]')??[])
+              .find(row=>row.textContent.includes(arguments[0]));
+            if (!panel || !row) return null;
+            const outer=panel.getBoundingClientRect(), rect=row.getBoundingClientRect();
+            if (!rect.width || !rect.height) return null;
+            return [Math.round(outer.left+rect.left+rect.width/2),
+                    Math.round(outer.top+rect.top+rect.height/2)];
+        """, TEXT)
+        if isinstance(point, list) and len(point) == 2 and all(type(v) is int and v >= 0 for v in point):
+            return point
+        return None
+
+    return until("missing-note-row-point", probe)
 
 
 def delete_cancel_point(client):
     point = js(client, """
         const dialog=content?.querySelector('dialog');
-        const button=Array.from(dialog?.querySelectorAll('button')??[])
-          .find(item=>item.type==='button' && !item.matches('[data-testid="notes-delete-confirm"]'));
+        const button=dialog?.querySelector('[data-testid="notes-delete-cancel"]');
         if (!panel || !dialog?.open || !button?.checkVisibility?.()) return null;
         const outer=panel.getBoundingClientRect(), rect=button.getBoundingClientRect();
         return [Math.round(outer.left+rect.left+rect.width/2),

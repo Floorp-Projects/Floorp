@@ -137,6 +137,12 @@ class NotesContextMenu(unittest.TestCase):
                          [call(client, 1, 2, 2), call(client, 3, 4)])
         self.assertIn("popup?.state !== 'open'", client.script.call_args_list[-1].args[0])
 
+    def test_delete_cancel_uses_a_stable_testid(self):
+        client = Mock()
+        client.script.return_value = [3, 4]
+        self.assertEqual(notes.delete_cancel_point(client), [3, 4])
+        self.assertIn('[data-testid="notes-delete-cancel"]', client.script.call_args.args[0])
+
     def test_keyboard_selection_uses_the_platform_accelerator(self):
         for system, accelerator in (("Linux", "\ue009"), ("Darwin", "\ue03d")):
             with self.subTest(system=system), \
