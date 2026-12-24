@@ -276,7 +276,7 @@ class Workflows(unittest.TestCase):
                              rollout = "shadow", title = "Original", overrides = {}, statusId = 927) {
           const source = {event:"pull_request", pull_requests:[{number:9}], head_sha:head,
                           head_repository:{id:1}, path:".github/workflows/pr_qa_candidate.yml", conclusion:result};
-          const context = {sha:main, runId:512, repo:{}, payload:{workflow_run:source, action:expected === "pending" ? "requested" : "completed"}};
+          const context = {sha:main, runId:512, repo:{}, payload:{workflow_run:source, action:expected === "pending" && !overrides.WAITING ? "requested" : "completed"}};
           const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "qa-receipt-"));
           const receipt = path.join(dir, "receipt.json");
           const env = {DESCRIPTION_SHA:hash("Original\\n本文"), VERDICT:"pass", PLAN_SHA:"e".repeat(64),
@@ -313,6 +313,8 @@ class Workflows(unittest.TestCase):
         }
         (async () => {
           await check("pending", main, "");
+          await check("pending", main, "", merge, "false", "success", "enforce", "Original", {WAITING:"123"});
+          await check("failure", main, "", merge, "false", "success", "enforce", "Original", {WAITING:"NaN"});
           await check("failure", main, "", merge, "true", "success", "shadow", "Edited");
           await check("success", main, "");
           await check("success", main, "", merge, "true", "success", "enforce");

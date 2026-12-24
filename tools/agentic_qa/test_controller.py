@@ -342,6 +342,24 @@ class Controller(unittest.TestCase):
                     verify()
             self.ask.assert_not_called()
 
+    def test_only_initial_intake_can_defer_verified_integration(self):
+        from infra_checks import PROBES
+        self.changes[0]["filename"] = "tools/agentic_qa/design.py"
+        signed = dict(cases=[generated()], impact={}, infrastructure=sorted(PROBES))
+        with (patch("mira_audit.signed_design", return_value=signed),
+              patch("infra_evidence.inventory", return_value={}),
+              patch("infra_evidence.select", return_value=((45, 1, HEAD), "queued")) as select,
+              patch("infra_evidence.collect") as collect):
+            result = ci.prepare(RUN, ATTEMPT, MAIN, 42, None, defer=True)
+            self.assertEqual(result, dict(mode="waiting", pr=9, integration=45))
+            select.assert_called_once_with({}, 9, MAIN, HEAD, pending=True)
+            collect.assert_not_called()
+            select.return_value = ((45, 1, HEAD), "completed")
+            self.assertIsNone(ci.pending_integration(9, MAIN, HEAD))
+            select.side_effect = ValueError("invalid run")
+            with self.assertRaisesRegex(ValueError, "invalid run"):
+                ci.pending_integration(9, MAIN, HEAD)
+
     def test_infrastructure_measurement_is_rechecked(self):
         from infra_checks import PROBES
         self.changes[0]["filename"] = "tools/agentic_qa/design.py"

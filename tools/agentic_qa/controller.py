@@ -223,7 +223,16 @@ def existing_build(event):
     return latest["id"]
 
 
-def prepare(run, attempt, sha, source_run, bundle, *, fresh=False):
+def pending_integration(number, base, head):
+    """Defer only a verified live run. A failed or ambiguous run is still a failure."""
+    endpoint = ("actions/workflows/colocated_runner_test.yml/runs?event=pull_request"
+                f"&head_sha={head}&per_page=100")
+    identity, status = infra_evidence.select(
+        infra_evidence.inventory(endpoint), number, base, head, pending=True)
+    return identity[0] if status != "completed" else None
+
+
+def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
     require(bool(source_run) != bool(bundle), "Select exactly one source")
     merge = ""
     if source_run:
@@ -279,7 +288,11 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False):
                 require(change.get("patch"), "Missing fixed plan patch")
                 entry.update(patch=change["patch"], incomplete=False)
         if "infrastructure" in context["design"]:
-            context["infrastructure"] = infra_evidence.collect(number, base, head, wait=not fresh)
+            if defer and not fresh:
+                waiting = pending_integration(number, base, head)
+                if waiting:
+                    return dict(mode="waiting", pr=number, integration=waiting)
+            context["infrastructure"] = infra_evidence.collect(number, base, head, wait=not (fresh or defer))
         if context["design"].get("scope") == "offline-qa":
             runner = "tools/agentic_qa/infra_checks.py"
             require(pr_build._source(runner, head) == Path(__file__).with_name("infra_checks.py").read_bytes(),
@@ -732,7 +745,12 @@ def main():
     command = sys.argv[1]
     if command == "prepare":
         data = prepare(run, attempt, os.environ["GITHUB_SHA"], int(os.environ["SOURCE_RUN"] or 0),
-                       json.loads(os.environ["BUNDLE"] or "null"))
+                       json.loads(os.environ["BUNDLE"] or "null"), defer=True)
+        if data["mode"] == "waiting":
+            (ARTIFACT / "waiting.json").write_bytes(canonical(data))
+            emit(mode="waiting", pr=data["pr"], waiting=data["integration"])
+            print("Deferring QA until integration run", data["integration"], "completes")
+            return
         if data["mode"] == "offline-qa":
             (ARTIFACT / "offline.json").write_bytes(canonical(data))
             emit(plan_sha=digest(data), description_sha=data["description_sha"], mode=data["mode"],

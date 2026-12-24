@@ -4,6 +4,19 @@
 
 ## QA infrastructure PRs
 
+When signed PR QA needs infrastructure measurements, a verified active
+integration run leaves a pending status and a waiting artifact instead of
+holding a runner. The protected recovery job listens for PR integration
+completion. Every half hour it also checks up to 100 runs created in the
+last six hours for missed events. Only the matching protected first QA
+attempt can resume. It repeats intake and validation before issuing a receipt.
+
+For same-repository PRs, the recovery job can rerun a cancelled, unassigned
+Intel job once when GitHub explicitly reports hosted acquisition failure.
+A successful partial rerun also needs a fresh infrastructure measurement.
+The recovery job cannot publish statuses or re-enqueue removed merge groups.
+Review its logs for the integration ID, attempt and requested job or run.
+
 Only complete patches on the explicit control-plane allowlist in
 `daylight_scope.py` qualify for `offline-qa`. Mixed product edits, renames,
 deletions and unknown paths do not qualify. The queue listener and its

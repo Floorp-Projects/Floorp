@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 name: Queue Agentic QA
 on:
+  schedule:
+    - cron: '17,47 * * * *'
   workflow_run:
     # Workflow names are globs. Single quotes preserve the literal-plus escape.
     workflows: ['(CI) 🧪 Browser Integration \+ Runner Tests']
@@ -38,3 +40,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           QA_ROLLOUT: ${{ vars.AGENTIC_QA_PR }}
         run: python3 -B tools/agentic_qa/queue_status.py
+
+  recover:
+    if: >-
+      github.repository == 'Floorp-Projects/Floorp' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce') &&
+      (github.event_name == 'schedule' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.path == '.github/workflows/colocated_runner_test.yml'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Recover unassigned Intel jobs or resume waiting QA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_ROLLOUT: ${{ vars.AGENTIC_QA_PR }}
+        run: python3 -B tools/agentic_qa/queue_status.py recover
