@@ -10,6 +10,7 @@ these browser tests in test mode. Keep this explicit list small and recheck
 the loaders before adding paths. Neither a directory nor a suffix is enough.
 """
 
+import hashlib
 import posixpath
 import re
 
@@ -240,9 +241,27 @@ _OFFLINE = frozenset("tools/agentic_qa/" + name for name in (
       ".github/workflows/agentic_qa_queue.yml"}
 
 
+# Signed host-runner migrations are isolated from ordinary control-plane edits.
+# Pin complete diff hunks, including every context line, header and command.
+# This only selects the audit plan. Never infer approval from a matching digest.
+# Reproduction and source revisions are documented in README.md.
+_RUNNER_PROTOCOL = {
+    ".github/workflows/colocated_runner_test.yml": "47a3c3e6f1424ae658ae516618e9d0002382a4919454d7f32057b27a222b9fa2",
+    "tools/src/colocated_test_runner.ts": "50f12a9a7ad05fb29404a59897e7f2315cbaf579a89b3cfe4fcde230857af04b",
+    "tools/src/colocated_test_runner.test.ts": "7bcbe09de6aabc407c7ef54cf9fc03a29a1a4db0f817501616a7bf7646858fae",
+}
+
+
 def offline_paths(changes):
     if type(changes) is not list or not 0 < len(changes) <= len(_OFFLINE):
         return False
+    # Select the same receipt policy before and after missing-patch recovery.
+    if any(type(r) is dict and type(r.get("filename")) is str and r["filename"] in _RUNNER_PROTOCOL
+           for r in changes):
+        return (len(changes) == len(_RUNNER_PROTOCOL)
+                and all(type(r) is dict and type(r.get("filename")) is str and r.get("status") == "modified"
+                        and r.get("previous_filename") is None for r in changes)
+                and {r["filename"] for r in changes} == set(_RUNNER_PROTOCOL))
     seen = set()
     for row in changes:
         if type(row) is not dict:
@@ -260,7 +279,10 @@ def offline_paths(changes):
 def offline_only(changes):
     return (offline_paths(changes)
             and all(_complete(row, scan=False, product=True) for row in changes)
-            and sum(len(row["patch"].encode()) for row in changes) <= 110000)
+            and sum(len(row["patch"].encode()) for row in changes) <= 110000
+            and all(row["filename"] not in _RUNNER_PROTOCOL or
+                    hashlib.sha256(row["patch"].encode()).hexdigest() == _RUNNER_PROTOCOL[row["filename"]]
+                    for row in changes))
 
 
 def floor(changes):

@@ -612,6 +612,32 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(design_schema.offline_plan(files + [change(path)]))
         self.assertIsNone(design_schema.offline_plan([dict(files[0], status="added")]))
 
+    def test_host_runner_protocol_binds_every_patch_after_recovery(self):
+        import hashlib
+        import daylight_scope as day
+        import design_schema as schema
+        rows = [dict(filename=path, status="modified", additions=1, deletions=1,
+                     patch=f"@@ -1 +1 @@\n-before\n+after {i}") for i, path in enumerate(day._RUNNER_PROTOCOL)]
+        expected = {r["filename"]: hashlib.sha256(r["patch"].encode()).hexdigest() for r in rows}
+        self.assertIsNone(schema.offline_plan(rows))
+        with patch.object(day, "_RUNNER_PROTOCOL", expected):
+            plan = dict(scope="offline-qa", infrastructure=list(schema.INFRASTRUCTURE))
+            self.assertEqual(schema.offline_plan(rows[::-1]), plan)
+            for i, row in enumerate(rows):
+                others = rows[:i] + rows[i + 1:]
+                self.assertIsNone(schema.offline_plan(others))
+                missing = others + [dict(row, patch=None)]
+                self.assertEqual(audit.policy_for(missing), audit.policy_for(rows))
+                self.assertIsNone(schema.offline_plan(missing))
+                for edit in (dict(status="added"), dict(status="renamed"), dict(previous_filename="other"),
+                             dict(additions=2), dict(patch=row["patch"].replace("-1 ", "-2 ")),
+                             dict(patch=row["patch"] + " changed"), dict(patch=row["patch"] + "\n+extra", additions=2)):
+                    self.assertIsNone(schema.offline_plan(others + [dict(row, **edit)]))
+            for path in ("tools/agentic_qa/controller.py", "tools/src/defines.ts",
+                         ".github/workflows/qa_infrastructure.yml", "browser-features/ui.ts"):
+                self.assertIsNone(schema.offline_plan(rows + [dict(rows[0], filename=path)]))
+            self.assertIsNone(schema.offline_plan([rows[0], rows[1], rows[1]]))
+
     async def test_signed_offline_scope(self):
         import design_schema
         row = dict(filename="tools/agentic_qa/controller.py", status="modified",
