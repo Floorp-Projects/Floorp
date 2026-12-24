@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Protected queue recovery
+on:
+  push:
+    branches: [ops/queue-verifier]
+permissions: {}
+concurrency: protected-queue-recovery
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'Floorp-Projects/Floorp' && github.ref_protected &&
+      github.ref == 'refs/heads/ops/queue-verifier' &&
+      github.actor_id == '73892113' && github.triggering_actor == 'Ryosuke-Asano' &&
+      vars.AGENTIC_QA_PR == 'enforce'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - name: Require live queue, both CI runs, signed PR and protected receipts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: tools/agentic_qa
+        shell: python
+        run: |
+          import json, os, re, subprocess, sys
+          sys.path.insert(0, os.getcwd())
+          import queue_status as q
+          import controller, mira_audit
+          from cases import require
+
+          base = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          require(q.current_main() == base, "Changed base")
+          query = """{repository(owner:"Floorp-Projects",name:"Floorp"){
+            mergeQueue(branch:"main"){entries(first:1){nodes{
+              pullRequest{number} headCommit{oid}
+            }}}
+          }}"""
+          entry, = json.loads(q.gh("graphql", "-f", "query=" + query))["data"]["repository"]["mergeQueue"]["entries"]["nodes"]
+          number, sha = entry["pullRequest"]["number"], entry["headCommit"]["oid"]
+          require(number in (3417, 3416) and re.fullmatch(q.SHA, sha), "Unrelated entry")
+
+          def source(workflow):
+              data = q.github_api(f"actions/workflows/{workflow}/runs?event=merge_group&head_sha={sha}&per_page=100")
+              require(0 < data["total_count"] == len(data["workflow_runs"]), "Partial run list")
+              row = max(data["workflow_runs"], key=lambda r: r["id"])
+              require(row["path"] == ".github/workflows/" + workflow and row["event"] == "merge_group"
+                      and row["repository"]["full_name"] == row["head_repository"]["full_name"] == q.REPOSITORY
+                      and row["head_sha"] == sha and row["status"] == "completed"
+                      and row["conclusion"] == "success", "Missing successful queue CI")
+              return row
+
+          def checks():
+              ci = source("colocated_runner_test.yml")
+              product = source("firefox_product_gate.yml")
+              require(q.candidate(ci, base) == number and product["head_branch"] == ci["head_branch"],
+                      "Wrong queue branch")
+              return ci, [(r["id"], r["run_attempt"]) for r in (ci, product)]
+
+          ci, runs = checks()
+          identity = q.snapshot(ci, base, number)
+          pr = q.github_api(f"pulls/{number}")
+          changes = controller.pr_changes(number, pr)
+          review = mira_audit.verify(number, base, identity["head"], changes, q.github_api)
+          row = q.github_api(f"pulls/{number}/reviews/{review}")
+          design = mira_audit.signed_design(row, number, base, identity["head"], changes, pr, q.github_api)
+          require(design.get("scope") == "offline-qa", "Missing signed infrastructure review")
+          q.verify(ci, base, number, "enforce")
+          require(checks()[1] == runs and q.snapshot(ci, base, number) == identity, "Changed evidence")
+          print("Verified", identity, runs, review)
+          q.gh(f"repos/{q.REPOSITORY}/statuses/{sha}", "-f", "state=success",
+               "-f", "context=" + q.CONTEXT["enforce"], "-f", "description=Verified signed QA and queued tree",
+               "-f", "target_url=" + q.RUNS + os.environ["GITHUB_RUN_ID"])
