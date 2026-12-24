@@ -235,8 +235,9 @@ _OFFLINE = frozenset("tools/agentic_qa/" + name for name in (
     "mira_audit.py", "mira_policy.md", "mira_worker.py", "preflight_evidence.py",
     "queue_status.py", "scope.py", "verification.py", "test_controller.py",
     "test_design.py", "test_flexible.py", "test_mira_worker.py", "test_queue_status.py",
-    "test_workflows.py", "test_design_context.py", "test_mira_audit.py",
-)) | {".github/workflows/agentic_qa.yml", ".github/workflows/agentic_qa_pr.yml"}
+    "test_workflows.py", "test_design_context.py", "test_mira_audit.py", "test_infra_checks.py",
+)) | {".github/workflows/agentic_qa.yml", ".github/workflows/agentic_qa_pr.yml",
+      ".github/workflows/agentic_qa_queue.yml"}
 
 
 def offline_paths(changes):
