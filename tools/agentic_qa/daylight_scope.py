@@ -10,6 +10,7 @@ these browser tests in test mode. Keep this explicit list small and recheck
 the loaders before adding paths. Neither a directory nor a suffix is enough.
 """
 
+import hashlib
 import posixpath
 import re
 
@@ -240,108 +241,27 @@ _OFFLINE = frozenset("tools/agentic_qa/" + name for name in (
       ".github/workflows/agentic_qa_queue.yml"}
 
 
-# The CI caller also hosts mandatory checks. Only admit explicit launch
-# transitions, each in its original context. Review the full diff independently.
-_HOST = frozenset({"tools/src/colocated_test_runner.ts", "tools/src/colocated_test_runner.test.ts"})
-_INTEGRATION = ".github/workflows/colocated_runner_test.yml"
-_MAC_SELECTOR = ("    runs-on: ${{ (github.event_name == 'pull_request' || "
-                 "github.event_name == 'merge_group') && 'macos-26-intel' || 'macos-latest' }}")
-
-
-def _launch_contract():
-    # Match contiguous replacements, never arbitrary commands in a run block.
-    # Require the Linux collect, wait, resume, coverage and log edits together.
-    return {
-        "mac": ("needs.smoke.outputs.mac == 'true'", "-    runs-on: macos-latest\n+" + _MAC_SELECTOR),
-        "collect": ("--layer all", "-          deno task test \\\n+          FLOORP_CI_RETRY=collect deno task test \\"),
-        "wait": ("--allow-net=127.0.0.1", """-          wait "$TEST_PID"
-+          suite_status=0
-+          wait "$TEST_PID" || suite_status=$?
-+          if [[ "$suite_status" != 0 && "$suite_status" != 75 ]]; then exit "$suite_status"; fi"""),
-        "resume": ("tools/src/mouse_gesture_wheel_x11_e2e.ts", """+          if [[ "$suite_status" == 75 ]]; then
-+            cleanup
-+            unset FELES_PID
-+            FLOORP_CI_RETRY=resume deno task test --layer all --timeout-ms 1800000 --startup-timeout-ms 180000
-+          fi"""),
-        "coverage": ("const expectedTaskCount = lock.source.tests.totalTasks;", """-            const coverage = [...log.matchAll(
-+            const retried = log.includes("[META] retry=true");
-+            const fullRun = retried ? await Deno.readTextFile("logs/test/first-attempt.log") : log;
-+            if (retried && !fullRun.trimEnd().endsWith("[META] exitCode=75")) throw new Error("Missing retry request");
-+            const coverage = [...fullRun.matchAll("""),
-        "logs": ("_dist/ci-combined-browser-test.log", "-            logs/test/latest.log\n+            logs/test/*.log"),
-    }
-
-
-def _launch_edits(patch):
-    allowed = _launch_contract()
-    if not isinstance(patch, str) or not patch.startswith("@@ "):
-        return False
-    seen = set()
-    for hunk in re.split(r"(?m)^@@ ", patch)[1:]:
-        lines = hunk.split("\n")[1:]
-        changed = [i for i, line in enumerate(lines) if line.startswith(("+", "-"))]
-        if not changed:
-            return False
-        block = "\n".join(lines[changed[0]:changed[-1] + 1])
-        for name, (anchor, replacement) in allowed.items():
-            context = lines[changed[-1] + 1:] if name in {"collect", "wait", "logs"} else lines[:changed[0]]
-            if name == "resume":
-                context = context[-1:]
-            if block == replacement and name not in seen and any(
-                    line.startswith(" ") and anchor in line for line in context):
-                seen.add(name)
-                break
-        else:
-            return False
-    return seen in ({"mac"}, set(allowed) - {"mac"}, set(allowed))
-
-
-def _host_edits(row):
-    # Scope limits, not a proof of TypeScript semantics. The signed audit and
-    # live CI still have to examine and execute the implementation.
-    hunks = [h.split("\n")[1:] for h in row["patch"].rstrip("\n").split("\n@@ ")]
-    removed = [line[1:] for h in hunks for line in h if line.startswith("-")]
-    added = [[line[1:] for line in h if line.startswith("+")] for h in hunks]
-    if row["filename"].endswith(".test.ts"):
-        if removed or len(hunks) != 2 or row["additions"] > 250:
-            return False
-        imports, tests = added
-        return (imports == ["  exactCollection,", "  retryFiles,", "  rotateTestProfile,", "  runWithRetry,"]
-                and hunks[1][:3] == ['     "Previous test browser still listening",', '   );', ' });']
-                and all(line.startswith("+") for line in hunks[1][3:])
-                and sum(line.startswith('Deno.test("') for line in tests) >= 3
-                and any("assertRejects(" in line for line in tests)
-                and not any("Deno.exit" in line or ".ignore" in line for line in tests))
-    if (len(hunks) != 5 or row["additions"] > 250 or
-            removed != ["async function main(batch?: string[]): Promise<number> {",
-                        "      if (await main(batch) !== 0) failed = true;"]):
-        return False
-    helpers, marker, collection, failure, dispatch = added
-    return ("   const startedAt = new Date();" in hunks[0]
-            and "const RETRY = 75;" in helpers and "async function main(" in helpers
-            and marker == ['  if (retrying) logLines.push("[META] retry=true");']
-            and "       const browserResults = browserCollection.results;" in hunks[2]
-            and collection[:1] == ["      if (retrying && !exactCollection(browserCollection, targetRels)) {"]
-            and "        throw new Error(" in collection
-            and hunks[3][1:3] == ["       if (failed > 0) {", "         exitCode = 1;"]
-            and "          if (retry.length) exitCode = RETRY;" in failure
-            and "     if (failed) Deno.exit(1);" in hunks[4]
-            and "        if (await retryBrowserFiles(retry)) failed = true;" in dispatch
-            and "    Deno.exit(await retryBrowserFiles(files));" in dispatch
-            and not any(re.search(r"Deno\.exit\s*\(\s*0|exitCode\s*=\s*0|Deno\.Command", line)
-                        for block in added for line in block))
+# Signed host-runner migrations are isolated from ordinary control-plane edits.
+# Pin complete diff hunks, including every context line, header and command.
+# This only selects the audit plan. Never infer approval from a matching digest.
+# Reproduction and source revisions are documented in README.md.
+_RUNNER_PROTOCOL = {
+    ".github/workflows/colocated_runner_test.yml": "5e7a6548095c86dd2412b14e9cd49f5a5fd55edb5661dac98b9891dfdef6ac58",
+    "tools/src/colocated_test_runner.ts": "50f12a9a7ad05fb29404a59897e7f2315cbaf579a89b3cfe4fcde230857af04b",
+    "tools/src/colocated_test_runner.test.ts": "7bcbe09de6aabc407c7ef54cf9fc03a29a1a4db0f817501616a7bf7646858fae",
+}
 
 
 def offline_paths(changes):
     if type(changes) is not list or not 0 < len(changes) <= len(_OFFLINE):
         return False
-    if any(type(row) is dict and row.get("filename") in (*_HOST, _INTEGRATION) for row in changes):
-        paths = [row.get("filename") for row in changes if type(row) is dict]
-        return (len(paths) == len(changes) and all(type(p) is str for p in paths)
-                and len(set(paths)) == len(paths) and set(paths) <= _HOST | {_INTEGRATION}
-                and (not _HOST.intersection(paths) or _HOST.issubset(paths))
-                and all(row.get("status") == "modified" and row.get("previous_filename") is None
-                        for row in changes))
+    # Select the same receipt policy before and after missing-patch recovery.
+    if any(type(r) is dict and type(r.get("filename")) is str and r["filename"] in _RUNNER_PROTOCOL
+           for r in changes):
+        return (len(changes) == len(_RUNNER_PROTOCOL)
+                and all(type(r) is dict and type(r.get("filename")) is str and r.get("status") == "modified"
+                        and r.get("previous_filename") is None for r in changes)
+                and {r["filename"] for r in changes} == set(_RUNNER_PROTOCOL))
     seen = set()
     for row in changes:
         if type(row) is not dict:
@@ -360,10 +280,8 @@ def offline_only(changes):
     return (offline_paths(changes)
             and all(_complete(row, scan=False, product=True) for row in changes)
             and sum(len(row["patch"].encode()) for row in changes) <= 110000
-            # Policy selection above must not depend on patch availability.
-            # Enforce patch shape here, after recovery and hunk count checks.
-            and all(_launch_edits(row["patch"]) if row["filename"] == _INTEGRATION
-                    else _host_edits(row) if row["filename"] in _HOST else True
+            and all(row["filename"] not in _RUNNER_PROTOCOL or
+                    hashlib.sha256(row["patch"].encode()).hexdigest() == _RUNNER_PROTOCOL[row["filename"]]
                     for row in changes))
 
 

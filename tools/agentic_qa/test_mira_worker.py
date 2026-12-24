@@ -612,102 +612,31 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(design_schema.offline_plan(files + [change(path)]))
         self.assertIsNone(design_schema.offline_plan([dict(files[0], status="added")]))
 
-    def test_host_runner_group_is_separate_and_rejects_gate_changes(self):
+    def test_host_runner_protocol_binds_every_patch_after_recovery(self):
+        import hashlib
         import daylight_scope as day
         import design_schema as schema
-        runner = dict(filename="tools/src/colocated_test_runner.ts", status="modified",
-                      additions=1, deletions=1, patch="@@ -1 +1 @@\n-old\n+new")
-        tests = dict(runner, filename="tools/src/colocated_test_runner.test.ts")
-        patch = ("@@ -10,2 +10,2 @@ jobs:\n       needs.smoke.outputs.mac == 'true' &&\n"
-                 "-    runs-on: macos-latest\n+" + day._MAC_SELECTOR)
-        launcher = dict(runner, filename=day._INTEGRATION, patch=patch)
-        for rows in ([runner], [tests], [runner, tests], [runner, tests, launcher]):
-            self.assertIsNone(schema.offline_plan(rows))
-        self.assertEqual(schema.offline_plan([launcher]),
-                         schema.infrastructure([launcher]) | {"scope": "offline-qa"})
-        for path in ("tools/agentic_qa/controller.py", "tools/src/defines.ts",
-                     ".github/workflows/qa_infrastructure.yml", "browser-features/ui.ts"):
-            self.assertIsNone(schema.offline_plan([runner, dict(tests, filename=path)]))
-        for edit in (dict(status="added"), dict(previous_filename="ui.ts"), dict(additions=3)):
-            self.assertIsNone(schema.offline_plan([dict(runner, **edit)]))
-        for unsafe in ("    permissions: write-all", "    if: false", "    runs-on: self-hosted",
-                       "    continue-on-error: true", "    uses: ./changed.yml", "          exit 0"):
-            self.assertIsNone(schema.offline_plan([dict(launcher, patch=patch.replace(day._MAC_SELECTOR, unsafe))]))
-        for extra in ("\n@@ -21 +21 @@\n-  infrastructure:\n+  other:", "\n+    if: false"):
-            self.assertFalse(day.offline_only([dict(launcher, patch=patch + extra)]))
-        self.assertFalse(day.offline_only([dict(launcher, patch=patch.replace("outputs.mac", "outputs.linux"))]))
-        self.assertFalse(day.offline_only([dict(launcher, patch=(
-            "@@ -10,2 +10,2 @@\n             --layer all \\\n-          deno task test \\\n"
-            "+          FLOORP_CI_RETRY=collect deno task test \\"))]))
-
-    def test_host_runner_requires_retry_markers_and_appended_tests(self):
-        import daylight_scope as day
-
-        def fixture(suffix, *blocks):
-            patch, added, removed = [], 0, 0
-            for index, block in enumerate(blocks, 1):
-                rows = block.splitlines()
-                old = sum(not s.startswith("+") for s in rows)
-                new = sum(not s.startswith("-") for s in rows)
-                patch.extend([f"@@ -{index*30},{old} +{index*30},{new} @@", *rows])
-                added += len(rows) - old
-                removed += len(rows) - new
-            return dict(filename="tools/src/colocated_test_runner" + suffix, status="modified",
-                        additions=added, deletions=removed, patch="\n".join(patch))
-
-        runner = fixture(".ts",
-            "-async function main(batch?: string[]): Promise<number> {\n+const RETRY = 75;\n"
-            "+async function main(\n   const startedAt = new Date();",
-            '   try {\n+  if (retrying) logLines.push("[META] retry=true");',
-            "+      if (retrying && !exactCollection(browserCollection, targetRels)) {\n"
-            "+        throw new Error(\n       const browserResults = browserCollection.results;",
-            "       }\n       if (failed > 0) {\n         exitCode = 1;\n"
-            "+          if (retry.length) exitCode = RETRY;",
-            "-      if (await main(batch) !== 0) failed = true;\n"
-            "+        if (await retryBrowserFiles(retry)) failed = true;\n"
-            "     if (failed) Deno.exit(1);\n+    Deno.exit(await retryBrowserFiles(files));")
-        tests = fixture(".test.ts",
-            "   createWindowsAutoStartState,\n+  exactCollection,\n+  retryFiles,\n"
-            "+  rotateTestProfile,\n+  runWithRetry,",
-            '     "Previous test browser still listening",\n   );\n });\n'
-            '+Deno.test("retry", testRetry);\n+Deno.test("profile", testProfile);\n'
-            '+Deno.test("errors", () => assertRejects(failingRetry));')
-        self.assertTrue(day.offline_only([runner, tests]))
-        missing = dict(tests, patch=None)
-        self.assertFalse(day.offline_only([runner, missing]))
-        self.assertEqual(audit.policy_for([runner, missing]), audit.policy_for([runner, tests]))
-        for original, other, marker in ((runner, tests, "exitCode = RETRY"),
-                                        (runner, tests, "retry=true"),
-                                        (tests, runner, "assertRejects"),
-                                        (tests, runner, "rotateTestProfile")):
-            changed = dict(original, patch=original["patch"].replace(marker, "changed"))
-            self.assertFalse(day.offline_only([changed, other]))
-
-    def test_launch_edits_require_complete_protocol_with_correct_order(self):
-        import daylight_scope as day
-        import design_schema as schema
-
-        def fixture(mac=False, misplaced=False):
-            hunks = []
-            for i, (name, (anchor, change)) in enumerate(day._launch_contract().items(), 1):
-                if name == "mac" and not mac:
-                    continue
-                lines = change.splitlines()
-                after = name in {"collect", "wait", "logs"} or (misplaced and name == "resume")
-                lines.insert(len(lines) if after else 0, " " + anchor)
-                old = sum(not s.startswith("+") for s in lines)
-                new = sum(not s.startswith("-") for s in lines)
-                hunks.extend([f"@@ -{i*20},{old} +{i*20},{new} @@", *lines])
-            return dict(filename=day._INTEGRATION, status="modified", patch="\n".join(hunks),
-                        additions=sum(s.startswith("+") for s in hunks),
-                        deletions=sum(s.startswith("-") for s in hunks))
-
-        for include_mac in (True, False):
-            row = fixture(include_mac)
-            self.assertEqual(schema.offline_plan([row])["scope"], "offline-qa")
-            self.assertIsNone(schema.offline_plan([fixture(include_mac, misplaced=True)]))
-            for field in ("--layer all", "suite_status=0", "cleanup", "exitCode=75", "logs/test/*.log"):
-                self.assertIsNone(schema.offline_plan([dict(row, patch=row["patch"].replace(field, "changed"))]))
+        rows = [dict(filename=path, status="modified", additions=1, deletions=1,
+                     patch=f"@@ -1 +1 @@\n-before\n+after {i}") for i, path in enumerate(day._RUNNER_PROTOCOL)]
+        expected = {r["filename"]: hashlib.sha256(r["patch"].encode()).hexdigest() for r in rows}
+        self.assertIsNone(schema.offline_plan(rows))
+        with patch.object(day, "_RUNNER_PROTOCOL", expected):
+            plan = dict(scope="offline-qa", infrastructure=list(schema.INFRASTRUCTURE))
+            self.assertEqual(schema.offline_plan(rows[::-1]), plan)
+            for i, row in enumerate(rows):
+                others = rows[:i] + rows[i + 1:]
+                self.assertIsNone(schema.offline_plan(others))
+                missing = others + [dict(row, patch=None)]
+                self.assertEqual(audit.policy_for(missing), audit.policy_for(rows))
+                self.assertIsNone(schema.offline_plan(missing))
+                for edit in (dict(status="added"), dict(status="renamed"), dict(previous_filename="other"),
+                             dict(additions=2), dict(patch=row["patch"].replace("-1 ", "-2 ")),
+                             dict(patch=row["patch"] + " changed"), dict(patch=row["patch"] + "\n+extra", additions=2)):
+                    self.assertIsNone(schema.offline_plan(others + [dict(row, **edit)]))
+            for path in ("tools/agentic_qa/controller.py", "tools/src/defines.ts",
+                         ".github/workflows/qa_infrastructure.yml", "browser-features/ui.ts"):
+                self.assertIsNone(schema.offline_plan(rows + [dict(rows[0], filename=path)]))
+            self.assertIsNone(schema.offline_plan([rows[0], rows[1], rows[1]]))
 
     async def test_signed_offline_scope(self):
         import design_schema
