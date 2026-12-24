@@ -6,7 +6,9 @@
 
 Only complete patches on the explicit control-plane allowlist in
 `daylight_scope.py` qualify for `offline-qa`. Mixed product edits, renames,
-deletions and unknown paths do not qualify. Mira must independently confirm
+deletions and unknown paths do not qualify. The queue listener and its
+regression tests qualify. The integration workflow and reusable measurement
+workflow remain outside this scope. Mira must independently confirm
 no browser or device impact and sign the plan and PR description. The protected
 controller requires candidate provenance and the full integration probe set
 for the same tree. The probe runner must match the protected copy byte for
