@@ -240,9 +240,69 @@ _OFFLINE = frozenset("tools/agentic_qa/" + name for name in (
       ".github/workflows/agentic_qa_queue.yml"}
 
 
+# The CI caller also hosts mandatory checks. Only admit explicit launch
+# transitions, each in its original context. Review the full diff independently.
+_HOST = frozenset({"tools/src/colocated_test_runner.ts", "tools/src/colocated_test_runner.test.ts"})
+_INTEGRATION = ".github/workflows/colocated_runner_test.yml"
+_MAC_SELECTOR = ("    runs-on: ${{ (github.event_name == 'pull_request' || "
+                 "github.event_name == 'merge_group') && 'macos-26-intel' || 'macos-latest' }}")
+
+
+def _launch_edits(patch):
+    # Match contiguous replacements, never arbitrary commands in a run block.
+    # Require the Linux collect, wait, resume, coverage and log edits together.
+    allowed = {
+        "mac": ("needs.smoke.outputs.mac == 'true'", "-    runs-on: macos-latest\n+" + _MAC_SELECTOR),
+        "collect": ("--layer all", "-          deno task test \\\n+          FLOORP_CI_RETRY=collect deno task test \\"),
+        "wait": ("--allow-net=127.0.0.1", """-          wait "$TEST_PID"
++          suite_status=0
++          wait "$TEST_PID" || suite_status=$?
++          if [[ "$suite_status" != 0 && "$suite_status" != 75 ]]; then exit "$suite_status"; fi"""),
+        "resume": ("tools/src/mouse_gesture_wheel_x11_e2e.ts", """+          if [[ "$suite_status" == 75 ]]; then
++            cleanup
++            unset FELES_PID
++            FLOORP_CI_RETRY=resume deno task test --layer all --timeout-ms 1800000 --startup-timeout-ms 180000
++          fi"""),
+        "coverage": ("const expectedTaskCount = lock.source.tests.totalTasks;", """-            const coverage = [...log.matchAll(
++            let fullRun = log;
++            try {
++              fullRun = await Deno.readTextFile("logs/test/first-attempt.log");
++              if (!fullRun.includes("[META] exitCode=75")) throw new Error("Missing retry request");
++            } catch (error) {
++              if (!(error instanceof Deno.errors.NotFound)) throw error;
++            }
++            const coverage = [...fullRun.matchAll("""),
+        "logs": ("_dist/ci-combined-browser-test.log", "-            logs/test/latest.log\n+            logs/test/*.log"),
+    }
+    if not isinstance(patch, str) or not patch.startswith("@@ "):
+        return False
+    seen = set()
+    for hunk in re.split(r"(?m)^@@ ", patch)[1:]:
+        lines = hunk.split("\n")[1:]
+        changed = [i for i, line in enumerate(lines) if line.startswith(("+", "-"))]
+        if not changed:
+            return False
+        block = "\n".join(lines[changed[0]:changed[-1] + 1])
+        for name, (anchor, replacement) in allowed.items():
+            if block == replacement and name not in seen and any(
+                    line.startswith(" ") and anchor in line for line in lines):
+                seen.add(name)
+                break
+        else:
+            return False
+    return seen in ({"mac"}, set(allowed) - {"mac"}, set(allowed))
+
+
 def offline_paths(changes):
     if type(changes) is not list or not 0 < len(changes) <= len(_OFFLINE):
         return False
+    if any(type(row) is dict and row.get("filename") in (*_HOST, _INTEGRATION) for row in changes):
+        paths = [row.get("filename") for row in changes if type(row) is dict]
+        return (len(paths) == len(changes) and all(type(p) is str for p in paths)
+                and len(set(paths)) == len(paths) and set(paths) <= _HOST | {_INTEGRATION}
+                and all(row.get("status") == "modified" and row.get("previous_filename") is None
+                        and (row["filename"] != _INTEGRATION or _launch_edits(row.get("patch")))
+                        for row in changes))
     seen = set()
     for row in changes:
         if type(row) is not dict:

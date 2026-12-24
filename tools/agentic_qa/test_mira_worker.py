@@ -612,6 +612,32 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(design_schema.offline_plan(files + [change(path)]))
         self.assertIsNone(design_schema.offline_plan([dict(files[0], status="added")]))
 
+    def test_host_runner_group_is_separate_and_rejects_gate_changes(self):
+        import daylight_scope as day
+        import design_schema as schema
+        runner = dict(filename="tools/src/colocated_test_runner.ts", status="modified",
+                      additions=1, deletions=1, patch="@@ -1 +1 @@\n-old\n+new")
+        tests = dict(runner, filename="tools/src/colocated_test_runner.test.ts")
+        patch = ("@@ -10,2 +10,2 @@ jobs:\n       needs.smoke.outputs.mac == 'true' &&\n"
+                 "-    runs-on: macos-latest\n+" + day._MAC_SELECTOR)
+        launcher = dict(runner, filename=day._INTEGRATION, patch=patch)
+        for rows in ([runner], [tests], [launcher], [runner, tests, launcher]):
+            self.assertEqual(schema.offline_plan(rows), schema.infrastructure(rows) | {"scope": "offline-qa"})
+        for path in ("tools/agentic_qa/controller.py", "tools/src/defines.ts",
+                     ".github/workflows/qa_infrastructure.yml", "browser-features/ui.ts"):
+            self.assertIsNone(schema.offline_plan([runner, dict(tests, filename=path)]))
+        for edit in (dict(status="added"), dict(previous_filename="ui.ts"), dict(additions=3)):
+            self.assertIsNone(schema.offline_plan([dict(runner, **edit)]))
+        for unsafe in ("    permissions: write-all", "    if: false", "    runs-on: self-hosted",
+                       "    continue-on-error: true", "    uses: ./changed.yml", "          exit 0"):
+            self.assertIsNone(schema.offline_plan([dict(launcher, patch=patch.replace(day._MAC_SELECTOR, unsafe))]))
+        for extra in ("\n@@ -21 +21 @@\n-  infrastructure:\n+  other:", "\n+    if: false"):
+            self.assertFalse(day.offline_paths([dict(launcher, patch=patch + extra)]))
+        self.assertFalse(day.offline_paths([dict(launcher, patch=patch.replace("outputs.mac", "outputs.linux"))]))
+        self.assertFalse(day.offline_paths([dict(launcher, patch=(
+            "@@ -10,2 +10,2 @@\n             --layer all \\\n-          deno task test \\\n"
+            "+          FLOORP_CI_RETRY=collect deno task test \\"))]))
+
     async def test_signed_offline_scope(self):
         import design_schema
         row = dict(filename="tools/agentic_qa/controller.py", status="modified",
