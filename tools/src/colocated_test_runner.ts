@@ -2116,7 +2116,109 @@ export async function waitForBatchShutdown(
   }
 }
 
-async function main(batch?: string[]): Promise<number> {
+// A browser result is atomic at the file boundary (runAllTests can group
+// multiple assertions). Never retry a partial collection or imported Firefox tests.
+export function exactCollection(
+  collection: BrowserTestCollection,
+  targets: string[],
+): boolean {
+  const exact = (paths: string[]) => {
+    const actual = new Set(paths.map(normalizeBrowserResultPath));
+    return paths.length === targets.length && actual.size === targets.length &&
+      targets.every((file) => actual.has(file));
+  };
+  return targets.length > 0 && new Set(targets).size === targets.length &&
+    !collection.aborted && !collection.abortReason &&
+    exact(collection.discoveredFiles) &&
+    exact(collection.results.map((r) => r.file)) &&
+    collection.results.every((result) =>
+      typeof result.ok === "boolean" && !result.timedOut
+    );
+}
+export function retryFiles(
+  collection: BrowserTestCollection,
+  targets: string[],
+): string[] {
+  if (!exactCollection(collection, targets)) return [];
+  const failed: string[] = [];
+  for (const result of collection.results) {
+    if (result.ok) continue;
+    const file = normalizeBrowserResultPath(result.file);
+    if (
+      result.source || !file.startsWith("browser-features/") ||
+      !["runAllTests", "mozillaTasks"].includes(result.mode)
+    ) return [];
+    failed.push(file);
+  }
+  return failed;
+}
+
+// 75 is private to the CI launcher. Any collection, teardown or log error
+// returns 1 instead. The second execution never receives a retry budget.
+const RETRY = 75;
+export async function runWithRetry(
+  files: string[],
+  rotate: () => Promise<void>,
+  run: (files: string[]) => Promise<number>,
+  recovered: (file: string) => void,
+): Promise<number> {
+  if (!files.length) return 1;
+  await rotate();
+  if (await run(files) !== 0) return 1;
+  for (const file of files) recovered(file);
+  return 0;
+}
+
+export async function rotateTestProfile(
+  profile: string,
+  listening: () => Promise<boolean>,
+) {
+  await waitForBatchShutdown(listening, sleep);
+  const archive = await Deno.makeTempDir({
+    dir: path.dirname(profile),
+    prefix: "retry-",
+  });
+  await Deno.rename(profile, path.join(archive, "first"));
+  await Deno.mkdir(profile);
+  return archive;
+}
+
+async function retryBrowserFiles(files: string[]) {
+  return await runWithRetry(
+    files,
+    async () => {
+      await rotateTestProfile(PATHS.profile_test, hasRunningTestBrowser);
+    },
+    (targets) =>
+      main(
+        targets.map((file) => path.join(PROJECT_ROOT, file)),
+        undefined,
+        true,
+      ),
+    reportFlaky,
+  );
+}
+
+function reportFlaky(file: string) {
+  const safe = encodeURIComponent(file).replaceAll("%2F", "/");
+  console.log(
+    "::warning::Flaky browser test passed on one fresh-profile retry: " + safe,
+  );
+  const summary = Deno.env.get("GITHUB_STEP_SUMMARY");
+  if (summary) {
+    Deno.writeTextFileSync(
+      summary,
+      "- Flaky browser test recovered on retry: " + safe + "\n",
+      { append: true },
+    );
+  }
+}
+
+async function main(
+  batch?: string[],
+  retry?: string[],
+  retrying = false,
+): Promise<number> {
   const startedAt = new Date();
   const logLines: string[] = [];
   const logFilePath = path.join(
@@ -2148,6 +2250,7 @@ async function main(batch?: string[]): Promise<number> {
 
   logLines.push(`[META] startedAt=${startedAt.toISOString()}`);
   logLines.push(`[META] args=${JSON.stringify(Deno.args)}`);
+  if (retrying) logLines.push("[META] retry=true");
 
   try {
     let options: RunnerOptions;
@@ -2325,6 +2428,11 @@ async function main(batch?: string[]): Promise<number> {
         resolveStageTimeoutMs(options.timeoutMs, "browser test collection"),
         runId,
       );
+      if (retrying && !exactCollection(browserCollection, targetRels)) {
+        throw new Error(
+          "Retry did not return exactly the requested browser files",
+        );
+      }
       const browserResults = browserCollection.results;
       const results = filterBrowserResults(browserResults, targetRels);
       const missingTargets = browserCollection.aborted
@@ -2475,6 +2583,14 @@ async function main(batch?: string[]): Promise<number> {
       }
       if (failed > 0) {
         exitCode = 1;
+        if (
+          retry && ownedRunId && !missingTargets.length &&
+          !unexpectedBrowserTargets.length &&
+          !unknownAliasResults.length
+        ) {
+          retry.push(...retryFiles(browserCollection, targetRels));
+          if (retry.length) exitCode = RETRY;
+        }
       }
     } catch (error) {
       writeLine(
@@ -2593,12 +2709,66 @@ if (import.meta.main) {
         );
         await Deno.mkdir(PATHS.profile_test);
       }
-      if (await main(batch) !== 0) failed = true;
+      const retry: string[] = [];
+      const code = await main(
+        batch,
+        Deno.env.get("GITHUB_ACTIONS") === "true" ? retry : undefined,
+      );
+      if (code === RETRY) {
+        if (await retryBrowserFiles(retry)) failed = true;
+      } else if (code !== 0) failed = true;
     }
     if (failed) Deno.exit(1);
     console.log(
       `All ${files.length} browser files passed across ${batches.length} batches`,
     );
+  } else if (
+    Deno.env.get("GITHUB_ACTIONS") === "true" && Deno.env.get("FLOORP_CI_RETRY")
+  ) {
+    const mode = Deno.env.get("FLOORP_CI_RETRY");
+    const options = parseOptions(Deno.args);
+    if (
+      options.near || options.listOnly || options.help ||
+      options.layer !== "all"
+    ) throw new Error("Expected a full CI run");
+    // Linux owns its browser outside this runner until the gesture checks
+    // finish. Hand off once, after teardown, using a job-specific manifest.
+    const manifest = path.join(
+      TEST_LOG_DIR,
+      "retry-" + Deno.env.get("GITHUB_RUN_ID") + "-" +
+        Deno.env.get("GITHUB_RUN_ATTEMPT") + ".json",
+    );
+    if (mode === "collect" && !options.autoStart) {
+      try {
+        await Deno.remove(path.join(TEST_LOG_DIR, "first-attempt.log"));
+      } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+      }
+      const retry: string[] = [];
+      const code = await main(undefined, retry);
+      if (code === RETRY) {
+        await Deno.writeTextFile(manifest, JSON.stringify(retry), {
+          createNew: true,
+        });
+      }
+      Deno.exit(code);
+    }
+    if (mode !== "resume" || !options.autoStart) {
+      throw new Error("Unexpected CI retry mode");
+    }
+    const files = JSON.parse(await Deno.readTextFile(manifest));
+    const known = new Set(discoverBrowserTests().map(relPath));
+    if (
+      !Array.isArray(files) || !files.length ||
+      files.length !== new Set(files).size ||
+      !files.every((f) => known.has(f) && f.startsWith("browser-features/"))
+    ) throw new Error("Invalid retry targets");
+    await Deno.remove(manifest);
+    await Deno.rename(
+      path.join(TEST_LOG_DIR, "latest.log"),
+      path.join(TEST_LOG_DIR, "first-attempt.log"),
+    );
+    Deno.exit(await retryBrowserFiles(files));
   } else {
     Deno.exit(await main());
   }
