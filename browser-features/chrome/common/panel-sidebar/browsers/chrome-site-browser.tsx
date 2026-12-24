@@ -98,7 +98,32 @@ export function isProductionNotesPanel(
     panelUrl === PRODUCTION_NOTES_URL;
 }
 
-export function focusPanelBrowserForEditCommand(
+type EditCommandController = {
+  doCommand(command: string): void;
+};
+
+type PanelBrowserWithControllers = XULElement & {
+  isRemoteBrowser?: boolean;
+  browsingContext?: {
+    currentWindowGlobal?: {
+      getActor(name: "Controllers"): EditCommandController | null;
+    };
+  };
+};
+
+function getControllersActor(
+  browser: PanelBrowserWithControllers,
+): EditCommandController | null {
+  try {
+    return browser.browsingContext?.currentWindowGlobal?.getActor(
+      "Controllers",
+    ) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function handlePanelBrowserEditCommand(
   panelId: string,
   event: Event,
 ): void {
@@ -108,17 +133,29 @@ export function focusPanelBrowserForEditCommand(
   const contextMenu = globalThis.gContextMenu as
     | { browser?: unknown }
     | undefined;
-  const browser = contextMenu?.browser as XULElement | undefined;
+  const browser = contextMenu?.browser as
+    | PanelBrowserWithControllers
+    | undefined;
   if (browser?.id !== `sidebar-panel-${panelId}`) return;
+
+  if (browser.isRemoteBrowser) {
+    const controller = getControllersActor(browser);
+    if (!controller) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    controller.doCommand(target.id);
+    return;
+  }
 
   (browser as unknown as HTMLElement).focus();
 }
 
-// Native edit commands resolve through chrome focus, which otherwise stays
-// on the main browser while the Notes context menu is open.
-export function installContextMenuFocusBridge(panelId: string): void {
+// Native edit commands normally resolve through chrome focus, which stays on
+// the main browser while the Notes context menu is open. Remote panel browsers
+// also need command forwarding because focus restoration happens too late.
+export function installContextMenuEditCommandBridge(panelId: string): void {
   const onCommand = (event: Event) =>
-    focusPanelBrowserForEditCommand(panelId, event);
+    handlePanelBrowserEditCommand(panelId, event);
   document.addEventListener("command", onCommand, true);
   onCleanup(() => document.removeEventListener("command", onCommand, true));
 }
@@ -128,7 +165,7 @@ export function ChromeSiteBrowser({ id, url, zoomLevel }: Panel) {
   const zoom = zoomLevel ?? panel.defaultFullZoom;
   const isProductionNotes = isProductionNotesPanel(url, panel.url);
   if (isNotesPanel(url)) {
-    installContextMenuFocusBridge(id);
+    installContextMenuEditCommandBridge(id);
   }
   if (zoom) {
     applyPanelZoomWhenReady(id, zoom);
