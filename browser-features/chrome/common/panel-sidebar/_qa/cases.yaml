@@ -56,3 +56,42 @@ items:
     expect: {initial: true, disabled: false, restored_disabled: false, enabled: true, restored_enabled: true}
     observation: Compare the live rail with floorp.panelSidebar.enabled on both external writes and clean restarts. Keep the horizontal tab strip visible and accessible throughout.
     cleanup: Quit the final browser and remove its disposable profile.
+
+  - id: builtin-items-visibility
+    spec: browser-features/pages-settings/test/integration/settings.test.ts
+    purpose: Users can move workspace visibility into panel sidebar settings and hide fixed built-in shortcuts without losing independent choices after restart.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: browser
+    fixture: fresh
+    steps:
+      - Start the exact candidate build with a disposable profile. Enable Workspaces and the panel sidebar. Record the factory workspace visibility state before changing it. Open Floorp Hub settings on the Workspace page and use the guidance link that points to the panel sidebar visibility setting. Block if the link opens the wrong route or loses the target setting.
+      - In Panel Sidebar settings confirm the built-in item order is Workspaces, Add-ons Manager, Passwords, then Firefox Settings. If the workspace rail entry is absent because visibility starts off, turn on Workspaces and confirm the entry appears. Confirm the three fixed shortcut buttons are visible in the browser rail.
+      - Turn off Workspaces and all three fixed shortcut switches one at a time. After each save inspect the live rail. Confirm only the corresponding item disappears, other built-in panels do not change, and the bottom shortcut container disappears after the last fixed shortcut is hidden.
+      - Restart the same profile normally. Confirm the same hidden state after restart, then re-enable only Passwords. Confirm only Passwords returns in the bottom container while Workspaces, Add-ons Manager and Firefox Settings remain hidden. Return to Workspace settings and confirm the workspace feature itself is still enabled.
+    expect:
+      criterion: The guidance link reaches Panel Sidebar settings at the workspace visibility control, and workspace visibility is off in the factory default state. Each switch controls only its own rail item immediately and after restart. When all three fixed shortcuts are off their shared bottom container is absent; re-enabling Passwords restores only Passwords. Workspaces remains enabled even while its sidebar entry is hidden.
+    observation: Record the exact build and profile type. Capture the initial rail, all-hidden rail, Passwords-only rail and the settings section after the restart. Use normalized visible-item tokens workspaces, addons-manager, passwords and firefox-settings in the checkpoint record. The initial checkpoint means the baseline after workspace visibility has been enabled, not the factory-default state. Record which switches were changed and any item that changed unexpectedly.
+    cleanup: Quit Floorp normally and remove the disposable profile.
+
+  - id: native-sidebar-redirect
+    spec: browser-features/chrome/common/panel-sidebar/test/nativeSidebarRedirect.test.ts
+    purpose: When prioritized, registered Bookmarks and History tools open in the panel sidebar instead of duplicating the Firefox sidebar, while the preference-off fallback remains native.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: browser
+    fixture: fresh
+    steps:
+      - Start the exact candidate build with a disposable profile. Enable the panel sidebar and keep the default Bookmarks and History static panels registered. In Panel Sidebar settings record that Prioritize panel sidebar tools is off by default, then turn it on. Keep the setting visible long enough to confirm it saves.
+      - Use the platform default keyboard shortcut for the Bookmarks sidebar (Ctrl+B on Linux and Windows, Cmd+B on macOS). Verify the panel sidebar opens Bookmarks and the Firefox native sidebar does not open beside or instead of it. Use the same Bookmarks shortcut again and verify the same command closes the panel sidebar rather than opening a duplicate native sidebar.
+      - Reopen Bookmarks with its shortcut, then use the platform default keyboard shortcut for the History sidebar (Ctrl+H on Linux and Windows, Cmd+Shift+H on macOS). Verify the panel sidebar switches to History instead of closing or opening the native sidebar. Use the same History shortcut again and verify it closes the panel sidebar.
+      - For the open-only menu surface, open a non-mapped native sidebar panel such as Synced Tabs. If necessary, use Sidebar customization to choose the horizontal-tabs mode that hides the launcher and replaces the panel title with the sidebar panel switcher (`sidebar.visibility=hide-launcher`). Use that panel-header switcher to open Bookmarks, invoke the same Bookmarks switcher command again while Bookmarks is already open, and verify open-only menu semantics keep it open instead of closing it. Do not use the Bookmarks toolbar visibility item or launcher buttons for this check because those surfaces use toggle semantics. After the assertion, close the redirected Bookmarks panel once with its keyboard shortcut before continuing.
+      - Turn off Prioritize panel sidebar tools. Use the Bookmarks shortcut and verify the native Firefox sidebar fallback opens Bookmarks. Leave that native sidebar open, turn the preference back on, use the Bookmarks shortcut again and verify redirection returns while the duplicate native Bookmarks sidebar closes. Open a second normal browser window and verify one redirected Bookmarks open there as well, then close that window. Restart the profile and repeat one redirected Bookmarks open/close cycle.
+    expect:
+      criterion: With prioritization on, the Bookmarks and History sidebar shortcuts never leave the Firefox native sidebar open for Bookmarks or History. The same tool toggles closed, a different registered tool switches panels, the panel-header switcher invocation remains open-only, the panel is closed before the fallback check, a second window redirects independently, and redirected Bookmarks behavior survives restart. With prioritization off, the Bookmarks shortcut uses the native sidebar fallback exactly as before.
+    observation: Record the exact build, OS, key events, visible sidebar type and selected static tool after each step. Use normalized sidebar tokens panel or native, tool tokens bookmarks or history, and state tokens opened or closed in the checkpoint record, including invocation order for the two switcher checks, the explicit close after them, and both halves of the post-restart cycle. Capture redirected Bookmarks, switched History, native fallback and the persisted priority setting after restart. Block if keyboard focus, the keybinding, or the open-only panel-header switcher cannot be established; do not substitute a toggle surface silently.
+    cleanup: Quit Floorp normally and remove the disposable profile.

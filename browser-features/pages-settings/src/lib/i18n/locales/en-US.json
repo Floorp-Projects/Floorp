@@ -515,6 +515,8 @@
         "overlayDescription": "Open the sidebar over the website without changing the website's size.",
         "openOnHover": "Open on mouse hover",
         "openOnHoverDescription": "Hover over a panel icon to preview it. Move away to hide it, or click the icon to keep it open. This also enables display over the page.",
+        "preferOverFirefoxSidebar": "Prioritize panel sidebar tools",
+        "preferOverFirefoxSidebarDescription": "When a tool such as Bookmarks or History is registered in the panel sidebar, keyboard shortcuts and menu actions open it in the panel sidebar instead of the Firefox sidebar.",
         "firefoxTitle": "Firefox Sidebar",
         "firefoxDescription": "Configure the Firefox sidebar for bookmarks, history, and extensions. These options also apply to the sidebar settings in UI Extensions.",
         "firefoxHoverDescription": "Hover over the sidebar edge to open the last selected tool. Move away to hide it, or click the edge to keep it open. A focused sidebar stays open. This also enables display over the page.",

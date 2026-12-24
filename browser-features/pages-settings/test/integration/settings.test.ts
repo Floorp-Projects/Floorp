@@ -12,6 +12,7 @@ import {
   executeCases,
   faults,
   input,
+  json,
   pause,
   prefs,
   runFixture,
@@ -534,6 +535,12 @@ export async function runPageTests() {
         PANEL,
         "showFirefoxSettingsShortcut",
       ],
+      [
+        "sidebar",
+        "prefer-over-firefox-sidebar",
+        PANEL,
+        "preferOverFirefoxSidebar",
+      ],
       ["webapps", "enable-pwa", "floorp.browser.ssb.enabled", ""],
       ["webapps", "show-toolbar", PWA, "showToolbar"],
       ["performance", "idle-memory-reclaim-enabled", MEMORY, "enabled"],
@@ -555,17 +562,65 @@ export async function runPageTests() {
     });
   }
   tests.push({
+    name: "Panel sidebar shortcut and redirect preferences coexist",
+    fn: async () => {
+      await route("features/sidebar", "#prefer-over-firefox-sidebar");
+      const preferTarget = !element<HTMLInputElement>(
+        "#prefer-over-firefox-sidebar",
+      ).checked;
+      await toggle(
+        "#prefer-over-firefox-sidebar",
+        PANEL,
+        "preferOverFirefoxSidebar",
+      );
+      const shortcutTarget = !element<HTMLInputElement>(
+        "#show-addons-manager-shortcut",
+      ).checked;
+      await toggle(
+        "#show-addons-manager-shortcut",
+        PANEL,
+        "showAddonsManagerShortcut",
+      );
+      await route("features/sidebar", "#prefer-over-firefox-sidebar");
+      assertEquals(
+        element<HTMLInputElement>("#prefer-over-firefox-sidebar").checked,
+        preferTarget,
+        "Redirect preference survives shortcut save and reload",
+      );
+      assertEquals(
+        element<HTMLInputElement>("#show-addons-manager-shortcut").checked,
+        shortcutTarget,
+        "Shortcut preference survives redirect save and reload",
+      );
+      assertEquals(
+        valueAt(PANEL, "preferOverFirefoxSidebar"),
+        preferTarget,
+        "Redirect preference is stored beside shortcut preferences",
+      );
+      assertEquals(
+        valueAt(PANEL, "showAddonsManagerShortcut"),
+        shortcutTarget,
+        "Shortcut preference is stored beside redirect preference",
+      );
+      assertEquals(
+        valueAt(PANEL, "futureKey"),
+        "keep",
+        "Unexposed panel settings survive cross-key saves",
+      );
+    },
+  });
+  tests.push({
     name: "Workspace sidebar visibility preserves workspace settings",
     fn: async () => {
       await route("features/sidebar", "#show-workspaces-sidebar");
-      const before = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      const before = json(WORKSPACES);
       const beforeEnabled = prefs.get("floorp.workspaces.enabled");
       await toggle(
         "#show-workspaces-sidebar",
         WORKSPACES,
         "manageOnBms",
       );
-      const after = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      const after = json(WORKSPACES);
       assertEquals(
         after.showWorkspaceNameOnToolbar,
         before.showWorkspaceNameOnToolbar,
@@ -664,15 +719,15 @@ export async function runPageTests() {
   tests.push({
     name: "Workspace settings save preserves moved sidebar visibility",
     fn: async () => {
-      const before = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      const before = json(WORKSPACES);
       await saveWorkspaceSettings({
         enabled: prefs.get("floorp.workspaces.enabled") === true,
         manageOnBms: !before.manageOnBms,
-        showWorkspaceNameOnToolbar: before.showWorkspaceNameOnToolbar,
+        showWorkspaceNameOnToolbar: before.showWorkspaceNameOnToolbar === true,
         closePopupAfterClick: !before.closePopupAfterClick,
-        exitOnLastTabClose: before.exitOnLastTabClose,
+        exitOnLastTabClose: before.exitOnLastTabClose === true,
       });
-      const after = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      const after = json(WORKSPACES);
       assertEquals(
         after.manageOnBms,
         before.manageOnBms,
