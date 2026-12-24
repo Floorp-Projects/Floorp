@@ -78,41 +78,64 @@ RECOVERED = re.compile(r"Flaky browser test passed on one fresh-profile retry: "
 BROWSER_JOBS = {"macos-integration", "Native Runtime / ubuntu-24.04"}
 
 
+def annotation_path(job):
+    prefix = f"https://api.github.com/repos/{REPOSITORY}/check-runs/"
+    match = re.fullmatch(re.escape(prefix) + "([1-9][0-9]*)", job["check_run_url"])
+    if not match:
+        raise ValueError("Invalid check run URL")
+    return f"check-runs/{match[1]}/annotations?per_page=100"
+
+
 def reliability(api=github_api):
+    try:
+        return _sample(api)
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return "## Browser CI reliability\n\nUnavailable: workflow metadata could not be read."
+
+
+def _sample(api):
     runs = api("actions/workflows/colocated_runner_test.yml/runs?status=completed&per_page=100")
     samples = [r for r in runs["workflow_runs"] if r["event"] in ("pull_request", "merge_group")][:20]
     files, counts = Counter(), Counter()
     waits = []
     for run in samples:
-        rid = int(run["id"])
-        page = api(f"actions/runs/{rid}/jobs?filter=all&per_page=100")
-        if page["total_count"] > len(page["jobs"]):
-            counts["partial"] += 1
-        for job in page["jobs"]:
-            if job["name"] not in BROWSER_JOBS or job["conclusion"] == "skipped":
-                continue
-            counts["jobs"] += 1
-            if job["runner_id"] and job["started_at"] and job["created_at"]:
-                start, created = (datetime.fromisoformat(job[k].replace("Z", "+00:00"))
-                                  for k in ("started_at", "created_at"))
-                waits.append(max(0, int((start - created).total_seconds())))
-            annotations = api(f"check-runs/{int(job['id'])}/annotations?per_page=100")
-            if len(annotations) == 100:
+        try:
+            rid = int(run["id"])
+            page = api(f"actions/runs/{rid}/jobs?filter=all&per_page=100")
+            if page["total_count"] > len(page["jobs"]):
                 counts["partial"] += 1
-            if not job["runner_id"] and any(
-                    a["message"].startswith("The job was not acquired by Runner of type hosted") for a in annotations):
-                counts["unassigned"] += 1
-            if job["conclusion"] == "failure":
-                counts["failed"] += 1
-            if job["run_attempt"] > 1:
-                counts["reruns"] += 1
-            recovered = {m[1] for a in annotations if (m := RECOVERED.fullmatch(a["message"]))
-                         and len(m[1]) <= 240}
-            files.update(recovered)
+            for job in page["jobs"]:
+                if job["name"] not in BROWSER_JOBS or job["conclusion"] == "skipped":
+                    continue
+                counts["jobs"] += 1
+                if job["runner_id"] and job["started_at"] and job["created_at"]:
+                    start, created = (datetime.fromisoformat(job[k].replace("Z", "+00:00"))
+                                      for k in ("started_at", "created_at"))
+                    waits.append(max(0, int((start - created).total_seconds())))
+                try:
+                    annotations = api(annotation_path(job))
+                except (KeyError, ValueError, TypeError):
+                    counts["missing"] += 1
+                    annotations = []
+                if len(annotations) == 100:
+                    counts["partial"] += 1
+                if not job["runner_id"] and any(
+                        a["message"].startswith("The job was not acquired by Runner of type hosted") for a in annotations):
+                    counts["unassigned"] += 1
+                if job["conclusion"] == "failure":
+                    counts["failed"] += 1
+                if job["run_attempt"] > 1:
+                    counts["reruns"] += 1
+                recovered = {m[1] for a in annotations if (m := RECOVERED.fullmatch(a["message"]))
+                             and len(m[1]) <= 240}
+                files.update(recovered)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            counts["incomplete"] += 1
     lines = ["## Browser CI reliability", "",
              f"Latest {len(samples)} completed PR and queue runs, {counts['jobs']} browser job attempts. "
              f"{counts['reruns']} reruns, {counts['unassigned']} unassigned, {counts['failed']} failed.",
              f"Maximum assigned job wait: {max(waits)} s." if waits else "No assigned wait samples.",
+             f"Incomplete runs: {counts['incomplete']}. Missing annotation sets: {counts['missing']}.",
              f"Possibly truncated pages: {counts['partial']}. Counts are diagnostic only.",
              "", "| File recovered on retry | Job attempts |", "| --- | ---: |"]
     lines.extend(f"| `{path}` | {n} |" for path, n in files.most_common(30))
