@@ -192,8 +192,10 @@ class QueueContract(unittest.TestCase):
         pattern, = flow["on"]["workflow_run"]["workflows"]
         self.assertFalse(set(source["name"]).intersection(r"\*?![]"))
         self.assertEqual(pattern, source["name"].replace("+", r"\+"))
-        self.assertIn("merge_group", source["on"])
+        self.assertEqual(source["on"]["merge_group"]["types"], ["checks_requested"])
         job = flow["jobs"]["queue"]
+        self.assertIn(f"github.event.workflow_run.path == '{q.CI}'", job["if"])
+        self.assertIn("github.event.workflow_run.head_repository.id == github.event.repository.id", job["if"])
         self.assertIn("github.event.workflow_run.event == 'merge_group'", job["if"])
         self.assertIn("startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/pr-')", job["if"])
         self.assertIn("github.ref_protected", job["if"])
