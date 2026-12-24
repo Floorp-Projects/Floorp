@@ -595,6 +595,23 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Failed")
         self.assertIn("Sidebar broken &lt;test&gt; &#64;user QA_DESIGN_V1:", row["body"])
 
+    def test_queue_listener_scope_excludes_measurement_producers(self):
+        import design_schema
+        def change(path):
+            return dict(filename=path, status="modified", additions=1, deletions=1,
+                        patch="@@ -1 +1 @@\n-old\n+new")
+        files = [change(".github/workflows/agentic_qa_queue.yml"),
+                 change("tools/agentic_qa/test_infra_checks.py"),
+                 change("tools/agentic_qa/test_queue_status.py")]
+        self.assertEqual(design_schema.offline_plan(files),
+                         dict(scope="offline-qa", infrastructure=list(design_schema.INFRASTRUCTURE)))
+        for path in (".github/workflows/colocated_runner_test.yml",
+                     ".github/workflows/qa_infrastructure.yml",
+                     ".github/workflows/agentic_qa_queue_copy.yml", "ui.ts"):
+            with self.subTest(path=path):
+                self.assertIsNone(design_schema.offline_plan(files + [change(path)]))
+        self.assertIsNone(design_schema.offline_plan([dict(files[0], status="added")]))
+
     async def test_signed_offline_scope(self):
         import design_schema
         row = dict(filename="tools/agentic_qa/controller.py", status="modified",
