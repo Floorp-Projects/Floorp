@@ -13,6 +13,7 @@ import {
   executeCases,
   faults,
   input,
+  inputAndBlur,
   json,
   pause,
   prefs,
@@ -77,33 +78,14 @@ async function gesture() {
   await route("features/gesture", '[data-setting="mouse-gesture-enabled"]');
 }
 
-// Wait for the controlled field to take focus before dispatching input.
-// Settings can remount the form while the previous toggle is being saved.
 async function commitUnloadNumber(
   selector: string,
   property: string,
   expected: number,
 ) {
   const key = "floorp.tabs.autoUnload";
-  await until(
-    () => document.querySelector(`${selector}:enabled`),
-    `${selector} not enabled`,
-    15_000,
-  );
-  const field = element<HTMLInputElement>(selector);
-  field.focus();
-  await until(
-    () => document.activeElement === field,
-    `${selector} not focused`,
-  );
   const before = writes.length;
-  await input(selector, String(expected));
-  assert(
-    field.isConnected && document.activeElement === field,
-    `${selector} lost focus during input`,
-  );
-  assertEquals(field.value, String(expected), `${selector} draft before blur`);
-  field.blur();
+  const field = await inputAndBlur(selector, String(expected));
   try {
     await until(
       () =>

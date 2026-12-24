@@ -140,6 +140,41 @@ export async function input(selector: string, value: string) {
   const target = element<HTMLInputElement | HTMLSelectElement>(selector);
   assert(!target.matches(":disabled"), `Disabled: ${selector}`);
   target.focus();
+  await dispatchEdit(target, value);
+}
+
+/** Exercise blur-committed inputs through one mounted, focused control. */
+export async function inputAndBlur(selector: string, value: string) {
+  await until(
+    () => document.querySelector(`${selector}:enabled`),
+    `${selector} not enabled`,
+    15_000,
+  );
+  const field = element<HTMLInputElement>(selector);
+  field.focus();
+  // Let the control finish its focus transition before changing the draft.
+  await pause();
+  await until(
+    () => field.isConnected && document.activeElement === field,
+    `${selector} not focused`,
+  );
+  await dispatchEdit(field, value);
+  assert(
+    field.isConnected && document.activeElement === field,
+    `${selector} lost focus during input`,
+  );
+  assert(
+    field.value === value,
+    `${selector} unexpected draft before blur: ${field.value}`,
+  );
+  field.blur();
+  return field;
+}
+
+async function dispatchEdit(
+  target: HTMLInputElement | HTMLSelectElement,
+  value: string,
+) {
   const prototype = target instanceof HTMLSelectElement
     ? HTMLSelectElement.prototype
     : HTMLInputElement.prototype;
