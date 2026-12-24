@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Packaged Notes native editing context-menu regression."""
+import platform
+import time
+
+from contract import check_stages
+from settings_ui import Mismatch
+
+
+KEY = "panel-sidebar.notes-context-menu"
+TEXT = "notes-qa-6024"
+SENTINEL = "notes-qa-not-copied"
+
+CHROME = """
+const w=window.wrappedJSObject, d=w.document, id=n=>d.getElementById(n),
+      panel=id('sidebar-panel-default-panel-notes'),
+      content=panel?.contentDocument,
+      editor=content?.querySelector('.ProseMirror'),
+      popup=id('contentAreaContextMenu'),
+      mac=Services.appinfo.OS==='Darwin',
+      visible=e=>!!e?.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+        e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0,
+      selectable=item=>popup?.state==='open' && !!item && popup.contains(item) &&
+        !item.disabled && !item.hidden && !item.collapsed && (visible(item) || mac);
+function setClipboard(value) {
+  Cc['@mozilla.org/widget/clipboardhelper;1']
+    .getService(Ci.nsIClipboardHelper).copyString(value);
+}
+function clipboardText() {
+  try {
+    const trans=Cc['@mozilla.org/widget/transferable;1'].createInstance(Ci.nsITransferable);
+    trans.init(null);
+    trans.addDataFlavor('text/plain');
+    Services.clipboard.getData(trans, Services.clipboard.kGlobalClipboard);
+    const data={};
+    trans.getTransferData('text/plain', data);
+    return data.value ? data.value.QueryInterface(Ci.nsISupportsString).data : null;
+  } catch {
+    return null;
+  }
+}
+"""
+
+
+def require(ok, label):
+    if not ok:
+        raise Mismatch(label)
+
+
+def until(label, probe, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        value = probe()
+        if value:
+            return value
+        time.sleep(.12)
+    raise Mismatch(label)
+
+
+def js(client, code, *args):
+    return client.script(CHROME + code, *args)
+
+
+def wait(client, label, expression, *args):
+    return until(label, lambda: js(client, "return (" + expression + ");", *args))
+
+
+def perform(client, source, actions):
+    client.command("WebDriver:PerformActions", {"actions": [{
+        "type": source,
+        "id": "notes-" + source,
+        **({"parameters": {"pointerType": "mouse"}} if source == "pointer" else {}),
+        "actions": actions,
+    }]})
+
+
+def pointer(client, x, y, button=0):
+    perform(client, "pointer", [
+        {"type": "pointerMove", "duration": 0, "origin": "viewport", "x": x, "y": y},
+        {"type": "pointerDown", "button": button},
+        {"type": "pointerUp", "button": 0 if button == 0 else button},
+    ])
+
+
+def keys(client, values):
+    actions = [{"type": "keyDown", "value": value} for value in values]
+    actions += [{"type": "keyUp", "value": value} for value in reversed(values)]
+    perform(client, "key", actions)
+
+
+def type_text(client, text):
+    perform(client, "key", [action for value in text
+                            for action in ({"type": "keyDown", "value": value},
+                                           {"type": "keyUp", "value": value})])
+
+
+def notes_point(client):
+    point = js(client, """
+        if (!panel || !editor) return null;
+        const outer=panel.getBoundingClientRect(), inner=editor.getBoundingClientRect();
+        if (!outer.width || !inner.width) return null;
+        return [Math.round(outer.left+inner.left+Math.min(48, inner.width/2)),
+                Math.round(outer.top+inner.top+Math.min(24, inner.height/2))];
+    """)
+    require(isinstance(point, list) and len(point) == 2 and all(type(v) is int and v >= 0 for v in point),
+            "missing-notes-point")
+    return point
+
+
+def page_point(client):
+    point = js(client, """
+        const browser=w.gBrowser?.selectedBrowser;
+        if (!browser) return null;
+        const rect=browser.getBoundingClientRect();
+        if (!rect.width || !rect.height) return null;
+        return [Math.round(rect.left+rect.width/2), Math.round(rect.top+rect.height/2)];
+    """)
+    require(isinstance(point, list) and len(point) == 2 and all(type(v) is int and v >= 0 for v in point),
+            "missing-page-point")
+    return point
+
+
+def wait_menu_closed(client):
+    wait(client, "notes-menu-open", "popup?.state !== 'open'")
+
+
+def open_menu(client, point):
+    x, y = point
+    pointer(client, x, y, 2)
+    wait(client, "missing-notes-context-menu", """
+        popup?.state==='open' && w.gContextMenu?.browser===panel
+    """)
+    state = js(client, """
+        return {
+          copy:selectable(id('context-copy')),
+          cut:selectable(id('context-cut')),
+          paste:selectable(id('context-paste')),
+          selectAll:selectable(id('context-selectall')),
+        };
+    """)
+    require(isinstance(state, dict) and set(state) == {"copy", "cut", "paste", "selectAll"},
+            "invalid-notes-menu-state")
+    return state
+
+
+def activate_notes_item(client, item_id):
+    activated = js(client, """
+        const item=id(arguments[0]);
+        if (!selectable(item) || w.gContextMenu?.browser !== panel) return false;
+        popup.activateItem(item);
+        return true;
+    """, item_id)
+    require(activated is True, "unavailable-" + item_id)
+    wait_menu_closed(client)
+
+
+def open_notes(ctx, client):
+    wait(client, "missing-notes-rail", """
+        !!Array.from(d.querySelectorAll('[data-panel-id="default-panel-notes"]')).find(visible)
+    """)
+    js(client, """
+        if (!visible(panel))
+          Array.from(d.querySelectorAll('[data-panel-id="default-panel-notes"]'))
+            .find(visible).click();
+    """)
+    wait(client, "missing-production-notes", """
+        panel?.currentURI?.spec==='chrome://noraneko-notes/content/index.html' &&
+        visible(panel) && content?.readyState==='complete' && visible(editor)
+    """)
+    ctx.capture("contact")
+    return js(client, """
+        return panel.getAttribute('type')==='content' && !panel.isRemoteBrowser &&
+          !panel.remoteType && panel.browsingContext?.currentWindowGlobal?.documentPrincipal?.isSystemPrincipal === true &&
+          typeof content.defaultView.ChromeUtils === 'object';
+    """) is True
+
+
+def create_note(client):
+    wait(client, "missing-new-note-control", """
+        !!content?.querySelector('[data-testid="notes-add"]')?.checkVisibility()
+    """)
+    js(client, "content.querySelector('[data-testid=notes-add]').click();")
+    wait(client, "new-note-editor-missing", "visible(editor) && editor.textContent===''")
+    x, y = notes_point(client)
+    pointer(client, x, y)
+    type_text(client, TEXT)
+    wait(client, "notes-text-not-entered", "editor.textContent===arguments[0]", TEXT)
+
+
+def select_all_with_keyboard(client):
+    x, y = notes_point(client)
+    pointer(client, x, y)
+    keys(client, [("\ue03d" if platform.system() == "Darwin" else "\ue009"), "a"])
+    wait(client, "notes-text-not-selected", "content.getSelection()?.toString()===arguments[0]", TEXT)
+
+
+def exercise_notes(ctx, client, stages):
+    select_all_with_keyboard(client)
+    menu = open_menu(client, notes_point(client))
+    stages["menu_open"] = True
+    stages["copy_enabled"] = menu["copy"] is True
+    js(client, "setClipboard(arguments[0]);", SENTINEL)
+    activate_notes_item(client, "context-copy")
+    wait(client, "notes-copy-not-written", "clipboardText()===arguments[0]", TEXT)
+    stages["copied"] = True
+
+    menu = open_menu(client, notes_point(client))
+    require(menu["cut"] is True, "cut-unavailable")
+    activate_notes_item(client, "context-cut")
+    wait(client, "notes-cut-not-applied",
+         "editor.textContent==='' && clipboardText()===arguments[0]", TEXT)
+    stages["cut"] = True
+    ctx.capture("cut")
+
+    x, y = notes_point(client)
+    pointer(client, x, y)
+    menu = open_menu(client, notes_point(client))
+    require(menu["paste"] is True, "paste-unavailable")
+    activate_notes_item(client, "context-paste")
+    wait(client, "notes-paste-not-applied", "editor.textContent===arguments[0]", TEXT)
+    stages["pasted_once"] = True
+    ctx.capture("paste")
+
+    menu = open_menu(client, notes_point(client))
+    require(menu["selectAll"] is True, "select-all-unavailable")
+    activate_notes_item(client, "context-selectall")
+    wait(client, "notes-select-all-not-applied", "content.getSelection()?.toString()===arguments[0]", TEXT)
+    stages["select_all"] = True
+    wait_menu_closed(client)
+
+
+def check_normal_page_menu(ctx, client):
+    first = ctx.pages.first
+    loaded = js(client, """
+        const principal=Services.scriptSecurityManager.getSystemPrincipal();
+        w.gBrowser.selectedBrowser.fixupAndLoadURIString(arguments[0], {triggeringPrincipal: principal});
+        return true;
+    """, first)
+    require(loaded is True, "normal-page-navigation-unavailable")
+    wait(client, "normal-page-not-loaded", """
+        w.gBrowser.selectedBrowser?.currentURI?.spec===arguments[0] &&
+        !w.gBrowser.selectedBrowser.webProgress.isLoadingDocument
+    """, first)
+    x, y = page_point(client)
+    pointer(client, x, y, 2)
+    wait(client, "missing-normal-page-menu", """
+        popup?.state==='open' && w.gContextMenu?.browser===w.gBrowser.selectedBrowser
+    """)
+    ordinary = js(client, """
+        return id('context-cut')?.hidden === true &&
+          id('context-copy')?.hidden === true &&
+          id('context-paste')?.hidden === true;
+    """)
+    require(ordinary is True, "normal-page-menu-changed")
+    keys(client, ["\ue00c"])
+    wait_menu_closed(client)
+    return True
+
+
+def run(ctx):
+    if ctx.key != KEY:
+        raise ValueError("Unsupported Notes case")
+    ctx.prefs["floorp.panelSidebar.enabled"] = True
+    stages = {}
+    with ctx.launch() as client:
+        stages["production_browser"] = open_notes(ctx, client)
+        create_note(client)
+        exercise_notes(ctx, client, stages)
+        stages["normal_page_menu"] = check_normal_page_menu(ctx, client)
+    try:
+        return dict(stages=check_stages(KEY, tuple(stages.items())))
+    except ValueError:
+        raise Mismatch("incorrect-notes-observations") from None

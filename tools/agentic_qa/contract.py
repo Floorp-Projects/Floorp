@@ -387,6 +387,9 @@ def history_checkpoints(data, key):
 # The values are observed before each transition, not reconstructed from
 # the final state. The independent observer also checks the PNGs.
 CHECKPOINTS = {
+    "panel-sidebar.notes-context-menu": dict(production_browser=True, menu_open=True,
+        copy_enabled=True, copied=True, cut=True, pasted_once=True, select_all=True,
+        normal_page_menu=True),
     "pwa.readonly-address": {
         phase + "_" + observation: True
         for phase in ("initial", "restarted")
@@ -427,6 +430,7 @@ CHECKPOINTS = {
 
 # Keep the main build/contact sheet and the named transition images separate.
 CHECKPOINT_VIEWS = {
+    "panel-sidebar.notes-context-menu": "cut paste",
     "pwa.readonly-address": "initial_selection initial_paste restarted_selection restarted_paste",
     "workspaces.archive-history": "before archived restored back forward activated second_back second_forward removed other",
     "workspaces.container-history": "last back_first blank forward_first forward_last",

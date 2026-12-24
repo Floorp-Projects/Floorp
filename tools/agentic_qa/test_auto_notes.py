@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Offline control-flow checks for the Notes context-menu scenario."""
+from contextlib import nullcontext
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import auto_notes as notes
+import browser
+from cases import PR, STABLE, _check
+from contract import check_stages
+from test_cases import TRACKED
+
+
+KEY = notes.KEY
+
+
+class NotesContextMenu(unittest.TestCase):
+    def test_dispatch_and_candidate_admission(self):
+        self.assertIs(browser.scenario_module(KEY), notes)
+        candidate = dict(TRACKED[KEY])
+        self.assertEqual(candidate["automation"], "browser")
+        self.assertIs(candidate["required"], True)
+        self.assertEqual(candidate["fixture"], "fresh")
+        self.assertEqual(set(candidate["modes"]), {"pr", "stable"})
+        self.assertEqual(set(candidate["targets"]), STABLE)
+        self.assertEqual(set(candidate["targets"]) & PR, PR)
+        self.assertEqual(
+            candidate["spec"],
+            "browser-features/chrome/common/panel-sidebar/test/chromeSiteBrowserContextMenu.test.ts",
+        )
+        candidate.pop("source")
+        _check(candidate, {candidate["spec"]})
+        for invalid in (dict(required=False), dict(automation="manual"), dict(key=KEY + "-typo")):
+            with self.assertRaises(ValueError):
+                _check(candidate | invalid, {candidate["spec"]})
+
+    def test_rejects_another_case_before_launching(self):
+        ctx = SimpleNamespace(key="panel-sidebar.unknown", prefs={}, launch=Mock())
+        with self.assertRaisesRegex(ValueError, "Unsupported Notes case"):
+            notes.run(ctx)
+        ctx.launch.assert_not_called()
+
+    def test_run_uses_one_launch_and_preserves_required_observations(self):
+        client = object()
+        calls = []
+
+        def open_notes(ctx, opened):
+            calls.append("open")
+            return True
+
+        def create(opened):
+            calls.append("create")
+
+        def exercise(ctx, opened, stages):
+            calls.append("exercise")
+            stages.update(menu_open=True, copy_enabled=True, copied=True, cut=True,
+                          pasted_once=True, select_all=True)
+
+        def page_menu(ctx, opened):
+            calls.append("page")
+            return True
+
+        ctx = SimpleNamespace(
+            key=KEY,
+            prefs={},
+            launch=Mock(side_effect=lambda: nullcontext(client)),
+        )
+        with patch.object(notes, "open_notes", open_notes), \
+                patch.object(notes, "create_note", create), \
+                patch.object(notes, "exercise_notes", exercise), \
+                patch.object(notes, "check_normal_page_menu", page_menu):
+            measured = notes.run(ctx)
+        self.assertEqual(calls, ["open", "create", "exercise", "page"])
+        self.assertEqual(ctx.launch.call_count, 1)
+        self.assertIs(ctx.prefs["floorp.panelSidebar.enabled"], True)
+        check_stages(KEY, tuple(measured["stages"].items()))
+
+    def test_right_click_uses_trusted_pointer_input(self):
+        client = Mock()
+        client.script.side_effect = [True, dict(copy=True, cut=True, paste=True, selectAll=True)]
+        state = notes.open_menu(client, [120, 240])
+        self.assertEqual(state["copy"], True)
+        command = client.command.call_args.args
+        self.assertEqual(command[0], "WebDriver:PerformActions")
+        actions = command[1]["actions"][0]["actions"]
+        self.assertEqual(actions[0]["x"], 120)
+        self.assertEqual(actions[1]["button"], 2)
+        self.assertIn("w.gContextMenu?.browser===panel", client.script.call_args_list[0].args[0])
+
+    def test_activation_waits_for_normal_popup_dismissal(self):
+        client = Mock()
+        client.script.side_effect = [True, True]
+        notes.activate_notes_item(client, "context-copy")
+        self.assertIn("popup.activateItem(item)", client.script.call_args_list[0].args[0])
+        self.assertIn("popup?.state !== 'open'", client.script.call_args_list[1].args[0])
+
+    def test_keyboard_selection_uses_the_platform_accelerator(self):
+        for system, accelerator in (("Linux", "\ue009"), ("Darwin", "\ue03d")):
+            with self.subTest(system=system), \
+                    patch.object(notes.platform, "system", return_value=system), \
+                    patch.object(notes, "notes_point", return_value=[1, 2]), \
+                    patch.object(notes, "pointer"), \
+                    patch.object(notes, "keys") as key_input, \
+                    patch.object(notes, "wait"):
+                notes.select_all_with_keyboard(Mock())
+                self.assertEqual(key_input.call_args.args[1], [accelerator, "a"])
+
+
+if __name__ == "__main__":
+    unittest.main()
