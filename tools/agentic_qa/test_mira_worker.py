@@ -634,11 +634,54 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                        "    continue-on-error: true", "    uses: ./changed.yml", "          exit 0"):
             self.assertIsNone(schema.offline_plan([dict(launcher, patch=patch.replace(day._MAC_SELECTOR, unsafe))]))
         for extra in ("\n@@ -21 +21 @@\n-  infrastructure:\n+  other:", "\n+    if: false"):
-            self.assertFalse(day.offline_paths([dict(launcher, patch=patch + extra)]))
-        self.assertFalse(day.offline_paths([dict(launcher, patch=patch.replace("outputs.mac", "outputs.linux"))]))
-        self.assertFalse(day.offline_paths([dict(launcher, patch=(
+            self.assertFalse(day.offline_only([dict(launcher, patch=patch + extra)]))
+        self.assertFalse(day.offline_only([dict(launcher, patch=patch.replace("outputs.mac", "outputs.linux"))]))
+        self.assertFalse(day.offline_only([dict(launcher, patch=(
             "@@ -10,2 +10,2 @@\n             --layer all \\\n-          deno task test \\\n"
             "+          FLOORP_CI_RETRY=collect deno task test \\"))]))
+
+    def test_host_runner_requires_retry_markers_and_appended_tests(self):
+        import daylight_scope as day
+
+        def fixture(suffix, *blocks):
+            patch, added, removed = [], 0, 0
+            for index, block in enumerate(blocks, 1):
+                rows = block.splitlines()
+                old = sum(not s.startswith("+") for s in rows)
+                new = sum(not s.startswith("-") for s in rows)
+                patch.extend([f"@@ -{index*30},{old} +{index*30},{new} @@", *rows])
+                added += len(rows) - old
+                removed += len(rows) - new
+            return dict(filename="tools/src/colocated_test_runner" + suffix, status="modified",
+                        additions=added, deletions=removed, patch="\n".join(patch))
+
+        runner = fixture(".ts",
+            "-async function main(batch?: string[]): Promise<number> {\n+const RETRY = 75;\n"
+            "+async function main(\n   const startedAt = new Date();",
+            '   try {\n+  if (retrying) logLines.push("[META] retry=true");',
+            "+      if (retrying && !exactCollection(browserCollection, targetRels)) {\n"
+            "+        throw new Error(\n       const browserResults = browserCollection.results;",
+            "       }\n       if (failed > 0) {\n         exitCode = 1;\n"
+            "+          if (retry.length) exitCode = RETRY;",
+            "-      if (await main(batch) !== 0) failed = true;\n"
+            "+        if (await retryBrowserFiles(retry)) failed = true;\n"
+            "     if (failed) Deno.exit(1);\n+    Deno.exit(await retryBrowserFiles(files));")
+        tests = fixture(".test.ts",
+            "   createWindowsAutoStartState,\n+  exactCollection,\n+  retryFiles,\n"
+            "+  rotateTestProfile,\n+  runWithRetry,",
+            '     "Previous test browser still listening",\n   );\n });\n'
+            '+Deno.test("retry", testRetry);\n+Deno.test("profile", testProfile);\n'
+            '+Deno.test("errors", () => assertRejects(failingRetry));')
+        self.assertTrue(day.offline_only([runner, tests]))
+        missing = dict(tests, patch=None)
+        self.assertFalse(day.offline_only([runner, missing]))
+        self.assertEqual(audit.policy_for([runner, missing]), audit.policy_for([runner, tests]))
+        for original, other, marker in ((runner, tests, "exitCode = RETRY"),
+                                        (runner, tests, "retry=true"),
+                                        (tests, runner, "assertRejects"),
+                                        (tests, runner, "rotateTestProfile")):
+            changed = dict(original, patch=original["patch"].replace(marker, "changed"))
+            self.assertFalse(day.offline_only([changed, other]))
 
     def test_launch_edits_require_complete_protocol_with_correct_order(self):
         import daylight_scope as day

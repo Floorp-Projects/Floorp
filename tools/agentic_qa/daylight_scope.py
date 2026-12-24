@@ -264,13 +264,9 @@ def _launch_contract():
 +            FLOORP_CI_RETRY=resume deno task test --layer all --timeout-ms 1800000 --startup-timeout-ms 180000
 +          fi"""),
         "coverage": ("const expectedTaskCount = lock.source.tests.totalTasks;", """-            const coverage = [...log.matchAll(
-+            let fullRun = log;
-+            try {
-+              fullRun = await Deno.readTextFile("logs/test/first-attempt.log");
-+              if (!fullRun.includes("[META] exitCode=75")) throw new Error("Missing retry request");
-+            } catch (error) {
-+              if (!(error instanceof Deno.errors.NotFound)) throw error;
-+            }
++            const retried = log.includes("[META] retry=true");
++            const fullRun = retried ? await Deno.readTextFile("logs/test/first-attempt.log") : log;
++            if (retried && !fullRun.trimEnd().endsWith("[META] exitCode=75")) throw new Error("Missing retry request");
 +            const coverage = [...fullRun.matchAll("""),
         "logs": ("_dist/ci-combined-browser-test.log", "-            logs/test/latest.log\n+            logs/test/*.log"),
     }
@@ -316,19 +312,20 @@ def _host_edits(row):
                 and sum(line.startswith('Deno.test("') for line in tests) >= 3
                 and any("assertRejects(" in line for line in tests)
                 and not any("Deno.exit" in line or ".ignore" in line for line in tests))
-    if (len(hunks) != 4 or row["additions"] > 250 or
+    if (len(hunks) != 5 or row["additions"] > 250 or
             removed != ["async function main(batch?: string[]): Promise<number> {",
                         "      if (await main(batch) !== 0) failed = true;"]):
         return False
-    helpers, collection, failure, dispatch = added
+    helpers, marker, collection, failure, dispatch = added
     return ("   const startedAt = new Date();" in hunks[0]
             and "const RETRY = 75;" in helpers and "async function main(" in helpers
-            and "       const browserResults = browserCollection.results;" in hunks[1]
+            and marker == ['  if (retrying) logLines.push("[META] retry=true");']
+            and "       const browserResults = browserCollection.results;" in hunks[2]
             and collection[:1] == ["      if (retrying && !exactCollection(browserCollection, targetRels)) {"]
             and "        throw new Error(" in collection
-            and hunks[2][1:3] == ["       if (failed > 0) {", "         exitCode = 1;"]
+            and hunks[3][1:3] == ["       if (failed > 0) {", "         exitCode = 1;"]
             and "          if (retry.length) exitCode = RETRY;" in failure
-            and "     if (failed) Deno.exit(1);" in hunks[3]
+            and "     if (failed) Deno.exit(1);" in hunks[4]
             and "        if (await retryBrowserFiles(retry)) failed = true;" in dispatch
             and "    Deno.exit(await retryBrowserFiles(files));" in dispatch
             and not any(re.search(r"Deno\.exit\s*\(\s*0|exitCode\s*=\s*0|Deno\.Command", line)
@@ -344,8 +341,6 @@ def offline_paths(changes):
                 and len(set(paths)) == len(paths) and set(paths) <= _HOST | {_INTEGRATION}
                 and (not _HOST.intersection(paths) or _HOST.issubset(paths))
                 and all(row.get("status") == "modified" and row.get("previous_filename") is None
-                        and _complete(row, scan=False, product=True)
-                        and (_launch_edits(row["patch"]) if row["filename"] == _INTEGRATION else _host_edits(row))
                         for row in changes))
     seen = set()
     for row in changes:
@@ -364,7 +359,12 @@ def offline_paths(changes):
 def offline_only(changes):
     return (offline_paths(changes)
             and all(_complete(row, scan=False, product=True) for row in changes)
-            and sum(len(row["patch"].encode()) for row in changes) <= 110000)
+            and sum(len(row["patch"].encode()) for row in changes) <= 110000
+            # Policy selection above must not depend on patch availability.
+            # Enforce patch shape here, after recovery and hunk count checks.
+            and all(_launch_edits(row["patch"]) if row["filename"] == _INTEGRATION
+                    else _host_edits(row) if row["filename"] in _HOST else True
+                    for row in changes))
 
 
 def floor(changes):
