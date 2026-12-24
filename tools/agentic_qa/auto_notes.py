@@ -149,23 +149,44 @@ def open_menu(client, point):
           copy:selectable(id('context-copy')),
           cut:selectable(id('context-cut')),
           paste:selectable(id('context-paste')),
+          pasteNoFormatting:selectable(id('context-paste-no-formatting')),
+          delete:selectable(id('context-delete')),
           selectAll:selectable(id('context-selectall')),
         };
     """)
-    require(isinstance(state, dict) and set(state) == {"copy", "cut", "paste", "selectAll"},
+    require(isinstance(state, dict) and
+            set(state) == {"copy", "cut", "paste", "pasteNoFormatting", "delete", "selectAll"},
             "invalid-notes-menu-state")
     return state
 
 
-def activate_notes_item(client, item_id):
-    activated = js(client, """
+def activate_menu_item(client, item_id, browser_guard, label):
+    activation = js(client, """
         const item=id(arguments[0]);
-        if (!selectable(item) || w.gContextMenu?.browser !== panel) return false;
-        popup.activateItem(item);
-        return true;
+        if (!selectable(item) || !(""" + browser_guard + """)) return null;
+        if (mac) {
+          popup.activateItem(item);
+          return {synthetic:true};
+        }
+        const rect=item.getBoundingClientRect();
+        if (rect.width>0 && rect.height>0) {
+          return {point:[Math.round(rect.left+rect.width/2),Math.round(rect.top+rect.height/2)],synthetic:false};
+        }
+        return null;
     """, item_id)
-    require(activated is True, "unavailable-" + item_id)
+    require(isinstance(activation, dict), label)
+    point = activation.get("point")
+    if point is not None:
+        require(isinstance(point, list) and len(point) == 2 and
+                all(type(v) is int and v >= 0 for v in point), label)
+        pointer(client, point[0], point[1])
+    else:
+        require(activation.get("synthetic") is True, label)
     wait_menu_closed(client)
+
+
+def activate_notes_item(client, item_id):
+    activate_menu_item(client, item_id, "w.gContextMenu?.browser === panel", "unavailable-" + item_id)
 
 
 def open_notes(ctx, client):
@@ -240,12 +261,33 @@ def exercise_notes(ctx, client, stages):
     activate_notes_item(client, "context-selectall")
     wait(client, "notes-select-all-not-applied", "content.getSelection()?.toString()===arguments[0]", TEXT)
     stages["select_all"] = True
-    wait_menu_closed(client)
+
+    menu = open_menu(client, notes_point(client))
+    require(menu["delete"] is True, "delete-unavailable")
+    activate_notes_item(client, "context-delete")
+    wait(client, "notes-delete-not-applied",
+         "editor.textContent==='' && clipboardText()===arguments[0]", TEXT)
+    stages["deleted"] = True
+
+    x, y = notes_point(client)
+    pointer(client, x, y)
+    menu = open_menu(client, notes_point(client))
+    require(menu["pasteNoFormatting"] is True, "paste-no-formatting-unavailable")
+    activate_notes_item(client, "context-paste-no-formatting")
+    wait(client, "notes-paste-no-formatting-not-applied", "editor.textContent===arguments[0]", TEXT)
+    stages["paste_no_formatting"] = True
 
 
 def select_normal_page_heading(client):
+    handle = js(client, """
+        const {NavigableManager}=ChromeUtils.importESModule(
+          'chrome://remote/content/shared/NavigableManager.sys.mjs');
+        return NavigableManager.getIdForBrowser(w.gBrowser?.selectedBrowser);
+    """)
+    require(isinstance(handle, str) and bool(handle), "missing-normal-page-handle")
     client.context("content")
     try:
+        client.switch(handle)
         point = client.script("""
             const heading=document.querySelector('h1');
             if (!heading) return null;
@@ -272,14 +314,8 @@ def select_normal_page_heading(client):
 
 
 def activate_page_item(client, item_id):
-    activated = js(client, """
-        const item=id(arguments[0]);
-        if (!selectable(item) || w.gContextMenu?.browser !== w.gBrowser.selectedBrowser) return false;
-        popup.activateItem(item);
-        return true;
-    """, item_id)
-    require(activated is True, "unavailable-page-" + item_id)
-    wait_menu_closed(client)
+    activate_menu_item(client, item_id, "w.gContextMenu?.browser === w.gBrowser.selectedBrowser",
+                       "unavailable-page-" + item_id)
 
 
 def check_normal_page_menu(ctx, client):

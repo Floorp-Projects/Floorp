@@ -3,7 +3,7 @@
 from contextlib import nullcontext
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import auto_notes as notes
 import browser
@@ -55,7 +55,8 @@ class NotesContextMenu(unittest.TestCase):
         def exercise(ctx, opened, stages):
             calls.append("exercise")
             stages.update(menu_open=True, copy_enabled=True, copied=True, cut=True,
-                          pasted_once=True, select_all=True)
+                          pasted_once=True, select_all=True, deleted=True,
+                          paste_no_formatting=True)
 
         def page_menu(ctx, opened):
             calls.append("page")
@@ -80,7 +81,10 @@ class NotesContextMenu(unittest.TestCase):
 
     def test_right_click_uses_trusted_pointer_input(self):
         client = Mock()
-        client.script.side_effect = [True, dict(copy=True, cut=True, paste=True, selectAll=True)]
+        client.script.side_effect = [
+            True,
+            dict(copy=True, cut=True, paste=True, pasteNoFormatting=True, delete=True, selectAll=True),
+        ]
         state = notes.open_menu(client, [120, 240])
         self.assertEqual(state["copy"], True)
         command = client.command.call_args.args
@@ -90,12 +94,31 @@ class NotesContextMenu(unittest.TestCase):
         self.assertEqual(actions[1]["button"], 2)
         self.assertIn("w.gContextMenu?.browser===panel", client.script.call_args_list[0].args[0])
 
-    def test_activation_waits_for_normal_popup_dismissal(self):
+    def test_activation_uses_a_trusted_click_when_geometry_is_available(self):
         client = Mock()
-        client.script.side_effect = [True, True]
-        notes.activate_notes_item(client, "context-copy")
-        self.assertIn("popup.activateItem(item)", client.script.call_args_list[0].args[0])
-        self.assertIn("popup?.state !== 'open'", client.script.call_args_list[1].args[0])
+        client.script.return_value = dict(point=[120, 240], synthetic=False)
+        with patch.object(notes, "pointer") as pointer_input, \
+                patch.object(notes, "wait_menu_closed") as closed:
+            notes.activate_notes_item(client, "context-copy")
+        pointer_input.assert_called_once_with(client, 120, 240)
+        closed.assert_called_once_with(client)
+
+    def test_activation_allows_only_the_macos_native_menu_fallback(self):
+        client = Mock()
+        client.script.return_value = dict(synthetic=True)
+        with patch.object(notes, "pointer") as pointer_input, \
+                patch.object(notes, "wait_menu_closed"):
+            notes.activate_notes_item(client, "context-copy")
+        pointer_input.assert_not_called()
+        self.assertIn("popup.activateItem(item)", client.script.call_args.args[0])
+
+    def test_normal_page_selection_explicitly_binds_the_selected_content(self):
+        client = Mock()
+        client.script.side_effect = ["selected-handle", [30, 40], [100, 200]]
+        point = notes.select_normal_page_heading(client)
+        self.assertEqual(point, [130, 240])
+        client.switch.assert_called_once_with("selected-handle")
+        self.assertEqual([call.args[0] for call in client.context.call_args_list], ["content", "chrome"])
 
     def test_keyboard_selection_uses_the_platform_accelerator(self):
         for system, accelerator in (("Linux", "\ue009"), ("Darwin", "\ue03d")):
