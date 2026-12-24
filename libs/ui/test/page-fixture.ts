@@ -251,14 +251,25 @@ export async function runFixture(url: string) {
       triggeringPrincipal: host.Services.scriptSecurityManager
         .getSystemPrincipal(),
     });
-    await until(
-      () => {
-        manager.sendAsyncMessage(request);
-        return serializedReport?.includes('"status":"done"');
-      },
-      "UI fixture did not finish",
-      110000,
-    );
+    try {
+      await until(
+        () => {
+          manager.sendAsyncMessage(request);
+          return serializedReport?.includes('"status":"done"');
+        },
+        "UI fixture did not finish",
+        110000,
+      );
+    } catch (error) {
+      if (!serializedReport) throw error;
+      const partial = JSON.parse(serializedReport) as UiTestReport;
+      const last = partial.results.at(-1)?.name ?? "none";
+      const firstFailure = partial.results.find((result) => !result.ok)?.name ??
+        "none";
+      throw new Error(
+        `${error}: completed=${partial.results.length}, last=${last}, first failure=${firstFailure}`,
+      );
+    }
     const report = JSON.parse(serializedReport!) as UiTestReport;
     const failures = report.results.filter((result) => !result.ok);
     assert(report.results.length > 0, "No UI checks executed");
