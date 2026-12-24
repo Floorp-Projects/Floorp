@@ -446,13 +446,15 @@ jobs:
             _dist/profile/test/nora-tests-control.json \
             logs/test/latest.log
 
-          FLOORP_CI_RETRY=collect deno task test \
+          export FLOORP_CI_RETRY=collect
+          deno task test \
             --layer all \
             --timeout-ms 1800000 \
             --startup-timeout-ms 180000 \
             --no-autostart \
             > _dist/ci-combined-browser-test.log 2>&1 &
           TEST_PID=$!
+          unset FLOORP_CI_RETRY
 
           kill_process_tree() {
             local root_pid="$1"
