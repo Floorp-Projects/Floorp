@@ -354,6 +354,14 @@ class Controller(unittest.TestCase):
             self.assertEqual(result, dict(mode="waiting", pr=9, integration=45))
             select.assert_called_once_with({}, 9, MAIN, HEAD, pending=True)
             collect.assert_not_called()
+            with patch.dict(os.environ, GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT=str(ATTEMPT),
+                            GITHUB_SHA=MAIN, SOURCE_RUN="42", BUNDLE=""), patch("sys.argv", ["ci", "prepare"]):
+                ci.main()
+            self.assertEqual(read_json(ci.ARTIFACT / "waiting.json", 1024), result)
+            emitted = Path(os.environ["GITHUB_OUTPUT"]).read_text(encoding="utf8").splitlines()
+            self.assertIn("waiting=45", emitted)
+            self.assertIn("pr=9", emitted)
+            self.assertFalse((ci.ARTIFACT / "offline.json").exists())
             select.return_value = ((45, 1, HEAD), "completed")
             self.assertIsNone(ci.pending_integration(9, MAIN, HEAD))
             select.side_effect = ValueError("invalid run")

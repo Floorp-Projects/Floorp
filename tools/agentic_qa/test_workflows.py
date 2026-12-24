@@ -347,6 +347,17 @@ class Workflows(unittest.TestCase):
         self.assertIn("device_delivery.py", docs)
         self.assertIn("AGENTIC_QA_DEVICE_PUBLIC_KEY", docs)
 
+    def test_deferred_artifact_and_status_use_the_same_intake(self):
+        flow = workflow("agentic_qa")
+        plan = flow["jobs"]["plan"]
+        upload, = [s for s in plan["steps"] if s.get("id") == "upload"]
+        self.assertIn("format('qa-waiting-{0}-{1}-{2}', github.run_id, steps.intake.outputs.pr, "
+                      "steps.intake.outputs.waiting)", upload["with"]["name"])
+        self.assertEqual(plan["outputs"]["waiting"], "${{ steps.intake.outputs.waiting }}")
+        self.assertEqual(flow["on"]["workflow_call"]["outputs"]["waiting"]["value"], "${{ jobs.plan.outputs.waiting }}")
+        env = workflow("agentic_qa_pr")["jobs"]["status"]["steps"][0]["env"]
+        self.assertIn("needs.qa.result == 'success' && needs.qa.outputs.waiting", env["WAITING"])
+
     def test_scope_annotation_cannot_turn_a_failed_intake_into_a_pass(self):
         steps = workflow("agentic_qa")["jobs"]["plan"]["steps"]
         intake, = [s for s in steps if s.get("id") == "intake"]

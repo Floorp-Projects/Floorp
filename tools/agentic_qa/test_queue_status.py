@@ -241,6 +241,46 @@ class Recovery(unittest.TestCase):
     def target(self):
         return q.recovery_target(self.run, "enforce", BASE)
 
+    def test_both_completion_orders_scheduled_fallback_and_last_second_change(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
+        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
+                                     GITHUB_REPOSITORY=q.REPOSITORY, GITHUB_EVENT_NAME="workflow_run",
+                                     GITHUB_REF="refs/heads/main", GITHUB_REF_PROTECTED="true", QA_ROLLOUT="enforce"))
+        self.enterContext(patch.object(q, "current_main", return_value=BASE))
+        send = self.enterContext(patch.object(q, "gh"))
+        self.api["actions/runs/7"] = self.run
+
+        def lookup(endpoint):
+            if endpoint.startswith("actions/workflows/"):
+                return dict(workflow_runs=[self.run])
+            return self.api[endpoint]
+        self.enterContext(patch.object(q, "github_api", side_effect=lookup))
+
+        def dispatch(source):
+            send.reset_mock()
+            path.write_bytes(canonical(dict(action="completed", workflow_run=source)))
+            q.recover()
+
+        qa = dict(id=23, path=q.PR_QA, event="workflow_run")
+        self.run.update(status="in_progress")
+        dispatch(qa)
+        send.assert_not_called()
+        self.run.update(status="completed")
+        dispatch(self.run)
+        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        with patch.dict(self.status, description="Evaluating current PR and test design"):
+            dispatch(self.run)
+            send.assert_not_called()
+        for source in [qa, dict(id=99, path=q.CI, event="schedule")]:
+            dispatch(source)
+            send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        self.writer.side_effect = [1, 2]
+        dispatch(self.run)
+        send.assert_not_called()
+        self.run.update(conclusion="failure")
+        dispatch(self.run)
+        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/jobs/8/rerun")
+
     def test_only_current_pending_qa_once(self):
         self.assertEqual(self.target(), "runs/23/rerun")
         for obj, field, bad in [(self.status, "state", "failure"), (self.status, "description", "Waiting for integration 8"),
@@ -271,8 +311,15 @@ class Recovery(unittest.TestCase):
         self.run.update(run_attempt=2)
         self.assertIsNone(self.target())
         self.run.update(conclusion="success")
-        self.jobs.side_effect = [[self.mac, dict(name="infrastructure / measure", id=10, conclusion="success")],
-                                 [dict(name="macos-integration", conclusion="success")]]
-        self.assertEqual(self.target(), "jobs/10/rerun")
+        self.status["state"] = "pending"
+        measure = dict(name="infrastructure / measure", id=10, conclusion="success")
+        attempts = [[self.mac, measure], [dict(name="macos-integration", conclusion="success"), dict(measure, id=11)]]
+        self.jobs.side_effect = attempts * 2
+        artifacts = self.api["actions/runs/7/artifacts?per_page=100"] = dict(
+            total_count=1, artifacts=[dict(name="qa-infrastructure-7-1")])
+        self.assertEqual(self.target(), "jobs/11/rerun")
+        artifacts["artifacts"][0]["name"] = "qa-infrastructure-7-2"
+        self.assertEqual(self.target(), "runs/23/rerun")
         self.run.update(run_attempt=3)
+        self.writer.return_value = 2
         self.assertIsNone(self.target())

@@ -252,8 +252,12 @@ def recovery_target(run, mode, base):
                 retried = evidence._pages(f"actions/runs/{rid}/attempts/2/jobs?per_page=100", "jobs")
                 if not any(j["name"] == "macos-integration" and j["conclusion"] == "success" for j in retried):
                     return
-                measures = [j for j in jobs if j["name"] == "infrastructure / measure"]
-                if (not any(j["name"] == "infrastructure / measure" for j in retried)
+                # GitHub copies even untouched jobs into the new attempt with
+                # new IDs. The job result alone says nothing about artifact age.
+                measures = [j for j in retried if j["name"] == "infrastructure / measure"]
+                artifacts = github_api(f"actions/runs/{rid}/artifacts?per_page=100")
+                require(len(artifacts["artifacts"]) == artifacts["total_count"], "Incomplete artifact inventory")
+                if (not any(a["name"] == f"qa-infrastructure-{rid}-{attempt}" for a in artifacts["artifacts"])
                         and len(measures) == 1 and positive(measures[0]["id"])
                         and measures[0]["conclusion"] == "success"):
                     return f"jobs/{measures[0]['id']}/rerun"
