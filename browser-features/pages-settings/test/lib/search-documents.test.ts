@@ -37,6 +37,9 @@ const tests: TestCase[] = [
                 toolbar: "Show workspace name on toolbar",
                 showWorkspaceNameOnToolbar:
                   "Show workspace name next to the icon",
+                manageOnBms: "Manage workspaces on Floorp sidebar",
+                manageOnBmsDescription:
+                  "You won't be able to manage workspaces using the toolbar button.",
               },
             },
           },
@@ -66,6 +69,14 @@ const tests: TestCase[] = [
         workspace!.route,
         "/features/workspaces",
         "Existing deep link remains stable",
+      );
+      assert(
+        !workspace!.textContent.includes("Manage workspaces on Floorp sidebar"),
+        "Removed visibility setting label is not indexed for the old page",
+      );
+      assert(
+        !workspace!.textContent.includes("toolbar button"),
+        "Removed toolbar restriction description is not indexed",
       );
       const contextMenu = documents.find((document) =>
         document.id === "context-menu"
