@@ -205,7 +205,11 @@ def unassigned(job):
             and job["conclusion"] == "cancelled" and job["steps"] == []
             and not job["runner_name"] and not job["runner_id"] and positive(job["id"])):
         return False
-    annotations = github_api(f"check-runs/{job['id']}/annotations?per_page=100")
+    prefix = f"https://api.github.com/repos/{REPOSITORY}/check-runs/"
+    check = re.fullmatch(re.escape(prefix) + "([1-9][0-9]*)", job.get("check_run_url") or "")
+    if not check:
+        return False
+    annotations = github_api(f"check-runs/{check[1]}/annotations?per_page=100")
     return any(a["message"] == "The job was not acquired by Runner of type hosted even after multiple attempts"
                for a in annotations)
 

@@ -222,13 +222,14 @@ class Recovery(unittest.TestCase):
         self.pr = dict(state="open", head=dict(sha=HEAD), base=dict(sha=BASE, ref="main"))
         self.status = dict(context=q.CONTEXT["enforce"], state="pending", target_url=q.RUNS+"23",
                            creator=dict(id=41898282, login="github-actions[bot]"), description="Waiting for integration 7")
-        self.mac = dict(id=8, name="macos-integration", steps=[], runner_name="", runner_id=0,
+        self.mac = dict(check_run_url=f"https://api.github.com/repos/{q.REPOSITORY}/check-runs/80",
+                        id=8, name="macos-integration", steps=[], runner_name="", runner_id=0,
                         labels=["macos-26-intel"], conclusion="cancelled")
         self.marker = dict(name="qa-waiting-23-9-7", expired=False, workflow_run=dict(id=23, head_sha=BASE))
         self.api = {
             "pulls/9": self.pr, f"commits/{HEAD}/statuses?per_page=100": [self.status],
             "actions/runs/23/artifacts?per_page=100": dict(artifacts=[self.marker]),
-            "check-runs/8/annotations?per_page=100": [
+            "check-runs/80/annotations?per_page=100": [
                 dict(message="The job was not acquired by Runner of type hosted even after multiple attempts")],
         }
         self.enterContext(patch.object(q, "github_api", side_effect=self.api.__getitem__))
@@ -303,10 +304,11 @@ class Recovery(unittest.TestCase):
         self.status["state"] = "success"
         self.assertEqual(self.target(), "jobs/8/rerun")
         for field, value in [("steps", [{}]), ("runner_id", 42), ("conclusion", "failure"),
-                             ("runner_name", "hosted"), ("labels", ["self-hosted"])]:
+                             ("runner_name", "hosted"), ("labels", ["self-hosted"]),
+                             ("check_run_url", "https://example.org/check-runs/80"), ("check_run_url", None)]:
             with self.subTest(field=field), patch.dict(self.mac, {field: value}):
                 self.assertIsNone(self.target())
-        with patch.dict(self.api, {"check-runs/8/annotations?per_page=100": []}):
+        with patch.dict(self.api, {"check-runs/80/annotations?per_page=100": []}):
             self.assertIsNone(self.target())
         self.run.update(run_attempt=2)
         self.assertIsNone(self.target())
@@ -314,7 +316,14 @@ class Recovery(unittest.TestCase):
         self.status["state"] = "pending"
         measure = dict(name="infrastructure / measure", id=10, conclusion="success")
         attempts = [[self.mac, measure], [dict(name="macos-integration", conclusion="success"), dict(measure, id=11)]]
-        self.jobs.side_effect = attempts * 2
+        pages = {f"actions/runs/7/attempts/{i}/jobs?per_page=100": rows
+                 for i, rows in enumerate(attempts, 1)}
+
+        def lookup(endpoint, key):
+            self.assertEqual(key, "jobs")
+            return pages[endpoint]
+
+        self.jobs.side_effect = lookup
         artifacts = self.api["actions/runs/7/artifacts?per_page=100"] = dict(
             total_count=1, artifacts=[dict(name="qa-infrastructure-7-1")])
         self.assertEqual(self.target(), "jobs/11/rerun")
