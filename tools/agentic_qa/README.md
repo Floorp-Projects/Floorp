@@ -270,6 +270,24 @@ a linked same-repository run, the exact current merge ref and SHA, a verified
 comparison and current parents. Bind all three revisions through final
 status. Preserve an outdated run and build against current main.
 
+### Diagnosing a missing queue result
+
+1. Find the integration run for the current `merge_group` SHA. A successful
+   PR run alone cannot satisfy the queue. After integration completes,
+   look for **Queue Agentic QA** on protected `main`. Its run is attached
+   to the base, while its commit status targets the queued SHA.
+2. If there is no run, compare the integration workflow's `name` with the
+   listener on the default branch. GitHub interprets
+   [workflow names as globs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_runworkflows).
+   Preserve the literal plus as `\+` in a single-quoted YAML string.
+3. A skipped queue job is expected after ordinary PR or push runs. For a
+   queue event, check the source path, repository ID, queue ref, protected
+   base and rollout mode in the job condition.
+4. If verification fails, inspect the latest PR status and its receipt,
+   the live queue entry and the tree IDs. For signed infrastructure QA,
+   check the current review and the measurement artifact for the latest
+   integration attempt. A new queue entry needs its own verification.
+
 ## Product isolation
 
 Gate jobs use the protected runner code. Trial code comes from the PR and
