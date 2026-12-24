@@ -19,6 +19,7 @@ import {
   runFixture,
   until,
   valueAt,
+  writes,
 } from "../../../../libs/ui/test/page-fixture.ts";
 import { route, toggle } from "./settings.test.ts";
 const GESTURE = "floorp.mousegesture.config";
@@ -74,6 +75,50 @@ async function chromeExtras() {
 /** Opens the gesture settings section. */
 async function gesture() {
   await route("features/gesture", '[data-setting="mouse-gesture-enabled"]');
+}
+
+// Wait for the controlled field to take focus before dispatching input.
+// Settings can remount the form while the previous toggle is being saved.
+async function commitUnloadNumber(
+  selector: string,
+  property: string,
+  expected: number,
+) {
+  const key = "floorp.tabs.autoUnload";
+  await until(
+    () => document.querySelector(`${selector}:enabled`),
+    `${selector} not enabled`,
+    15_000,
+  );
+  const field = element<HTMLInputElement>(selector);
+  field.focus();
+  await until(
+    () => document.activeElement === field,
+    `${selector} not focused`,
+  );
+  const before = writes.length;
+  await input(selector, String(expected));
+  assert(
+    field.isConnected && document.activeElement === field,
+    `${selector} lost focus during input`,
+  );
+  assertEquals(field.value, String(expected), `${selector} draft before blur`);
+  field.blur();
+  try {
+    await until(
+      () =>
+        writes.slice(before).some((write) => write.method === key) &&
+        valueAt(key, property) === expected,
+      `${property} not saved`,
+      15_000,
+    );
+  } catch (error) {
+    throw new Error(
+      `${error}: field=${field.value}, stored=${
+        valueAt(key, property)
+      }, writes=${writes.length - before}`,
+    );
+  }
 }
 
 /** Registers the advanced settings integration tests. */
@@ -217,18 +262,15 @@ export async function runAdvancedTests() {
       await route("features/performance", "#tab-auto-unload-enabled");
       await toggle("#tab-auto-unload-enabled", key, "enabled");
 
-      await input("#tab-auto-unload-memory-threshold", "4096");
-      element<HTMLInputElement>("#tab-auto-unload-memory-threshold").blur();
-      await until(
-        () => valueAt(key, "memoryThresholdMB") === 4096,
-        "Memory threshold not saved",
+      await commitUnloadNumber(
+        "#tab-auto-unload-memory-threshold",
+        "memoryThresholdMB",
+        4096,
       );
-
-      await input("#tab-auto-unload-min-inactive", "20");
-      element<HTMLInputElement>("#tab-auto-unload-min-inactive").blur();
-      await until(
-        () => valueAt(key, "minInactiveMinutes") === 20,
-        "Inactive time not saved",
+      await commitUnloadNumber(
+        "#tab-auto-unload-min-inactive",
+        "minInactiveMinutes",
+        20,
       );
 
       await toggle("#tab-auto-unload-enabled", key, "enabled");

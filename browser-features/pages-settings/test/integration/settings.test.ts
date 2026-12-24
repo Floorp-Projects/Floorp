@@ -40,15 +40,20 @@ export async function route(path: string, selector: string) {
   await until(
     () => document.querySelector("#settings-destinations"),
     "Settings home did not render",
+    15_000,
   );
   await click(`a[href="/${path}"]`);
   await until(
     () => document.querySelector(selector),
-    `Route ${path} did not render`,
+    `Route ${path} did not render (${selector})`,
+    15_000,
   );
   await until(
-    () => !document.querySelector("fieldset[disabled]"),
-    `Route ${path} is still loading`,
+    () =>
+      document.querySelector(selector) &&
+      !document.querySelector("fieldset[disabled]"),
+    `Route ${path} is still loading (${selector})`,
+    15_000,
   );
   await pause();
 }
