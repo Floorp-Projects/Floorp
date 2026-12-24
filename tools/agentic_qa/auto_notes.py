@@ -29,6 +29,20 @@ function setClipboard(value) {
 function clearClipboard() {
   Services.clipboard.emptyClipboard(Services.clipboard.kGlobalClipboard);
 }
+function setHtmlClipboard(html, text) {
+  const supports=value=>{
+    const str=Cc['@mozilla.org/supports-string;1'].createInstance(Ci.nsISupportsString);
+    str.data=value;
+    return str;
+  };
+  const trans=Cc['@mozilla.org/widget/transferable;1'].createInstance(Ci.nsITransferable);
+  trans.init(null);
+  trans.addDataFlavor('text/html');
+  trans.setTransferData('text/html', supports(html));
+  trans.addDataFlavor('text/plain');
+  trans.setTransferData('text/plain', supports(text));
+  Services.clipboard.setData(trans, null, Services.clipboard.kGlobalClipboard);
+}
 function clipboardText() {
   try {
     const trans=Cc['@mozilla.org/widget/transferable;1'].createInstance(Ci.nsITransferable);
@@ -273,8 +287,10 @@ def exercise_notes(ctx, client, stages):
     pointer(client, x, y)
     menu = open_menu(client, notes_point(client))
     require(menu["pasteNoFormatting"] is True, "paste-no-formatting-unavailable")
+    js(client, "setHtmlClipboard(arguments[0], arguments[1]);", "<strong>" + TEXT + "</strong>", TEXT)
     activate_notes_item(client, "context-paste-no-formatting")
-    wait(client, "notes-paste-no-formatting-not-applied", "editor.textContent===arguments[0]", TEXT)
+    wait(client, "notes-paste-no-formatting-not-applied",
+         "editor.textContent===arguments[0] && !editor.querySelector('strong,b,em,i,u,s,span')", TEXT)
     stages["paste_no_formatting"] = True
 
 
