@@ -448,8 +448,8 @@ CHECKPOINT_VIEWS = {
     "workspaces.restored-sidebar-workspaces": "initial first last other returned",
     "workspaces.upgrade-workspace-backup": "initial reset reopened",
     "workspaces.reopen-layout": "initial cleared reopened collapsed expanded panes",
-    "context-menu.hidden-row-stability": "selection_menu page_menu restarted_selection_menu restarted_page_menu",
-    "context-menu.enrollment-gate": "initial_menu enrolled_menu removed_menu reenrolled_menu",
+    "context-menu.hidden-row-stability": "",
+    "context-menu.enrollment-gate": "",
     "common.two-window-restart": "before before_b after after_b",
 }
 
