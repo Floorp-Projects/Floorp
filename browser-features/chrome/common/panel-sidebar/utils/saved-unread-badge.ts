@@ -62,8 +62,14 @@ export function savedUnreadBadgeForPanel(panel: Panel) {
   return {
     count: /^(?:[1-9][0-9]?|99\+)$/.test(count) ? count : "",
     write(count: string): void {
-      if (count) Services.prefs.setStringPref(name, prefix + count);
-      else removeSavedUnreadBadge(panel.id);
+      // Read profile-wide storage, not a window-local cached count. Another
+      // window may have cleared or updated it since this button last polled.
+      const current = Services.prefs.getStringPref(name, "");
+      if (count) {
+        if (current !== prefix + count) {
+          Services.prefs.setStringPref(name, prefix + count);
+        }
+      } else if (current) removeSavedUnreadBadge(panel.id);
     },
   };
 }

@@ -124,14 +124,18 @@ export async function addPanel(panel: Panel): Promise<void> {
   await changePanelsList((panels) => [...panels, panel]);
 }
 
-/** Save the Hub edit while keeping the latest startup opt-in from browser chrome. */
+/** Keep startup consent only while the destination and container are unchanged. */
 export async function updatePanel(updatedPanel: Panel): Promise<void> {
   await changePanelsList((panels) =>
     panels.map((panel) =>
       panel.id === updatedPanel.id
         ? {
           ...updatedPanel,
-          loadAtStartupForBadges: panel.loadAtStartupForBadges,
+          loadAtStartupForBadges: panel.type === updatedPanel.type &&
+              panel.url === updatedPanel.url &&
+              (panel.userContextId ?? 0) === (updatedPanel.userContextId ?? 0)
+            ? panel.loadAtStartupForBadges
+            : false,
         }
         : panel
     )

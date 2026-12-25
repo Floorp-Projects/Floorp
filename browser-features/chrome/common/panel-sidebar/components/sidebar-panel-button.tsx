@@ -75,7 +75,7 @@ export function PanelSidebarButton(props: {
     let awaitingLiveCount = !!savedCount;
     let sawEligiblePage = false;
     const saveCount = (count: string) => {
-      if (!saved || savedCount === count) return;
+      if (!saved) return;
       saved.write(count);
       savedCount = count;
     };

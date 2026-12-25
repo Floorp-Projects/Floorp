@@ -70,6 +70,14 @@ export class CPanelSidebar {
     this.owner = getOwner();
     const exec = () => {
       createEffect(() => {
+        const ids = new Set(panelSidebarData().map((panel) => panel.id));
+        // Hub writes are observed in every owning window. Dispose pages whose
+        // configuration was removed, even if they were only preloaded.
+        for (const id of this.panelDisposers.keys()) {
+          if (!ids.has(id)) this.unloadPanel(id);
+        }
+      });
+      createEffect(() => {
         // Only clear selection marker from sidebar panels (not workspaces).
         const currentCheckedPanels = Array.from(
           document?.querySelectorAll(

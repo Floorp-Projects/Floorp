@@ -16,6 +16,7 @@ import {
   input,
   json,
   pause,
+  prefs,
   runFixture,
   until,
 } from "../../../../libs/ui/test/page-fixture.ts";
@@ -30,6 +31,125 @@ export async function runManagementTests() {
     15000,
   );
   const tests: TestCase[] = [{
+    name:
+      "Startup consent follows the destination and container, not just the ID",
+    fn: async () => {
+      const data = await import("../../src/app/sidebar/dataManager.ts");
+      const key = "floorp.panelSidebar.data";
+      const previous = prefs.get(key);
+      const panel: Panel = {
+        id: "consent",
+        type: "web",
+        url: "https://web.whatsapp.com/",
+        width: 300,
+        userContextId: 0,
+        icon: null,
+        zoomLevel: null,
+        userAgent: null,
+        extensionId: null,
+        loadAtStartupForBadges: true,
+      };
+      try {
+        prefs.set(key, JSON.stringify({ data: [panel] }));
+        await data.updatePanel({
+          ...panel,
+          width: 400,
+          loadAtStartupForBadges: false,
+        });
+        assertEquals(
+          panels()[0].loadAtStartupForBadges,
+          true,
+          "resize keeps latest consent",
+        );
+        await data.updatePanel({ ...panel, userContextId: 1 });
+        assertEquals(
+          panels()[0].loadAtStartupForBadges,
+          false,
+          "container edit revokes consent",
+        );
+        prefs.set(key, JSON.stringify({ data: [panel] }));
+        await data.updatePanel({ ...panel, url: "https://chat.google.com/" });
+        assertEquals(
+          panels()[0].loadAtStartupForBadges,
+          false,
+          "destination edit revokes consent",
+        );
+      } finally {
+        if (previous === undefined) prefs.delete(key);
+        else prefs.set(key, previous);
+      }
+    },
+  }, {
+    name: "Reorder retries preserve concurrent additions, edits and deletions",
+    fn: async () => {
+      const data = await import("../../src/app/sidebar/dataManager.ts");
+      const key = "floorp.panelSidebar.data";
+      const previous = prefs.get(key);
+      const make = (id: string): Panel => ({
+        id,
+        type: "web",
+        url: "https://web.whatsapp.com/",
+        width: 300,
+        userContextId: 0,
+        icon: null,
+        zoomLevel: null,
+        userAgent: null,
+        extensionId: null,
+        loadAtStartupForBadges: true,
+      });
+      const a = make("A"), b = make("B"), c = make("C"), d = make("D");
+      try {
+        for (
+          const concurrent of [[a, b, c, d], [a, { ...b, width: 450 }, c], [
+            a,
+            c,
+          ]]
+        ) {
+          prefs.set(key, JSON.stringify({ data: [a, b, c] }));
+          const pending = data.reorderPanel("C", "A");
+          prefs.set(key, JSON.stringify({ data: concurrent }));
+          await pending;
+          const saved = panels();
+          assertEquals(saved[0].id, "C", "requested move persisted");
+          assertEquals(
+            saved.length,
+            concurrent.length,
+            "concurrent membership retained",
+          );
+          assertEquals(
+            JSON.stringify(saved.find((p) => p.id === "B")),
+            JSON.stringify(concurrent.find((p) => p.id === "B")),
+            "concurrent edit/deletion retained",
+          );
+          assert(
+            saved.every((p) => p.loadAtStartupForBadges),
+            "consent flags retained",
+          );
+        }
+        const before = String(prefs.get(key));
+        faults.write = key;
+        let failed = false;
+        try {
+          await data.reorderPanel("A", "C");
+        } catch {
+          failed = true;
+        }
+        assert(failed, "save failure reaches caller");
+        assertEquals(
+          String(prefs.get(key)),
+          before,
+          "rejected write preserves order",
+        );
+        faults.write = "";
+        await data.reorderPanel("A", "C");
+        assertEquals(panels()[0].id, "A", "retry succeeds");
+      } finally {
+        faults.write = "";
+        if (previous === undefined) prefs.delete(key);
+        else prefs.set(key, previous);
+      }
+    },
+  }, {
     name: "Concurrent empty panel option requests all settle",
     fn: async () => {
       const data = await import("../../src/app/sidebar/dataManager.ts");
