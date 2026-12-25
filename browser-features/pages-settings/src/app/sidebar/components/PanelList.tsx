@@ -228,10 +228,25 @@ export const PanelList: React.FC = () => {
   };
 
   const handleSavePanel = async (panel: Panel) => {
-    if (isAddingPanel) {
-      await addPanel(panel);
-    } else {
-      await updatePanel(panel, currentPanel ?? panel);
+    try {
+      if (isAddingPanel) {
+        await addPanel(panel);
+      } else {
+        await updatePanel(panel, currentPanel ?? panel);
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "PanelTargetChangedError") {
+        try {
+          const latest = await getPanelsList();
+          if (latest) setPanels(latest);
+        } catch (refreshError) {
+          console.error(
+            "[PanelSidebar] Could not refresh changed panel",
+            refreshError,
+          );
+        }
+      }
+      throw error;
     }
 
     const updatedPanels = await getPanelsList();

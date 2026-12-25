@@ -619,7 +619,7 @@ export async function runManagementTests() {
       const replacement = {
         ...original,
         url: "https://chat.google.com/",
-        userContextId: 2,
+        userContextId: 1,
         loadAtStartupForBadges: false,
       };
       const oldAlert = globalThis.alert;
@@ -649,7 +649,32 @@ export async function runManagementTests() {
           "stale form leaves replacement unchanged",
         );
         await button("Cancel");
+        await click('button[aria-label="Edit Panel"]');
+        await until(
+          () => document.querySelector("#panel-url"),
+          "fresh editor opens",
+        );
+        assertEquals(
+          element<HTMLInputElement>("#panel-url").value,
+          replacement.url,
+          "reopened editor uses latest destination",
+        );
+        assertEquals(
+          element<HTMLSelectElement>("#panel-userContextId").value,
+          "1",
+          "reopened editor uses latest container",
+        );
+        await input("#panel-width", "450");
+        await button("Save");
+        await until(
+          () =>
+            panels()[0].width === 450 &&
+            !document.querySelector("[role=dialog]"),
+          "fresh edit succeeds without reloading settings",
+        );
         await click('button[aria-label="Delete"]');
+        const changedAgain = { ...replacement, width: 450, userContextId: 0 };
+        prefs.set(key, JSON.stringify({ data: [changedAgain] }));
         const count = alerts.length;
         await button("Delete");
         await until(
@@ -662,7 +687,7 @@ export async function runManagementTests() {
         );
         assertEquals(
           JSON.stringify(panels()),
-          JSON.stringify([replacement]),
+          JSON.stringify([changedAgain]),
           "replacement is not deleted by old confirmation",
         );
         await click('button[aria-label="Delete"]');
