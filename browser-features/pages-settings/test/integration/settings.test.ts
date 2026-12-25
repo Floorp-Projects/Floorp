@@ -32,7 +32,7 @@ async function dismissDialog() {
   );
   await pause();
 }
-export async function route(path: string, selector: string) {
+async function openSettingsHome() {
   await dismissDialog();
   await click('a[href="/overview/home"]');
   // A same-route transition can reuse the previous form if React has not
@@ -40,15 +40,23 @@ export async function route(path: string, selector: string) {
   await until(
     () => document.querySelector("#settings-destinations"),
     "Settings home did not render",
+    15_000,
   );
+}
+export async function route(path: string, selector: string) {
+  await openSettingsHome();
   await click(`a[href="/${path}"]`);
   await until(
     () => document.querySelector(selector),
-    `Route ${path} did not render`,
+    `Route ${path} did not render (${selector})`,
+    15_000,
   );
   await until(
-    () => !document.querySelector("fieldset[disabled]"),
-    `Route ${path} is still loading`,
+    () =>
+      document.querySelector(selector) &&
+      !document.querySelector("fieldset[disabled]"),
+    `Route ${path} is still loading (${selector})`,
+    15_000,
   );
   await pause();
 }
@@ -218,14 +226,17 @@ export async function runPageTests() {
   tests.push({
     name: "Firefox sidebar load errors disable editing without changing config",
     fn: async () => {
-      await click('a[href="/overview/home"]');
+      await openSettingsHome();
       const before = prefs.get(DESIGN);
       faults.read = DESIGN;
       try {
         await click('a[href="/features/sidebar"]');
         await until(
-          () => document.querySelector('[role="alert"]'),
-          "Firefox sidebar load error missing",
+          () =>
+            document.querySelector('[role="alert"]') &&
+            document.querySelector("#firefox-sidebar-overlay:disabled"),
+          "Firefox sidebar load error or disabled control missing",
+          15_000,
         );
         assert(
           element("#firefox-sidebar-overlay").matches(":disabled"),
@@ -1174,14 +1185,17 @@ export async function runPageTests() {
     tests.push({
       name: `${path} failed load disables editing without overwriting settings`,
       fn: async () => {
-        await click('a[href="/overview/home"]');
+        await openSettingsHome();
         const before = prefs.get(key);
         faults.read = key;
         try {
           await click(`a[href="/features/${path}"]`);
           await until(
-            () => document.querySelector("[role=alert]"),
-            "Load error missing",
+            () =>
+              document.querySelector("[role=alert]") &&
+              document.querySelector(selector)?.matches(":disabled"),
+            `${path} load error or disabled control missing`,
+            15_000,
           );
           assert(
             element(selector).matches(":disabled"),

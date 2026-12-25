@@ -69,6 +69,19 @@ def _stage(metadata, folder, root):
     return run, attempt, selected
 
 
+def _device_scope(changes, omitted):
+    if not omitted:
+        return
+    # Offline replay can check reachability, not authenticate Mira's verdict.
+    selections = {frozenset()}
+    for required in daylight_scope.IMPACT.values():
+        selections |= {prior | required for prior in selections}
+    require(set(contract.DAYLIGHT) == daylight_scope.ALL
+            and daylight_scope.isolated_from_daylight(changes)
+            and any(omitted == sorted(daylight_scope.ALL - keep) for keep in selections),
+            "Invalid Daylight scope")
+
+
 def _plan(initial, run, attempt):
     contract.check_plan(initial, digest(initial), run, attempt)
     require(initial["mode"] == "pr" and "feedback" not in initial
@@ -82,12 +95,17 @@ def _plan(initial, run, attempt):
     audit = initial["audit"]
     design_schema.validate_design(audit["design"], changes)
     omitted = audit.get("daylight_excluded", [])
-    require(not omitted or (omitted == sorted(contract.DAYLIGHT)
-                            and daylight_scope.isolated_from_daylight(changes)), "Invalid Daylight scope")
+    _device_scope(changes, omitted)
     fixed = [c for c in cases.local() if "pr" in c["modes"] and c["key"] not in omitted]
     generated = [design_schema.compile_case(c) for c in audit["design"]["cases"]]
+    selection = audit["design"].get("fixed")
+    if selection:
+        fixed = design_schema.fixed_cases(fixed, selection)
+        probe = design_schema.fixed_probe(fixed, selection)
+    else:
+        probe = dict(generated[0], targets=generated[0]["targets"][:1])
     require(canonical(fixed + generated) == canonical(initial["cases"])
-            and canonical(initial["probe"]) == canonical(dict(generated[0], targets=generated[0]["targets"][:1])),
+            and canonical(initial["probe"]) == canonical(probe),
             "Changed matrix or probe")
     if "exploration" in initial:
         item = initial["exploration"]
@@ -127,6 +145,11 @@ def _feedback(initial, plan, summary, root):
     images = fb["images"]
     verification.validate_plan(plan)
     visual_count = verification.verify_reviews(initial, folder, target, images)
+    if "fixed" in initial["audit"]["design"]:
+        sessions = fb["sessions"]
+        require(len(sessions) == len(set(sessions)) == 1 + int(visual_count > 0)
+                and all(sessions) and sessions[-1] == initial["executor"], "Reused session")
+        return
     require(fb["trigger"] in [i["label"] for i in images], "Missing probe capture")
     sessions = fb["sessions"]
     offset = int(visual_count > 0)
@@ -217,14 +240,14 @@ def inspect_archive_set(metadata, folder, root):
     def adapt(stage):
         plan = read_json(root / "adapt/plan.json")
         _feedback(initial, plan, summary, root)
-        stage.update(images=len(plan["feedback"]["images"]), steps=len(plan["feedback"]["action"]["steps"]))
+        stage.update(images=len(plan["feedback"]["images"]), steps=len(plan["feedback"].get("action", {}).get("steps", [])))
         return plan
 
     plan = check("feedback", adapt)
     if not plan:
         return report
     devices = any(c["automation"] == "device" for c in plan["cases"])
-    for target in sorted(cases.PR):
+    for target in sorted(plan["candidates"]):
         folder = root / "results" / target
         check("results." + target, lambda stage: _inspect_target(plan, target, folder, stage))
 

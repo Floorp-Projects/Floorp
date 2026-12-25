@@ -39,6 +39,20 @@ class Workflows(unittest.TestCase):
             self.assertTrue(commands[i - 1].endswith("controller.py " + phase))
             self.assertTrue(0 < int(steps[i]["timeout-minutes"]) <= 90)
 
+    def test_offline_is_reverified_on_protected_main(self):
+        qa = workflow("agentic_qa")
+        job = qa["jobs"]["offline"]
+        self.assertEqual(job["needs"], "plan")
+        self.assertIn("needs.plan.outputs.mode == 'offline-qa'", job["if"])
+        self.assertIn("inputs.bundle == ''", job["if"])
+        self.assertNotIn("secrets.", str(job))
+        self.assertEqual(job["steps"][0]["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(job["steps"][-2]["with"]["artifact-ids"], "${{ needs.plan.outputs.plan_id }}")
+        self.assertTrue(job["steps"][-1]["run"].endswith("controller.py verify-offline"))
+        for key in ("verdict", "verdict_id", "plan_sha", "verified_binding"):
+            self.assertIn("jobs.offline.outputs." + key, qa["on"]["workflow_call"]["outputs"][key]["value"])
+            self.assertEqual(job["outputs"][key], "${{ steps.check.outputs." + key + " }}")
+
     def test_only_stable_planning_needs_history(self):
         jobs = workflow("agentic_qa")["jobs"]
         checkout = jobs["plan"]["steps"][0]["with"]
@@ -186,7 +200,7 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("secrets.", str(verify))
         self.assertIn("needs.gate.outputs.verdict_id", verify["steps"][-2]["with"]["artifact-ids"])
         self.assertIn("needs.gate.outputs.verdict_sha", verify["steps"][-1]["env"]["QA_VERDICT_SHA"])
-        self.assertEqual(outputs["verdict_id"]["value"], "${{ jobs.gate.outputs.verdict_id }}")
+        self.assertEqual(outputs["verdict_id"]["value"], "${{ jobs.offline.outputs.verdict_id || jobs.gate.outputs.verdict_id }}")
 
     def test_status_writer_never_runs_product_or_accepts_shadow_for_enforcement(self):
         trigger = workflow("agentic_qa_pr")
@@ -210,7 +224,7 @@ class Workflows(unittest.TestCase):
         self.assertIn("github.event.workflow_run.head_sha", binding)
         qa = workflow("agentic_qa")
         self.assertEqual(qa["on"]["workflow_call"]["outputs"]["verified_binding"]["value"],
-                         "${{ jobs.verify.outputs.verified_binding }}")
+                         "${{ jobs.offline.outputs.verified_binding || jobs.verify.outputs.verified_binding }}")
         self.assertEqual(qa["jobs"]["verify"]["outputs"]["verified_binding"],
                          "${{ steps.publish.outputs.verified_binding }}")
         script = writer["steps"][0]["with"]["script"]
@@ -262,7 +276,7 @@ class Workflows(unittest.TestCase):
                              rollout = "shadow", title = "Original", overrides = {}, statusId = 927) {
           const source = {event:"pull_request", pull_requests:[{number:9}], head_sha:head,
                           head_repository:{id:1}, path:".github/workflows/pr_qa_candidate.yml", conclusion:result};
-          const context = {sha:main, runId:512, repo:{}, payload:{workflow_run:source, action:expected === "pending" ? "requested" : "completed"}};
+          const context = {sha:main, runId:512, repo:{}, payload:{workflow_run:source, action:expected === "pending" && !overrides.WAITING ? "requested" : "completed"}};
           const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "qa-receipt-"));
           const receipt = path.join(dir, "receipt.json");
           const env = {DESCRIPTION_SHA:hash("Original\\n本文"), VERDICT:"pass", PLAN_SHA:"e".repeat(64),
@@ -299,9 +313,15 @@ class Workflows(unittest.TestCase):
         }
         (async () => {
           await check("pending", main, "");
+          await check("pending", main, "", merge, "false", "success", "enforce", "Original", {WAITING:"123"});
+          await check("failure", main, "", merge, "false", "success", "enforce", "Original", {WAITING:"NaN"});
           await check("failure", main, "", merge, "true", "success", "shadow", "Edited");
           await check("success", main, "");
           await check("success", main, "", merge, "true", "success", "enforce");
+          await check("success", main, "", merge, "true", "success", "enforce", "Original", {VERDICT:"offline-qa"});
+          await check("failure", main, "", merge, "true", "success", "enforce", "Edited", {VERDICT:"offline-qa"});
+          await check("failure", main, "", merge, "true", "success", "enforce", "Original",
+                      {VERDICT:"offline-qa", VERDICT_ID:""});
           await check("success", main, "", merge, "true", "success", "shadow", "Original", {}, null);
           await check("success", main, "", merge, "true", "success", "shadow", "Updated prose",
                       {VERDICT:"exempt", PLAN_SHA:"", VERDICT_ID:""});
@@ -326,6 +346,26 @@ class Workflows(unittest.TestCase):
             self.assertNotIn(obsolete, docs)
         self.assertIn("device_delivery.py", docs)
         self.assertIn("AGENTIC_QA_DEVICE_PUBLIC_KEY", docs)
+
+    def test_deferred_artifact_and_status_use_the_same_intake(self):
+        flow = workflow("agentic_qa")
+        plan = flow["jobs"]["plan"]
+        upload, = [s for s in plan["steps"] if s.get("id") == "upload"]
+        self.assertIn("format('qa-waiting-{0}-{1}-{2}', github.run_id, steps.intake.outputs.pr, "
+                      "steps.intake.outputs.waiting)", upload["with"]["name"])
+        self.assertEqual(plan["outputs"]["waiting"], "${{ steps.intake.outputs.waiting }}")
+        self.assertEqual(flow["on"]["workflow_call"]["outputs"]["waiting"]["value"], "${{ jobs.plan.outputs.waiting }}")
+        env = workflow("agentic_qa_pr")["jobs"]["status"]["steps"][0]["env"]
+        self.assertIn("needs.qa.result == 'success' && needs.qa.outputs.waiting", env["WAITING"])
+
+    def test_scope_annotation_cannot_turn_a_failed_intake_into_a_pass(self):
+        steps = workflow("agentic_qa")["jobs"]["plan"]["steps"]
+        intake, = [s for s in steps if s.get("id") == "intake"]
+        self.assertNotIn("continue-on-error", intake)
+        notice = steps[steps.index(intake) + 1]
+        self.assertEqual(notice["if"], "failure() && steps.intake.outputs.device_review == 'required'")
+        self.assertIn("::error", notice["run"])
+        self.assertNotIn("env", notice)
 
     def test_no_human_qa_path(self):
         for name in ("agentic_qa", "agentic_qa_pr", "agentic_qa_product"):

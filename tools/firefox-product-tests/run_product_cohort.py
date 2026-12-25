@@ -37,6 +37,9 @@ HTTP_204_ASSERTION = {
 HTTP_204_ASSERTION_COUNT = "Assertion count 1 is greater than expected range 0-0 assertions."
 
 
+SAVED_GROUPS_TEST = "browser/components/sessionstore/test/browser_tab_groups_saved.js"
+DUPLICATE_TABS_TEST = ("browser/components/tabbrowser/test/browser/tabs/"
+                       "browser_multiselect_tabs_close_duplicate_tabs.js")
 STORAGE_TEST = "browser/components/sessionstore/test/browser_sessionStorage.js"
 # The stock browser-test.js reports excess assertions as a todo. Only accept
 # this signature when the unassembled Daily Runtime independently reproduces it.
@@ -78,6 +81,7 @@ def leak_failed(row: dict) -> bool:
 
 
 def read_raw(path: Path) -> dict:
+    start_order = []
     tests, unexpected, leaks, leak_warnings, crashes, suite_end = {}, [], [], [], [], False
     http_204_assertions, http_204_count_failures, known_assertions = [], [], []
     storage_assertions, storage_counts = [], []
@@ -90,6 +94,7 @@ def read_raw(path: Path) -> dict:
         action = row.get("action")
         test = row.get("test")
         if action == "test_start":
+            start_order.append(test)
             tests.setdefault(test, {"started": 0, "ended": []})["started"] += 1
         elif action == "test_end":
             tests.setdefault(test, {"started": 0, "ended": []})["ended"].append(
@@ -141,7 +146,7 @@ def read_raw(path: Path) -> dict:
         and all(row.get(k) == v for row in storage_assertions for k, v in STORAGE_ASSERTION.items())
         and tests.get(STORAGE_TEST) == {"started": 1, "ended": [{"status": "PASS", "expected": None}]}
     )
-    return {"tests": tests, "unexpected": unexpected, "leaks": leaks,
+    return {"tests": tests, "start_order": start_order, "unexpected": unexpected, "leaks": leaks,
             "storage_candidate": storage_assertions if storage_candidate else [],
             "known_assertions": known_assertions,
             "leak_warnings": leak_warnings, "crashes": crashes, "suite_end": suite_end,
@@ -256,6 +261,7 @@ def run_job(job: dict, product_root: Path, timeout: int, env: dict) -> dict:
     extra = sorted(set(raw["tests"]) - set(job["cases"])) if raw else []
     out["unplanned_tests"] = extra
     if raw and raw["storage_candidate"]:
+        out["start_order"] = raw["start_order"]
         out["storage_candidate"] = raw["storage_candidate"]
     out["outcomes"] = classify(job, raw, out["exit"])
     return out
@@ -283,6 +289,9 @@ def storage_match(result: dict) -> dict | None:
     """Return a provisional verdict. Never change the original failing result."""
     if not result.get("storage_candidate") or result.get("discovery") != "matched":
         return None
+    # Discovery alone cannot establish which tests ran before sessionStorage.
+    if not result.get("cases") or result.get("start_order") != result["cases"]:
+        return None
     checked = dict(result)
     checked["known_assertions"] = [*result["known_assertions"], *checked.pop("storage_candidate")]
     checked["unexpected"] = []
@@ -292,15 +301,50 @@ def storage_match(result: dict) -> dict | None:
     return None
 
 
-def compare_storage(result, args, cohorts):
-    product = storage_match(result)
-    if not product or not args.daily_floorp:
-        return result
+def checked_daily(args):
     daily = args.daily_floorp.resolve(strict=True)
     root = daily.parent
     if (root == args.floorp.resolve().parent or product_processes(root)
             or digest(root / "libxul.so") != digest(args.floorp.resolve().parent / "libxul.so")):
         raise SystemExit("Daily Debug control must be separate, idle and use the same libxul")
+    return daily
+
+
+def diagnose_failures(results, args, cohorts):
+    """Only collect evidence. Never substitute a control for a failed product."""
+    if not args.daily_floorp:
+        return
+    for case, directory in ((SAVED_GROUPS_TEST, "saved-groups-diagnostic"),
+                            (DUPLICATE_TABS_TEST, "duplicate-tabs-diagnostic")):
+        diagnose_batch(results, args, cohorts, case, directory)
+
+
+def diagnose_batch(results, args, cohorts, case, directory):
+    for result in results:
+        if (result["outcomes"].get(case) != "fail" or result.get("exit") == "timeout"
+                or result.get("teardown_survivors") or not result.get("suite_end")):
+            continue
+        daily = checked_daily(args)
+        output = args.output / directory
+        output.mkdir()
+        jobs = cohort.commands(cohorts, args.support, args.python, daily, output, args.batch_size)
+        job, = [j for j in jobs if j["id"] == result["id"]]
+        for key in ("cases", "original_manifest", "product_profile"):
+            if job[key] != result[key]:
+                raise SystemExit("Daily diagnostic batch mismatch")
+        baseline = run_job(job, daily.parent, args.batch_timeout, dict(os.environ))
+        report = {"daily_sha256": digest(daily), "baseline": baseline}
+        (output / "comparison.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print("Daily diagnostic:", case, baseline["outcomes"][case], flush=True)
+        return
+
+
+def compare_storage(result, args, cohorts):
+    product = storage_match(result)
+    if not product or not args.daily_floorp:
+        return result
+    daily = checked_daily(args)
+    root = daily.parent
     # Session history depends on preceding tests in the same profile. Keep
     # the complete ordered product batch, including manifest skip conditions.
     session = next(c for c in cohorts if c["id"] == "sessionstore")
@@ -355,7 +399,10 @@ def main():
         batch = verdict([result], len(job["cases"]))
         print(f"[{job['id']}] {batch['verdict']} {json.dumps(batch['counts'])}", flush=True)
     print(json.dumps({k: summary[k] for k in ("verdict", "planned", "recorded", "counts")}))
-    return 0 if summary["verdict"] == "PASS" else 1
+    if summary["verdict"] == "PASS":
+        return 0
+    diagnose_failures(results, args, cohorts)
+    return 1
 
 
 if __name__ == "__main__":

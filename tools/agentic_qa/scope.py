@@ -27,9 +27,13 @@ def _prose(change: dict) -> bool:
         return False
     # GitHub can omit or truncate a patch. A path alone never grants exemption.
     changed = 0
+    # Plain HTTPS links in the repository README, outside executable docs.
+    link = re.compile(r"https://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._/-]*)?")
     for line in patch.splitlines():
         if line.startswith((" ", "@@ ")):
             continue
+        if name == "README.md" and len(line) <= 241 and "https://" in line:
+            line = link.sub("URL", line).replace(": URL", " URL")
         if (not line.startswith(("+", "-"))
                 or not re.fullmatch(r"[\w .,'!?()#、。，！？「」-]{0,240}", line[1:])
                 or (line[1:].strip() and not any(c.isalpha() for c in line[1:]))):

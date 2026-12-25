@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """Reuse one protected PR observation on the same tree in the single-entry main queue."""
+import datetime
 import hashlib
+import sys
 import json
 import os
 from pathlib import Path
@@ -115,6 +117,21 @@ def artifact(items, run, base, name, root, limit, filename=None):
     return item["id"]
 
 
+def current_review(record):
+    import controller
+    import mira_audit
+    number, base, head = (record[k] for k in ("pr", "base", "head"))
+    pr = github_api(f"pulls/{number}")
+    changes = controller.pr_changes(number, pr)
+    review = mira_audit.verify(number, base, head, changes, github_api)
+    require(review == record["review_id"], "Superseded offline review")
+    row = github_api(f"pulls/{number}/reviews/{review}")
+    prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE=UNAFFECTED\n<pre>"
+    require(row["id"] == review and row["body"].replace("\r\n", "\n").startswith(prefix)
+            and mira_audit.signed_design(row, number, base, head, changes, pr, github_api) == record["design"],
+            "Offline review no longer matches")
+
+
 def evidence(identity, mode, status_id, run, attempt, root):
     items = github_api(f"actions/runs/{run}/artifacts?per_page=100")
     require(len(items["artifacts"]) == items["total_count"], "Partial artifact inventory")
@@ -122,7 +139,25 @@ def evidence(identity, mode, status_id, run, attempt, root):
     artifact(items["artifacts"], run, identity["base"], "qa-status-" + suffix, root, 16384, "receipt.json")
     receipt = read_json(root / "receipt.json", 8192)
     expected = dict(identity, schema=1, mode=mode, run=run, attempt=attempt, status_id=status_id)
-    if receipt["verdict"] == "exempt":
+    if receipt["verdict"] == "offline-qa":
+        from design_schema import INFRASTRUCTURE
+        identifier = artifact(items["artifacts"], run, identity["base"], "qa-plan-" + suffix,
+                              root, 16384, "offline.json")
+        record = read_json(root / "offline.json", 16384)
+        proof = record["measurement"]
+        require(record["mode"] == "offline-qa" and positive(record["review_id"])
+                and positive(record["source_run"]) and positive(proof["artifact"])
+                and positive(proof["run"]) and positive(proof["attempt"])
+                and proof["tree"] == identity["tree"]
+                and record["design"] == dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE))
+                and all(record[k] == expected[k] for k in ("base", "head", "pr", "description_sha", "run", "attempt")),
+                "Unbound offline QA result")
+        current_review(record)
+        from infra_evidence import collect
+        require(canonical(collect(identity["pr"], identity["base"], identity["head"])) == canonical(proof),
+                "Superseded offline measurements")
+        expected.update(verdict="offline-qa", plan_sha=digest(record), verdict_id=identifier)
+    elif receipt["verdict"] == "exempt":
         expected.update(verdict="exempt", plan_sha="", verdict_id=0)
     else:
         require(receipt["verdict"] == "pass", "Invalid verdict")
@@ -165,6 +200,136 @@ def verify(source, base, number, mode):
             and latest(identity["head"], mode) == status, "Stale queue evidence")
 
 
+def unassigned(job):
+    if not (job["name"] == "macos-integration" and job["labels"] == ["macos-26-intel"]
+            and job["conclusion"] == "cancelled" and job["steps"] == []
+            and not job["runner_name"] and not job["runner_id"] and positive(job["id"])):
+        return False
+    prefix = f"https://api.github.com/repos/{REPOSITORY}/check-runs/"
+    check = re.fullmatch(re.escape(prefix) + "([1-9][0-9]*)", job.get("check_run_url") or "")
+    if not check:
+        return False
+    annotations = github_api(f"check-runs/{check[1]}/annotations?per_page=100")
+    return any(a["message"] == "The job was not acquired by Runner of type hosted even after multiple attempts"
+               for a in annotations)
+
+
+def recovery_target(run, mode, base):
+    """Return only a job/run rerun endpoint, never a status or an untrusted URL."""
+    import pr_build
+    import infra_evidence as evidence
+    if not (run["event"] == "pull_request" and run["path"] == CI and run["status"] == "completed"
+            and run["repository"]["full_name"] == REPOSITORY and positive(run["id"])
+            and positive(run["run_attempt"]) and re.fullmatch(SHA, run["head_sha"])):
+        return
+    refs = [r for r in run["referenced_workflows"] if r["path"].startswith(evidence.PREFIX)]
+    if len(refs) != 1:
+        return
+    ref = refs[0]
+    match = re.fullmatch(r"refs/pull/([1-9][0-9]*)/merge", ref["ref"] or "")
+    if not match or not re.fullmatch(SHA, ref["sha"]) or ref["path"] != evidence.PREFIX + ref["sha"]:
+        return
+    number = int(match[1])
+    rid, attempt, head = run["id"], run["run_attempt"], run["head_sha"]
+    pr = github_api(f"pulls/{number}")
+    if pr["state"] != "open" or pr["head"]["sha"] != head or pr["base"]["ref"] != "main":
+        return
+    pr_build.verify_pr_identity(run, pr, number)
+    # GitHub may report the common ancestor. Verify the real merge parents.
+    pr_build._merge_binding(pr, run, base, ref)
+    rows = evidence.inventory(f"actions/workflows/colocated_runner_test.yml/runs?event=pull_request&head_sha={head}&per_page=100")
+    latest_run = max((r for r in rows["workflow_runs"] if evidence.possibly_current(r, number)), key=lambda r: r["id"])
+    if (latest_run["id"], latest_run["run_attempt"], latest_run["status"]) != (rid, attempt, "completed"):
+        return
+
+    # Do not automatically rerun fork jobs. Only the original
+    # hosted acquisition diagnostic permits retry, not a test log or cancellation.
+    if (run["head_repository"]["full_name"] == REPOSITORY and attempt in (1, 2)
+            and (attempt == 2 or run["conclusion"] in ("failure", "cancelled"))):
+        jobs = evidence._pages(f"actions/runs/{rid}/attempts/1/jobs?per_page=100", "jobs")
+        mac = [j for j in jobs if j["name"] == "macos-integration"]
+        if len(mac) == 1 and unassigned(mac[0]):
+            if attempt == 1:
+                return f"jobs/{mac[0]['id']}/rerun"
+            # A partial job rerun does not refresh the attempt-bound measurement.
+            if run["conclusion"] == "success":
+                retried = evidence._pages(f"actions/runs/{rid}/attempts/2/jobs?per_page=100", "jobs")
+                if not any(j["name"] == "macos-integration" and j["conclusion"] == "success" for j in retried):
+                    return
+                # GitHub copies even untouched jobs into the new attempt with
+                # new IDs. The job result alone says nothing about artifact age.
+                measures = [j for j in retried if j["name"] == "infrastructure / measure"]
+                artifacts = github_api(f"actions/runs/{rid}/artifacts?per_page=100")
+                require(len(artifacts["artifacts"]) == artifacts["total_count"], "Incomplete artifact inventory")
+                if (not any(a["name"] == f"qa-infrastructure-{rid}-{attempt}" for a in artifacts["artifacts"])
+                        and len(measures) == 1 and positive(measures[0]["id"])
+                        and measures[0]["conclusion"] == "success"):
+                    return f"jobs/{measures[0]['id']}/rerun"
+
+    statuses = github_api(f"commits/{head}/statuses?per_page=100")
+    status = next((s for s in statuses if s["context"] == CONTEXT[mode]), None)
+    if not (status and status["state"] == "pending" and status["creator"]["id"] == 41898282
+            and status["creator"]["login"] == "github-actions[bot]"
+            and status["description"] == f"Waiting for integration {rid}"):
+        return
+    target = re.fullmatch(re.escape(RUNS) + r"([1-9][0-9]*)", status["target_url"] or "")
+    if target:
+        qa = int(target[1])
+        if writer(qa, base) == 1:
+            # A pending status alone is not authority to rerun arbitrary workflows.
+            name = f"qa-waiting-{qa}-{number}-{rid}"
+            items = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
+            if any(a["name"] == name and not a["expired"] and a["workflow_run"]["id"] == qa
+                   and a["workflow_run"]["head_sha"] == base for a in items["artifacts"]):
+                return f"runs/{qa}/rerun"
+
+
+def recover():
+    env = os.environ
+    base, mode = env["GITHUB_SHA"], env["QA_ROLLOUT"]
+    require(mode in CONTEXT and env["GITHUB_REPOSITORY"] == REPOSITORY
+            and env["GITHUB_REF"] == "refs/heads/main" and env["GITHUB_REF_PROTECTED"] == "true"
+            and current_main() == base, "Expected protected main")
+    require(env["GITHUB_EVENT_NAME"] == "workflow_run", "Unexpected recovery event")
+    event = read_json(Path(env["GITHUB_EVENT_PATH"]), 4 * 1024**2)
+    require(event["action"] == "completed", "Expected completed CI")
+    source = event["workflow_run"]
+    require(positive(source["id"]), "Invalid event ID")
+    if source["path"] == PR_QA:
+        # Both completion orders are possible, including CI finishing just
+        # before the pending status is posted. Read metadata only.
+        qa = source["id"]
+        listing = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
+        ids = [int(m[1]) for item in listing["artifacts"]
+               if (m := re.fullmatch(f"qa-waiting-{qa}-[1-9][0-9]*-([1-9][0-9]*)", item["name"]))]
+    elif source["path"] == CI and source["event"] == "pull_request":
+        ids = [source["id"]]
+    else:
+        require(source["path"] == CI and source["event"] == "schedule", "Unexpected recovery event")
+        since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=36)
+        recent = github_api("actions/workflows/colocated_runner_test.yml/runs?event=pull_request"
+                            f"&created=%3E%3D{since:%Y-%m-%dT%H:%M:%SZ}&per_page=100")
+        ids = [r["id"] for r in recent["workflow_runs"] if r["status"] == "completed"]
+    failed = []
+    for rid in ids:
+        try:
+            require(positive(rid), "Invalid integration run")
+            run = github_api(f"actions/runs/{rid}")
+            require(run["id"] == rid, "Unexpected run")
+            target = recovery_target(run, mode, base)
+            if target and current_main() == base:
+                # Recheck after pagination and annotation reads. Concurrent events
+                # must not consume another attempt on a changed workflow.
+                if recovery_target(github_api(f"actions/runs/{rid}"), mode, base) != target:
+                    continue
+                print(f"CI {rid}, attempt {run['run_attempt']}: {target}")
+                gh("-X", "POST", f"repos/{REPOSITORY}/actions/{target}")
+        except (ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            print(f"Skipped CI {rid}: {type(error).__name__}")
+            failed.append(rid)
+    require(not failed, "Recovery incomplete, see skipped runs")
+
+
 def main():
     env = os.environ
     mode, base = env["QA_ROLLOUT"], env["GITHUB_SHA"]
@@ -187,4 +352,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    recover() if sys.argv[1:] == ["recover"] else main()

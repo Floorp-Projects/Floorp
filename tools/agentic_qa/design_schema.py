@@ -48,8 +48,93 @@ def validate(cases, changes):
         validate_steps(case["steps"])
 
 
+# Shared by the isolated signer and controller. Never load candidate test IDs.
+INFRASTRUCTURE = ("citations", "execution", "final", "format", "matrix", "measurement",
+                  "offline_publish", "offline_queue", "offline_receipt",
+                  "offline_scope", "order", "product", "provenance", "receipt", "recovery",
+                  "selection", "signed_scope", "stale")
+
+
+def infrastructure(changes):
+    from daylight_scope import fixture_protocol
+    if fixture_protocol(changes):
+        return {"infrastructure": list(INFRASTRUCTURE)}
+    paths = [p for row in changes for p in (row["filename"], row.get("previous_filename")) if p]
+    if any(p.startswith(("tools/agentic_qa/", "tools/firefox-product-tests/")) or p in (
+            "tools/src/colocated_test_runner.ts", "tools/src/colocated_test_runner.test.ts",
+            ".github/workflows/pr_qa_candidate.yml",
+            ".github/workflows/qa_infrastructure.yml", ".github/workflows/colocated_runner_test.yml")
+           or p.startswith(".github/workflows/agentic_qa") for p in paths):
+        return {"infrastructure": list(INFRASTRUCTURE)}
+    return {}
+
+
+# Fixed plans are only available for small, complete changes in known UI
+# components. Both the signing worker and the protected controller apply this.
+AREAS = ("common", "panel-sidebar", "workspaces", "pwa")
+
+
+def fixed_eligible(changes):
+    from daylight_scope import isolated_from_daylight
+    return (0 < len(changes) <= 8 and all(
+        row.get("status") == "modified"
+        and re.fullmatch(r"browser-features/chrome/common/(?:panel-sidebar|vertical-tabs|"
+                         r"tabbar|split-view|mouse-gesture|context-menu|statusbar|tab-stacks|workspaces|tab-inline-edit|"
+                         r"tab-strip-wheel-guard|window-drag|browser-tab-color|flex-order|reverse-sidebar-position|"
+                         r"zen-mode|firefox-sidebar)/"
+                         r"(?:[\w-]+/)*[\w.-]+\.(?:css|scss|tsx|ts)", row.get("filename", ""))
+        and not row["filename"].endswith("/index.ts")
+        and ("/workspaces/" not in row["filename"] or row["filename"].endswith((".css", ".scss")))
+        and len(row.get("patch") or "") <= 10000
+        and not re.search(r"(?im)^[+-].*(?:session|persist|storage|profile|permission|security|cookie|"
+                          r"password|startup|shutdown|privatebrowsing|writefile|deletefile|restore\w*\s*\()",
+                          row.get("patch") or "") for row in changes)
+        and isolated_from_daylight(changes))
+
+
+def fixed_cases(items, selection):
+    areas = set(selection["areas"])
+    selected = [c for c in items if c["key"].split(".")[0] in areas]
+    require(not any(c["automation"] == "device" for c in items), "device-required")
+    require({c["key"].split(".")[0] for c in selected} == areas
+            and all(set(selection["targets"]) <= set(c["targets"]) for c in selected),
+            "fixed-coverage")
+    return selected
+
+
+def fixed_probe(items, selection):
+    smoke = next(c for c in items if c["key"] == "common.smoke")
+    return dict(smoke, targets=selection["targets"][:1])
+
+
+def offline_plan(changes):
+    from daylight_scope import offline_only
+    if offline_only(changes):
+        return dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE))
+
+
 def validate_design(data, changes):
-    require(type(data) is dict and set(data) == {"impact", "cases", "rounds", "findings"})
+    if type(data) is dict and "scope" in data:
+        require(data == offline_plan(changes), "offline-scope")
+        return
+    if isinstance(data, dict) and "fixed" in data:
+        require(set(data) == {"fixed", "cases"} and data["cases"] == [] and fixed_eligible(changes),
+                "fixed-scope")
+        choice = data["fixed"]
+        require(type(choice) is dict and set(choice) == {"decision", "areas", "targets", "reason"})
+        require(choice["decision"] in ("PASS", "WARN") and type(choice["reason"]) is str
+                and 8 <= len(choice["reason"].strip()) <= len(choice["reason"]) <= 800)
+        for key, allowed in (("targets", TARGETS), ("areas", AREAS)):
+            values = choice[key]
+            require(type(values) is list and values and all(type(v) is str and v in allowed for v in values)
+                    and len(values) == len(set(values)), "fixed-" + key)
+        require("common" in choice["areas"] and
+                (not any("/panel-sidebar/" in c["filename"] or "/vertical-tabs/" in c["filename"]
+                         for c in changes) or "panel-sidebar" in choice["areas"]), "fixed-minimum")
+        return
+    extra = infrastructure(changes)
+    require(type(data) is dict and set(data) == {"impact", "cases", "rounds", "findings"} | set(extra))
+    require(all(data[k] == v for k, v in extra.items()), "infrastructure")
     require(len(json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode()) <= 16384)
     require(type(data["impact"]) is dict and set(data["impact"]) == set(AXES)
             and all(type(v) is str and v.strip() for v in data["impact"].values()))

@@ -187,15 +187,62 @@ class Controller(unittest.TestCase):
                 patch("mira_audit.valid_signature", return_value=True) as signature:
             def receipt(text):
                 row["body"] = header + text + "checked</pre>" + ci.mira_audit.MARK + "a"*128 + " -->"
+            receipt(marker + "<pre>")
+            for failure in ("inventory", "receipt"):
+                rows = deepcopy(list(TRACKED.values()))
+                if failure == "inventory":
+                    next(i for i in rows if i["key"] in ci.DAYLIGHT)["source"] = "moved.yaml"
+                output, summary = self.work / failure, self.work / (failure + ".md")
+                with patch.dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary)):
+                    with self.assertRaisesRegex(ValueError, "manual review"):
+                        ci.pr_cases(rows, 9, MAIN, HEAD, self.changes,
+                                    111 if failure == "inventory" else 112, report=True)
+                self.assertIn("device_review=required", output.read_text())
+                self.assertIn("Manual review required", summary.read_text())
             receipt("<pre>" + marker)
-            check_counts(self.pr_input()["context"]["cases"], 39)
+            with self.assertRaisesRegex(ValueError, "manual review"):
+                self.pr_input()
+            for field in ("REVIEW", "AFFECTED:undeclared", "AFFECTED:dependencies,unknown"):
+                receipt("DAYLIGHT_SCOPE=" + field + "\n<pre>")
+                with self.assertRaisesRegex(ValueError, "manual review"):
+                    self.pr_input()
+            self.assertIn("device_review=required", (self.work / "outputs").read_text())
+            receipt("DAYLIGHT_SCOPE=AFFECTED:shared_updater\n<pre>")
+            summary = self.work / "scope.md"
+            with patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)):
+                payload = self.pr_input()
+                partial = payload["context"]
+            # Count tracked targets before instructions adds generated.navigate.
+            check_counts(partial["cases"], 36)
+            expected = [i["key"] for i in partial["cases"]] + ["generated.navigate"]
+            sealed = ci.instructions(payload)
+            self.ask.assert_not_called()
+            self.assertCountEqual([i["key"] for i in sealed["cases"]], expected)
+            ci.recheck(sealed)
+            ci.write_plan(ci.ARTIFACT / "plan.json", sealed)
+            for invalid in ([], sorted(ci.DAYLIGHT), ["daylight.update-route"], ["unknown"]):
+                bad = deepcopy(sealed)
+                bad["audit"]["daylight_excluded"] = invalid
+                with self.assertRaisesRegex(ValueError, "Invalid Daylight exclusion"):
+                    check_plan(bad, digest(bad), bad["run"], bad["attempt"])
+            self.assertEqual(partial["daylight_excluded"], ["daylight.full-mar-package"])
+            self.assertEqual({c["key"] for c in partial["cases"] if c["automation"] == "device"},
+                             set(ci.DAYLIGHT) - {"daylight.full-mar-package"})
+            delivery = [c for c in partial["cases"] if c["key"] == "daylight.scheduled-delivery"]
+            self.assertEqual([c["targets"] for c in delivery], [["linux-x64"]])
+            self.assertIs(delivery[0]["required"], True)
+            self.assertIn("daylight.scheduled-delivery - required", summary.read_text())
+            self.assertIn("daylight.signed-full-update - required", summary.read_text())
+            self.assertIn("daylight.full-mar-package - excluded", summary.read_text())
             receipt(marker + "<pre>")
             prepared = self.pr_input()
             items = prepared["context"]["cases"]
             check_counts(items, 24)
             self.assertEqual(prepared["context"]["daylight_excluded"], sorted(ci.DAYLIGHT))
-            self.ask.return_value = "operator", dict(order=[i["key"] for i in items] + ["generated.navigate"], explore=[])
+            expected = [i["key"] for i in items] + ["generated.navigate"]
             plan = ci.instructions(prepared)
+            self.ask.assert_not_called()
+            self.assertCountEqual([i["key"] for i in plan["cases"]], expected)
             ci.recheck(plan)
             # The protected Linux workflow installs pointer dependencies from
             # the complete serialized plan, including during the probe.
@@ -216,8 +263,124 @@ class Controller(unittest.TestCase):
                 self.pr_input()
             signature.return_value = True
             self.changes[0]["filename"] = ".github/workflows/package.yml"
+            with self.assertRaises(ValueError):
+                self.pr_input()
+            header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
+            receipt(marker + "<pre>")
+            with self.assertRaisesRegex(ValueError, "manual review"):
+                self.pr_input()
+            receipt("DAYLIGHT_SCOPE=FULL\n<pre>")
             check_counts(self.pr_input()["context"]["cases"], 39)
             with self.assertRaises(ValueError):
+                ci.recheck(plan)
+
+    def test_generator_scope_requires_signed_device_analysis_and_current_measurement(self):
+        from infra_checks import PROBES
+        self.changes = [dict(filename="tools/agentic_qa/design.py", status="modified",
+                             additions=1, deletions=1, patch="@@ -1 +1 @@\n-old\n+new")]
+        def get(endpoint):
+            if endpoint == "pulls/9/reviews/111":
+                header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
+                return dict(id=111, body=header + "DAYLIGHT_SCOPE=" + marker + "\n<pre>review</pre>")
+            return self.get(endpoint)
+        self.github.side_effect = get
+        signed = dict(cases=[generated()], impact={}, infrastructure=sorted(PROBES))
+        with patch("controller.inventory", return_value=list(TRACKED.values())), \
+                patch("cases.local", return_value=list(TRACKED.values())), \
+                patch("mira_audit.receipt_verdict", return_value="Passed"), \
+                patch("mira_audit.signed_design", return_value=signed), \
+                patch("infra_evidence.collect", return_value=dict(run=123)) as collect:
+            marker = "REVIEW"
+            with self.assertRaisesRegex(ValueError, "manual review"):
+                self.pr_input()
+            collect.assert_not_called()
+            marker = "UNAFFECTED"
+            plan = self.pr_input()
+            self.assertEqual(plan["context"]["daylight_excluded"], sorted(ci.DAYLIGHT))
+            collect.assert_called_once()
+            for line in ("installer", "from deps import runner", "channel", "device", "runtime"):
+                self.changes[0]["patch"] = "@@ -1 +1 @@\n-" + line + "\n+new"
+                with self.assertRaisesRegex(ValueError, "manual review"):
+                    self.pr_input()
+            collect.assert_called_once()
+
+    def test_offline_rechecks_signed_scope_and_measurement(self):
+        self.changes = [dict(filename="tools/agentic_qa/design.py", status="modified",
+                             additions=1, deletions=1, patch="@@ -1 +1 @@\n-old\n+new")]
+        signed = ci.design_schema.offline_plan(self.changes)
+        proof = dict(run=123, attempt=1, tree="f" * 40, artifact=42)
+        def get(endpoint):
+            if endpoint == "pulls/9/reviews/111":
+                header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
+                return dict(id=111, body=header + "DAYLIGHT_SCOPE=" + marker + "\n<pre>review</pre>")
+            return self.get(endpoint)
+        self.github.side_effect = get
+        with patch("controller.inventory", return_value=list(TRACKED.values())), \
+                patch("cases.local", return_value=list(TRACKED.values())), \
+                patch("mira_audit.receipt_verdict", return_value="Passed"), \
+                patch("mira_audit.signed_design", return_value=signed), \
+                patch("infra_evidence.collect", return_value=proof) as collect:
+            marker = "UNAFFECTED"
+            source = f"contents/tools/agentic_qa/infra_checks.py?ref={HEAD}"
+            self.pr.sources[source] = ci.Path(ci.__file__).with_name("infra_checks.py").read_bytes()
+            with patch.dict(self.pr.sources, {source: b"changed"}), self.assertRaisesRegex(ValueError, "runner"):
+                self.pr_input()
+            record = self.pr_input()
+            self.assertEqual(record["mode"], "offline-qa")
+            def verify():
+                return ci.verify_offline(record, RUN, ATTEMPT, MAIN, 42, "7", digest(record))
+            self.assertEqual(verify(), f"7:{digest(record)}:{HEAD}")
+            collect.assert_called_with(9, MAIN, HEAD, wait=False)
+            with patch.dict(self.pr.pr, title="edited"), self.assertRaises(ValueError):
+                verify()
+            collect.return_value = dict(proof, attempt=2)
+            with self.assertRaisesRegex(ValueError, "evidence changed"):
+                verify()
+            collect.return_value = proof
+            for marker in ("REVIEW", "AFFECTED:branding", "FULL"):
+                with self.assertRaises(ValueError):
+                    verify()
+            self.ask.assert_not_called()
+
+    def test_only_initial_intake_can_defer_verified_integration(self):
+        from infra_checks import PROBES
+        self.changes[0]["filename"] = "tools/agentic_qa/design.py"
+        signed = dict(cases=[generated()], impact={}, infrastructure=sorted(PROBES))
+        with (patch("mira_audit.signed_design", return_value=signed),
+              patch("infra_evidence.inventory", return_value={}),
+              patch("infra_evidence.select", return_value=((45, 1, HEAD), "queued")) as select,
+              patch("infra_evidence.collect") as collect):
+            result = ci.prepare(RUN, ATTEMPT, MAIN, 42, None, defer=True)
+            self.assertEqual(result, dict(mode="waiting", pr=9, integration=45))
+            select.assert_called_once_with({}, 9, MAIN, HEAD, pending=True)
+            collect.assert_not_called()
+            with patch.dict(os.environ, GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT=str(ATTEMPT),
+                            GITHUB_SHA=MAIN, SOURCE_RUN="42", BUNDLE=""), patch("sys.argv", ["ci", "prepare"]):
+                ci.main()
+            self.assertEqual(read_json(ci.ARTIFACT / "waiting.json", 1024), result)
+            emitted = Path(os.environ["GITHUB_OUTPUT"]).read_text(encoding="utf8").splitlines()
+            self.assertIn("waiting=45", emitted)
+            self.assertIn("pr=9", emitted)
+            self.assertFalse((ci.ARTIFACT / "offline.json").exists())
+            select.return_value = ((45, 1, HEAD), "completed")
+            self.assertIsNone(ci.pending_integration(9, MAIN, HEAD))
+            select.side_effect = ValueError("invalid run")
+            with self.assertRaisesRegex(ValueError, "invalid run"):
+                ci.pending_integration(9, MAIN, HEAD)
+
+    def test_infrastructure_measurement_is_rechecked(self):
+        from infra_checks import PROBES
+        self.changes[0]["filename"] = "tools/agentic_qa/design.py"
+        signed = dict(cases=[generated()], impact={}, infrastructure=sorted(PROBES))
+        proof = dict(run=123, attempt=1, tree="f" * 40, artifact=42)
+        with patch("mira_audit.signed_design", return_value=signed), patch(
+                "infra_evidence.collect", return_value=proof) as collect:
+            plan = ci.instructions(self.pr_input())
+            self.assertEqual(plan["audit"]["infrastructure"], proof)
+            collect.assert_called_once_with(9, MAIN, HEAD, wait=True)
+            ci.recheck(plan)
+            collect.return_value = dict(proof, attempt=2)
+            with self.assertRaisesRegex(ValueError, "Infrastructure"):
                 ci.recheck(plan)
 
     def test_pr_rechecks_live_head_review_and_package(self):
@@ -518,8 +681,9 @@ class Controller(unittest.TestCase):
         self.ask.return_value = "observer", {"findings": ["Inconsistent restored tab"]}
         with self.assertRaisesRegex(ValueError, "investigation"):
             ci.finalize(plan, summary, ci.observe(plan, summary))
-        self.ask.return_value = "observer", {"findings": []}
+        self.ask.return_value = "observer", {"findings": [], "warnings": ["Minor theme difference"]}
         observation = ci.observe(plan, summary)
+        self.assertEqual(observation["warnings"], ["Minor theme difference"])
         with self.assertRaisesRegex(ValueError, "Independent observer"):
             ci.finalize(plan, summary, dict(observation, session=plan["executor"]))
         with patch.dict(self.status, id=222), self.assertRaises(ValueError):

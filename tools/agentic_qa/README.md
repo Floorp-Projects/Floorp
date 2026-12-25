@@ -2,6 +2,64 @@
 
 # Floorp Agentic QA runbook
 
+## QA infrastructure PRs
+
+The read-only reliability summary runs on scheduled and merge queue CI
+completion. It samples the latest 20 completed PR and queue runs among
+the last 100 completions and lists up to 30 recovered files, once per
+job attempt. Queue wait includes scheduling overhead. Truncated pages,
+unassigned runners and failed jobs are reported separately. Annotations
+are untrusted diagnostics and never influence the verdict.
+
+When signed PR QA needs infrastructure measurements, a verified active
+integration run leaves a pending status and a waiting artifact instead of
+holding a runner. The protected recovery job listens for both integration
+and PR QA completion. Each daily scheduled integration completion also
+checks up to 100 runs created in the last 36 hours for missed events. Only the matching protected first QA
+attempt can resume. It repeats intake and validation before issuing a receipt.
+
+If main advances and the measured merge no longer matches, update the
+branch against main. The old pending status cannot attest the new tree.
+The recovery job logs skipped run IDs and never issues a substitute verdict.
+
+For same-repository PRs, the recovery job can rerun a cancelled, unassigned
+Intel job once when GitHub explicitly reports hosted acquisition failure.
+A successful partial rerun also needs a fresh infrastructure measurement.
+The recovery job cannot publish statuses or re-enqueue removed merge groups.
+Review its logs for the integration ID, attempt and requested job or run.
+
+Only complete patches on the explicit control-plane allowlist in
+`daylight_scope.py` qualify for `offline-qa`. Mixed product edits, renames,
+deletions and unknown paths do not qualify. The queue listener and its
+regression tests qualify. The separate host runner protocol requires an
+exact set of three modified files with complete patches. It covers only
+Intel runner selection, ad hoc signing of the disposable Intel test app,
+the retry protocol and companion tests reviewed in
+[the source diff](https://github.com/Floorp-Projects/Floorp/compare/913b83780747e313413658e5f4e351ba5d458f53...6d6194e3ebed99b78bc47d7c3287a7c27b90af3a).
+No PR number or branch grants admission. Any new edit, missing file or
+mixed policy change falls outside this protocol. The signed audit, current
+build, full measurements and required checks still apply.
+
+A separate six-file protocol covers only the settings and workspace
+[test fixture diff](https://github.com/Floorp-Projects/Floorp/compare/0d2e7627e4512dec21ba2133946b32b6410a8a28...e72851c93e1b258a3afcd8b4c5c0c64b2be0bb76).
+Use `0d2e762 e72851c` for this comparison in the command below. All six
+modified patches must match together. The independent audit, browser CI,
+18 probes and queue validation remain mandatory.
+
+To reproduce each SHA-256 entry in `daylight_scope.py`, run
+`git diff --no-color --no-ext-diff -U3 --inter-hunk-context=1 913b837 6d6194e -- <path>`
+in the source checkout. Hash the UTF-8 text starting at the first hunk
+header, without the final newline. Compare this with the corresponding
+GitHub file patch. Review the complete source before changing the protocol.
+The measurement workflow remains outside this scope. Mira must independently confirm
+no browser or device impact and sign the plan and PR description. The protected
+controller requires candidate provenance and the full integration probe set
+for the same tree. The probe runner must match the protected copy byte for
+byte. Changes to the runner require a separate migration. It rechecks before publication. Queue admission checks the
+latest signed review and measurements again. A missing observation blocks
+this route. No browser or device pass is inferred from these measurements.
+
+
 Each new PR head starts a fresh comparison. The design service proposes tests
 for the change, Mira challenges the plan, and packaged Floorp runs both the
 generated scenarios and the required regression matrix. The controller
@@ -13,6 +71,99 @@ The workflows default to **off** when their variables are unset. A trial
 exercises adapters and shadow reports a separate status. Neither establishes
 production readiness. Keep the Firefox cohort, native Runtime checks, browser
 integration, signing, bundle verification and release approvals enabled.
+
+## QA infrastructure measurements
+
+The [integration workflow](../../.github/workflows/colocated_runner_test.yml)
+calls the [measurement workflow](../../.github/workflows/qa_infrastructure.yml)
+on every PR and merge group, in parallel with browser checks. The protected
+queue verifier requires successful integration, so a measurement failure
+blocks the queue verdict. This also covers changes that mix browser and QA
+code. It never removes a browser test, platform, device or release requirement.
+The PR run checks the two parents of the proposed merge. The queue run checks
+the queue base and generated revision. Both check the tree before and after
+execution and require a clean tracked checkout.
+
+The [fixed probes](infra_checks.py) exercise receipt validation, device selection,
+offline exclusions, signed recovery, exact execution, preservation of the mandatory matrix, build provenance,
+stale revisions, final revalidation and the product control comparisons. A missing
+test, skip, expected failure or unexpected result fails the job. Review the job
+summary and the `qa-infrastructure-<run>-<attempt>` artifact. It records the base,
+head, checkout revision, tree and outcome of each probe.
+
+This job executes candidate code with read-only permissions. Treat its artifact
+as untrusted CI evidence. It cannot grant a signed Mira verdict, replace a
+protected probe or authorize a merge. A failed audit still blocks promotion.
+
+### Signed infrastructure requirements
+
+Changes under `tools/agentic_qa/`, `tools/firefox-product-tests/` and the
+candidate, Agentic QA, infrastructure and colocated runner workflows add the
+fixed probe list to the signed design and audit policy digest. Receipts from
+older policies cannot satisfy or suppress the current review. Unrelated PRs
+keep their existing policy digest. Both sides of renames count. Mira
+reviews the combined plan. Browser scenarios, independent review, device
+classification and the entire applicable regression matrix remain mandatory.
+Unclassified impact requires review. Only complete, non-sensitive edits to
+the existing generator and its unit test can enter independent device scope
+analysis as a generator-only change. Stable requirements are unchanged.
+
+The protected controller checks the latest integration run on this head
+and waits up to 12 minutes for the same active attempt during intake.
+It verifies the called workflow revision, merge parents, tree equality,
+artifact digest and exact passing probe inventory. It binds the run, attempt,
+artifact ID and tree to the plan and verifies them again before verdict.
+A rerun, missing report or mismatched scope blocks promotion. The candidate
+never supplies the protected list of probes. Adding a probe requires changing
+both the signer inventory and the measurement registry together.
+
+GitHub pagination, duplicate responses and replacement attempts are
+controller unit tests in `test_infra_evidence.py`. The browser YAML adapter
+cannot observe GitHub API pages or the controller clock. A YAML scenario
+would require a reviewed adapter with a fixture transport, a controllable
+clock and recorded run identities. Never claim browser coverage of those
+controller decisions through a proxy UI action.
+
+## Phase 1.1 review handling
+
+For eligible stylesheet-only changes Mira considers existing cases first for
+cosmetic edits. FULL and BLOCK still take precedence. A fixed proposal still
+requires an independent review and all selected execution evidence.
+
+If all portions passed and the synthesis starts with an explicit Passed verdict
+but ends inside the report string, one retry can use the remaining format
+correction budget on the same current comparison.
+Valid verdicts, missing inspections and negative decisions are never retried.
+A QA processing error or unresolved coverage leaves the gate Inconclusive.
+Neither is a product verdict. A blocking finding remains Failed.
+
+## Phase 1 PR selection
+
+Mira may propose an existing test matrix for a small modification to a
+recognized UI component. The protected controller independently applies
+[the eligibility rules](design_schema.py) to the complete patches. Changes
+to sensitive behavior, new files, unknown paths and ambiguous device impact
+cannot receive reduced coverage. Stable keeps its full matrix.
+
+A fixed proposal selects one or more OS targets and case areas. Common
+tests always run, and sidebar and vertical tab changes also require the
+sidebar area. The independent coverage audit must pass and the signed
+Daylight decision must exclude all device work. The controller still
+checks all candidate packages, probes startup, navigation and tabs on the
+first selected target, then runs the selected areas. There are no generated
+cases, extra interaction or adaptive follow-up on this path.
+
+PASS and WARN proposals require identical execution evidence. A minor
+limitation appears in the signed audit or the warnings array in
+observations.json. GitHub shows WARN only after successful verification.
+Blocking findings, unverified results and machine failures cannot be
+downgraded. FULL selects the generated route below. BLOCK stops planning.
+
+A transient timeout or invalid model format may retry once during scope
+selection or the first draft. An unavailable selection falls back to the
+full designer. Review verdicts are never rerolled. Deploy the eight trusted
+worker files and controller from the same revision. A policy change requires
+fresh signed receipts for affected PRs.
 
 ## How a PR becomes a test plan
 
@@ -37,6 +188,8 @@ integration, signing, bundle verification and release approvals enabled.
    nonempty added or removed line from a changed path. The [schema](design_schema.py)
    checks these references and every typed expectation. An unverifiable
    line or unsupported behavior blocks planning.
+   On the fixed path the signed selection replaces steps 3 and 4 of design,
+   retaining the independent coverage audit.
    A scenario can match an existing fixed or Stable test when the same
    behavior matters for the PR. Such a match does not demonstrate new coverage.
 4. A fresh Mira reviewer checks the proposal against every assigned input.
@@ -80,12 +233,12 @@ single target supports 2–4 distinct affected operations starting with startup.
 The agent designs the PR scenarios and responds to actual probe observations.
 Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md).
 
-- **Probe.** The first generated PR case runs on its first target. Stable
+- **Probe.** Fixed plans use common.smoke. The first generated PR case runs on its first target. Stable
   uses a bounded diagnostic sequence selected from supported actions.
   The [product runner](../../.github/workflows/agentic_qa_product.yml)
   verifies plan and package digests before launch. The controller validates
   the result and a separate model session inspects the images.
-- **Adapt.** The controller supplies measured observations, image findings,
+- **Adapt (generated and Stable plans).** The controller supplies measured observations, image findings,
   impact and operation schema to a fresh session. It proposes one follow-up
   on the probe target with a stated risk and a cited observation. Repeating
   a planned sequence in a fresh profile preserves every expected value.
@@ -159,6 +312,24 @@ identity. If GitHub reports the common ancestor for both PR and run, require
 a linked same-repository run, the exact current merge ref and SHA, a verified
 comparison and current parents. Bind all three revisions through final
 status. Preserve an outdated run and build against current main.
+
+### Diagnosing a missing queue result
+
+1. Find the integration run for the current `merge_group` SHA. A successful
+   PR run alone cannot satisfy the queue. After integration completes,
+   look for **Queue Agentic QA** on protected `main`. Its run is attached
+   to the base, while its commit status targets the queued SHA.
+2. If there is no run, compare the integration workflow's `name` with the
+   listener on the default branch. GitHub interprets
+   [workflow names as globs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_runworkflows).
+   Preserve the literal plus as `\+` in a single-quoted YAML string.
+3. A skipped queue job is expected after ordinary PR or push runs. For a
+   queue event, check the source path, repository ID, queue ref, protected
+   base and rollout mode in the job condition.
+4. If verification fails, inspect the latest PR status and its receipt,
+   the live queue entry and the tree IDs. For signed infrastructure QA,
+   check the current review and the measurement artifact for the latest
+   integration attempt. A new queue entry needs its own verification.
 
 ## Product isolation
 
@@ -344,7 +515,19 @@ will fit, or that a provider has remaining quota.
 
 - PR design accepts up to 300 changed files, 30,000 additions plus deletions
   and 12,000 characters of title and body combined. Additional related
-  context is limited to eight files, 48 KiB each and 96 KiB total.
+  context is limited to eight files and 96 KiB total. Changed files in
+  `browser-features/chrome/common/` allow 64 KiB each, all others 48 KiB.
+  If any required source is unavailable or exceeds the budget, the device
+  decision requires review. A description edit can refresh the design but
+  retains the signed device decision (including unresolved impact) for
+  the same base, head, change inventory and policy. The refreshed review
+  links the earlier evidence. Operator recovery after a transient static
+  audit failure also retains the prior signed decision for that comparison.
+  A legacy exclusion incompatible with a
+  required full matrix triggers a fresh design within the existing delivery
+  limit. An unresolved decision stays unresolved. Display notes may be
+  shortened to fit the signed design and decision. The controller still
+  validates the decision.
   At most 12 portions, two proposals, 24 portion reviews and two combined
   reviews fit within the **1,200 second** design deadline. Inspection turns allow
   120 seconds. Design and independent review turns allow 180 seconds, each with 160,000 input bytes and 32,768 answer bytes.
@@ -440,16 +623,53 @@ coverage. An applicable PR needs a complete signed delivery from a trusted
 lab before it can pass. Never use unsigned packages, model
 statements, fabricated rows or an exemption to fill the gap.
 
-Only complete changes to the explicitly allowed UI and test paths in
-[daylight_scope.py](daylight_scope.py) can qualify for exclusion. Daylight
-ships Floorp code. Shared updater, authentication, registration, signing,
-packaging, branding, CI, dependencies and unknown changes retain
-the full requirement. After a passing full coverage audit Mira separately
-assesses every file and all nine impact areas. Only a signed
-`DAYLIGHT_SCOPE=UNAFFECTED` plus the controller's independent path check
-allows omission of the known Daylight device cases. Uncertainty keeps
-the matrix. The plan identifies omitted keys. Exclusion never counts as
-execution or changes Stable coverage.
+### PR risk selection
+
+The protected controller and Mira independently evaluate the complete base/head
+comparison. Shared UI still needs all applicable browser checks, including
+restart and interaction tests. Shipping the same code in two products does
+not alone require device evidence. The PR intake summary names each selected
+and excluded device case and links to the signed review. Selection runs again
+against the current diff and receipt before acceptance.
+
+| Evidence | Device obligations |
+| --- | --- |
+| Complete UI changes and signed `DAYLIGHT_SCOPE=UNAFFECTED` | No native cases. All browser checks remain. |
+| Signed branding impact | Product isolation, update route and signed full update. |
+| Signed shared updater impact | Update route, signed full update, elevated and macOS channels, product isolation, scheduled delivery (Linux x64). |
+| Other affected areas, including signing and packaging | All device cases. |
+| Recognized product and delivery changes | Full device matrix regardless of a narrower model recommendation. |
+| Unclassified paths, missing context, unknown impact or invalid receipt | Stop for review. Resolve the evidence gap in a new reviewed revision. A person cannot override the gate. |
+
+The union of all affected areas applies. `daylight_scope.py` checks both
+sides of complete patches, changed import edges, helper reachability, entry
+points and sensitive mechanisms. Only bounded feature-local changes may be
+nominated, including accompanying browser specs, additive scenario steps
+and hosted interaction adapters. Mira checks the changed HEAD sources and
+device definitions for indirect impact in a separate turn. A partial or
+missing response cannot authorize any exclusion. Device selections never
+count as executions. Daylight publication still requires the entire matrix,
+and Stable coverage is unchanged.
+
+For a machine design, one interrupted impact request may be retried before
+signing after rechecking the comparison. Invalid or unknown answers are
+never resampled. Complete content-changing renames between known product
+paths and product patches up to 30,000 changed lines and 1 MiB can only
+require every device. The smaller UI exclusion limits remain unchanged.
+Known product changes alongside verified local UI changes still require the
+full matrix. A partial selection must name the exact complement of the
+retained device cases in the sealed plan. Both worker and controller can
+reconstruct one absent modified-file patch from the matching comparison
+and pinned blobs. Partial or inconsistent patch data still blocks intake.
+On redelivery a signed passing design predating the scope field may be
+refreshed within the existing receipt limit. Negative or explicitly unresolved
+decisions cannot be retried by redelivering the same comparison.
+
+Run `python -m unittest test_mira_worker.Delivery.test_publication_selection_and_legacy_redelivery`
+from this directory with OpenSSL for the local publication contract.
+It uses ephemeral signatures and simulated API responses. Live validation
+requires the signed review, selection summary and run-bound case artifacts
+from the protected workflow for the actual candidate.
 
 **Dedicated lab interface.** The production lab is a separate trust boundary.
 A designated lab must consume only the final `qa-adapt-<run>-<attempt>` plan
@@ -615,8 +835,8 @@ exceptions, credentials or signed URLs.
   accepts exact portion numbers such as `1`. Missing, repeated or foreign
   IDs block a pass. A manifest proves input distribution only.
   Transient service reads have up to three attempts and static audit
-  transport failures up to two. Never retry a completed verdict or malformed
-  response for a preferred result. Check receipts after an ambiguous POST.
+  transport failures up to two. The Phase 1.1 syntax retry shares the original
+  deadline. Never retry a completed verdict. Check receipts after an ambiguous POST.
   Three queue failures move the job to a `.held` file.
 - After a reviewed policy update, redeliver the original synchronize event
   for current HEAD on the trusted host. The latest matching signed receipt
@@ -633,7 +853,8 @@ exceptions, credentials or signed URLs.
   it to a persistent `.claimed` file. Keep it even if publication is
   ambiguous and inspect GitHub before intervening. The new signed review
   cites the original. Recovery cannot chain or override a substantive failure.
-  Design errors do not qualify for this mechanism.
+  Design errors do not qualify for this operator mechanism. Initial draft
+  retries occur before signing.
 - Record actual billed runner minutes by OS from Actions and service-user
   ACUs from Devin Costs. Track retries, confirmed defects, false alarms and
   missed regressions by head and case. Unknown charges remain unknown.

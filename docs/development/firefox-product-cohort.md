@@ -105,8 +105,9 @@ For `browser_sessionStorage.js`, two parent assertions at
 occur in the unassembled Daily Debug Runtime.
 
 When this exact signature is the only unexpected result in a clean product
-batch, CI runs the original test and its preceding companion with the same
-harness on the unassembled Runtime from the same download. The runner checks
+batch, CI repeats the complete ordered batch with the same harness on the
+unassembled Runtime from the same download. Both runs must have identical
+case lists and their recorded test starts must match that order. The runner checks
 the library hashes and requires two identical assertions, the same count
 message, a passing test end and clean teardown on each side. A missing or
 different control leaves the product failure in place. The product report
@@ -114,6 +115,20 @@ retains the original count failure under `daily_control.product_unexpected`
 and both native records under `known_assertions` on a match. Control logs
 are in `daily-control/` alongside the product evidence. The control does
 not count toward the 289 product cases.
+
+If `browser_tab_groups_saved.js` fails in a completed batch with no surviving
+processes, the runner preserves the failed product summary and then runs the
+same ordered batch on the separate Daily Runtime when available. Compare
+`test_SaveTabGroups` cleanup and the first saved-group count in
+`test_ignoreUnimportantTabGroups` in the two raw logs. The control report
+and logs in `saved-groups-diagnostic/` never change the product verdict.
+
+The same isolation and completion requirements apply when
+`browser_multiselect_tabs_close_duplicate_tabs.js` fails. Compare the product
+and `duplicate-tabs-diagnostic/` raw logs for the assertion count and the
+`eBlur` event chain in `commonDialogWindow`. Each diagnostic runs at most
+once after a failed product run. A matching Daily failure does not excuse
+a product failure, and a passing control cannot establish its cause.
 
 The harness passes `--setenv MOZ_AUTOMATION=1` to the browser for both runs.
 This selects Firefox's automation behavior for Glean, which otherwise starts

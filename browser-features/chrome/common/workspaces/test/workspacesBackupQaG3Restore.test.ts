@@ -846,10 +846,10 @@ async function testSafetyCopyFailureAborts(): Promise<void> {
 }
 
 // J-04
-async function testMetadataOnlySafetyCopy(): Promise<void> {
+async function testMetadataOnlySafetyCopy(page: string): Promise<void> {
   await inWindow(async (win) => {
     const { backup, workspaces } = apis(win);
-    const { file } = threeWorkspaceFile("empty");
+    const { file } = threeWorkspaceFile("empty", page + "?case=");
     const fileName = await writeFile(file);
     const hubWorkspaceId = workspaces.getSelectedWorkspaceID();
     const excludedWorkspaceId = workspaces.createNoNameWorkspace();
@@ -1324,7 +1324,7 @@ export async function runAllTests(): Promise<void> {
     },
     {
       name: "J-04 Hub-only restore and workspace-only undo keep live tabs",
-      fn: testMetadataOnlySafetyCopy,
+      fn: () => withLocalHistoryPages(testMetadataOnlySafetyCopy),
     },
     {
       name: "R-03 focused selected tab wins",

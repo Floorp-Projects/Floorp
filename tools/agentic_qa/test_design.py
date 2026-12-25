@@ -132,6 +132,53 @@ class FormatTests(unittest.IsolatedAsyncioTestCase):
         return await (budget or design.FormatBudget()).complete(
             Provider(), [], tools, ["1"], current or AsyncMock(return_value=True))
 
+    async def test_malformed_audit_candidate_is_narrow_and_budgeted(self):
+        # The deployed adapter returns this issue for a truncated JSON draft.
+        class Provider:
+            async def complete_qa_candidate(self, messages, tools):
+                return raw, [("invalid-json", "other")]
+
+        for raw, used, retryable in (
+            ('{"verdict":"Passed","report":"unfinished', False, True),
+            ('{"verdict":"Inconclusive"', False, False),
+            ('{"verdict":"Fai', False, False),
+            ('{"verdict":"Inc', False, False),
+            ('{"verdict":"Pass', False, False),
+            ('{"report":"No decision yet', False, False),
+            ('{"verdict":"Passed","verdict":"Fai', False, False),
+            (r'{"verdict":"F\u0061iled"', False, False),
+            ('{"verdict":"Passed"', True, False),
+            ('{"verdict":"Passed","verdict":"Failed"}', False, False),
+        ):
+            with self.subTest(raw=raw, used=used):
+                budget = design.FormatBudget()
+                budget.used = used
+                tools = [dict(function=dict(name="audit", parameters={}))]
+                with self.assertRaises(ValueError) as error:
+                    await budget.complete(Provider(), [], tools, ["1"], None)
+                self.assertEqual(isinstance(error.exception, design.MalformedAnswer), retryable)
+                self.assertEqual(budget.used, used)
+
+    async def test_format_failures_have_fixed_private_diagnostics(self):
+        good = dict(reviewed=["1"], verdict="Passed", path="tabs.ts", case_id="test",
+                    report="private-marker must never reach the log.")
+        syntax = [("invalid-json", "other")]
+        comma = json.dumps(good)[:-1] + ",}"
+        for reason, raw, invalid, used, count in (
+            ("syntax", '{"private-marker":', syntax, False, 1),
+            ("budget", comma, syntax, True, 1),
+            ("unsupported", comma, [("private-marker", "private-marker")], False, 1),
+            ("changed", comma, syntax, False, 2),
+        ):
+            budget = design.FormatBudget()
+            budget.used = used
+            with self.subTest(reason=reason), self.assertLogs(design.LOG, "WARNING") as logs:
+                with self.assertRaisesRegex(ValueError, "^design-fields$"):
+                    await self.complete(raw, invalid, dict(good, verdict="Revise"), budget)
+                self.assertEqual(len(self.calls), count)
+                self.assertEqual([entry.getMessage() for entry in logs.records],
+                                 ["QA format rejected reason=" + reason])
+
     async def test_format_only_and_one_budget_across_turns(self):
         good = dict(reviewed=["1"], verdict="Passed", path="tabs.ts", case_id="test",
                     report="Selection has all expected transitions.")
@@ -201,6 +248,27 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                     current=AsyncMock(return_value=True))
         return await design.generate(peer, "fixture", **dict(args, **overrides))
 
+    async def test_infrastructure_is_additive_and_signed_for_mixed_changes(self):
+        from infra_checks import PROBES
+        infra = dict(CHANGE, filename="tools/agentic_qa/design.py")
+        changes = [CHANGE, infra]
+        peer = Peer()
+        result = await self.run_plan(peer, changes=changes)
+        self.assertEqual(result["infrastructure"], sorted(PROBES))
+        self.assertEqual(result["cases"], proposal()["cases"])
+        for role, data in peer.calls:
+            self.assertEqual(data["infrastructure"], sorted(PROBES))
+        validate_design(result, changes)
+        for bad in (dict(result, cases=[]), dict(result, infrastructure=[]),
+                    dict(result, infrastructure=sorted(PROBES)[:-1]),
+                    {k: v for k, v in result.items() if k != "infrastructure"}):
+            with self.assertRaises(ValueError):
+                validate_design(bad, changes)
+        with self.assertRaises(ValueError):
+            validate_design(result, [CHANGE])
+        validate_design(result, [CHANGE, dict(infra, status="renamed", filename="outside.py",
+                                              previous_filename=infra["filename"])])
+
     async def test_diagnostics_only_expose_fixed_labels_and_aggregate_counts(self):
         files = dict(FILES, **{"sensitive-name.ts": "追跡対象\n"*11000})
         peer = Peer(revise={(1, False)})
@@ -223,7 +291,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
                     rf"assigned={count} bytes=[1-9][0-9]* turn_limit_s={limit} state={state} elapsed_ms=[0-9]+$")
                 self.assertIsNone(entry.exc_info)
 
-    async def test_turn_timeout_and_model_error_are_sanitized_and_not_retried(self):
+    async def test_only_first_draft_timeout_retries_once_and_errors_are_sanitized(self):
         for error, state in ((TimeoutError, "turn-timeout"), (RuntimeError, "model-error")):
             def fail(*args):
                 raise error("private peer response")
@@ -231,7 +299,7 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             peer = Peer(edit=fail)
             with self.assertLogs(design.LOG, level="INFO") as captured, self.assertRaises(error):
                 await self.run_plan(peer)
-            self.assertEqual(len(peer.calls), 1)
+            self.assertEqual(len(peer.calls), 2 if error is TimeoutError else 1)
             self.assertEqual(len(captured.records), 2)
             self.assertIn("role=design round=1 portion=1/1", captured.output[-1])
             self.assertIn("state=" + state, captured.output[-1])
@@ -391,6 +459,37 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["notes"][0]["report"],
                          "tabs.ts: Changes last tab. Existing tab tests. Check wrap.")
 
+    async def test_complete_citations_bind_paths_to_exact_changed_lines(self):
+        other = dict(CHANGE, filename="second.ts", patch="@@ -1 +1,2 @@\n--nested\n++  nested\n++  nested",
+                     additions=2)
+        peer = Peer()
+        await self.run_plan(peer, changes=[CHANGE, other])
+        schema, = [prompt[1] for (role, _), prompt in zip(peer.calls, peer.prompts) if role == "design"]
+        case = schema["properties"]["cases"]["items"]
+        choices = case["oneOf"]
+        self.assertEqual([item["properties"] for item in choices], [
+            dict(path=dict(enum=["tabs.ts"]), line=dict(enum=["-selected = 1;", "+selected = last;"])),
+            dict(path=dict(enum=["second.ts"]), line=dict(enum=["--nested", "++  nested"])),
+        ])
+
+    async def test_citation_schema_cannot_displace_design_evidence(self):
+        measure = design._size
+
+        def bounded(value):
+            if isinstance(value, list) and len(value) == 2 and isinstance(value[1], list) and value[1]:
+                tool = value[1][0]
+                if isinstance(tool, dict) and tool.get("function", {}).get("name") == "qa_design":
+                    case = tool["function"]["parameters"]["properties"]["cases"]["items"]
+                    if "oneOf" in case:
+                        return design.LIMIT + 1
+            return measure(value)
+
+        peer = Peer()
+        with patch.object(design, "_size", bounded):
+            await self.run_plan(peer)
+        self.assertEqual(peer.calls[0][1]["line_choices"]["tabs.ts"], ["-selected = 1;", "+selected = last;"])
+        self.assertNotIn("oneOf", peer.prompts[0][1]["properties"]["cases"]["items"])
+
     async def test_large_diff_citations_survive_without_copying_code_into_prose(self):
         patch = CHANGE["patch"] + ("\n+long " + "界" * 80) * 500
         other = dict(CHANGE, filename="second.ts", patch="@@ -1 +1 @@\n--nested\n++nested")
@@ -400,6 +499,8 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         data, = [data for role, data in peer.calls if role == "design"]
         self.assertNotIn("changes", data)
         self.assertNotIn("line_choices", data)
+        schema, = [prompt[1] for (role, _), prompt in zip(peer.calls, peer.prompts) if role == "design"]
+        self.assertNotIn("oneOf", schema["properties"]["cases"]["items"])
         examples = data["line_examples"]
         self.assertLessEqual(design._size(examples), 12000)
         self.assertIn("+selected = last;", examples["tabs.ts"])
@@ -773,14 +874,14 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(logs.output[-1], r"role=inspect round=0 portion=1/\d+ assigned=\d+ bytes=\d+ turn_limit_s=120 state=turn-timeout elapsed_ms=\d+$")
         self.assertNotIn("private", str(logs.output))
 
-    async def test_no_transport_retry_or_truncated_design(self):
+    async def test_bounded_transport_retry_and_no_truncated_design(self):
         def timeout(*args):
             raise TimeoutError()
 
         peer = Peer(edit=timeout)
         with self.assertRaises(TimeoutError):
             await self.run_plan(peer)
-        self.assertEqual(len(peer.calls), 1)
+        self.assertEqual(len(peer.calls), 2)
 
         def oversize(role, data):
             if role == "design":
