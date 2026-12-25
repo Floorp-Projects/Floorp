@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
+// Gecko's native anonymous scrollbars are not matched by descendant selectors.
+// This document-wide sheet intentionally covers every native scrollbar: any
+// scrollbar inside a titlebar-like drag region must scroll instead of moving
+// the window.
 export const VERTICAL_TAB_SCROLLBAR_NO_DRAG_CSS = `
 scrollbar {
   -moz-window-dragging: no-drag !important;

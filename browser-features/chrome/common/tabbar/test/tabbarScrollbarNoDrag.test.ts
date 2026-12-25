@@ -16,7 +16,7 @@ import {
 function testUsesBareScrollbarSelector(): void {
   assert(
     /^\s*scrollbar\s*\{/m.test(VERTICAL_TAB_SCROLLBAR_NO_DRAG_CSS),
-    "native anonymous scrollbars require a bare scrollbar selector",
+    "native anonymous scrollbars require the intentional document-wide bare selector",
   );
   assert(
     !VERTICAL_TAB_SCROLLBAR_NO_DRAG_CSS.includes("#vertical-tabs scrollbar"),
