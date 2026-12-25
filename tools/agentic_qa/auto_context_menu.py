@@ -38,6 +38,7 @@ def _wait(label, predicate, timeout=10, interval=0.1):
 
 def _prepare(ctx):
     ctx.prefs.update({
+        "intl.locale.requested": "en-US",
         "floorp.experiments.manifestUrl": MANIFEST_URL,
         "floorp.experiments.participationPolicy": "default",
     })
