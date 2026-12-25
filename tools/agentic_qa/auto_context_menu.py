@@ -131,16 +131,51 @@ def _type_selector(client, selector, text, label):
         raise ControlUnavailable(label) from None
 
 
-def _settings_search_visible(client):
+def _settings_navigation_visible(client):
     client.context("content")
-    _type_selector(client, "#settings-search-input", "context", "type-settings-search")
-    _wait("settings-search-navigation", lambda: client.script(
-        "return location.hash.startsWith('#/search') && location.hash.includes('q=context')"), 5)
+    mobile = client.script('return matchMedia("(max-width: 1100px)").matches') is True
+    if mobile:
+        _click_selector(client, 'button[aria-label="Open navigation"]', "open-settings-navigation")
+        _wait("settings-navigation-dialog", lambda: client.script(
+            "return Boolean(document.querySelector('dialog[open] nav'))"), 5)
+    try:
+        return client.script("""
+            return Array.from(document.querySelectorAll('a[href="/features/context-menu"]'))
+                .some(link => !link.closest("#settings-content") && link.getClientRects().length > 0);
+        """) is True
+    finally:
+        if mobile:
+            _click_selector(client, 'dialog[open] button[aria-label="Close navigation"]',
+                            "close-settings-navigation")
+            _wait("settings-navigation-dialog-open", lambda: not client.script(
+                "return Boolean(document.querySelector('dialog[open]'))"), 5)
+
+
+def _settings_search_link_visible(client):
     return client.script("""
         return Array.from(document.querySelectorAll(
             '#settings-content a[href="/features/context-menu"]'))
             .some(link => link.getClientRects().length > 0);
     """) is True
+
+
+def _settings_search_exposure(client, expected):
+    client.context("content")
+    _type_selector(client, "#settings-search-input", "context", "type-settings-search")
+    _wait("settings-search-navigation", lambda: client.script("""
+        return location.hash.startsWith('#/search') && location.hash.includes('q=context') &&
+            document.getElementById('settings-search-input')?.value === 'context' &&
+            document.body.innerText.includes('Search results for "context"');
+    """), 10)
+    if expected:
+        _wait("missing-context-search-result", lambda: _settings_search_link_visible(client), 10)
+        return True
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if _settings_search_link_visible(client):
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def _experiment_row(client):
@@ -209,11 +244,8 @@ def _context_settings_state(client, check_exposure=False):
     _require(visible is True or client.script("return location.hash") == "#/overview/home",
              "ambiguous-context-settings-state")
     if check_exposure:
-        navigation_visible = client.script("""
-            return Array.from(document.querySelectorAll('a[href="/features/context-menu"]'))
-                .some(link => !link.closest("#settings-content") && link.getClientRects().length > 0);
-        """) is True
-        search_visible = _settings_search_visible(client)
+        navigation_visible = _settings_navigation_visible(client)
+        search_visible = _settings_search_exposure(client, visible)
         _require(navigation_visible is visible, "context-navigation-exposure-mismatch")
         _require(search_visible is visible, "context-search-exposure-mismatch")
     return visible is True
