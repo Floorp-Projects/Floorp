@@ -276,7 +276,7 @@ class Workflows(unittest.TestCase):
                              rollout = "shadow", title = "Original", overrides = {}, statusId = 927) {
           const source = {event:"pull_request", pull_requests:[{number:9}], head_sha:head,
                           head_repository:{id:1}, path:".github/workflows/pr_qa_candidate.yml", conclusion:result};
-          const context = {sha:main, runId:512, repo:{}, payload:{workflow_run:source, action:expected === "pending" ? "requested" : "completed"}};
+          const context = {sha:main, runId:512, repo:{}, payload:{workflow_run:source, action:expected === "pending" && !overrides.WAITING ? "requested" : "completed"}};
           const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "qa-receipt-"));
           const receipt = path.join(dir, "receipt.json");
           const env = {DESCRIPTION_SHA:hash("Original\\n本文"), VERDICT:"pass", PLAN_SHA:"e".repeat(64),
@@ -313,6 +313,8 @@ class Workflows(unittest.TestCase):
         }
         (async () => {
           await check("pending", main, "");
+          await check("pending", main, "", merge, "false", "success", "enforce", "Original", {WAITING:"123"});
+          await check("failure", main, "", merge, "false", "success", "enforce", "Original", {WAITING:"NaN"});
           await check("failure", main, "", merge, "true", "success", "shadow", "Edited");
           await check("success", main, "");
           await check("success", main, "", merge, "true", "success", "enforce");
@@ -344,6 +346,17 @@ class Workflows(unittest.TestCase):
             self.assertNotIn(obsolete, docs)
         self.assertIn("device_delivery.py", docs)
         self.assertIn("AGENTIC_QA_DEVICE_PUBLIC_KEY", docs)
+
+    def test_deferred_artifact_and_status_use_the_same_intake(self):
+        flow = workflow("agentic_qa")
+        plan = flow["jobs"]["plan"]
+        upload, = [s for s in plan["steps"] if s.get("id") == "upload"]
+        self.assertIn("format('qa-waiting-{0}-{1}-{2}', github.run_id, steps.intake.outputs.pr, "
+                      "steps.intake.outputs.waiting)", upload["with"]["name"])
+        self.assertEqual(plan["outputs"]["waiting"], "${{ steps.intake.outputs.waiting }}")
+        self.assertEqual(flow["on"]["workflow_call"]["outputs"]["waiting"]["value"], "${{ jobs.plan.outputs.waiting }}")
+        env = workflow("agentic_qa_pr")["jobs"]["status"]["steps"][0]["env"]
+        self.assertIn("needs.qa.result == 'success' && needs.qa.outputs.waiting", env["WAITING"])
 
     def test_scope_annotation_cannot_turn_a_failed_intake_into_a_pass(self):
         steps = workflow("agentic_qa")["jobs"]["plan"]["steps"]
