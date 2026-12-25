@@ -120,6 +120,29 @@ def _click_selector(client, selector, label):
     _webdriver_click(client, "css selector", selector, label)
 
 
+def _type_selector(client, selector, text, label):
+    try:
+        element = client.command("WebDriver:FindElement", {"using": "css selector", "value": selector})["value"]
+        element_id = element["element-6066-11e4-a52e-4f735466cecf"]
+        client.command("WebDriver:ElementClick", {"id": element_id})
+        client.command("WebDriver:ElementClear", {"id": element_id})
+        client.command("WebDriver:ElementSendKeys", {"id": element_id, "text": text})
+    except RuntimeError:
+        raise ControlUnavailable(label) from None
+
+
+def _settings_search_visible(client):
+    client.context("content")
+    _type_selector(client, "#settings-search-input", "context", "type-settings-search")
+    _wait("settings-search-navigation", lambda: client.script(
+        "return location.hash.startsWith('#/search') && location.hash.includes('q=context')"), 5)
+    return client.script("""
+        return Array.from(document.querySelectorAll(
+            '#settings-content a[href="/features/context-menu"]'))
+            .some(link => link.getClientRects().length > 0);
+    """) is True
+
+
 def _experiment_row(client):
     return client.script("""
         const heading = Array.from(document.querySelectorAll("h3")).find(node =>
@@ -169,7 +192,7 @@ def _set_force_enrollment(client, enrolled):
     return state
 
 
-def _context_settings_state(client):
+def _context_settings_state(client, check_exposure=False):
     _navigate_settings(client, "/features/context-menu")
 
     def settled():
@@ -185,6 +208,14 @@ def _context_settings_state(client):
     """)
     _require(visible is True or client.script("return location.hash") == "#/overview/home",
              "ambiguous-context-settings-state")
+    if check_exposure:
+        navigation_visible = client.script("""
+            return Array.from(document.querySelectorAll('a[href="/features/context-menu"]'))
+                .some(link => !link.closest("#settings-content") && link.getClientRects().length > 0);
+        """) is True
+        search_visible = _settings_search_visible(client)
+        _require(navigation_visible is visible, "context-navigation-exposure-mismatch")
+        _require(search_visible is visible, "context-search-exposure-mismatch")
     return visible is True
 
 
@@ -373,10 +404,19 @@ def _menu_state(client, element_id):
         const popup = document.getElementById("contentAreaContextMenu");
         const element = document.getElementById(arguments[0]);
         const selected = window.gContextMenu?.isContentSelected === true;
+        const style = element ? element.ownerDocument.defaultView?.getComputedStyle(element) : null;
+        const popupRect = popup?.getOuterScreenRect?.();
+        const visible = Boolean(element) &&
+            element.hidden !== true && element.collapsed !== true &&
+            style?.display !== "none" && style?.visibility !== "hidden" &&
+            style?.visibility !== "collapse" && element.getClientRects().length > 0;
         return {
             state: popup?.state || "closed",
+            popupVisible: popup?.state === "open" && Boolean(popupRect) &&
+                popupRect.width > 0 && popupRect.height > 0,
             selected,
             exists: Boolean(element),
+            visible,
             nativeHidden: !element || element.hidden === true || element.collapsed === true,
             overlayHidden: element?.hasAttribute("data-floorp-context-hidden") === true,
         };
@@ -435,9 +475,9 @@ def _measure_menu(client, *, selection, element_id, expect_hidden):
     matched = None
     while time.monotonic() < deadline:
         state = _menu_state(client, element_id)
-        if state["state"] == "open" and state["exists"]:
-            actual_hidden = state["overlayHidden"]
-            if actual_hidden == expect_hidden and not state["nativeHidden"]:
+        if state["state"] == "open" and state["exists"] and state["popupVisible"]:
+            actual_hidden = not state["visible"]
+            if actual_hidden == expect_hidden:
                 matched = state
                 break
         time.sleep(0.05)
@@ -459,7 +499,7 @@ def _hidden_row_stability(ctx):
     with ctx.launch() as client:
         enrollment = _set_force_enrollment(client, True)
         _require(enrollment["status"] == "force_enrolled", "not-force-enrolled")
-        settings_visible = _context_settings_state(client)
+        settings_visible = _context_settings_state(client, True)
         enabled = _enable_customization(client)
         _require(settings_visible and enabled, "settings-not-ready")
         stages["settings_ready"] = ["force-enrolled", "settings-visible", "enabled"]
@@ -505,7 +545,7 @@ def _enrollment_gate(ctx):
     with ctx.launch() as client:
         initial_state = _wait_experiment(client, "not_in_rollout", None)
         _require(initial_state["status"] == "not_in_rollout", "initially-enrolled")
-        settings_hidden = not _context_settings_state(client)
+        settings_hidden = not _context_settings_state(client, True)
         _navigate_first(client, ctx.pages.first)
         initial_menu = _measure_menu(client, selection=True, element_id=COPY_ELEMENT,
                                      expect_hidden=False)
@@ -513,7 +553,7 @@ def _enrollment_gate(ctx):
         stages["initial"] = ["settings-hidden", "copy-visible", "not-in-rollout"]
 
         _set_force_enrollment(client, True)
-        _require(_context_settings_state(client), "enrolled-settings-hidden")
+        _require(_context_settings_state(client, True), "enrolled-settings-hidden")
         _enable_customization(client)
         _configure_rows(client, [("Selection", COPY_KEY, "Copy")])
         _navigate_first(client, ctx.pages.first)
@@ -523,7 +563,7 @@ def _enrollment_gate(ctx):
         stages["enrolled"] = ["settings-visible", "copy-hidden", "force-enrolled"]
 
         _set_force_enrollment(client, False)
-        _require(not _context_settings_state(client), "removed-settings-visible")
+        _require(not _context_settings_state(client, True), "removed-settings-visible")
         _navigate_first(client, ctx.pages.first)
         removed_menu = _measure_menu(client, selection=True, element_id=COPY_ELEMENT,
                                      expect_hidden=False)
@@ -531,7 +571,7 @@ def _enrollment_gate(ctx):
         stages["removed"] = ["settings-hidden", "copy-visible", "not-in-rollout"]
 
         _set_force_enrollment(client, True)
-        _require(_context_settings_state(client), "re-enrolled-settings-hidden")
+        _require(_context_settings_state(client, True), "re-enrolled-settings-hidden")
         _expect_hidden_saved(client, COPY_KEY, "selection")
         _navigate_first(client, ctx.pages.first)
         reenrolled_menu = _measure_menu(client, selection=True, element_id=COPY_ELEMENT,
