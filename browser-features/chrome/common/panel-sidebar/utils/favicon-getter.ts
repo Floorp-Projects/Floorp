@@ -21,6 +21,11 @@ const gFavicons = PlacesUtils.favicons as {
 
 export async function getFaviconURLForPanel(panel: Panel): Promise<string> {
   try {
+    const customIcon = panel.icon?.trim();
+    if (customIcon) {
+      return customIcon;
+    }
+
     await globalThis.SessionStore.promiseInitialized;
     const url = panel.url ?? "";
     // Only attempt Places favicon lookup for regular web URLs

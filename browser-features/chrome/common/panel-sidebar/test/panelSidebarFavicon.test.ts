@@ -2,7 +2,12 @@
 // @colocated-env browser
 
 import { getFaviconURLForPanel } from "../utils/favicon-getter.ts";
+import { STATIC_PANEL_DATA } from "../data/static-panels.ts";
 import { assert, type TestCase } from "../../../test/utils/test_harness.ts";
+
+const { PlacesUtils } = ChromeUtils.importESModule(
+  "resource://gre/modules/PlacesUtils.sys.mjs",
+);
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -231,6 +236,135 @@ async function testWebPanelWithNullUrl(): Promise<void> {
   );
 }
 
+async function testWebPanelUsesCustomIcon(): Promise<void> {
+  const customIcon =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E";
+  const panel = {
+    id: "test-custom-icon",
+    type: "web" as const,
+    url: "https://example.com",
+    width: 300,
+    icon: customIcon,
+    userContextId: null,
+    zoomLevel: null,
+    userAgent: null,
+    extensionId: null,
+  };
+  const result = await getFaviconURLForPanel(panel);
+  assert(
+    result === customIcon,
+    "web panel with a saved icon should use it before favicon lookup",
+  );
+}
+
+async function testWebPanelCustomIconWinsOverPlaces(): Promise<void> {
+  const pageURI = Services.io.newURI(
+    "https://panel-custom-icon-precedence.invalid/",
+  );
+  const storedIconURI = Services.io.newURI(
+    "https://panel-custom-icon-precedence.invalid/favicon.ico",
+  );
+  const storedIconDataURI = Services.io.newURI(
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  );
+  await PlacesUtils.history.insert({
+    url: pageURI.spec,
+    title: "panel custom icon precedence",
+    visits: [{ date: new Date() }],
+  });
+
+  try {
+    await PlacesUtils.favicons.setFaviconForPage(
+      pageURI,
+      storedIconURI,
+      storedIconDataURI,
+    );
+
+    try {
+      const customIcon = "https://example.com/custom-icon.svg";
+      const panel = {
+        id: "test-custom-icon-precedence",
+        type: "web" as const,
+        url: pageURI.spec,
+        width: 300,
+        icon: customIcon,
+        userContextId: null,
+        zoomLevel: null,
+        userAgent: null,
+        extensionId: null,
+      };
+      const result = await getFaviconURLForPanel(panel);
+      assert(
+        result === customIcon,
+        "web panel custom icon should win over a stored Places favicon",
+      );
+    } finally {
+      await PlacesUtils.favicons.expireFaviconsForPage(pageURI);
+    }
+  } finally {
+    await PlacesUtils.history.remove(pageURI.spec);
+  }
+}
+
+async function testStaticPanelUsesCustomIcon(): Promise<void> {
+  const customIcon = "https://example.com/custom-icon.svg";
+  const panel = {
+    id: "test-static-custom-icon",
+    type: "static" as const,
+    url: "floorp//bookmarks",
+    width: 300,
+    icon: customIcon,
+    userContextId: null,
+    zoomLevel: null,
+    userAgent: null,
+    extensionId: null,
+  };
+  const result = await getFaviconURLForPanel(panel);
+  assert(
+    result === customIcon,
+    "static panel with a saved icon should use it instead of the built-in icon",
+  );
+}
+
+async function testExtensionPanelUsesCustomIcon(): Promise<void> {
+  const customIcon = "https://example.com/custom-icon.svg";
+  const panel = {
+    id: "test-extension-custom-icon",
+    type: "extension" as const,
+    url: "extension://fake/sidebar.html",
+    width: 300,
+    icon: customIcon,
+    userContextId: null,
+    zoomLevel: null,
+    userAgent: null,
+    extensionId: "fake-extension-id",
+  };
+  const result = await getFaviconURLForPanel(panel);
+  assert(
+    result === customIcon,
+    "extension panel with a saved icon should use it instead of the extension icon",
+  );
+}
+
+async function testWhitespaceIconUsesFallback(): Promise<void> {
+  const panel = {
+    id: "test-whitespace-icon",
+    type: "static" as const,
+    url: "floorp//bookmarks",
+    width: 300,
+    icon: "  ",
+    userContextId: null,
+    zoomLevel: null,
+    userAgent: null,
+    extensionId: null,
+  };
+  const result = await getFaviconURLForPanel(panel);
+  assert(
+    result === STATIC_PANEL_DATA["floorp//bookmarks"].icon,
+    "whitespace-only icon should be treated as empty",
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
@@ -238,6 +372,23 @@ async function testWebPanelWithNullUrl(): Promise<void> {
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     { name: "static panel favicon", fn: testStaticPanelReturnsFavicon },
+    { name: "web panel uses custom icon", fn: testWebPanelUsesCustomIcon },
+    {
+      name: "web panel custom icon wins over Places",
+      fn: testWebPanelCustomIconWinsOverPlaces,
+    },
+    {
+      name: "static panel uses custom icon",
+      fn: testStaticPanelUsesCustomIcon,
+    },
+    {
+      name: "extension panel uses custom icon",
+      fn: testExtensionPanelUsesCustomIcon,
+    },
+    {
+      name: "whitespace-only icon uses fallback",
+      fn: testWhitespaceIconUsesFallback,
+    },
     { name: "web panel HTTP favicon", fn: testWebPanelWithHttpReturnsString },
     { name: "extension panel favicon", fn: testExtensionPanelReturnsString },
     {
