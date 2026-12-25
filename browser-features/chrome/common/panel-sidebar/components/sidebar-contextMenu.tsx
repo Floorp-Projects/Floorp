@@ -6,7 +6,10 @@
 import type { CPanelSidebar } from "./panel-sidebar.tsx";
 import { createSignal, Show } from "solid-js";
 import { setPanelSidebarData } from "../data/data.ts";
-import { applyPanelStartupChoice } from "../utils/panel-load.ts";
+import {
+  applyPanelStartupChoice,
+  samePanelTarget,
+} from "../utils/panel-load.ts";
 import { supportsUnreadBadge } from "../utils/unread-badge.ts";
 import type { Panel } from "../utils/type.ts";
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
@@ -105,6 +108,9 @@ export class SidebarContextMenuElem {
 
   private safeExecuteCommand(callback: () => void) {
     try {
+      const target = contextPanel();
+      const current = target && this.ctx.getPanelData(target.id);
+      if (!target || !current || !samePanelTarget(target, current)) return;
       callback();
     } catch (error) {
       console.error("Command execution error:", error);

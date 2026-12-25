@@ -7,6 +7,7 @@ import shutil, socket, ssl, subprocess, tempfile, threading, time
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('app', type=Path)
+parser.add_argument('--expected-build-kind', choices=['pr-chrome-overlay','release-overlay'], default='pr-chrome-overlay')
 parser.add_argument('--expected-revision', help='Expected custom chrome source commit/snapshot; defaults to this checkout HEAD')
 args = parser.parse_args()
 root = Path(__file__).resolve().parent
@@ -85,7 +86,7 @@ prefs = {'marionette.port':port, 'browser.shell.checkDefaultBrowser':False,
 app = args.app.resolve()
 client = None
 expected_revision = args.expected_revision or subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
-report = {**verify_build(app,expected_revision),'status':'failed','platform':platform.platform(),
+report = {**verify_build(app,expected_revision,args.expected_build_kind),'status':'failed','platform':platform.platform(),
           'test_checkout_revision':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),
           'bundle_sha256':hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest(),
           'network':'local rejecting proxy; only own Messages fixture served'}
@@ -234,6 +235,19 @@ with (run/'browser.log').open('w') as log:
         host.verify_session(client.session); client.context('chrome')
         h.wait_for('neutral panel after cleared restart',lambda:client.script('const b=ChromeUtils.waiveXrays(document.getElementById("sidebar-panel-live-fixture")?.contentWindow)?.floorpWebPanelContentBrowser;return b?.browsingContext.currentWindowGlobal?.documentTitle')=='Google Messages for web: Conversations',30)
         assert badge()=='' and client.script('return !Services.prefs.prefHasUserValue(arguments[0])',saved), 'restored count returned after clear and restart'
+        signal['count']=4
+        h.wait_for('live count for stale clear test',lambda:badge()=='4',20)
+        client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true}));')
+        h.wait_for('capture stale clear command',lambda:client.script('return !!document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\')'),10)
+        client.script('window.__staleClear=document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\');window.__staleButton=document.getElementById("live-fixture");const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));p.data[0].url+="?replacement=1";Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));')
+        h.wait_for('replacement button mounts',lambda:client.script('return !!document.getElementById("live-fixture") && document.getElementById("live-fixture")!==window.__staleButton'),15)
+        # Reconfigured hidden hosts are invalidated; open the replacement explicitly.
+        client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("click",{bubbles:true}));')
+        h.wait_for('replacement identity has its own live badge',lambda:badge()=='4',20)
+        client.script('window.__staleClear.dispatchEvent(new Event("command"));document.getElementById("webpanel-context").hidePopup();')
+        time.sleep(0.6)
+        assert badge()=='4','stale clear command dismissed replacement panel badge'
+        report['stale_clear_preserves_replacement']=True
         functional_success(report)
         report.update(mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=4,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
     finally:

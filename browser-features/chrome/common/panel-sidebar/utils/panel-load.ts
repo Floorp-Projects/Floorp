@@ -44,3 +44,9 @@ export function applyPanelStartupChoice(
       : panel
   );
 }
+
+/** Identity shown by a panel action, including an extension destination. */
+export function samePanelTarget(left: Panel, right: Panel): boolean {
+  return panelLoadIdentity(left) === panelLoadIdentity(right) &&
+    (left.extensionId ?? "") === (right.extensionId ?? "");
+}

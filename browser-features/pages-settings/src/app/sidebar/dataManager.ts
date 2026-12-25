@@ -1,3 +1,4 @@
+import { samePanelTarget } from "../../../../chrome/common/panel-sidebar/utils/panel-load.ts";
 import { rpc } from "@/lib/rpc/rpc.ts";
 import type { PanelSidebarFormData } from "@/types/pref.ts";
 import type {
@@ -124,29 +125,54 @@ export async function addPanel(panel: Panel): Promise<void> {
   await changePanelsList((panels) => [...panels, panel]);
 }
 
-/** Keep startup consent only while the destination and container are unchanged. */
-export async function updatePanel(updatedPanel: Panel): Promise<void> {
-  await changePanelsList((panels) =>
-    panels.map((panel) =>
-      panel.id === updatedPanel.id
-        ? {
-          ...updatedPanel,
-          loadAtStartupForBadges: panel.type === updatedPanel.type &&
-              panel.url === updatedPanel.url &&
-              (panel.userContextId ?? 0) === (updatedPanel.userContextId ?? 0)
-            ? panel.loadAtStartupForBadges
-            : false,
-        }
-        : panel
-    )
-  );
+export class PanelTargetChangedError extends Error {
+  constructor() {
+    super("Panel target changed; reopen the editor or confirmation");
+    this.name = "PanelTargetChangedError";
+  }
 }
 
-/** Remove only the requested panel from the latest saved list. */
-export async function deletePanel(panelId: string): Promise<void> {
-  await changePanelsList((panels) =>
-    panels.filter((panel) => panel.id !== panelId)
-  );
+/** Merge only the edited fields, and reject a stale editor's destination. */
+export async function updatePanel(
+  updatedPanel: Panel,
+  originalPanel: Panel,
+): Promise<void> {
+  const changes = Object.fromEntries(
+    (Object.keys(updatedPanel) as Array<keyof Panel>)
+      .filter((key) =>
+        key !== "id" && key !== "loadAtStartupForBadges" &&
+        !Object.is(updatedPanel[key], originalPanel[key])
+      )
+      .map((key) => [key, updatedPanel[key]]),
+  ) as Partial<Panel>;
+  await changePanelsList((panels) => {
+    const current = panels.find((panel) => panel.id === originalPanel.id);
+    if (
+      updatedPanel.id !== originalPanel.id || !current ||
+      !samePanelTarget(current, originalPanel)
+    ) throw new PanelTargetChangedError();
+    return panels.map((panel) => {
+      if (panel.id !== updatedPanel.id) return panel;
+      const merged = { ...panel, ...changes };
+      return {
+        ...merged,
+        loadAtStartupForBadges: samePanelTarget(panel, merged)
+          ? panel.loadAtStartupForBadges
+          : false,
+      };
+    });
+  });
+}
+
+/** Delete only the destination/container the confirmation actually displayed. */
+export async function deletePanel(target: Panel): Promise<void> {
+  await changePanelsList((panels) => {
+    const current = panels.find((panel) => panel.id === target.id);
+    if (current && !samePanelTarget(current, target)) {
+      throw new PanelTargetChangedError();
+    }
+    return panels.filter((panel) => panel.id !== target.id);
+  });
 }
 
 const containersCache: Container[] = [];

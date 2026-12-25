@@ -1,55 +1,84 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Bind functional fixture results to the custom source used for an app build."""
+"""Bind fixture results to custom source and the exact sealed native app."""
 from pathlib import Path
 import hashlib
 import json
+import os
+import plistlib
 import subprocess
 
 MANIFEST = 'sidebar-build-provenance.json'
+KINDS = frozenset(('pr-chrome-overlay', 'release-overlay'))
+EXECUTABLE = 'Contents/MacOS/floorp'
+
+def receipt_path(app):
+    """External receipt avoids a resource-seal/executable-signature hash cycle."""
+    app = Path(app)
+    return app.with_name(app.name+'.'+MANIFEST)
 
 def source_revision(checkout):
     """Name a clean commit or an explicit local-source snapshot, never a fake HEAD."""
     checkout = Path(checkout)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=checkout, text=True).strip()
     changes = subprocess.check_output(['git', 'diff', 'HEAD', '--binary'], cwd=checkout)
-    names = subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard'], cwd=checkout, text=True).splitlines()
-    for name in sorted(names):
+    names = subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', '-z'], cwd=checkout).split(b'\0')
+    for raw in sorted(name for name in names if name):
+        name = os.fsdecode(raw)
         if '__pycache__' in Path(name).parts:
             continue
         path = checkout/name
         if path.is_file():
-            changes += name.encode()+b'\0'+path.read_bytes()+b'\0'
+            changes += raw+b'\0'+path.read_bytes()+b'\0'
     return commit if not changes else commit+'+snapshot:'+hashlib.sha256(changes).hexdigest()
 
+def native_identity(app):
+    app = Path(app)
+    info = plistlib.loads((app/'Contents/Info.plist').read_bytes())
+    return {'executable_path': EXECUTABLE,
+            'executable_sha256': hashlib.sha256((app/EXECUTABLE).read_bytes()).hexdigest(),
+            'bundle_identifier': info['CFBundleIdentifier'],
+            'version': info['CFBundleShortVersionString'],
+            'build': info['CFBundleVersion']}
+
 def record_build(app, revision, kind):
-    """Called by a builder after checking the source stayed stable during build."""
-    resources = Path(app)/'Contents/Resources'
-    manifest = {'schema': 1, 'source_revision': revision, 'build_kind': kind,
+    """Builder calls this AFTER signing and verifying the inner app."""
+    if kind not in KINDS:
+        raise ValueError('unsupported QA candidate kind')
+    app = Path(app)
+    manifest = {'schema': 2, 'source_revision': revision, 'build_kind': kind,
                 'source_scope': 'Floorp custom chrome overlay; native runtime identified separately',
-                'omni_sha256': hashlib.sha256((resources/'omni.ja').read_bytes()).hexdigest()}
-    (resources/MANIFEST).write_text(json.dumps(manifest, indent=2))
+                'native_runtime': native_identity(app),
+                'omni_sha256': hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest()}
+    receipt_path(app).write_text(json.dumps(manifest, indent=2))
     return manifest
 
-def verify_build(app, expected_revision):
-    """Unknown, stale, or modified builds cannot pass current-revision QA."""
-    resources = Path(app)/'Contents/Resources'
+def verify_build(app, expected_revision, expected_kind='pr-chrome-overlay'):
+    """Unknown, stale, fixture-only or modified candidates cannot pass revision QA."""
+    app = Path(app)
     result = {'expected_source_revision': expected_revision, 'app_source_revision': 'unknown',
-              'build_provenance': 'unverified', 'source_scope': 'custom chrome overlay'}
+              'expected_build_kind': expected_kind, 'build_provenance': 'unverified',
+              'source_scope': 'custom chrome overlay'}
     try:
-        manifest = json.loads((resources/MANIFEST).read_text())
+        manifest = json.loads(receipt_path(app).read_text())
         if not isinstance(manifest, dict):
             raise ValueError('invalid build receipt shape')
         result['app_source_revision'] = manifest.get('source_revision', 'unknown')
-        actual = hashlib.sha256((resources/'omni.ja').read_bytes()).hexdigest()
+        result['build_kind'] = manifest.get('build_kind')
+        actual = hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest()
         result['bundle_sha256'] = actual
-        if manifest.get('schema') != 1:
+        result['native_runtime'] = native_identity(app)
+        if manifest.get('schema') != 2:
             raise ValueError('unsupported build receipt')
+        if expected_kind not in KINDS or manifest.get('build_kind') != expected_kind:
+            raise ValueError('build kind does not match the requested QA candidate')
         if manifest.get('source_revision') != expected_revision:
             raise ValueError('build source does not match the requested revision')
         if manifest.get('omni_sha256') != actual:
             raise ValueError('runtime archive does not match the build receipt')
-        result.update(build_provenance='verified', build_kind=manifest.get('build_kind'))
-    except (OSError, ValueError, TypeError) as error:
+        if manifest.get('native_runtime') != result['native_runtime']:
+            raise ValueError('native executable or identity does not match the build receipt')
+        result['build_provenance'] = 'verified'
+    except (OSError, ValueError, TypeError, KeyError, plistlib.InvalidFileException) as error:
         result['provenance_reason'] = str(error)
     return result
 

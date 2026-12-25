@@ -1,0 +1,50 @@
+# Sidebar candidate QA and build receipts
+
+Use a disposable macOS app and profile, never an installed browser or a signed-in
+profile. The fixture scripts do not use accounts or complete purchases.
+
+The producer must:
+
+1. Capture `source_revision(checkout)` from `sidebar_build_provenance.py` before
+   building. A clean tree produces its commit; local changes produce an explicit
+   snapshot, including untracked source files. Keep generated output ignored.
+2. Build the chrome overlay with `deno task build` in `bridge/loader-features`.
+   Build Hub separately in `browser-features/pages-settings` with
+   `deno run -A npm:vite build --base=chrome://noraneko-settings/content/`.
+   Package those generated entries in the candidate's `omni.ja`, using the same
+   runtime version as the release candidate. This does not rebuild native Gecko.
+3. Check that `source_revision(checkout)` is unchanged. Remove any obsolete
+   `Contents/Resources/sidebar-build-provenance.json` before signing.
+4. Sign and verify the candidate app according to the release's signing policy.
+   Only then call `record_build(app, revision, kind)`. Valid kinds are
+   `pr-chrome-overlay` and `release-overlay`. Fixture-only kinds cannot pass QA.
+5. Keep the resulting `Candidate.app.sidebar-build-provenance.json` next to the
+   tested app. It contains the source revision, archive hash, full signed native
+   executable hash, bundle identity, native version/build, and candidate kind.
+   This receipt is outside the inner app to avoid a circular dependency between
+   resource sealing, the executable signature, and its hash. An enclosing
+   installer may seal the sidecar after sealing its embedded candidate.
+
+Run `python3 tools/app-shim/test-sidebar-build-provenance.py` for receipt tests.
+Run the native fixture tests with the explicit expected source and kind:
+
+```sh
+python3 tools/app-shim/test-sidebar-payment-popup.py /path/to/Candidate.app \
+  --expected-revision COMMIT_OR_SNAPSHOT --expected-build-kind pr-chrome-overlay
+python3 tools/app-shim/test-sidebar-live-badge.py /path/to/Candidate.app \
+  --expected-revision COMMIT_OR_SNAPSHOT --expected-build-kind pr-chrome-overlay
+```
+
+For the installer payload, pass `--expected-build-kind release-overlay` and its
+release source snapshot, not the PR commit. A missing/stale receipt, modified
+archive or executable, wrong source, or unexpected kind makes revision QA
+`unverified` (exit 2), even if fixture behavior passes. Receipts identify the
+locally produced candidate; they are not an independent signature or proof of a
+reproducible build. Reports must disclose the native runtime/platform used.
+
+Colocated chrome tests expose `runAllTests()` to the browser-integrated harness.
+Hub management fixtures are under
+`browser-features/pages-settings/test/integration/index.html?suite=management`.
+Source checks, fixture behavior and the broader platform/scale acceptance matrix
+are separate evidence. Do not infer Windows/Linux or 500-tab performance from a
+macOS fixture pass.

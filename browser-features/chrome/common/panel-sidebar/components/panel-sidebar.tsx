@@ -86,7 +86,8 @@ export class CPanelSidebar {
             !panel || panelLoadIdentity(panel) !== load.identity ||
             (load.startupOnly && (!enabled || !shouldLoadPanelForBadges(panel)))
           ) {
-            const reopen = !!panel && enabled && selectedPanelId() === id;
+            const reopen = !load.startupOnly && !!panel && enabled &&
+              selectedPanelId() === id;
             this.unloadPanel(id);
             // An explicit settings edit refreshes the foreground destination
             // without dismissing the user's open sidebar.
@@ -274,7 +275,7 @@ export class CPanelSidebar {
     }
   }
 
-  public openPanel(panelId: string): void {
+  public openPanel(panelId: string, preview = false): void {
     const panel = this.getPanelData(panelId);
     if (!panel) {
       throw new Error(`Panel not found: ${panelId}`);
@@ -283,16 +284,18 @@ export class CPanelSidebar {
     setSelectedPanelId(panelId);
     this.setSidebarWidth(panel);
     this.resetBrowsersFlex();
-    this.showPanel(panel);
+    this.showPanel(panel, preview);
   }
 
   /** Reveal the existing browser or create one for the selected panel. */
-  public showPanel(panel: Panel): void {
+  public showPanel(panel: Panel, preview = false): void {
     const browser = this.getBrowserElement(panel.id);
     if (browser) {
       const load = this.panelLoads.get(panel.id);
-      if (load) load.startupOnly = false;
-      browser.setAttribute("data-panel-background-only", "false");
+      if (!preview) {
+        if (load) load.startupOnly = false;
+        browser.setAttribute("data-panel-background-only", "false");
+      }
       browser.removeAttribute("hidden");
       browser.setAttribute("flex", "1");
       return;

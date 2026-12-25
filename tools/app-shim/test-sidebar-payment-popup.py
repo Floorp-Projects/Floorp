@@ -7,6 +7,7 @@ import http.server, importlib.util, json, socket, sys, tempfile, threading, time
 
 root = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--expected-build-kind', choices=['pr-chrome-overlay','release-overlay'], default='pr-chrome-overlay')
 parser.add_argument('--expected-revision', help='Expected custom chrome source commit/snapshot; defaults to this checkout HEAD')
 parser.add_argument('app', type=Path, help='Disposable macOS Floorp app built from the revision being tested')
 parser.add_argument('--expect-popup-panels', type=int, default=0, choices=[0, 1], help='Use 1 only for the unguarded negative control')
@@ -81,7 +82,7 @@ log = (run/'browser.log').open('w')
 host = h.HostProcess(app, app/'Contents/MacOS/floorp', profile, run, log)
 client = None
 expected_revision = args.expected_revision or subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
-report = {**verify_build(app,expected_revision), 'status': 'failed', 'profile': str(profile), 'test_pages': 'loopback fixtures only', 'expected_popup_panels': expected_panel_count, 'platform': platform.platform(),
+report = {**verify_build(app,expected_revision,args.expected_build_kind), 'status': 'failed', 'profile': str(profile), 'test_pages': 'loopback fixtures only', 'expected_popup_panels': expected_panel_count, 'platform': platform.platform(),
           'bundle_sha256': hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest(),
           'test_checkout_revision': subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()}
 try:

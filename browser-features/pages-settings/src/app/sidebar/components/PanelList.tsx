@@ -172,6 +172,7 @@ export const PanelList: React.FC = () => {
   const { t } = useTranslation();
   const [panels, setPanels] = useState<Panels>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isAddingPanel, setIsAddingPanel] = useState(false);
   const [currentPanel, setCurrentPanel] = useState<Panel | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -215,22 +216,22 @@ export const PanelList: React.FC = () => {
       extensionId: null,
     };
 
+    setIsAddingPanel(true);
     setCurrentPanel(newPanel);
     setIsModalOpen(true);
   };
 
   const handleEditPanel = (panel: Panel) => {
+    setIsAddingPanel(false);
     setCurrentPanel({ ...panel });
     setIsModalOpen(true);
   };
 
   const handleSavePanel = async (panel: Panel) => {
-    const isNew = !panels.some((p) => p.id === panel.id);
-
-    if (isNew) {
+    if (isAddingPanel) {
       await addPanel(panel);
     } else {
-      await updatePanel(panel);
+      await updatePanel(panel, currentPanel ?? panel);
     }
 
     const updatedPanels = await getPanelsList();
@@ -248,7 +249,19 @@ export const PanelList: React.FC = () => {
   const handleDeletePanel = async () => {
     if (!panelToDelete) return;
 
-    await deletePanel(panelToDelete.id);
+    try {
+      await deletePanel(panelToDelete);
+    } catch (error) {
+      if (
+        !(error instanceof Error) || error.name !== "PanelTargetChangedError"
+      ) throw error;
+      const latest = await getPanelsList();
+      if (latest) setPanels(latest);
+      setIsDeleteModalOpen(false);
+      setPanelToDelete(null);
+      globalThis.alert(t("panelSidebar.targetChanged"));
+      return;
+    }
     const updatedPanels = await getPanelsList();
     if (updatedPanels) {
       setPanels(updatedPanels);

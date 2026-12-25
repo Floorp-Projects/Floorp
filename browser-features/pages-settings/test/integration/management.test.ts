@@ -61,7 +61,7 @@ export async function runManagementTests() {
           ...panel,
           width: 400,
           loadAtStartupForBadges: false,
-        });
+        }, panel);
         assertEquals(
           panels()[0].loadAtStartupForBadges,
           true,
@@ -71,9 +71,10 @@ export async function runManagementTests() {
           { ...panel, width: 400 },
           "consent-preserving width edit is saved completely",
         );
-        await data.updatePanel({ ...panel, userContextId: 1 });
+        await data.updatePanel({ ...panel, userContextId: 1 }, panel);
         assertSaved({
           ...panel,
+          width: 400,
           userContextId: 1,
           loadAtStartupForBadges: false,
         }, "container edit saves complete destination");
@@ -83,7 +84,10 @@ export async function runManagementTests() {
           "container edit revokes consent",
         );
         prefs.set(key, JSON.stringify({ data: [panel] }));
-        await data.updatePanel({ ...panel, url: "https://chat.google.com/" });
+        await data.updatePanel(
+          { ...panel, url: "https://chat.google.com/" },
+          panel,
+        );
         assertSaved({
           ...panel,
           url: "https://chat.google.com/",
@@ -96,7 +100,7 @@ export async function runManagementTests() {
         );
         for (const userContextId of [null, undefined, 0]) {
           prefs.set(key, JSON.stringify({ data: [panel] }));
-          await data.updatePanel({ ...panel, userContextId });
+          await data.updatePanel({ ...panel, userContextId }, panel);
           assertSaved(
             { ...panel, userContextId },
             "equivalent default container edit is saved",
@@ -108,7 +112,7 @@ export async function runManagementTests() {
           );
         }
         prefs.set(key, JSON.stringify({ data: [panel] }));
-        await data.updatePanel({ ...panel, type: "static" });
+        await data.updatePanel({ ...panel, type: "static" }, panel);
         assertSaved(
           { ...panel, type: "static", loadAtStartupForBadges: false },
           "type edit is saved completely",
@@ -124,7 +128,7 @@ export async function runManagementTests() {
             data: [{ ...panel, loadAtStartupForBadges: false }],
           }),
         );
-        await data.updatePanel({ ...panel, width: 450 });
+        await data.updatePanel({ ...panel, width: 450 }, panel);
         assertSaved(
           { ...panel, width: 450, loadAtStartupForBadges: false },
           "stale editor saves width without changing identity or disabled consent",
@@ -135,7 +139,7 @@ export async function runManagementTests() {
           "stale editor cannot enable disabled consent",
         );
         prefs.set(key, JSON.stringify({ data: [panel] }));
-        const pending = data.updatePanel({ ...panel, width: 500 });
+        const pending = data.updatePanel({ ...panel, width: 500 }, panel);
         prefs.set(
           key,
           JSON.stringify({
@@ -152,6 +156,83 @@ export async function runManagementTests() {
           false,
           "CAS conflict preserves disabled consent",
         );
+      } finally {
+        if (previous === undefined) prefs.delete(key);
+        else prefs.set(key, previous);
+      }
+    },
+  }, {
+    name:
+      "Stale editors and delete confirmations cannot target replacement panels",
+    fn: async () => {
+      const data = await import("../../src/app/sidebar/dataManager.ts");
+      const key = "floorp.panelSidebar.data", previous = prefs.get(key);
+      const original: Panel = {
+        id: "stale",
+        type: "web",
+        url: "https://web.whatsapp.com/",
+        width: 300,
+        userContextId: 0,
+        icon: null,
+        zoomLevel: null,
+        userAgent: null,
+        extensionId: null,
+        loadAtStartupForBadges: true,
+      };
+      try {
+        for (
+          const replacement of [
+            { ...original, url: "https://chat.google.com/" },
+            { ...original, userContextId: 2 },
+            { ...original, type: "static" as const },
+            { ...original, extensionId: "replacement" },
+          ]
+        ) {
+          const value = JSON.stringify({ data: [replacement] });
+          prefs.set(key, value);
+          for (
+            const action of [
+              () => data.updatePanel({ ...original, width: 500 }, original),
+              () => data.deletePanel(original),
+            ]
+          ) {
+            let rejected = false;
+            try {
+              await action();
+            } catch (error) {
+              rejected = error instanceof data.PanelTargetChangedError;
+            }
+            assert(rejected, "stale target rejected");
+            assertEquals(
+              String(prefs.get(key)),
+              value,
+              "replacement preserved completely",
+            );
+          }
+          await data.updatePanel({ ...replacement, width: 450 }, replacement);
+          await data.deletePanel({ ...replacement, width: 450 });
+          assertEquals(panels().length, 0, "fresh confirmation succeeds");
+        }
+        const latest = {
+          ...original,
+          zoomLevel: 1.5,
+          loadAtStartupForBadges: false,
+        };
+        prefs.set(key, JSON.stringify({ data: [latest] }));
+        await data.updatePanel({ ...original, width: 500 }, original);
+        assertEquals(
+          JSON.stringify(panels()),
+          JSON.stringify([{ ...latest, width: 500 }]),
+          "only edited fields merge into latest record",
+        );
+        prefs.set(key, JSON.stringify({ data: [] }));
+        let rejected = false;
+        try {
+          await data.updatePanel({ ...original, width: 500 }, original);
+        } catch (error) {
+          rejected = error instanceof data.PanelTargetChangedError;
+        }
+        assert(rejected, "deleted target is rejected");
       } finally {
         if (previous === undefined) prefs.delete(key);
         else prefs.set(key, previous);
@@ -274,14 +355,14 @@ export async function runManagementTests() {
         const editedB = { ...b, width: 410 };
         await conflict(() => data.addPanel(d), [a, editedB], [a, editedB, d]);
         const consentB = { ...b, loadAtStartupForBadges: true };
-        await conflict(() => data.updatePanel({ ...a, width: 777 }), [
+        await conflict(() => data.updatePanel({ ...a, width: 777 }, a), [
           a,
           consentB,
           c,
           d,
         ], [{ ...a, width: 777 }, consentB, c, d]);
         const editedA = { ...a, width: 350 };
-        await conflict(() => data.deletePanel(b.id), [editedA, b, c, d], [
+        await conflict(() => data.deletePanel(b), [editedA, b, c, d], [
           editedA,
           c,
           d,
@@ -516,6 +597,85 @@ export async function runManagementTests() {
         } finally {
           expose(name, original);
         }
+      }
+    },
+  }, {
+    name:
+      "Mounted stale editor and delete confirmation explain conflicts and preserve replacement",
+    fn: async () => {
+      const key = "floorp.panelSidebar.data", previous = prefs.get(key);
+      const original: Panel = {
+        id: "stale-ui",
+        type: "web",
+        url: "https://web.whatsapp.com/",
+        width: 300,
+        userContextId: 0,
+        icon: null,
+        zoomLevel: null,
+        userAgent: null,
+        extensionId: null,
+        loadAtStartupForBadges: true,
+      };
+      const replacement = {
+        ...original,
+        url: "https://chat.google.com/",
+        userContextId: 2,
+        loadAtStartupForBadges: false,
+      };
+      const oldAlert = globalThis.alert;
+      const alerts: string[] = [];
+      expose("alert", (message: unknown) => alerts.push(String(message)));
+      try {
+        await route("features/design", 'a[href="/features/sidebar"]');
+        prefs.set(key, JSON.stringify({ data: [original] }));
+        await route("features/sidebar", "#enable-panel");
+        await click('button[aria-label="Edit Panel"]');
+        await until(
+          () => document.querySelector("#panel-width"),
+          "stale editor opens",
+        );
+        await input("#panel-width", "500");
+        prefs.set(key, JSON.stringify({ data: [replacement] }));
+        await button("Save");
+        await until(
+          () =>
+            document.querySelector("[role=dialog] [role=alert]")?.textContent
+              ?.includes("changed in another window"),
+          "stale editor conflict explained",
+        );
+        assertEquals(
+          JSON.stringify(panels()),
+          JSON.stringify([replacement]),
+          "stale form leaves replacement unchanged",
+        );
+        await button("Cancel");
+        await click('button[aria-label="Delete"]');
+        const count = alerts.length;
+        await button("Delete");
+        await until(
+          () => alerts.length > count,
+          "stale delete conflict explained",
+        );
+        assert(
+          alerts.at(-1)?.includes("changed in another window"),
+          "localized conflict message",
+        );
+        assertEquals(
+          JSON.stringify(panels()),
+          JSON.stringify([replacement]),
+          "replacement is not deleted by old confirmation",
+        );
+        await click('button[aria-label="Delete"]');
+        await button("Delete");
+        await until(
+          () => panels().length === 0,
+          "fresh replacement confirmation succeeds",
+        );
+      } finally {
+        expose("alert", oldAlert);
+        if (previous === undefined) prefs.delete(key);
+        else prefs.set(key, previous);
+        await route("features/design", 'a[href="/features/sidebar"]');
       }
     },
   }, {

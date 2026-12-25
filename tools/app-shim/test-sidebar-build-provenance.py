@@ -1,35 +1,67 @@
 # SPDX-License-Identifier: MPL-2.0
+import json
+import plistlib
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from sidebar_build_provenance import record_build, verify_build, functional_success
+from sidebar_build_provenance import record_build, verify_build, functional_success, receipt_path, source_revision
 
 class ProvenanceTests(unittest.TestCase):
+    def fixture(self, folder):
+        app=Path(folder)/'Candidate.app'
+        (app/'Contents/Resources').mkdir(parents=True)
+        (app/'Contents/MacOS').mkdir()
+        (app/'Contents/Resources/omni.ja').write_bytes(b'fixture chrome')
+        (app/'Contents/MacOS/floorp').write_bytes(b'fixture native executable')
+        (app/'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':'org.floorp.fixture','CFBundleShortVersionString':'12.21.6','CFBundleVersion':'fixture'}))
+        return app
+
+    def status(self, app, revision='reviewed', kind='pr-chrome-overlay'):
+        result=verify_build(app,revision,kind)
+        functional_success(result)
+        return result['status']
+
     def test_missing_receipt_cannot_pass_revision_qa(self):
         with tempfile.TemporaryDirectory() as folder:
-            result = verify_build(Path(folder), 'reviewed')
+            result=verify_build(Path(folder)/'Missing.app','reviewed')
             functional_success(result)
-            self.assertEqual(result['status'], 'unverified')
-            self.assertEqual(result['functional_status'], 'passed')
+            self.assertEqual(result['status'],'unverified')
+            self.assertEqual(result['functional_status'],'passed')
 
-    def test_exact_build_and_revision_pass_but_stale_or_modified_builds_do_not(self):
+    def test_source_archive_native_and_candidate_kind_are_all_required(self):
         with tempfile.TemporaryDirectory() as folder:
-            app = Path(folder)
-            resources = app/'Contents/Resources'
-            resources.mkdir(parents=True)
-            archive = resources/'omni.ja'
-            archive.write_bytes(b'fixture custom chrome')
-            record_build(app, 'reviewed', 'test-fixture')
-            valid = verify_build(app, 'reviewed')
-            functional_success(valid)
-            self.assertEqual(valid['status'], 'passed')
-            stale = verify_build(app, 'newer')
-            functional_success(stale)
-            self.assertEqual(stale['status'], 'unverified')
-            archive.write_bytes(b'modified chrome')
-            modified = verify_build(app, 'reviewed')
-            functional_success(modified)
-            self.assertEqual(modified['status'], 'unverified')
+            app=self.fixture(folder)
+            record_build(app,'reviewed','pr-chrome-overlay')
+            self.assertEqual(self.status(app),'passed')
+            self.assertEqual(self.status(app,'newer'),'unverified')
+            self.assertEqual(self.status(app,kind='release-overlay'),'unverified')
+            (app/'Contents/Resources/omni.ja').write_bytes(b'changed chrome')
+            self.assertEqual(self.status(app),'unverified')
+            record_build(app,'reviewed','pr-chrome-overlay')
+            (app/'Contents/MacOS/floorp').write_bytes(b'changed native executable')
+            self.assertEqual(self.status(app),'unverified')
+            record_build(app,'reviewed','release-overlay')
+            self.assertEqual(self.status(app,kind='release-overlay'),'passed')
+            manifest=json.loads(receipt_path(app).read_text())
+            manifest['build_kind']='test-fixture'
+            receipt_path(app).write_text(json.dumps(manifest))
+            self.assertEqual(self.status(app,kind='test-fixture'),'unverified')
+            with self.assertRaises(ValueError):record_build(app,'reviewed','test-fixture')
 
-if __name__ == '__main__':
-    unittest.main()
+    def test_untracked_unicode_and_newline_names_change_source_snapshot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            subprocess.run(['git','init','-q',str(root)],check=True)
+            subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-qm','fixture'],cwd=root,check=True)
+            previous=source_revision(root)
+            for name in ['日本語.ts','line\nbreak.ts']:
+                path=root/name
+                path.write_text('first')
+                added=source_revision(root)
+                self.assertNotEqual(previous,added)
+                path.write_text('second')
+                self.assertNotEqual(added,source_revision(root))
+                previous=source_revision(root)
+
+if __name__ == '__main__':unittest.main()
