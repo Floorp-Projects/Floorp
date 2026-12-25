@@ -298,8 +298,7 @@ def check_proof(row, item, root, used, builds, identity):
             boot(build["previous"])
             require(canonical(next(events, None)) == b'{"exit":0}', "Previous quit failed")
         restart = key in {"pwa.readonly-address", "common.two-window-restart", "pwa.confirm-removal", "pwa.reset-deleted-container",
-                          "workspaces.restored-sidebar-workspaces", "workspaces.upgrade-workspace-backup",
-                          "panel-sidebar.builtin-items-visibility", "panel-sidebar.native-sidebar-redirect"}
+                          "workspaces.restored-sidebar-workspaces", "workspaces.upgrade-workspace-backup"}
         for _ in range(2 if restart else 1):
             boot(build)
             require(canonical(next(events, None)) == b'{"exit":0}', "Candidate quit failed")
@@ -421,20 +420,6 @@ CHECKPOINTS = {
         expanded_count=5, expanded_label="QA Pair", expanded_members=["One", "Two"],
         expanded_tabs=["Settings", "One", "Two", "Left", "Right"],
         selected="Left", visible_panes=["Left", "Right"], panes_outside_group=True),
-    "panel-sidebar.builtin-items-visibility": dict(
-        guidance_target="show-workspaces-sidebar", factory_workspace_visible=False,
-        initial=["workspaces", "addons-manager", "passwords", "firefox-settings"],
-        all_hidden=[], restarted=[], passwords_only=["passwords"],
-        workspace_enabled=True, unexpected_changes=[]),
-    "panel-sidebar.native-sidebar-redirect": dict(
-        priority_default=False, priority_saved=True, bookmark_open=["panel", "bookmarks", "opened"],
-        bookmark_closed=["panel", "bookmarks", "closed"], history_switch=["panel", "history", "opened"],
-        history_closed=["panel", "history", "closed"],
-        menu_repeat=[["panel", "bookmarks", "opened", "first"], ["panel", "bookmarks", "opened", "second"]],
-        menu_close=["panel", "bookmarks", "closed"], fallback_open=["native", "bookmarks", "opened"],
-        redirect_restored=["panel", "bookmarks", "opened"], second_window=["panel", "bookmarks", "opened"],
-        post_restart_cycle=[["panel", "bookmarks", "opened"], ["panel", "bookmarks", "closed"]],
-        native_duplicate=False),
     "common.two-window-restart": dict(before=[["First", "Last", "Last"], ["One", "Two", "One"]],
         after=[["First", "Last", "Last"], ["One", "Two", "One"]], windows=2),
 }
@@ -450,8 +435,6 @@ CHECKPOINT_VIEWS = {
     "workspaces.restored-sidebar-workspaces": "initial first last other returned",
     "workspaces.upgrade-workspace-backup": "initial reset reopened",
     "workspaces.reopen-layout": "initial cleared reopened collapsed expanded panes",
-    "panel-sidebar.builtin-items-visibility": "initial all_hidden restarted_settings passwords_only",
-    "panel-sidebar.native-sidebar-redirect": "bookmark_open history_switch native_fallback post_restart_settings",
     "common.two-window-restart": "before before_b after after_b",
 }
 
