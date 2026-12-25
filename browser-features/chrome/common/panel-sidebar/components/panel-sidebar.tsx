@@ -78,15 +78,22 @@ export class CPanelSidebar {
       createEffect(() => {
         const panels = panelSidebarData();
         const enabled = isPanelSidebarEnabled();
+        const selected = selectedPanelId();
+        const autoUnload = panelSidebarConfig().autoUnload;
         // Stop deleted, replaced, and no-longer-authorized background hosts in
         // every owning window, including children still initializing.
         for (const [id, load] of this.panelLoads) {
           const panel = panels.find((item) => item.id === id);
           if (
             !panel || panelLoadIdentity(panel) !== load.identity ||
-            (load.startupOnly && (!enabled || !shouldLoadPanelForBadges(panel)))
+            ((load.startupOnly || (autoUnload && selected !== id)) &&
+              (!enabled || !shouldLoadPanelForBadges(panel)))
           ) {
+            const reopen = !!panel && enabled && selectedPanelId() === id;
             this.unloadPanel(id);
+            // An explicit settings edit refreshes the foreground destination
+            // without dismissing the user's open sidebar.
+            if (reopen) this.openPanel(id);
           }
         }
       });
@@ -249,6 +256,19 @@ export class CPanelSidebar {
     setIsPanelSidebarHoverPreview(false);
     setIsPanelSidebarHoverOpen(false);
     setSelectedPanelId(null);
+    if (
+      panelId && panelSidebarConfig().autoUnload &&
+      shouldLoadPanelForBadges(this.getPanelData(panelId))
+    ) {
+      // Auto Unload would close this browser without the badge opt-in. Once
+      // hidden, its continued activity depends on that consent again.
+      const load = this.panelLoads.get(panelId);
+      if (load) load.startupOnly = true;
+      this.getBrowserElement(panelId)?.setAttribute(
+        "data-panel-background-only",
+        "true",
+      );
+    }
     if (
       panelId && panelSidebarConfig().autoUnload &&
       !shouldLoadPanelForBadges(this.getPanelData(panelId))

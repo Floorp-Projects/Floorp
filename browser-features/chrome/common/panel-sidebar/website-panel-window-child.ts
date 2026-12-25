@@ -139,17 +139,17 @@ export class WebsitePanelWindowChild {
     globalThis.floorpWebPanelWindow = true;
     document?.documentElement?.setAttribute("taskbartab", this.webpanelId);
 
-    void this.initWhenReady();
+    const initialization = this.initWhenReady();
+    globalThis.floorpWebPanelInitialization = initialization;
+    void initialization.catch((error: unknown) => {
+      console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
+    });
   }
 
-  private async initWhenReady(): Promise<void> {
-    try {
-      await this.waitForDocumentReady();
-      await this.waitForRequiredElements();
-      this.createWebpanelWindow();
-    } catch (error) {
-      console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
-    }
+  private async initWhenReady(): Promise<"ready" | "rejected"> {
+    await this.waitForDocumentReady();
+    await this.waitForRequiredElements();
+    return this.createWebpanelWindow() ? "ready" : "rejected";
   }
 
   private waitForDocumentReady(): Promise<void> {
@@ -252,11 +252,11 @@ export class WebsitePanelWindowChild {
   }
 
   /** Initialize the embedded browser and start navigation even when hidden. */
-  createWebpanelWindow() {
+  createWebpanelWindow(): boolean {
     const panelId = this.webpanelId;
     const approved = this.approvedPanel;
     // Preference edits may have revoked or replaced a queued startup host.
-    if (!approved) return;
+    if (!approved) return false;
     const loadURL = approved.url;
     const mainWindow = this.mainWindow;
 
@@ -286,5 +286,6 @@ export class WebsitePanelWindowChild {
     Services.prefs.addObserver(PANEL_SIDEBAR_DATA_PREF_NAME, () => {
       this.setZoomLevel(browser);
     });
+    return true;
   }
 }

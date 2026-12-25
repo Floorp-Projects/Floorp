@@ -49,6 +49,12 @@ export async function runManagementTests() {
         extensionId: null,
         loadAtStartupForBadges: true,
       };
+      const assertSaved = (expected: Panel, label: string) =>
+        assertEquals(
+          JSON.stringify(panels()),
+          JSON.stringify([expected]),
+          label,
+        );
       try {
         prefs.set(key, JSON.stringify({ data: [panel] }));
         await data.updatePanel({
@@ -61,7 +67,16 @@ export async function runManagementTests() {
           true,
           "resize keeps latest consent",
         );
+        assertSaved(
+          { ...panel, width: 400 },
+          "consent-preserving width edit is saved completely",
+        );
         await data.updatePanel({ ...panel, userContextId: 1 });
+        assertSaved({
+          ...panel,
+          userContextId: 1,
+          loadAtStartupForBadges: false,
+        }, "container edit saves complete destination");
         assertEquals(
           panels()[0].loadAtStartupForBadges,
           false,
@@ -69,6 +84,11 @@ export async function runManagementTests() {
         );
         prefs.set(key, JSON.stringify({ data: [panel] }));
         await data.updatePanel({ ...panel, url: "https://chat.google.com/" });
+        assertSaved({
+          ...panel,
+          url: "https://chat.google.com/",
+          loadAtStartupForBadges: false,
+        }, "URL edit saves complete destination");
         assertEquals(
           panels()[0].loadAtStartupForBadges,
           false,
@@ -77,6 +97,10 @@ export async function runManagementTests() {
         for (const userContextId of [null, undefined, 0]) {
           prefs.set(key, JSON.stringify({ data: [panel] }));
           await data.updatePanel({ ...panel, userContextId });
+          assertSaved(
+            { ...panel, userContextId },
+            "equivalent default container edit is saved",
+          );
           assertEquals(
             panels()[0].loadAtStartupForBadges,
             true,
@@ -85,6 +109,10 @@ export async function runManagementTests() {
         }
         prefs.set(key, JSON.stringify({ data: [panel] }));
         await data.updatePanel({ ...panel, type: "static" });
+        assertSaved(
+          { ...panel, type: "static", loadAtStartupForBadges: false },
+          "type edit is saved completely",
+        );
         assertEquals(
           panels()[0].loadAtStartupForBadges,
           false,
@@ -97,6 +125,10 @@ export async function runManagementTests() {
           }),
         );
         await data.updatePanel({ ...panel, width: 450 });
+        assertSaved(
+          { ...panel, width: 450, loadAtStartupForBadges: false },
+          "stale editor saves width without changing identity or disabled consent",
+        );
         assertEquals(
           panels()[0].loadAtStartupForBadges,
           false,
@@ -111,6 +143,10 @@ export async function runManagementTests() {
           }),
         );
         await pending;
+        assertSaved(
+          { ...panel, width: 500, loadAtStartupForBadges: false },
+          "CAS retry saves width and preserves latest disabled consent",
+        );
         assertEquals(
           panels()[0].loadAtStartupForBadges,
           false,
@@ -186,6 +222,199 @@ export async function runManagementTests() {
         faults.write = "";
         if (previous === undefined) prefs.delete(key);
         else prefs.set(key, previous);
+      }
+    },
+  }, {
+    name: "Mounted pointer and keyboard reorders recover from failed saves",
+    fn: async () => {
+      const key = "floorp.panelSidebar.data", previous = prefs.get(key);
+      const originalAlert = globalThis.alert;
+      const alerts: string[] = [];
+      expose("alert", (message: unknown) => alerts.push(String(message)));
+      const make = (id: string): Panel => ({
+        id,
+        type: "web",
+        url: `https://web.whatsapp.com/${id}`,
+        width: 300,
+        userContextId: 0,
+        icon: null,
+        zoomLevel: null,
+        userAgent: null,
+        extensionId: null,
+        loadAtStartupForBadges: id !== "B",
+      });
+      const a = make("A"), b = make("B"), c = make("C");
+      const handles = () => [
+        ...document.querySelectorAll<HTMLElement>(
+          '.divide-y [aria-label="Drag to reorder"]',
+        ),
+      ];
+      const order = () =>
+        handles().map((handle) =>
+          handle.parentElement?.querySelector("span.max-w-md")?.textContent
+        );
+      const expectedOrder = (records: Panel[]) =>
+        records.map((panel) => panel.url);
+      const gesture = async (mode: string, during: () => void) => {
+        const source = handles()[0], target = handles()[1];
+        assert(source && target, "mounted drag handles exist");
+        source.scrollIntoView({ block: "center" });
+        await pause(200);
+        const rects = handles().map((h) => ({
+          handle: h.getBoundingClientRect().toJSON(),
+          row: h.parentElement?.parentElement?.getBoundingClientRect().toJSON(),
+        }));
+        assert(
+          source.getBoundingClientRect().height > 0 &&
+            target.getBoundingClientRect().top >
+              source.getBoundingClientRect().top,
+          `drag rows not laid out: ${JSON.stringify(rects)}`,
+        );
+        if (mode === "keyboard") {
+          source.focus();
+          source.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: " ",
+              code: "Space",
+              bubbles: true,
+            }),
+          );
+          await pause(100);
+          source.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "ArrowDown",
+              code: "ArrowDown",
+              bubbles: true,
+            }),
+          );
+          await pause(400);
+          during();
+          source.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: " ",
+              code: "Space",
+              bubbles: true,
+            }),
+          );
+        } else {
+          const from = source.getBoundingClientRect(),
+            to = target.getBoundingClientRect();
+          const x = from.x + from.width / 2, y = from.y + from.height / 2;
+          source.dispatchEvent(
+            new PointerEvent("pointerdown", {
+              pointerId: 1,
+              isPrimary: true,
+              pointerType: "mouse",
+              button: 0,
+              buttons: 1,
+              clientX: x,
+              clientY: y,
+              bubbles: true,
+            }),
+          );
+          document.dispatchEvent(
+            new PointerEvent("pointermove", {
+              pointerId: 1,
+              isPrimary: true,
+              pointerType: "mouse",
+              buttons: 1,
+              clientX: x,
+              clientY: y + 15,
+              bubbles: true,
+            }),
+          );
+          await pause(100);
+          document.dispatchEvent(
+            new PointerEvent("pointermove", {
+              pointerId: 1,
+              isPrimary: true,
+              pointerType: "mouse",
+              buttons: 1,
+              clientX: x,
+              clientY: to.y + to.height / 2,
+              bubbles: true,
+            }),
+          );
+          await pause(100);
+          during();
+          document.dispatchEvent(
+            new PointerEvent("pointerup", {
+              pointerId: 1,
+              isPrimary: true,
+              pointerType: "mouse",
+              button: 0,
+              buttons: 0,
+              clientX: x,
+              clientY: to.y + to.height / 2,
+              bubbles: true,
+            }),
+          );
+        }
+        await pause(400);
+      };
+      try {
+        for (const mode of ["keyboard", "pointer"]) {
+          await route("features/design", 'a[href="/features/sidebar"]');
+          prefs.set(key, JSON.stringify({ data: [a, b, c] }));
+          await route("features/sidebar", "#enable-panel");
+          await until(
+            () => handles().length === 3,
+            "mounted panel list not ready",
+          );
+          const count = alerts.length;
+          await gesture(mode, () => {
+            prefs.set(key, JSON.stringify({ data: [b, a, c] }));
+            faults.write = key;
+          });
+          await until(
+            () => alerts.length > count,
+            `mounted ${mode} reorder failure alert missing; ${
+              document.querySelector('[role="status"]')?.textContent ??
+                "no drag announcement"
+            }`,
+          );
+          assertEquals(
+            JSON.stringify(panels()),
+            JSON.stringify([b, a, c]),
+            "failed reorder keeps complete concurrent records",
+          );
+          await until(
+            () =>
+              JSON.stringify(order()) ===
+                JSON.stringify(expectedOrder([b, a, c])),
+            "failed reorder did not reload rendered order",
+          );
+          assert(
+            handles().every((handle) => handle.tabIndex === 0),
+            "drag controls remain keyboard accessible",
+          );
+          faults.write = "";
+          await gesture(mode, () => undefined);
+          await until(
+            () => JSON.stringify(panels()) === JSON.stringify([a, b, c]),
+            "retry did not persist complete reordered records",
+          );
+          await until(
+            () =>
+              JSON.stringify(order()) ===
+                JSON.stringify(expectedOrder([a, b, c])),
+            "retry did not update rendered order",
+          );
+          await route("features/design", 'a[href="/features/sidebar"]');
+          await route("features/sidebar", "#enable-panel");
+          await until(
+            () =>
+              JSON.stringify(order()) ===
+                JSON.stringify(expectedOrder([a, b, c])),
+            "reorder did not survive remount",
+          );
+        }
+      } finally {
+        faults.write = "";
+        expose("alert", originalAlert);
+        if (previous === undefined) prefs.delete(key);
+        else prefs.set(key, previous);
+        await route("features/design", 'a[href="/features/sidebar"]');
       }
     },
   }, {

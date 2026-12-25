@@ -5,7 +5,8 @@
 
 import type { CPanelSidebar } from "./panel-sidebar.tsx";
 import { createSignal, Show } from "solid-js";
-import { panelSidebarData, setPanelSidebarData } from "../data/data.ts";
+import { setPanelSidebarData } from "../data/data.ts";
+import { applyPanelStartupChoice } from "../utils/panel-load.ts";
 import { supportsUnreadBadge } from "../utils/unread-badge.ts";
 import type { Panel } from "../utils/type.ts";
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
@@ -200,24 +201,16 @@ export class SidebarContextMenuElem {
               autocheck="false"
               data-floorp-context-menu-key="floorp.webpanel.load-at-startup-for-badges"
               label={texts().loadAtStartup}
-              checked={panelSidebarData().find((panel) =>
-                  panel.id === contextPanel()?.id
-                )
-                  ?.loadAtStartupForBadges
+              checked={contextPanel()?.loadAtStartupForBadges
                 ? true
                 : undefined}
               onCommand={() =>
                 this.safeExecuteCommand(() => {
-                  const id = contextPanel()?.id;
+                  const target = contextPanel();
+                  if (!target) return;
+                  const enabled = !target.loadAtStartupForBadges;
                   setPanelSidebarData((panels) =>
-                    panels.map((panel) =>
-                      panel.id === id
-                        ? {
-                          ...panel,
-                          loadAtStartupForBadges: !panel.loadAtStartupForBadges,
-                        }
-                        : panel
-                    )
+                    applyPanelStartupChoice(panels, target, enabled)
                   );
                 })}
             />

@@ -2,6 +2,7 @@
 
 export type PopupWindow = Window & {
   floorpWebPanelWindow?: boolean;
+  floorpWebPanelInitialization?: Promise<"ready" | "rejected">;
   floorpWebPanelContentBrowser?: XULBrowserElement;
   delayedStartupPromise?: Promise<void>;
   gFloorpPanelSidebarCurrentPanel?: string | null;

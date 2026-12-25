@@ -9,6 +9,13 @@ import {
 
 import type { PopupWindow } from "./types.ts";
 
+function requestObservers(): Set<nsISupports> {
+  const result = new Set<nsISupports>();
+  const observers = Services.obs.enumerateObservers("http-on-modify-request");
+  while (observers.hasMoreElements()) result.add(observers.getNext());
+  return result;
+}
+
 async function waitFor(check: () => boolean, label: string): Promise<void> {
   for (let attempt = 0; attempt < 600; attempt++) {
     if (check()) return;
@@ -56,6 +63,7 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
       prefs[1],
       JSON.stringify({ data: [fixture, retained, revoked] }),
     );
+    const beforeNormalObservers = requestObservers();
     control = Services.ww.openWindow(
       window as unknown as mozIDOMWindowProxy,
       "chrome://browser/content/browser.xhtml",
@@ -110,6 +118,13 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
         second.document.querySelectorAll(".sidebar-panel-browser").length === 3,
       "second owning window preloads the panel",
     );
+    const popupObserverBaseline = requestObservers();
+    assert(
+      [...popupObserverBaseline].some((observer) =>
+        !beforeNormalObservers.has(observer)
+      ),
+      "normal-window controls register request observers",
+    );
     popup = Services.ww.openWindow(
       window as unknown as mozIDOMWindowProxy,
       "chrome://browser/content/browser.xhtml",
@@ -150,9 +165,44 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
       owner.gBrowser?.selectedBrowser,
       "native popup content browser remains available",
     );
+    assert(
+      [...requestObservers()].every((observer) =>
+        popupObserverBaseline.has(observer)
+      ),
+      "popup adds no request observer",
+    );
+    owner.close();
+    popup = null;
+    await waitFor(() => owner.closed, "popup closes");
+    assert(
+      [...requestObservers()].every((observer) =>
+        popupObserverBaseline.has(observer)
+      ),
+      "popup close adds no request observer",
+    );
     const retainedHosts = [normal, second].map((w) =>
       w.document.getElementById("sidebar-panel-retained-panel")
     );
+    const retainedContent: XULBrowserElement[] = [];
+    const retainedContexts: number[] = [];
+    for (const host of retainedHosts) {
+      await waitFor(
+        () =>
+          !!ChromeUtils.waiveXrays(
+            (host as unknown as XULBrowserElement).contentWindow,
+          )?.floorpWebPanelContentBrowser,
+        "retained content initializes",
+      );
+      const browser = ChromeUtils.waiveXrays(
+        (host as unknown as XULBrowserElement).contentWindow,
+      ).floorpWebPanelContentBrowser as XULBrowserElement;
+      retainedContent.push(browser);
+      assert(
+        browser.browsingContext,
+        "retained content has a browsing context",
+      );
+      retainedContexts.push(browser.browsingContext.id);
+    }
     for (const w of [normal, second]) {
       const button = w.document.querySelector(
         '[data-panel-id="retained-panel"]',
@@ -195,6 +245,19 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
         retainedHosts[index],
         "retained browser identity survives reconciliation",
       );
+      const inner = ChromeUtils.waiveXrays(
+        (retainedHosts[index] as unknown as XULBrowserElement).contentWindow,
+      ).floorpWebPanelContentBrowser as XULBrowserElement;
+      assertEquals(
+        inner,
+        retainedContent[index],
+        "retained content browser identity survives reconciliation",
+      );
+      assertEquals(
+        inner.browsingContext?.id,
+        retainedContexts[index],
+        "retained browsing context survives reconciliation",
+      );
       assertEquals(
         w.gFloorpPanelSidebarCurrentPanel,
         retained.id,
@@ -205,6 +268,109 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
         false,
         "retained browser remains visible",
       );
+    }
+    // Leave an unchecked menu open, then replace its identity through Hub.
+    // The stale explicit enable must not authorize that replacement.
+    Services.prefs.setStringPref(
+      prefs[1],
+      JSON.stringify({
+        data: [{ ...retained, loadAtStartupForBadges: false }],
+      }),
+    );
+    const oldForeground = normal.document.getElementById(
+      "sidebar-panel-retained-panel",
+    );
+    normal.document.querySelector('[data-panel-id="retained-panel"]')
+      ?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    const staleChoice = normal.document.querySelector(
+      '[data-floorp-context-menu-key="floorp.webpanel.load-at-startup-for-badges"]',
+    );
+    assert(staleChoice, "startup menu choice exists");
+    const edited = {
+      ...retained,
+      url: "https://chat.google.com/",
+      loadAtStartupForBadges: false,
+    };
+    Services.prefs.setStringPref(prefs[1], JSON.stringify({ data: [edited] }));
+    for (const w of [normal, second]) {
+      await waitFor(
+        () =>
+          w.gFloorpPanelSidebarCurrentPanel === retained.id &&
+          !!w.document.getElementById("sidebar-panel-retained-panel") &&
+          w.document.getElementById("sidebar-panel-retained-panel") !==
+            retainedHosts[w === normal ? 0 : 1],
+        "foreground identity edit reopens without hiding the sidebar",
+      );
+    }
+    assert(
+      normal.document.getElementById("sidebar-panel-retained-panel") !==
+        oldForeground,
+      "foreground host changes for edited destination",
+    );
+    staleChoice.dispatchEvent(new Event("command"));
+    assertEquals(
+      JSON.parse(Services.prefs.getStringPref(prefs[1])).data[0]
+        .loadAtStartupForBadges,
+      false,
+      "stale menu cannot enable replacement identity",
+    );
+    normal.document.getElementById("webpanel-context")?.dispatchEvent(
+      new Event("popuphiding"),
+    );
+    normal.document.querySelector('[data-panel-id="retained-panel"]')
+      ?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    normal.document.querySelector(
+      '[data-floorp-context-menu-key="floorp.webpanel.load-at-startup-for-badges"]',
+    )?.dispatchEvent(new Event("command"));
+    assertEquals(
+      JSON.parse(Services.prefs.getStringPref(prefs[1])).data[0]
+        .loadAtStartupForBadges,
+      true,
+      "fresh menu can enable current identity",
+    );
+    normal.document.getElementById("webpanel-context")?.dispatchEvent(
+      new Event("popuphiding"),
+    );
+    const oldConfigOwned = Services.prefs.prefHasUserValue(
+      "floorp.panelSidebar.config",
+    );
+    const oldConfig = Services.prefs.getStringPref(
+      "floorp.panelSidebar.config",
+      "{}",
+    );
+    try {
+      Services.prefs.setStringPref(
+        "floorp.panelSidebar.config",
+        JSON.stringify({ ...JSON.parse(oldConfig), autoUnload: true }),
+      );
+      for (const w of [normal, second]) {
+        w.document.querySelector('[data-panel-id="retained-panel"]')
+          ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        await waitFor(
+          () => w.gFloorpPanelSidebarCurrentPanel === null,
+          "active panel closes",
+        );
+        assert(
+          w.document.getElementById("sidebar-panel-retained-panel"),
+          "closed badge panel stays loaded while opted in",
+        );
+      }
+      Services.prefs.setStringPref(
+        prefs[1],
+        JSON.stringify({
+          data: [{ ...edited, loadAtStartupForBadges: false }],
+        }),
+      );
+      for (const w of [normal, second]) {
+        await waitFor(
+          () => !w.document.getElementById("sidebar-panel-retained-panel"),
+          "revocation unloads a closed badge-only host",
+        );
+      }
+    } finally {
+      if (oldConfigOwned) {
+        Services.prefs.setStringPref("floorp.panelSidebar.config", oldConfig);
+      } else Services.prefs.clearUserPref("floorp.panelSidebar.config");
     }
   } finally {
     popup?.close();
@@ -253,6 +419,7 @@ async function testQueuedChildRejectsChangedApproval(): Promise<void> {
     Services.io.offline = true;
     for (
       const changed of [
+        original,
         { ...original, url: "https://chat.google.com/" },
         { ...original, userContextId: 1 },
         { ...original, loadAtStartupForBadges: false },
@@ -283,19 +450,44 @@ async function testQueuedChildRejectsChangedApproval(): Promise<void> {
         () => !!owner.floorpWebPanelWindow && !!owner.gBrowser?.selectedBrowser,
         "queued child module and content tab initialization",
       );
-      for (let sample = 0; sample < 30; sample++) {
+      await waitFor(
+        () => !!owner.floorpWebPanelInitialization,
+        "child initialization completion promise",
+      );
+      const outcome = await Promise.race([
+        owner.floorpWebPanelInitialization,
+        new Promise<never>((_resolve, reject) =>
+          globalThis.setTimeout(
+            () => reject(new Error("child initialization did not settle")),
+            10000,
+          )
+        ),
+      ]);
+      if (changed === original) {
+        assertEquals(
+          outcome,
+          "ready",
+          "unchanged approval initializes through the same constructed host",
+        );
+        assert(
+          owner.floorpWebPanelContentBrowser,
+          "unchanged approval prepares a content browser",
+        );
+      } else {
+        assertEquals(
+          outcome,
+          "rejected",
+          "changed approval has completed rejection, not stalled initialization",
+        );
         assertEquals(
           owner.floorpWebPanelContentBrowser,
           undefined,
-          "changed approval never prepares a content browser",
+          "rejected child does not prepare content",
         );
         assertEquals(
           owner.gBrowser?.selectedBrowser?.currentURI?.spec,
           "about:blank",
-          "queued child does not navigate to the edited destination",
-        );
-        await new Promise<void>((resolve) =>
-          globalThis.setTimeout(resolve, 50)
+          "rejected child does not navigate",
         );
       }
       child.remove();
@@ -313,6 +505,97 @@ async function testQueuedChildRejectsChangedApproval(): Promise<void> {
   }
 }
 
+async function testPrivateAndDisabledStartup(): Promise<void> {
+  const dataName = "floorp.panelSidebar.data",
+    enabledName = "floorp.panelSidebar.enabled";
+  const snapshots = [dataName, enabledName].map((name) => ({
+    name,
+    owned: Services.prefs.prefHasUserValue(name),
+    value: name === dataName
+      ? Services.prefs.getStringPref(name, "{}")
+      : Services.prefs.getBoolPref(name, true),
+  }));
+  const savedName = "floorp.panelSidebar.savedUnread.privacy-fixture";
+  const savedOwned = Services.prefs.prefHasUserValue(savedName),
+    savedPrevious = Services.prefs.getStringPref(savedName, "");
+  const offline = Services.io.offline, manage = Services.io.manageOfflineStatus;
+  let child: PopupWindow | null = null;
+  const panel = {
+    id: "privacy-fixture",
+    type: "web",
+    url: "https://messages.google.com/web/",
+    width: 300,
+    userContextId: 0,
+    icon: null,
+    zoomLevel: null,
+    userAgent: false,
+    extensionId: null,
+    loadAtStartupForBadges: true,
+  };
+  const saved = JSON.stringify([panel.url, 0]) + ":3";
+  try {
+    Services.io.manageOfflineStatus = false;
+    Services.io.offline = true;
+    Services.prefs.setStringPref(dataName, JSON.stringify({ data: [panel] }));
+    Services.prefs.setStringPref(savedName, saved);
+    for (const mode of ["private", "disabled"]) {
+      Services.prefs.setBoolPref(enabledName, mode !== "disabled");
+      child = Services.ww.openWindow(
+        window as unknown as mozIDOMWindowProxy,
+        "chrome://browser/content/browser.xhtml",
+        "_blank",
+        `chrome,dialog=no,all=yes,toolbar=yes,menubar=yes,location=yes,width=700,height=600${
+          mode === "private" ? ",private" : ""
+        }`,
+        null as unknown as nsISupports,
+      ) as PopupWindow;
+      const owner = ChromeUtils.waiveXrays(child) as PopupWindow;
+      await waitFor(
+        () => !!owner.document.getElementById("webpanel-context"),
+        "sidebar module finishes installing its context menu",
+      );
+      await owner.SidebarController?.promiseInitialized;
+      const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+        "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+      );
+      assertEquals(
+        PrivateBrowsingUtils.isWindowPrivate(owner),
+        mode === "private",
+        "window mode is real",
+      );
+      for (let sample = 0; sample < 20; sample++) {
+        assertEquals(
+          owner.document.querySelectorAll(".sidebar-panel-browser").length,
+          0,
+          "private/disabled windows never create a background panel host",
+        );
+        assertEquals(
+          Services.prefs.getStringPref(savedName, ""),
+          saved,
+          "private/disabled startup does not change saved counts",
+        );
+        await new Promise<void>((resolve) =>
+          globalThis.setTimeout(resolve, 50)
+        );
+      }
+      child.close();
+      child = null;
+    }
+  } finally {
+    child?.close();
+    for (const old of snapshots) {
+      if (!old.owned) Services.prefs.clearUserPref(old.name);
+      else if (typeof old.value === "boolean") {
+        Services.prefs.setBoolPref(old.name, old.value);
+      } else Services.prefs.setStringPref(old.name, old.value);
+    }
+    if (savedOwned) Services.prefs.setStringPref(savedName, savedPrevious);
+    else Services.prefs.clearUserPref(savedName);
+    Services.io.offline = offline;
+    Services.io.manageOfflineStatus = manage;
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("panelSidebarPopupLifecycle.test.ts", [{
     name: "native payment popup does not preload messaging panels",
@@ -320,5 +603,9 @@ export async function runAllTests(): Promise<void> {
   }, {
     name: "queued child rejects changed destination, container, or consent",
     fn: testQueuedChildRejectsChangedApproval,
+  }, {
+    name:
+      "private and disabled windows do not start messaging panels or write saved counts",
+    fn: testPrivateAndDisabledStartup,
   }]);
 }

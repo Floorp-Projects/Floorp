@@ -25,3 +25,22 @@ export function approvedPanelLoad(
   ) return;
   return panel;
 }
+
+/** Apply the choice shown in a menu only to the identity that menu targeted. */
+export function applyPanelStartupChoice(
+  panels: Panels,
+  target: Panel,
+  enabled: boolean,
+): Panels {
+  const identity = panelLoadIdentity(target);
+  if (
+    !panels.some((panel) =>
+      panel.id === target.id && panelLoadIdentity(panel) === identity
+    )
+  ) return panels;
+  return panels.map((panel) =>
+    panel.id === target.id && panelLoadIdentity(panel) === identity
+      ? { ...panel, loadAtStartupForBadges: enabled }
+      : panel
+  );
+}

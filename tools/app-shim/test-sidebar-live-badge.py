@@ -44,12 +44,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_error(403)
             return
         if self.path == '/fixture-count':
-            body = str(signal['count'])
+            body = '' if signal['count'] is None else str(signal['count'])
         else:
             # This is the fixture's own page script, not injected feature code.
-            body = '''<title>(3) Google Messages for web: Conversations</title>
+            title = ('('+str(signal['count'])+') ' if signal['count'] is not None else '')+'Google Messages for web: Conversations'
+            body = '<title>'+title+'</title>'+"""
               <script>setInterval(async()=>{const n=await(await fetch('/fixture-count',
-              {cache:'no-store'})).text(); document.title='('+n+') Google Messages for web: Conversations';},200)</script>'''
+              {cache:'no-store'})).text(); document.title=(n?'('+n+') ':'')+'Google Messages for web: Conversations';},200)</script>"""
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
@@ -124,12 +125,55 @@ with (run/'browser.log').open('w') as log:
         h.wait_for('clear menu',lambda:client.script('return !!document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\')'),10)
         client.script('document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\').dispatchEvent(new Event("command")); document.getElementById("webpanel-context").hidePopup();')
         h.wait_for('dismissed mounted badge',lambda:badge()=='',10)
-        client.script('const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));p.data[0].width=420;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));')
-        time.sleep(2)
+        client.script('window.__oldBadgeButton=document.getElementById("live-fixture");window.__oldBadgeHost=document.getElementById("sidebar-panel-live-fixture");window.__oldBadgeContent=ChromeUtils.waiveXrays(window.__oldBadgeHost.contentWindow).floorpWebPanelContentBrowser;const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));p.data[0].width=420;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));')
+        h.wait_for('observable button remount',lambda:client.script('return !window.__oldBadgeButton.isConnected && !!document.getElementById("live-fixture") && document.getElementById("live-fixture") !== window.__oldBadgeButton'),15)
+        assert client.script('return document.getElementById("sidebar-panel-live-fixture") === window.__oldBadgeHost && ChromeUtils.waiveXrays(window.__oldBadgeHost.contentWindow).floorpWebPanelContentBrowser === window.__oldBadgeContent'), 'content browser changed during button remount'
         assert badge()=='', 'same count reappeared after button remount'
         signal['count'] = 4
         h.wait_for('different count after dismissal',lambda:badge()=='4',15)
-        report.update(status='passed',mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True)
+        # Persist a live count, quit, and restart the exact same disposable
+        # profile against a neutral title. No live count can seed this badge.
+        signal['count'] = 3
+        h.wait_for('live count 3 before restart',lambda:badge()=='3',15)
+        client.script('Services.prefs.savePrefFile(null);')
+        client.close()
+        client = None
+        host.close()
+        signal['count'] = None
+        host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
+        client = h.wait_for('restarted browser',connect,40)
+        host.verify_session(client.session)
+        client.context('chrome')
+        def presentation():
+            return client.script('const b=document.getElementById("live-fixture"),s=b?.querySelector(".panel-sidebar-unread-badge");return {count:s?.textContent,restored:s?.getAttribute("data-restored"),label:b?.getAttribute("aria-label")};')
+        h.wait_for('restored saved count without live signal',lambda:presentation().get('count')=='3' and presentation().get('restored')=='true',30)
+        assert presentation()['label']==panel['url']+', last seen unread: 3', presentation()
+        # The application's own locale observer updates all owning components.
+        client.script('Services.locale.availableLocales=["en-US","ja-JP"];Services.locale.requestedLocales=["ja-JP"];')
+        h.wait_for('Japanese saved-count label',lambda:presentation().get('label')==panel['url']+'、最後に確認した未読: 3',15)
+        assert presentation()['count']=='3' and presentation()['restored']=='true'
+        signal['count'] = 4
+        h.wait_for('transition from restored to live count',lambda:presentation().get('count')=='4' and presentation().get('restored')=='false',15)
+        assert presentation()['label']==panel['url']+'、未読: 4',presentation()
+        # Restart once more with a saved 3, then clear the restored display.
+        signal['count'] = 3
+        h.wait_for('saved 3 for clear-on-restart',lambda:badge()=='3',15)
+        client.script('Services.locale.requestedLocales=["en-US"];Services.prefs.savePrefFile(null);')
+        client.close()
+        client = None
+        host.close()
+        signal['count'] = None
+        host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
+        client = h.wait_for('second restarted browser',connect,40)
+        host.verify_session(client.session)
+        client.context('chrome')
+        h.wait_for('second restored count',lambda:presentation().get('count')=='3' and presentation().get('restored')=='true',30)
+        client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true}));')
+        h.wait_for('restored clear menu',lambda:client.script('return !!document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\')'),10)
+        client.script('document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\').dispatchEvent(new Event("command"));document.getElementById("webpanel-context").hidePopup();')
+        h.wait_for('restored badge clear',lambda:badge()=='',10)
+        assert client.script('return !Services.prefs.prefHasUserValue(arguments[0])',saved)
+        report.update(status='passed',mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=2,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True)
     finally:
         if client: client.close()
         host.close()

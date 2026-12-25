@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 import { assertEquals, runTests } from "../../../test/utils/test_harness.ts";
-import { approvedPanelLoad, panelLoadIdentity } from "../utils/panel-load.ts";
+import {
+  applyPanelStartupChoice,
+  approvedPanelLoad,
+  panelLoadIdentity,
+} from "../utils/panel-load.ts";
 import type { Panel } from "../utils/type.ts";
 
 export async function runAllTests(): Promise<void> {
@@ -61,6 +65,43 @@ export async function runAllTests(): Promise<void> {
         approvedPanelLoad([manual], panel.id, identity, false, false),
         manual,
         "explicit manual opening does not require startup consent",
+      );
+    },
+  }, {
+    name: "stale menus cannot grant consent to replacement identities",
+    fn: () => {
+      const changed = {
+        ...panel,
+        url: "https://chat.google.com/",
+        loadAtStartupForBadges: false,
+      };
+      assertEquals(
+        applyPanelStartupChoice([changed], panel, true)[0],
+        changed,
+        "edited destination is not authorized by stale menu",
+      );
+      const container = {
+        ...panel,
+        userContextId: 1,
+        loadAtStartupForBadges: false,
+      };
+      assertEquals(
+        applyPanelStartupChoice([container], panel, true)[0],
+        container,
+        "edited container is not authorized by stale menu",
+      );
+      const current = { ...panel, loadAtStartupForBadges: false };
+      assertEquals(
+        applyPanelStartupChoice([current], panel, false)[0]
+          .loadAtStartupForBadges,
+        false,
+        "explicit disable does not toggle a newer value back on",
+      );
+      assertEquals(
+        applyPanelStartupChoice([current], current, true)[0]
+          .loadAtStartupForBadges,
+        true,
+        "fresh menu can explicitly authorize unchanged identity",
       );
     },
   }]);
