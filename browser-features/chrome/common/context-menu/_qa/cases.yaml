@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: MPL-2.0
+area: context-menu
+items:
+  - id: hidden-row-stability
+    spec: browser-features/chrome/common/context-menu/test/contextMenuRuntime.test.ts
+    purpose: Hidden context-menu rows stay hidden and the affected menus open responsively, including after restart.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: browser
+    fixture: fresh
+    steps:
+      - Create a disposable profile. Before first launch, seed only the QA experiment fixture by setting floorp.experiments.manifestUrl to data:application/json;base64,eyJleHBlcmltZW50cyI6W3siaWQiOiJjb250ZXh0X21lbnVfY3VzdG9taXphdGlvbiIsIm5hbWUiOiJDb250ZXh0IE1lbnUgQ3VzdG9taXphdGlvbiIsImRlc2NyaXB0aW9uIjoiRW5hYmxlcyBjb250ZXh0LW1lbnUgY3VzdG9taXphdGlvbiBRQSIsInNhbHQiOiJjb250ZXh0LW1lbnUtcWEtdjEiLCJyb2xsb3V0IjowLCJ2YXJpYW50cyI6W3siaWQiOiJlbmFibGVkIiwid2VpZ2h0IjoxMDB9XX1dfQ== in user.js. Start the exact candidate build, open Updates settings, force-enroll Context Menu Customization, then open Context Menus settings and enable customization if it is not already enabled.
+      - In Context Menus settings choose the Web page surface. In the Selection profile hide the Copy row, and in the Page profile hide the View Page Source row. Use the visible row labels, wait until the editor finishes saving, and do not change any other row.
+      - Start the loopback fixture with python3 -B tools/agentic_qa/local_pages.py and open its First page in a normal window. Select the visible First heading text, right-click the selection, and record whether the menu opens within two seconds and whether Copy is present. Dismiss the menu without choosing a command.
+      - Repeat the same selection menu opening three more times without changing the page or layout. Every opening must complete within two seconds, Copy must remain absent, and the browser must remain responsive. Then clear the selection, right-click an empty part of the page, and record whether the menu opens within two seconds and whether View Page Source is present.
+      - Restart the same profile normally without resetting preferences. Repeat one selection-menu check and one page-menu check. Copy and View Page Source must still be absent, both menus must open within two seconds, and ordinary menu dismissal must still work.
+    expect:
+      criterion: The force-enrolled Context Menus settings surface is available, both customized rows stay hidden immediately and after restart, every measured menu opening reaches a visible open state within two seconds, repeated unchanged openings do not hang or degrade responsiveness, and ordinary dismissal remains available. Copy or View Page Source appearing in their customized profiles, a menu freeze, or loss of the customization after restart is a failure.
+    observation: Record the exact build, OS and profile type. Capture the open selection menu, open page menu, and both corresponding menus after restart. Use normalized tokens shown, copy-hidden, copy-visible, viewsource-hidden, viewsource-visible, responsive and stable in the checkpoint record. Responsive means the menu is visibly open within two seconds and can be dismissed; stable means the three repeated openings have the same Copy state and responsiveness. Do not infer responsiveness from a screenshot alone; time the opening interaction.
+    cleanup: Reset all context-menu customization from settings, remove the force enrollment, stop the loopback server, quit Floorp normally and remove the disposable profile.
+
+  - id: enrollment-gate
+    spec: tools/test-final-context-menu.py
+    purpose: Context-menu customization remains inactive outside rollout, activates only for force enrollment, and restored enrollment reuses the saved layout.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: browser
+    fixture: fresh
+    steps:
+      - Create a disposable profile with the same rollout-zero Context Menu Customization manifest fixture used by context-menu.hidden-row-stability. Start the exact candidate build without force enrollment. Confirm Context Menus settings is not available in Floorp Hub navigation or search, then select text on an ordinary page and confirm Copy is visible in the native selection menu.
+      - Open Updates settings, force-enroll Context Menu Customization, open Context Menus settings, and enable customization if needed. Hide only the Copy row for the Web page Selection profile. Return to the page and confirm Copy is absent from the selection menu.
+      - Remove the force enrollment in Updates settings. Confirm Context Menus settings is no longer available and Copy is visible again in the selection menu, proving the saved customization is inactive outside rollout rather than deleting the native row.
+      - Force-enroll the same experiment again. Confirm Context Menus settings returns and Copy is absent again without reconfiguring the row, proving the saved layout was retained while inactive.
+    expect:
+      criterion: Before force enrollment and after removing it, the customization settings surface is unavailable and the native Copy row remains visible. While force-enrolled, the settings surface is available and the customized Copy row is hidden. Re-enrollment restores the same hidden behavior without another edit. Accidental activation outside rollout, loss of the native Copy row, or loss of the saved customization is a failure.
+    observation: Record normalized checkpoint tokens settings-hidden, settings-visible, copy-hidden and copy-visible, plus the enrollment state shown in Updates settings. Capture the selection menu before enrollment, while enrolled, after removal, and after re-enrollment. The paired settings and menu observations must come from the same browser state.
+    cleanup: Remove the force enrollment, reset all context-menu customization if the editor is still reachable, quit Floorp normally and remove the disposable profile.

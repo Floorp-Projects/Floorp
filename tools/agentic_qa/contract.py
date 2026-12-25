@@ -298,7 +298,8 @@ def check_proof(row, item, root, used, builds, identity):
             boot(build["previous"])
             require(canonical(next(events, None)) == b'{"exit":0}', "Previous quit failed")
         restart = key in {"pwa.readonly-address", "common.two-window-restart", "pwa.confirm-removal", "pwa.reset-deleted-container",
-                          "workspaces.restored-sidebar-workspaces", "workspaces.upgrade-workspace-backup"}
+                          "workspaces.restored-sidebar-workspaces", "workspaces.upgrade-workspace-backup",
+                          "context-menu.hidden-row-stability"}
         for _ in range(2 if restart else 1):
             boot(build)
             require(canonical(next(events, None)) == b'{"exit":0}', "Candidate quit failed")
@@ -420,6 +421,18 @@ CHECKPOINTS = {
         expanded_count=5, expanded_label="QA Pair", expanded_members=["One", "Two"],
         expanded_tabs=["Settings", "One", "Two", "Left", "Right"],
         selected="Left", visible_panes=["Left", "Right"], panes_outside_group=True),
+    "context-menu.hidden-row-stability": dict(
+        settings_ready=["force-enrolled", "settings-visible", "enabled"],
+        selection_open=["shown", "copy-hidden", "responsive"],
+        selection_repeat=["copy-hidden", "responsive", "stable"],
+        page_open=["shown", "viewsource-hidden", "responsive"],
+        restarted_selection=["copy-hidden", "responsive"],
+        restarted_page=["viewsource-hidden", "responsive"]),
+    "context-menu.enrollment-gate": dict(
+        initial=["settings-hidden", "copy-visible", "not-in-rollout"],
+        enrolled=["settings-visible", "copy-hidden", "force-enrolled"],
+        removed=["settings-hidden", "copy-visible", "not-in-rollout"],
+        re_enrolled=["settings-visible", "copy-hidden", "force-enrolled"]),
     "common.two-window-restart": dict(before=[["First", "Last", "Last"], ["One", "Two", "One"]],
         after=[["First", "Last", "Last"], ["One", "Two", "One"]], windows=2),
 }
@@ -435,6 +448,8 @@ CHECKPOINT_VIEWS = {
     "workspaces.restored-sidebar-workspaces": "initial first last other returned",
     "workspaces.upgrade-workspace-backup": "initial reset reopened",
     "workspaces.reopen-layout": "initial cleared reopened collapsed expanded panes",
+    "context-menu.hidden-row-stability": "selection_menu page_menu restarted_selection_menu restarted_page_menu",
+    "context-menu.enrollment-gate": "initial_menu enrolled_menu removed_menu reenrolled_menu",
     "common.two-window-restart": "before before_b after after_b",
 }
 
