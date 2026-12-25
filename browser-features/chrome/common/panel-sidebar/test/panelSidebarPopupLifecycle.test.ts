@@ -367,6 +367,62 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
           "revocation unloads a closed badge-only host",
         );
       }
+      // Auto Unload applies to explicit close, not ordinary panel switches or
+      // enabling the setting while an existing panel is hidden.
+      const first = {
+        ...retained,
+        id: "switch-first",
+        url: "about:blank",
+        loadAtStartupForBadges: false,
+      };
+      const next = { ...first, id: "switch-next" };
+      Services.prefs.setStringPref(
+        prefs[1],
+        JSON.stringify({ data: [first, next] }),
+      );
+      const firstHosts: Element[] = [];
+      for (const w of [normal, second]) {
+        w.document.querySelector('[data-panel-id="switch-first"]')
+          ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        await waitFor(
+          () => !!w.document.getElementById("sidebar-panel-switch-first"),
+          "ordinary first panel opens",
+        );
+        const host = w.document.getElementById("sidebar-panel-switch-first")!;
+        firstHosts.push(host);
+        w.document.querySelector('[data-panel-id="switch-next"]')
+          ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        await waitFor(
+          () => w.gFloorpPanelSidebarCurrentPanel === next.id,
+          "switch selects next panel",
+        );
+        assert(host.isConnected, "switching retains the first ordinary panel");
+      }
+      Services.prefs.setStringPref(
+        "floorp.panelSidebar.config",
+        JSON.stringify({ ...JSON.parse(oldConfig), autoUnload: false }),
+      );
+      Services.prefs.setStringPref(
+        "floorp.panelSidebar.config",
+        JSON.stringify({ ...JSON.parse(oldConfig), autoUnload: true }),
+      );
+      for (const [index, w] of [normal, second].entries()) {
+        assertEquals(
+          w.document.getElementById("sidebar-panel-switch-first"),
+          firstHosts[index],
+          "enabling Auto Unload does not unload an already hidden panel",
+        );
+        w.document.querySelector('[data-panel-id="switch-next"]')
+          ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        await waitFor(
+          () => !w.document.getElementById("sidebar-panel-switch-next"),
+          "explicit close still unloads an ordinary panel",
+        );
+        assert(
+          firstHosts[index].isConnected,
+          "closing the next panel preserves the earlier hidden panel",
+        );
+      }
     } finally {
       if (oldConfigOwned) {
         Services.prefs.setStringPref("floorp.panelSidebar.config", oldConfig);
@@ -505,6 +561,146 @@ async function testQueuedChildRejectsChangedApproval(): Promise<void> {
   }
 }
 
+async function testApprovalChangesBeforeQueuedNavigation(): Promise<void> {
+  const name = "floorp.panelSidebar.data",
+    enabledName = "floorp.panelSidebar.enabled";
+  const previous = Services.prefs.getStringPref(name, "{}"),
+    owned = Services.prefs.prefHasUserValue(name);
+  const wasEnabled = Services.prefs.getBoolPref(enabledName, true),
+    enabledOwned = Services.prefs.prefHasUserValue(enabledName);
+  const offline = Services.io.offline, manage = Services.io.manageOfflineStatus;
+  const original = {
+    id: "paused-approval",
+    type: "web",
+    url: "https://web.whatsapp.com/",
+    width: 300,
+    userContextId: 0,
+    icon: null,
+    zoomLevel: null,
+    userAgent: null,
+    extensionId: null,
+    loadAtStartupForBadges: true,
+  };
+  const identity = encodeURIComponent(
+    JSON.stringify([original.type, original.url, 0]),
+  );
+  let host: XULBrowserElement | null = null;
+  try {
+    Services.io.manageOfflineStatus = false;
+    Services.io.offline = true;
+    Services.prefs.setBoolPref(enabledName, true);
+    for (
+      const changed of [
+        original,
+        { ...original, url: "https://chat.google.com/" },
+        { ...original, userContextId: 1 },
+        { ...original, loadAtStartupForBadges: false },
+      ]
+    ) {
+      Services.prefs.setStringPref(name, JSON.stringify({ data: [original] }));
+      let paused = true;
+      const queued: Array<() => void> = [];
+      const timers: number[] = [];
+      let restoreTimer: (() => void) | undefined;
+      const observer = (subject: nsISupports) => {
+        const owner = ChromeUtils.waiveXrays(subject) as unknown as PopupWindow;
+        if (
+          !owner.location?.href.includes("floorpWebPanelId=paused-approval")
+        ) return;
+        const nativeTimeout = owner.setTimeout.bind(owner);
+        const originalTimeout = owner.setTimeout;
+        owner.setTimeout = (
+          handler: TimerHandler,
+          delay?: number,
+          ...args: unknown[]
+        ): number => {
+          if (
+            paused && owner.floorpWebPanelContentBrowser &&
+            (delay ?? 0) === 0 && typeof handler === "function"
+          ) {
+            queued.push(() =>
+              (handler as (...values: unknown[]) => void).apply(owner, args)
+            );
+            const timer = nativeTimeout(() => {}, 30000);
+            timers.push(timer);
+            return timer;
+          }
+          return nativeTimeout(handler, delay, ...args);
+        };
+        restoreTimer = () => {
+          paused = false;
+          owner.setTimeout = originalTimeout;
+          for (const timer of timers) owner.clearTimeout(timer);
+        };
+      };
+      Services.obs.addObserver(observer, "chrome-document-global-created");
+      try {
+        host = document.createXULElement(
+          "browser",
+        ) as unknown as XULBrowserElement;
+        host.setAttribute("data-panel-background-only", "true");
+        host.setAttribute(
+          "src",
+          `chrome://browser/content/browser.xhtml?floorpWebPanelId=paused-approval&floorpWebPanelIdentity=${identity}&floorpWebPanelStartupOnly=true`,
+        );
+        document.getElementById("panel-sidebar-browser-box")!.appendChild(host);
+        const current = host;
+        await waitFor(() => !!current.contentWindow, "paused child window");
+        const owner = ChromeUtils.waiveXrays(
+          current.contentWindow,
+        ) as PopupWindow;
+        await waitFor(
+          () => !!owner.floorpWebPanelInitialization,
+          "paused child completion promise",
+        );
+        assertEquals(
+          await owner.floorpWebPanelInitialization,
+          "ready",
+          "content is prepared with initial approval",
+        );
+        await waitFor(
+          () => queued.length > 0,
+          "actual queued child navigation is captured",
+        );
+        const browser = owner.floorpWebPanelContentBrowser;
+        assert(browser, "prepared child content exists");
+        const attempts: string[] = [];
+        const load = browser.loadURI.bind(browser);
+        Object.defineProperty(browser, "loadURI", {
+          configurable: true,
+          value: (...args: unknown[]) => {
+            attempts.push((args[0] as nsIURI).spec);
+            return Reflect.apply(load, browser, args);
+          },
+        });
+        Services.prefs.setStringPref(name, JSON.stringify({ data: [changed] }));
+        restoreTimer?.();
+        for (const callback of queued) callback();
+        await new Promise<void>((resolve) =>
+          globalThis.setTimeout(resolve, 100)
+        );
+        assertEquals(
+          JSON.stringify(attempts),
+          JSON.stringify(changed === original ? [original.url] : []),
+          "only unchanged approval permits a navigation attempt after preparation",
+        );
+      } finally {
+        restoreTimer?.();
+        Services.obs.removeObserver(observer, "chrome-document-global-created");
+        host?.remove();
+        host = null;
+      }
+    }
+  } finally {
+    if (owned) Services.prefs.setStringPref(name, previous);
+    else Services.prefs.clearUserPref(name);
+    if (enabledOwned) Services.prefs.setBoolPref(enabledName, wasEnabled);
+    else Services.prefs.clearUserPref(enabledName);
+    Services.io.offline = offline;
+    Services.io.manageOfflineStatus = manage;
+  }
+}
+
 async function testPrivateAndDisabledStartup(): Promise<void> {
   const dataName = "floorp.panelSidebar.data",
     enabledName = "floorp.panelSidebar.enabled";
@@ -607,5 +803,8 @@ export async function runAllTests(): Promise<void> {
     name:
       "private and disabled windows do not start messaging panels or write saved counts",
     fn: testPrivateAndDisabledStartup,
+  }, {
+    name: "approval changes after content preparation cancel queued navigation",
+    fn: testApprovalChangesBeforeQueuedNavigation,
   }]);
 }

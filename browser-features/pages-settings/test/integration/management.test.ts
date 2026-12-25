@@ -225,6 +225,74 @@ export async function runManagementTests() {
       }
     },
   }, {
+    name:
+      "Creation, edits and deletion retry their own CAS conflicts without losing panels",
+    fn: async () => {
+      const data = await import("../../src/app/sidebar/dataManager.ts");
+      const { rpc } = await import("../../src/lib/rpc/rpc.ts");
+      const key = "floorp.panelSidebar.data", previous = prefs.get(key);
+      const compare = rpc.compareAndSetStringPref;
+      let rejected = 0;
+      rpc.compareAndSetStringPref = async (...args) => {
+        const result = await compare(...args);
+        if (!result.updated) rejected++;
+        return result;
+      };
+      const make = (id: string): Panel => ({
+        id,
+        type: "web",
+        url: `https://web.whatsapp.com/${id}`,
+        width: 300,
+        userContextId: 0,
+        icon: null,
+        zoomLevel: null,
+        userAgent: null,
+        extensionId: null,
+        loadAtStartupForBadges: id !== "B",
+      });
+      const a = make("A"), b = make("B"), c = make("C"), d = make("D");
+      const conflict = async (
+        operation: () => Promise<void>,
+        concurrent: Panel[],
+        expected: Panel[],
+      ) => {
+        prefs.set(key, JSON.stringify({ data: [a, b, c] }));
+        const before = rejected, pending = operation();
+        prefs.set(key, JSON.stringify({ data: concurrent }));
+        await pending;
+        assert(
+          rejected > before,
+          "a failed compare-and-set attempt was observed",
+        );
+        assertEquals(
+          JSON.stringify(panels()),
+          JSON.stringify(expected),
+          "complete concurrent records, order and consent survive retry",
+        );
+      };
+      try {
+        const editedB = { ...b, width: 410 };
+        await conflict(() => data.addPanel(d), [a, editedB], [a, editedB, d]);
+        const consentB = { ...b, loadAtStartupForBadges: true };
+        await conflict(() => data.updatePanel({ ...a, width: 777 }), [
+          a,
+          consentB,
+          c,
+          d,
+        ], [{ ...a, width: 777 }, consentB, c, d]);
+        const editedA = { ...a, width: 350 };
+        await conflict(() => data.deletePanel(b.id), [editedA, b, c, d], [
+          editedA,
+          c,
+          d,
+        ]);
+      } finally {
+        rpc.compareAndSetStringPref = compare;
+        if (previous === undefined) prefs.delete(key);
+        else prefs.set(key, previous);
+      }
+    },
+  }, {
     name: "Mounted pointer and keyboard reorders recover from failed saves",
     fn: async () => {
       const key = "floorp.panelSidebar.data", previous = prefs.get(key);

@@ -78,16 +78,13 @@ export class CPanelSidebar {
       createEffect(() => {
         const panels = panelSidebarData();
         const enabled = isPanelSidebarEnabled();
-        const selected = selectedPanelId();
-        const autoUnload = panelSidebarConfig().autoUnload;
         // Stop deleted, replaced, and no-longer-authorized background hosts in
         // every owning window, including children still initializing.
         for (const [id, load] of this.panelLoads) {
           const panel = panels.find((item) => item.id === id);
           if (
             !panel || panelLoadIdentity(panel) !== load.identity ||
-            ((load.startupOnly || (autoUnload && selected !== id)) &&
-              (!enabled || !shouldLoadPanelForBadges(panel)))
+            (load.startupOnly && (!enabled || !shouldLoadPanelForBadges(panel)))
           ) {
             const reopen = !!panel && enabled && selectedPanelId() === id;
             this.unloadPanel(id);

@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
 """Account-free mounted badge regression using an isolated HTTPS fixture."""
+from sidebar_build_provenance import verify_build, functional_success
 from pathlib import Path
 import argparse, hashlib, http.server, importlib.util, json, platform
 import shutil, socket, ssl, subprocess, tempfile, threading, time
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('app', type=Path)
+parser.add_argument('--expected-revision', help='Expected custom chrome source commit/snapshot; defaults to this checkout HEAD')
 args = parser.parse_args()
 root = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('runtime', root/'test-runtime.py')
@@ -43,13 +45,14 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         if self.headers.get('Host') != 'messages.google.com':
             self.send_error(403)
             return
-        if self.path == '/fixture-count':
-            body = '' if signal['count'] is None else str(signal['count'])
+        fixture_count = 7 if 'private=1' in self.path else signal['count']
+        if self.path.startswith('/fixture-count'):
+            body = '' if fixture_count is None else str(fixture_count)
         else:
             # This is the fixture's own page script, not injected feature code.
-            title = ('('+str(signal['count'])+') ' if signal['count'] is not None else '')+'Google Messages for web: Conversations'
+            title = ('('+str(fixture_count)+') ' if fixture_count is not None else '')+'Google Messages for web: Conversations'
             body = '<title>'+title+'</title>'+"""
-              <script>setInterval(async()=>{const n=await(await fetch('/fixture-count',
+              <script>setInterval(async()=>{const n=await(await fetch('/fixture-count'+location.search,
               {cache:'no-store'})).text(); document.title=(n?'('+n+') ':'')+'Google Messages for web: Conversations';},200)</script>"""
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
@@ -81,7 +84,8 @@ prefs = {'marionette.port':port, 'browser.shell.checkDefaultBrowser':False,
 (profile/'user.js').write_text(''.join(f'user_pref({json.dumps(k)},{json.dumps(v)});\n' for k,v in prefs.items()))
 app = args.app.resolve()
 client = None
-report = {'status':'failed','platform':platform.platform(), 'app_source_revision':'unknown',
+expected_revision = args.expected_revision or subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
+report = {**verify_build(app,expected_revision),'status':'failed','platform':platform.platform(),
           'test_checkout_revision':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),
           'bundle_sha256':hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest(),
           'network':'local rejecting proxy; only own Messages fixture served'}
@@ -120,6 +124,36 @@ with (run/'browser.log').open('w') as log:
         client.context('chrome')
         h.wait_for('unchanged live count repairs shared storage',lambda:client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected,15)
         assert badge()=='3'
+        # A private panel must neither restore nor overwrite the normal count.
+        signal['count'] = None
+        before_private = set(client.handles())
+        client.script('window.__badgePrivateWindow=Services.ww.openWindow(window,"chrome://browser/content/browser.xhtml","_blank","chrome,dialog=no,all=yes,toolbar=yes,menubar=yes,location=yes,private,width=700,height=600",null);')
+        def private_owner():
+            for handle in client.handles():
+                if handle in before_private: continue
+                client.switch(handle)
+                client.context('chrome')
+                if client.script('return window.toolbar.visible && ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs").PrivateBrowsingUtils.isWindowPrivate(window)'):
+                    return handle
+            return None
+        private = h.wait_for('private owning window',private_owner,30)
+        h.wait_for('private sidebar initialization',lambda:client.script('return !!document.getElementById("webpanel-context")'),20)
+        h.wait_for('private panel button renders',lambda:client.script('return !!document.getElementById("live-fixture")'),20)
+        assert client.script('return document.querySelectorAll(".sidebar-panel-browser").length')==0
+        client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("click",{bubbles:true}));')
+        h.wait_for('private manually opened content',lambda:client.script('return !!ChromeUtils.waiveXrays(document.getElementById("sidebar-panel-live-fixture")?.contentWindow)?.floorpWebPanelContentBrowser'),20)
+        h.wait_for('private neutral page',lambda:client.script('const b=ChromeUtils.waiveXrays(document.getElementById("sidebar-panel-live-fixture").contentWindow).floorpWebPanelContentBrowser;return b.browsingContext.currentWindowGlobal?.documentTitle')=='Google Messages for web: Conversations',20)
+        assert badge()=='', 'private panel restored a normal-profile saved count'
+        client.script('const b=ChromeUtils.waiveXrays(document.getElementById("sidebar-panel-live-fixture").contentWindow).floorpWebPanelContentBrowser;b.loadURI(Services.io.newURI(arguments[0]+"?private=1"),{triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});',panel['url'])
+        h.wait_for('private live count 7',lambda:badge()=='7',20)
+        assert client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected, 'private live count changed normal saved storage'
+        client.switch(original)
+        client.context('chrome')
+        client.script('window.__badgePrivateWindow.close();')
+        h.wait_for('private window closes',lambda:private not in client.handles(),15)
+        assert client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected
+        signal['count'] = 3
+        h.wait_for('normal count after private close',lambda:badge()=='3',15)
         # Exercise the actual registered component control through its menu.
         client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true}));')
         h.wait_for('clear menu',lambda:client.script('return !!document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\')'),10)
@@ -173,7 +207,35 @@ with (run/'browser.log').open('w') as log:
         client.script('document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\').dispatchEvent(new Event("command"));document.getElementById("webpanel-context").hidePopup();')
         h.wait_for('restored badge clear',lambda:badge()=='',10)
         assert client.script('return !Services.prefs.prefHasUserValue(arguments[0])',saved)
-        report.update(status='passed',mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=2,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True)
+        client.script('window.__fixtureTitleEvents=0;const b=ChromeUtils.waiveXrays(document.getElementById("sidebar-panel-live-fixture").contentWindow).floorpWebPanelContentBrowser;b.addEventListener("pagetitlechanged",e=>{if(e.isTrusted && e.target===b)window.__fixtureTitleEvents++;});')
+        signal['count'] = 3
+        h.wait_for('live 3 delivered after restored clear',lambda:client.script('return window.__fixtureTitleEvents')>0,15)
+        assert badge()=='', 'cleared restored count returned on the same live signal'
+        assert client.script('return !Services.prefs.prefHasUserValue(arguments[0])',saved)
+        signal['count'] = 4
+        h.wait_for('new live 4 after cleared restored 3',lambda:badge()=='4',15)
+        signal['count'] = 3
+        h.wait_for('save 3 for separate neutral clear/restart',lambda:badge()=='3',15)
+        client.script('Services.prefs.savePrefFile(null);')
+        client.close(); client = None; host.close()
+        signal['count'] = None
+        host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
+        client = h.wait_for('neutral restored browser',connect,40)
+        host.verify_session(client.session); client.context('chrome')
+        h.wait_for('separate restored 3',lambda:presentation().get('count')=='3' and presentation().get('restored')=='true',30)
+        client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true}));')
+        h.wait_for('separate restored clear menu',lambda:client.script('return !!document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\')'),10)
+        client.script('document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\').dispatchEvent(new Event("command"));document.getElementById("webpanel-context").hidePopup();')
+        h.wait_for('clear before neutral restart',lambda:badge()=='',10)
+        client.script('Services.prefs.savePrefFile(null);')
+        client.close(); client = None; host.close()
+        host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
+        client = h.wait_for('restart after clearing restored count',connect,40)
+        host.verify_session(client.session); client.context('chrome')
+        h.wait_for('neutral panel after cleared restart',lambda:client.script('const b=ChromeUtils.waiveXrays(document.getElementById("sidebar-panel-live-fixture")?.contentWindow)?.floorpWebPanelContentBrowser;return b?.browsingContext.currentWindowGlobal?.documentTitle')=='Google Messages for web: Conversations',30)
+        assert badge()=='' and client.script('return !Services.prefs.prefHasUserValue(arguments[0])',saved), 'restored count returned after clear and restart'
+        functional_success(report)
+        report.update(mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=4,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
     finally:
         if client: client.close()
         host.close()
@@ -181,3 +243,6 @@ with (run/'browser.log').open('w') as log:
         proxy.server_close()
         (run/'report.json').write_text(json.dumps(report,indent=2))
         print(json.dumps(report))
+
+if report.get("status") == "unverified":
+    raise SystemExit(2)

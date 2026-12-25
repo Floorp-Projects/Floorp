@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
 """Account-free popup regression against the packaged candidate, never Shop."""
+from sidebar_build_provenance import verify_build, functional_success
 from pathlib import Path
 import argparse, hashlib, platform, subprocess
 import http.server, importlib.util, json, socket, sys, tempfile, threading, time
 
 root = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--expected-revision', help='Expected custom chrome source commit/snapshot; defaults to this checkout HEAD')
 parser.add_argument('app', type=Path, help='Disposable macOS Floorp app built from the revision being tested')
 parser.add_argument('--expect-popup-panels', type=int, default=0, choices=[0, 1], help='Use 1 only for the unguarded negative control')
 args = parser.parse_args()
@@ -78,9 +80,9 @@ expected_panel_count = args.expect_popup_panels
 log = (run/'browser.log').open('w')
 host = h.HostProcess(app, app/'Contents/MacOS/floorp', profile, run, log)
 client = None
-report = {'status': 'failed', 'profile': str(profile), 'test_pages': 'loopback fixtures only', 'expected_popup_panels': expected_panel_count, 'platform': platform.platform(),
+expected_revision = args.expected_revision or subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
+report = {**verify_build(app,expected_revision), 'status': 'failed', 'profile': str(profile), 'test_pages': 'loopback fixtures only', 'expected_popup_panels': expected_panel_count, 'platform': platform.platform(),
           'bundle_sha256': hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest(),
-          'app_source_revision': 'unknown',
           'test_checkout_revision': subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()}
 try:
     def connect():
@@ -122,7 +124,8 @@ try:
     assert client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 1
     client.script("Services.prefs.setStringPref(\"floorp.panelSidebar.data\", JSON.stringify({data:[]}));")
     h.wait_for('Hub deletion unload', lambda: client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 0, 15)
-    report.update(status='passed', hub_deletion_unloads=True, initial_about_blank_and_opener=True, popup=geometry, opener_handshake=True, normal_sidebar_preserved=True)
+    functional_success(report)
+    report.update( hub_deletion_unloads=True, initial_about_blank_and_opener=True, popup=geometry, opener_handshake=True, normal_sidebar_preserved=True)
 finally:
     if client:
         client.close()
@@ -132,3 +135,6 @@ finally:
     server.server_close()
     (run/'report.json').write_text(json.dumps(report, indent=2))
     print(json.dumps(report))
+
+if report.get("status") == "unverified":
+    raise SystemExit(2)
