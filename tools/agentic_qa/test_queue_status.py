@@ -230,10 +230,16 @@ class QueueContract(unittest.TestCase):
         source = yaml.load((path.parent / "colocated_runner_test.yml").read_bytes(), Loader=yaml.BaseLoader)
         # GitHub treats workflows as globs. Raw equality alone passed when
         # the literal plus in the CI title prevented every notification.
-        pattern, = flow["on"]["workflow_run"]["workflows"]
+        pattern, qa = flow["on"]["workflow_run"]["workflows"]
+        self.assertEqual(qa, "PR Agentic QA")
         self.assertFalse(set(source["name"]).intersection(r"\*?![]"))
         self.assertEqual(pattern, source["name"].replace("+", r"\+"))
         self.assertEqual(source["on"]["merge_group"]["types"], ["checks_requested"])
+        recover = flow["jobs"]["recover"]
+        self.assertEqual(recover["permissions"], {"actions": "write", "contents": "read",
+                         "checks": "read", "pull-requests": "read", "statuses": "read"})
+        self.assertIn("github.ref_protected", recover["if"])
+        self.assertEqual(recover["steps"][0]["with"], {"ref": "${{ github.sha }}", "persist-credentials": "false"})
         job = flow["jobs"]["queue"]
         self.assertIn(f"github.event.workflow_run.path == '{q.CI}'", job["if"])
         self.assertIn("github.event.workflow_run.head_repository.id == github.event.repository.id", job["if"])
@@ -245,3 +251,125 @@ class QueueContract(unittest.TestCase):
                                              "pull-requests": "read", "statuses": "write"})
         checkout, = [s["with"] for s in job["steps"] if "uses" in s]
         self.assertEqual(checkout, {"ref": "${{ github.sha }}", "persist-credentials": "false"})
+
+
+class Recovery(unittest.TestCase):
+    def setUp(self):
+        import infra_evidence as ev
+        repo = dict(full_name=q.REPOSITORY, id=1)
+        self.run = dict(event="pull_request", path=q.CI, id=7, status="completed", conclusion="success",
+                        repository=repo, head_repository=repo, head_sha=HEAD, run_attempt=1, pull_requests=[],
+                        referenced_workflows=[dict(path=ev.PREFIX + TREE, ref="refs/pull/9/merge", sha=TREE)])
+        self.pr = dict(state="open", head=dict(sha=HEAD), base=dict(sha=BASE, ref="main"))
+        self.status = dict(context=q.CONTEXT["enforce"], state="pending", target_url=q.RUNS+"23",
+                           creator=dict(id=41898282, login="github-actions[bot]"), description="Waiting for integration 7")
+        self.mac = dict(check_run_url=f"https://api.github.com/repos/{q.REPOSITORY}/check-runs/80",
+                        id=8, name="macos-integration", steps=[], runner_name="", runner_id=0,
+                        labels=["macos-26-intel"], conclusion="cancelled")
+        self.marker = dict(name="qa-waiting-23-9-7", expired=False, workflow_run=dict(id=23, head_sha=BASE))
+        self.api = {
+            "pulls/9": self.pr, f"commits/{HEAD}/statuses?per_page=100": [self.status],
+            "actions/runs/23/artifacts?per_page=100": dict(artifacts=[self.marker]),
+            "check-runs/80/annotations?per_page=100": [
+                dict(message="The job was not acquired by Runner of type hosted even after multiple attempts")],
+        }
+        self.enterContext(patch.object(q, "github_api", side_effect=self.api.__getitem__))
+        self.enterContext(patch("pr_build.verify_pr_identity"))
+        self.enterContext(patch("pr_build._merge_binding"))
+        self.enterContext(patch.object(ev, "inventory", return_value=dict(workflow_runs=[self.run])))
+        self.jobs = self.enterContext(patch.object(ev, "_pages", return_value=[self.mac]))
+        self.writer = self.enterContext(patch.object(q, "writer", return_value=1))
+
+    def target(self):
+        return q.recovery_target(self.run, "enforce", BASE)
+
+    def test_both_completion_orders_scheduled_fallback_and_last_second_change(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
+        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
+                                     GITHUB_REPOSITORY=q.REPOSITORY, GITHUB_EVENT_NAME="workflow_run",
+                                     GITHUB_REF="refs/heads/main", GITHUB_REF_PROTECTED="true", QA_ROLLOUT="enforce"))
+        self.enterContext(patch.object(q, "current_main", return_value=BASE))
+        send = self.enterContext(patch.object(q, "gh"))
+        self.api["actions/runs/7"] = self.run
+
+        def lookup(endpoint):
+            if endpoint.startswith("actions/workflows/"):
+                return dict(workflow_runs=[self.run])
+            return self.api[endpoint]
+        self.enterContext(patch.object(q, "github_api", side_effect=lookup))
+
+        def dispatch(source):
+            send.reset_mock()
+            path.write_bytes(canonical(dict(action="completed", workflow_run=source)))
+            q.recover()
+
+        qa = dict(id=23, path=q.PR_QA, event="workflow_run")
+        self.run.update(status="in_progress")
+        dispatch(qa)
+        send.assert_not_called()
+        self.run.update(status="completed")
+        dispatch(self.run)
+        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        with patch.dict(self.status, description="Evaluating current PR and test design"):
+            dispatch(self.run)
+            send.assert_not_called()
+        for source in [qa, dict(id=99, path=q.CI, event="schedule")]:
+            dispatch(source)
+            send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        self.writer.side_effect = [1, 2]
+        dispatch(self.run)
+        send.assert_not_called()
+        self.run.update(conclusion="failure")
+        dispatch(self.run)
+        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/jobs/8/rerun")
+
+    def test_only_current_pending_qa_once(self):
+        self.assertEqual(self.target(), "runs/23/rerun")
+        for obj, field, bad in [(self.status, "state", "failure"), (self.status, "description", "Waiting for integration 8"),
+                                (self.status, "target_url", q.RUNS+"23/jobs/1"), (self.marker, "expired", True),
+                                (self.marker, "name", "qa-waiting-23-8-7"), (self.pr["head"], "sha", TREE),
+                                (self.run, "path", q.PR_QA), (self.run, "event", "push")]:
+            with self.subTest(field=field), patch.dict(obj, {field: bad}):
+                self.assertIsNone(self.target())
+        with patch.dict(self.api, {"actions/runs/23/artifacts?per_page=100": dict(artifacts=[])}):
+            self.assertIsNone(self.target())
+        with patch.dict(self.pr["base"], sha=TREE):
+            self.assertEqual(self.target(), "runs/23/rerun")
+            with patch("pr_build._merge_binding", side_effect=ValueError("bad merge")), self.assertRaises(ValueError):
+                self.target()
+        self.writer.return_value = 2
+        self.assertIsNone(self.target())
+
+    def test_recover_only_unallocated_job_and_refresh_probes(self):
+        self.run["conclusion"] = "failure"
+        self.status["state"] = "success"
+        self.assertEqual(self.target(), "jobs/8/rerun")
+        for field, value in [("steps", [{}]), ("runner_id", 42), ("conclusion", "failure"),
+                             ("runner_name", "hosted"), ("labels", ["self-hosted"]),
+                             ("check_run_url", "https://example.org/check-runs/80"), ("check_run_url", None)]:
+            with self.subTest(field=field), patch.dict(self.mac, {field: value}):
+                self.assertIsNone(self.target())
+        with patch.dict(self.api, {"check-runs/80/annotations?per_page=100": []}):
+            self.assertIsNone(self.target())
+        self.run.update(run_attempt=2)
+        self.assertIsNone(self.target())
+        self.run.update(conclusion="success")
+        self.status["state"] = "pending"
+        measure = dict(name="infrastructure / measure", id=10, conclusion="success")
+        attempts = [[self.mac, measure], [dict(name="macos-integration", conclusion="success"), dict(measure, id=11)]]
+        pages = {f"actions/runs/7/attempts/{i}/jobs?per_page=100": rows
+                 for i, rows in enumerate(attempts, 1)}
+
+        def lookup(endpoint, key):
+            self.assertEqual(key, "jobs")
+            return pages[endpoint]
+
+        self.jobs.side_effect = lookup
+        artifacts = self.api["actions/runs/7/artifacts?per_page=100"] = dict(
+            total_count=1, artifacts=[dict(name="qa-infrastructure-7-1")])
+        self.assertEqual(self.target(), "jobs/11/rerun")
+        artifacts["artifacts"][0]["name"] = "qa-infrastructure-7-2"
+        self.assertEqual(self.target(), "runs/23/rerun")
+        self.run.update(run_attempt=3)
+        self.writer.return_value = 2
+        self.assertIsNone(self.target())

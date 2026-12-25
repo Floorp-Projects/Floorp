@@ -13,6 +13,7 @@ import {
 import {
   settle,
   waitFor,
+  waitForStableTabs,
   withWindows,
 } from "./workspace-last-tab-test-utils.ts";
 import {
@@ -228,15 +229,24 @@ async function testWorkspaceAttribution(): Promise<void> {
   await withWorkspaceWindow(async (win) => {
     const { backup, workspaces } = api(win);
     const ids: string[] = [workspaces.getSelectedWorkspaceID()];
-    urlTab(win, [`${PREFIX}/a03-ws0-a`]);
-    urlTab(win, [`${PREFIX}/a03-ws0-b`]);
-    await settle();
-    for (const n of [1, 2]) {
-      ids.push(workspaces.createNoNameWorkspace());
+    for (const n of [0, 1, 2]) {
+      if (n) ids.push(workspaces.createNoNameWorkspace());
+      await waitFor(
+        () => workspaces.getSelectedWorkspaceID() === ids[n],
+        `A-03 selected workspace ${n}`,
+      );
+      const tabs = ["a", "b"].map((suffix) =>
+        urlTab(win, [`${PREFIX}/a03-ws${n}-${suffix}`])
+      );
+      await waitFor(
+        () =>
+          tabs.every((tab) =>
+            tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === ids[n]
+          ),
+        `A-03 assigned tabs to workspace ${n}`,
+      );
       await settle();
-      urlTab(win, [`${PREFIX}/a03-ws${n}-a`]);
-      urlTab(win, [`${PREFIX}/a03-ws${n}-b`]);
-      await settle();
+      await waitForStableTabs(win);
     }
     assertEquals(new Set(ids).size, 3, "three distinct workspaces");
     const store = readStore();
@@ -679,9 +689,16 @@ async function testStoreRepair(): Promise<void> {
 // A-31
 async function testDanglingAttribution(): Promise<void> {
   await withWorkspaceWindow(async (win) => {
-    const { backup } = api(win);
+    const { backup, workspaces } = api(win);
     const tab = urlTab(win, [`${PREFIX}/a31`]);
+    await waitFor(
+      () =>
+        tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ===
+          workspaces.getSelectedWorkspaceID(),
+      "A-31 initial workspace assignment finished before injecting deleted ID",
+    );
     await settle();
+    await waitForStableTabs(win);
     const deleted = "11111111-1111-4111-8111-111111111111";
     tab.setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, deleted);
     const file = await readBackup((await backup.backupNow()).fileName);
@@ -834,6 +851,7 @@ async function checkDisposeDuringFlush(url: string): Promise<void> {
       () =>
         held.currentURI.spec === url && held.contentTitle === "Dispose fixture",
       "nonempty loopback fixture is live",
+      30_000,
     );
     assert(
       !active.hasAttribute("pending") &&

@@ -11,6 +11,23 @@ job attempt. Queue wait includes scheduling overhead. Truncated pages,
 unassigned runners and failed jobs are reported separately. Annotations
 are untrusted diagnostics and never influence the verdict.
 
+When signed PR QA needs infrastructure measurements, a verified active
+integration run leaves a pending status and a waiting artifact instead of
+holding a runner. The protected recovery job listens for both integration
+and PR QA completion. Each daily scheduled integration completion also
+checks up to 100 runs created in the last 36 hours for missed events. Only the matching protected first QA
+attempt can resume. It repeats intake and validation before issuing a receipt.
+
+If main advances and the measured merge no longer matches, update the
+branch against main. The old pending status cannot attest the new tree.
+The recovery job logs skipped run IDs and never issues a substitute verdict.
+
+For same-repository PRs, the recovery job can rerun a cancelled, unassigned
+Intel job once when GitHub explicitly reports hosted acquisition failure.
+A successful partial rerun also needs a fresh infrastructure measurement.
+The recovery job cannot publish statuses or re-enqueue removed merge groups.
+Review its logs for the integration ID, attempt and requested job or run.
+
 Only complete patches on the explicit control-plane allowlist in
 `daylight_scope.py` qualify for `offline-qa`. Mixed product edits, renames,
 deletions and unknown paths do not qualify. The queue listener and its
@@ -22,6 +39,12 @@ the retry protocol and companion tests reviewed in
 No PR number or branch grants admission. Any new edit, missing file or
 mixed policy change falls outside this protocol. The signed audit, current
 build, full measurements and required checks still apply.
+
+A separate six-file protocol covers only the settings and workspace
+[test fixture diff](https://github.com/Floorp-Projects/Floorp/compare/0d2e7627e4512dec21ba2133946b32b6410a8a28...e72851c93e1b258a3afcd8b4c5c0c64b2be0bb76).
+Use `0d2e762 e72851c` for this comparison in the command below. All six
+modified patches must match together. The independent audit, browser CI,
+18 probes and queue validation remain mandatory.
 
 To reproduce each SHA-256 entry in `daylight_scope.py`, run
 `git diff --no-color --no-ext-diff -U3 --inter-hunk-context=1 913b837 6d6194e -- <path>`
