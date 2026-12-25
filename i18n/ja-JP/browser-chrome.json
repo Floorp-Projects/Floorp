@@ -355,6 +355,14 @@
       "userAgent": "モバイル版のユーザーエージェントを使用",
       "extension": "拡張機能を表示",
       "sideBarTool": "ツールを表示",
+      "staticPanels": {
+        "browser-manager-sidebar": "ブラウザー管理ツール",
+        "bookmark-sidebar": "ブックマーク",
+        "history-sidebar": "履歴",
+        "download-sidebar": "ダウンロード",
+        "notes-sidebar": "Notes",
+        "floorp-os-sidebar": "Floorp OS"
+      },
       "title": "パネルを追加",
       "add": "追加",
       "cancel": "キャンセル"

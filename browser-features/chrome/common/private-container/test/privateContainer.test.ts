@@ -3,10 +3,10 @@
 
 import { PrivateContainer } from "../PrivateContainer.ts";
 import {
-  type TestCase,
   assert,
   assertEquals,
   runTests,
+  type TestCase,
 } from "../../../test/utils/test_harness.ts";
 
 // ---------------------------------------------------------------------------
@@ -28,6 +28,23 @@ type ContextualIdentityServiceLike = {
   ensureDataReady: () => void;
   saveSoon: () => void;
   getIdentityObserverOutput: (identity: ContextualIdentityLike) => unknown;
+  create?: (
+    name: string,
+    icon: string,
+    color: string,
+  ) => ContextualIdentityLike;
+  remove?: (userContextId: number) => boolean;
+  getPublicIdentities?: () => ContextualIdentityLike[];
+  getPublicIdentityFromId?: (
+    userContextId: number,
+  ) => ContextualIdentityLike | undefined;
+  setFloorpPrivateContainer?: (userContextId: number) => boolean;
+  _floorpPrivateContainers?: () => Set<number>;
+  _readSerializedFloorpPrivateContainers?: (
+    bytes: Uint8Array | null,
+  ) => void;
+  _serializeWithFloorpPrivateContainers?: () => Uint8Array;
+  resetDefault?: () => void;
 };
 
 function getContextualIdentityService(): ContextualIdentityServiceLike {
@@ -40,23 +57,43 @@ function getContextualIdentityService(): ContextualIdentityServiceLike {
 function withContextualIdentitySnapshot(run: () => void): void {
   const ContextualIdentityService = getContextualIdentityService();
 
-  const originalIdentities = [...ContextualIdentityService._identities];
-  const originalLastUserContextId =
-    ContextualIdentityService._lastUserContextId;
+  const hadIdentities = Array.isArray(ContextualIdentityService._identities);
+  const originalIdentities = hadIdentities
+    ? [...ContextualIdentityService._identities!]
+    : [];
+  const hadLastUserContextId =
+    typeof ContextualIdentityService._lastUserContextId === "number";
+  const originalLastUserContextId = hadLastUserContextId
+    ? ContextualIdentityService._lastUserContextId!
+    : 0;
+
+  ContextualIdentityService._identities = [...originalIdentities];
+  ContextualIdentityService._lastUserContextId = originalLastUserContextId;
 
   try {
     run();
   } finally {
-    ContextualIdentityService._identities = originalIdentities;
-    ContextualIdentityService._lastUserContextId = originalLastUserContextId;
+    if (hadIdentities) {
+      ContextualIdentityService._identities = originalIdentities;
+    } else {
+      Reflect.deleteProperty(ContextualIdentityService, "_identities");
+    }
+    if (hadLastUserContextId) {
+      ContextualIdentityService._lastUserContextId = originalLastUserContextId;
+    } else {
+      Reflect.deleteProperty(ContextualIdentityService, "_lastUserContextId");
+    }
   }
 }
 
 /** Remove all private containers from the identities array within a snapshot. */
 function removePrivateContainers(): void {
   const ContextualIdentityService = getContextualIdentityService();
-  ContextualIdentityService._identities =
-    ContextualIdentityService._identities.filter(
+  if (!Array.isArray(ContextualIdentityService._identities)) {
+    ContextualIdentityService._identities = [];
+  }
+  ContextualIdentityService._identities = ContextualIdentityService._identities
+    .filter(
       (c) => c.floorpPrivateContainer !== true,
     );
 }
@@ -575,7 +612,10 @@ function testStartupCreatePrivateContainerWithEmptyNameFromI18n(): void {
     let mockApplied = false;
     try {
       const i18nextModule = (globalThis as Record<string, unknown>)["i18next"];
-      if (i18nextModule && typeof (i18nextModule as { t: unknown }).t === "function") {
+      if (
+        i18nextModule &&
+        typeof (i18nextModule as { t: unknown }).t === "function"
+      ) {
         const originalT = (i18nextModule as { t: (key: string) => string }).t;
         (i18nextModule as { t: (key: string) => string }).t = () => "";
         mockApplied = true;
@@ -601,7 +641,10 @@ function testStartupCreatePrivateContainerWithEmptyNameFromI18n(): void {
       // If i18next is not available, the startup should still work with whatever name is provided
       PrivateContainer.StartupCreatePrivateContainer();
       const container = PrivateContainer.getPrivateContainer();
-      assert(container !== undefined, "container should exist even without i18next mock");
+      assert(
+        container !== undefined,
+        "container should exist even without i18next mock",
+      );
       assert(
         typeof container.name === "string",
         "name should be a string",
@@ -622,7 +665,10 @@ function testGetPrivateContainerWithFalsyUserContextId(): void {
     ];
 
     const container = PrivateContainer.getPrivateContainer();
-    assert(container !== undefined, "should find container with userContextId 0");
+    assert(
+      container !== undefined,
+      "should find container with userContextId 0",
+    );
     assertEquals(
       container.userContextId,
       0,
@@ -639,7 +685,10 @@ function testGetPrivateContainerWithUndefinedUserContextId(): void {
     ];
 
     const container = PrivateContainer.getPrivateContainer();
-    assert(container !== undefined, "should find container even without userContextId");
+    assert(
+      container !== undefined,
+      "should find container even without userContextId",
+    );
     assertEquals(
       container.userContextId,
       undefined,
@@ -676,12 +725,12 @@ function testGetPrivateContainerUserContextIdWithUndefinedId(): void {
     ];
 
     const id = PrivateContainer.getPrivateContainerUserContextId();
-    // The source returns: privateContainer ? privateContainer.userContextId : null
-    // When the container exists but userContextId is undefined, it returns undefined (not null)
+    // A missing or non-numeric userContextId is normalized to null so callers
+    // can narrow the value before constructing container principals.
     assertEquals(
       id,
-      undefined,
-      "should return undefined when private container has undefined userContextId",
+      null,
+      "should return null when private container has undefined userContextId",
     );
   });
 }
@@ -753,6 +802,144 @@ function testGetPrivateContainerDoesNotModifyIdentities(): void {
       "should not modify identities array",
     );
   });
+}
+
+// ---------------------------------------------------------------------------
+// Firefox 162 serialized-store lifecycle
+// ---------------------------------------------------------------------------
+
+function testSerializedPrivateContainerMarkerParser(): void {
+  const ContextualIdentityService = getContextualIdentityService();
+  const read = ContextualIdentityService._readSerializedFloorpPrivateContainers;
+  const ids = ContextualIdentityService._floorpPrivateContainers?.();
+  if (!read || !ids) {
+    // Firefox 161 and unpatched runtimes do not have the serialized-store API.
+    return;
+  }
+
+  const original = [...ids];
+  try {
+    const bytes = new TextEncoder().encode(JSON.stringify({
+      identities: [
+        {
+          userContextId: 4242,
+          public: true,
+          floorpPrivateContainer: true,
+        },
+        {
+          userContextId: 4243,
+          public: false,
+          floorpPrivateContainer: true,
+        },
+      ],
+    }));
+    read.call(ContextualIdentityService, bytes);
+    assert(ids.has(4242), "serialized public private marker should load");
+    assert(!ids.has(4243), "non-public marker should not load");
+
+    read.call(ContextualIdentityService, null);
+    assertEquals(ids.size, 0, "empty store bytes should clear marker cache");
+  } finally {
+    ids.clear();
+    for (const id of original) ids.add(id);
+  }
+}
+
+function testResetDefaultClearsPrivateContainerMarker(): void {
+  const ContextualIdentityService = getContextualIdentityService();
+  if (!ContextualIdentityService.resetDefault) {
+    return;
+  }
+
+  const markerIds = new Set<number>([4242]);
+  const mock = {
+    _floorpPrivateContainerIds: markerIds,
+    _floorpPrivateContainers:
+      ContextualIdentityService._floorpPrivateContainers,
+    _store: {
+      unsetCallback() {},
+    },
+    _openStore(_bytes: Uint8Array | null) {},
+    deleteContainerData() {},
+    saveSoon() {},
+  };
+
+  ContextualIdentityService.resetDefault.call(mock);
+  assertEquals(
+    markerIds.size,
+    0,
+    "resetDefault should clear the private-container marker before reseeding",
+  );
+}
+
+function testFirefox162StoreMarkerSerializationLifecycle(): void {
+  const ContextualIdentityService = getContextualIdentityService();
+  if (
+    !ContextualIdentityService.create ||
+    !ContextualIdentityService.remove ||
+    !ContextualIdentityService.getPublicIdentities ||
+    !ContextualIdentityService.getPublicIdentityFromId ||
+    !ContextualIdentityService.setFloorpPrivateContainer ||
+    !ContextualIdentityService._serializeWithFloorpPrivateContainers ||
+    !ContextualIdentityService._floorpPrivateContainers
+  ) {
+    return;
+  }
+
+  ContextualIdentityService.ensureDataReady();
+  const originalPrivateId = ContextualIdentityService.getPublicIdentities()
+    .find((identity) => identity.floorpPrivateContainer === true)
+    ?.userContextId;
+
+  const created = ContextualIdentityService.create(
+    `qa-private-container-${Date.now()}`,
+    "chill",
+    "purple",
+  );
+  const createdId = created.userContextId;
+  assert(typeof createdId === "number", "created container should have an id");
+
+  try {
+    assert(
+      ContextualIdentityService.setFloorpPrivateContainer(createdId),
+      "runtime should mark the created container as Floorp private",
+    );
+    assertEquals(
+      ContextualIdentityService.getPublicIdentityFromId(createdId)
+        ?.floorpPrivateContainer,
+      true,
+      "public identity should expose the Floorp private marker",
+    );
+
+    const bytes = ContextualIdentityService
+      ._serializeWithFloorpPrivateContainers();
+    const serialized = JSON.parse(new TextDecoder().decode(bytes)) as {
+      identities?: Array<
+        ContextualIdentityLike & { userContextId: number }
+      >;
+    };
+    const stored = serialized.identities?.find((identity) =>
+      identity.userContextId === createdId
+    );
+    assertEquals(
+      stored?.floorpPrivateContainer,
+      true,
+      "serialized containers.json bytes should carry the marker",
+    );
+  } finally {
+    ContextualIdentityService.remove(createdId);
+    if (
+      originalPrivateId &&
+      ContextualIdentityService.getPublicIdentityFromId(originalPrivateId)
+    ) {
+      ContextualIdentityService.setFloorpPrivateContainer(originalPrivateId);
+    }
+  }
+
+  assert(
+    !ContextualIdentityService._floorpPrivateContainers().has(createdId),
+    "removing the container should unmark its userContextId",
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -892,6 +1079,20 @@ export async function runAllTests(): Promise<void> {
     {
       name: "multiple containers with same flag",
       fn: testMultipleContainersWithSameFlag,
+    },
+
+    // Firefox 162 serialized-store lifecycle
+    {
+      name: "serialized private-container marker parser",
+      fn: testSerializedPrivateContainerMarkerParser,
+    },
+    {
+      name: "resetDefault clears private-container marker",
+      fn: testResetDefaultClearsPrivateContainerMarker,
+    },
+    {
+      name: "Firefox 162 store marker serialization lifecycle",
+      fn: testFirefox162StoreMarkerSerializationLifecycle,
     },
   ];
 

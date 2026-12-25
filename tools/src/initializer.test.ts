@@ -2,8 +2,10 @@
 
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import * as path from "@std/path";
+import { BIN_PATH_EXE, BIN_ROOT_DIR, getBinArchive } from "./defines.ts";
 import {
   copyDebugMacAppFromMountedDmg,
+  DEBUG_RUNTIME_MARKER,
   debugRuntimeArchiveName,
   filterRuntimeEntries,
   type InitializerRunDependencies,
@@ -23,13 +25,6 @@ import {
   validateLockedRuntimeReleaseMetadata,
 } from "./initializer.ts";
 import type { RuntimeArtifact, RuntimeLock } from "./runtime_lock.ts";
-import {
-  buildPreparedRuntimeReceipt,
-  DEBUG_RUNTIME_MARKER_FILE,
-  PREPARED_RUNTIME_RECEIPT_FILE,
-  writePreparedRuntimeReceipt,
-} from "./prepared_runtime.ts";
-import type { PreparedRuntimeMarkerIdentity } from "./prepared_runtime_types.ts";
 
 // --- filterRuntimeEntries ---
 
@@ -551,7 +546,7 @@ Deno.test("run uses locked initialization by default", async () => {
   });
 });
 
-Deno.test("run selects the Debug FTP initializer without loading the Release lock", async () => {
+Deno.test("run selects the Daily Debug initializer without loading the Release lock", async () => {
   const probe = runProbe();
   await run({ ...probe.dependencies, distribution: "debug" });
   assertEquals(probe.calls, {
@@ -1852,169 +1847,20 @@ Deno.test("matching locked Runtime marker still validates the installed tree", a
   }
 });
 
-function writePreparedDebugTree(
-  root: string,
-  target: {
-    platform: "windows" | "linux" | "macos";
-    architecture: "x86_64" | "aarch64" | "universal";
-  },
-  overrides: Partial<PreparedRuntimeMarkerIdentity> = {},
-): PreparedRuntimeMarkerIdentity {
-  const marker: PreparedRuntimeMarkerIdentity = {
-    schemaVersion: 1,
-    distribution: "debug",
-    platform: target.platform,
-    architecture: target.architecture,
-    artifactName: "floorp-windows-x86_64-moz-artifact.zip",
-    artifactSize: 190337065,
-    artifactSha256:
-      "11fa924d1a9c427749efc74d8c594b46c5223c4e4049de7adec1ae72d27dbc0a",
-    version: "160.0.1",
-    buildId: "20261114215908",
-    ...overrides,
-  };
-  Deno.mkdirSync(root, { recursive: true });
-  Deno.writeTextFileSync(
-    path.join(root, DEBUG_RUNTIME_MARKER_FILE),
-    JSON.stringify(marker),
-  );
-  const floorpRoot = path.join(root, "floorp");
-  const appRoot = marker.platform === "macos"
-    ? path.join(floorpRoot, "Floorp.app", "Contents", "Resources")
-    : floorpRoot;
-  const modulesDir = path.join(appRoot, "modules");
-  Deno.mkdirSync(modulesDir, { recursive: true });
-  Deno.writeTextFileSync(
-    path.join(modulesDir, "AppConstants.sys.mjs"),
-    `export var AppConstants = Object.freeze({
-  DEBUG: true,
-  MOZ_APP_NAME: "floorp",
-  MOZ_APP_VERSION: "${marker.version}",
-  MOZ_BUILDID: "${marker.buildId}",
-});
-`,
-  );
-  Deno.writeTextFileSync(
-    path.join(appRoot, "application.ini"),
-    `[App]
-Name=Floorp
-Version=${marker.version}
-BuildID=${marker.buildId}
-`,
-  );
-  const executable = marker.platform === "macos"
-    ? path.join(floorpRoot, "Floorp.app", "Contents", "MacOS", "floorp")
-    : marker.platform === "windows"
-    ? path.join(floorpRoot, "floorp.exe")
-    : path.join(floorpRoot, "floorp-bin");
-  Deno.mkdirSync(path.dirname(executable), { recursive: true });
-  Deno.writeTextFileSync(executable, "binary");
-  return marker;
-}
-
-Deno.test("Debug initializer reuses a valid explicit prepared receipt without FTP", async () => {
+Deno.test("Debug initializer retries release lookup failures", async () => {
   const root = await Deno.makeTempDir();
   try {
-    const target = resolveNativeRuntimeTarget(Deno.build.os, Deno.build.arch);
-    const marker = writePreparedDebugTree(root, target);
-    writePreparedRuntimeReceipt(
-      root,
-      buildPreparedRuntimeReceipt(marker, root),
-    );
     let fetchCalls = 0;
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (() => {
       fetchCalls += 1;
-      return Promise.reject(new Error("FTP fetch must not run"));
-    }) as unknown as typeof fetch;
-    try {
-      await installDebugRuntime(root);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-    assertEquals(fetchCalls, 0);
-    assertEquals(
-      JSON.parse(
-        Deno.readTextFileSync(path.join(root, DEBUG_RUNTIME_MARKER_FILE)),
-      ).buildId,
-      "20261114215908",
-    );
-  } finally {
-    await Deno.remove(root, { recursive: true });
-  }
-});
-
-Deno.test("Debug initializer fails closed on a malformed prepared receipt", async () => {
-  const root = await Deno.makeTempDir();
-  try {
-    const target = resolveNativeRuntimeTarget(Deno.build.os, Deno.build.arch);
-    writePreparedDebugTree(root, target);
-    Deno.writeTextFileSync(
-      path.join(root, PREPARED_RUNTIME_RECEIPT_FILE),
-      "{malformed",
-    );
-    let fetchCalls = 0;
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = (() => {
-      fetchCalls += 1;
-      return Promise.reject(new Error("FTP fetch must not run"));
+      return Promise.reject(new Error("Daily Debug release fetch failed"));
     }) as unknown as typeof fetch;
     try {
       await assertRejects(
         () => installDebugRuntime(root),
         Error,
-        "Invalid explicit FDH prepared Runtime receipt",
-      );
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-    assertEquals(fetchCalls, 0);
-  } finally {
-    await Deno.remove(root, { recursive: true });
-  }
-});
-
-Deno.test("Debug initializer fails closed when receipt/marker/binary disagree", async () => {
-  const root = await Deno.makeTempDir();
-  try {
-    const target = resolveNativeRuntimeTarget(Deno.build.os, Deno.build.arch);
-    const marker = writePreparedDebugTree(root, target);
-    writePreparedRuntimeReceipt(
-      root,
-      buildPreparedRuntimeReceipt(marker, root),
-    );
-    const executable = target.platform === "macos"
-      ? path.join(root, "floorp", "Floorp.app", "Contents", "MacOS", "floorp")
-      : target.platform === "windows"
-      ? path.join(root, "floorp", "floorp.exe")
-      : path.join(root, "floorp", "floorp-bin");
-    Deno.removeSync(executable);
-    await assertRejects(
-      () => installDebugRuntime(root),
-      Error,
-      "executable is missing or empty",
-    );
-  } finally {
-    await Deno.remove(root, { recursive: true });
-  }
-});
-
-Deno.test("Debug initializer retains the FTP index path when no receipt exists", async () => {
-  const root = await Deno.makeTempDir();
-  try {
-    const target = resolveNativeRuntimeTarget(Deno.build.os, Deno.build.arch);
-    writePreparedDebugTree(root, target);
-    let fetchCalls = 0;
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = (() => {
-      fetchCalls += 1;
-      return Promise.reject(new Error("FTP index fetch ran without a receipt"));
-    }) as unknown as typeof fetch;
-    try {
-      await assertRejects(
-        () => installDebugRuntime(root),
-        Error,
-        "FTP index fetch ran without a receipt",
+        "Daily Debug release fetch failed",
       );
     } finally {
       globalThis.fetch = originalFetch;
@@ -2035,6 +1881,59 @@ Deno.test("Debug initializer swap target uses the explicit binRootDir", async ()
   const match = /swapLockedRuntime\(\s*stageRoot,\s*([A-Za-z_][A-Za-z0-9_]*),/
     .exec(debugSource);
   assertEquals(match?.[1], "binRootDir");
+});
+
+Deno.test("Debug initializer reuses a valid installation during a GitHub quota outage", async () => {
+  const root = await Deno.makeTempDir();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () =>
+    Promise.resolve(
+      new Response(null, {
+        status: 403,
+        headers: {
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+        },
+      }),
+    );
+  try {
+    const executable = path.join(
+      root,
+      path.relative(BIN_ROOT_DIR, BIN_PATH_EXE),
+    );
+    await Deno.mkdir(path.dirname(executable), { recursive: true });
+    await Deno.writeTextFile(executable, "installed Runtime");
+    await Deno.writeTextFile(
+      path.join(path.dirname(executable), "application.ini"),
+      "[App]\nName=Floorp\nVersion=1.0\nBuildID=20261209000100\n",
+    );
+    await Deno.writeTextFile(
+      path.join(root, DEBUG_RUNTIME_MARKER),
+      JSON.stringify({
+        schemaVersion: 1,
+        distribution: "debug",
+        ...resolveNativeRuntimeTarget(Deno.build.os, Deno.build.arch),
+        artifactName: debugRuntimeArchiveName(getBinArchive()),
+        artifactSize: 123,
+        artifactSha256: "a".repeat(64),
+        version: "1.0",
+        buildId: "20261209000100",
+      }),
+    );
+
+    await installDebugRuntime(root);
+    assertEquals(await Deno.readTextFile(executable), "installed Runtime");
+
+    await Deno.writeTextFile(executable, "");
+    await assertRejects(
+      () => installDebugRuntime(root),
+      Error,
+      "GitHub releases rate limit",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    await Deno.remove(root, { recursive: true });
+  }
 });
 
 Deno.test("locked Runtime rollback failure retains the recovery backup path", async () => {

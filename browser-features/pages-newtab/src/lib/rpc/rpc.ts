@@ -13,7 +13,7 @@ declare global {
   }
 }
 
-// Dev-mode detection is offset-agnostic (FDH Gate 2 task 2-B).
+// Dev-mode detection is offset-agnostic.
 const isNewtabDev = moduleUrlServedByDevHttpServer(import.meta.url);
 
 const directServicesFunctions: NRSettingsParentFunctions = {

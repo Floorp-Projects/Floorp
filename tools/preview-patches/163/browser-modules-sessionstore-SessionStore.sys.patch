@@ -1,0 +1,457 @@
+--- a/moz-src/browser/components/sessionstore/SessionStore.sys.mjs
++++ b/moz-src/browser/components/sessionstore/SessionStore.sys.mjs
+@@ -314,6 +314,13 @@
+ // 'browser.startup.page' preference value to resume the previous session.
+ const BROWSER_STARTUP_RESUME_SESSION = 3;
+
++function isFloorpPrivateContainerTabState(tabState) {
++  return (
++    tabState?.floorpDisableHistory === true ||
++    tabState?.floorpDisableHistory === "true"
++  );
++}
++
+ // Used by SessionHistoryListener.
+ const kNoIndex = Number.MAX_SAFE_INTEGER;
+ const kLastIndex = Number.MAX_SAFE_INTEGER - 1;
+@@ -816,6 +823,7 @@
+       if (state) {
+         // Initialize the splitViewId counter and migrate any string-based splitViewIds
+         this.#initSplitViewIds(state);
++        this._sanitizeFloorpPrivateContainerRootState(state);
+
+         try {
+           // If we're doing a DEFERRED session, then we want to pull pinned tabs
+@@ -3770,6 +3778,7 @@
+     // Initialize counter and migrate splitViewIds from persisted given state
+     this.#maxSplitViewId = 0;
+     this.#initSplitViewIds(state);
++    this._sanitizeFloorpPrivateContainerRootState(state);
+     lazy.TabState.upgradeLegacyUrlbarOverrideInSession(state);
+
+     this.#browserSetState = true;
+@@ -5368,18 +5377,35 @@
+   // This method deletes all the closedTabs matching userContextId.
+   #forgetTabsWithUserContextId(userContextId) {
+     const clearClosedTabs = windowState => {
+-      // In order to remove the tabs in the correct order, we store the
+-      // indexes, into an array, then we reverse the array and remove closed
+-      // data from the last one going backward.
+-      let indexes = [];
+-      windowState._closedTabs.forEach((closedTab, index) => {
+-        if (closedTab.state.userContextId == userContextId) {
+-          indexes.push(index);
++      let lastClosedGroupId = windowState.lastClosedTabGroupId ?? null;
++      let latestClosedGroup = (windowState.closedGroups ?? []).find(
++        group => group.id == lastClosedGroupId
++      );
++      let closedTabsLists = [
++        { tabs: windowState._closedTabs, groupId: null },
++        ...(windowState.closedGroups ?? []).map(group => ({
++          tabs: group.tabs,
++          groupId: group.id,
++        })),
++      ];
++      for (let { tabs, groupId } of closedTabsLists) {
++        let countOwner = groupId == lastClosedGroupId ? windowState : {};
++        for (let index = tabs.length - 1; index >= 0; index--) {
++          if (tabs[index].state.userContextId == userContextId) {
++            this.#removeClosedTabData(countOwner, tabs, index);
++          }
+         }
+-      });
+-
+-      for (let index of indexes.reverse()) {
+-        this.#removeClosedTabData(windowState, windowState._closedTabs, index);
++      }
++      for (let group of windowState.closedGroups ?? []) {
++        group.splitViews = this._sanitizeFloorpPrivateContainerSplitViews(
++          group.tabs.map(tab => tab.state),
++          group.splitViews
++        );
++      }
++      this.#cleanupOrphanedClosedGroups(windowState);
++      if (latestClosedGroup && !latestClosedGroup.tabs.length) {
++        windowState.lastClosedTabGroupId = null;
++        windowState._lastClosedTabGroupCount = -1;
+       }
+     };
+
+@@ -5390,18 +5416,22 @@
+       }
+     }
+
+-    // Also prune closed windows: remove matching _closedTabs and tabs, and
+-    // drop the window entirely if no tabs remain.
++    // Also prune closed windows: remove matching closed data and tabs, and
++    // drop the window entirely if no open or closed data remain.
+     for (let i = this.#closedWindows.length - 1; i >= 0; i--) {
+       let windowState = this.#closedWindows[i];
+
+       clearClosedTabs(windowState);
+-
+-      windowState.tabs = windowState.tabs.filter(
+-        tab => tab.userContextId != userContextId
++      this._sanitizeFloorpPrivateContainerClosedWindowState(
++        windowState,
++        tabState => tabState.userContextId == userContextId
+       );
+
+-      if (!windowState.tabs.length) {
++      if (
++        !windowState.tabs.length &&
++        !windowState._closedTabs.length &&
++        !windowState.closedGroups?.length
++      ) {
+         this.#removeClosedWindow(i);
+         this.#saveableClosedWindowData.delete(windowState);
+       }
+@@ -6159,6 +6189,247 @@
+       entry.sourceWindowId = windowId;
+     }
+     return tabData;
++  }
++
++  _sanitizeFloorpPrivateContainerSplitViews(tabStates, splitViews) {
++    let splitViewTabCounts = new Map();
++    for (let tabState of tabStates) {
++      if (tabState.splitViewId === undefined) {
++        continue;
++      }
++      splitViewTabCounts.set(
++        tabState.splitViewId,
++        (splitViewTabCounts.get(tabState.splitViewId) ?? 0) + 1
++      );
++    }
++
++    for (let tabState of tabStates) {
++      if ((splitViewTabCounts.get(tabState.splitViewId) ?? 0) < 2) {
++        delete tabState.splitViewId;
++      }
++    }
++
++    if (!Array.isArray(splitViews)) {
++      return splitViews;
++    }
++
++    return splitViews.flatMap(splitView => {
++      let numberOfTabs = splitViewTabCounts.get(splitView.id) ?? 0;
++      if (numberOfTabs < 2) {
++        return [];
++      }
++      splitView.numberOfTabs = numberOfTabs;
++      return splitView;
++    });
++  }
++
++  _sanitizeFloorpPrivateContainerTabGroups(tabGroups) {
++    if (!Array.isArray(tabGroups)) {
++      return tabGroups;
++    }
++
++    return tabGroups.flatMap(tabGroup => {
++      if (!Array.isArray(tabGroup.tabs)) {
++        return tabGroup;
++      }
++
++      tabGroup.tabs = tabGroup.tabs.filter(
++        tabData => !isFloorpPrivateContainerTabState(tabData.state)
++      );
++      if (!tabGroup.tabs.length) {
++        return [];
++      }
++
++      let tabStates = tabGroup.tabs.map(tabData => tabData.state);
++      tabGroup.splitViews = this._sanitizeFloorpPrivateContainerSplitViews(
++        tabStates,
++        tabGroup.splitViews
++      );
++      return tabGroup;
++    });
++  }
++
++  _sanitizeFloorpPrivateContainerClosedData(winData) {
++    if (!winData) {
++      return;
++    }
++
++    if (Array.isArray(winData._closedTabs)) {
++      winData._closedTabs = winData._closedTabs.filter(
++        tabData => !isFloorpPrivateContainerTabState(tabData.state)
++      );
++    }
++    winData.closedGroups = this._sanitizeFloorpPrivateContainerTabGroups(
++      winData.closedGroups
++    );
++  }
++
++  _sanitizeFloorpPrivateContainerWindowState(
++    winData,
++    shouldRemove = isFloorpPrivateContainerTabState
++  ) {
++    if (!winData || !Array.isArray(winData.tabs)) {
++      return false;
++    }
++
++    let originalTabs = winData.tabs;
++    let tabs = originalTabs.filter(
++      tabState => !shouldRemove(tabState)
++    );
++    if (tabs.length == originalTabs.length) {
++      return false;
++    }
++
++    let originalSelectedIndex = parseInt(winData.selected || 1, 10) - 1;
++    if (!Number.isInteger(originalSelectedIndex)) {
++      originalSelectedIndex = 0;
++    }
++    originalSelectedIndex = Math.max(
++      0,
++      Math.min(originalSelectedIndex, originalTabs.length - 1)
++    );
++
++    let selectedTab = originalTabs[originalSelectedIndex];
++    let selectedIndex = tabs.indexOf(selectedTab);
++    if (selectedIndex == -1) {
++      for (let index = originalSelectedIndex - 1; index >= 0; index--) {
++        if (!shouldRemove(originalTabs[index])) {
++          selectedIndex = tabs.indexOf(originalTabs[index]);
++          break;
++        }
++      }
++    }
++    if (selectedIndex == -1 && tabs.length) {
++      selectedIndex = 0;
++    }
++
++    winData.tabs = tabs;
++    winData.selected = selectedIndex + 1;
++
++    if (Array.isArray(winData.groups)) {
++      let groupIds = new Set(
++        tabs.map(tabState => tabState.groupId).filter(Boolean)
++      );
++      winData.groups = winData.groups.filter(group => groupIds.has(group.id));
++    }
++    winData.splitViews = this._sanitizeFloorpPrivateContainerSplitViews(
++      tabs,
++      winData.splitViews
++    );
++    return true;
++  }
++
++  _sanitizeFloorpPrivateContainerClosedWindowState(
++    winData,
++    shouldRemove = isFloorpPrivateContainerTabState
++  ) {
++    let removedOpenTab = this._sanitizeFloorpPrivateContainerWindowState(
++      winData,
++      shouldRemove
++    );
++    this._sanitizeFloorpPrivateContainerClosedData(winData);
++
++    if (!removedOpenTab) {
++      return true;
++    }
++
++    if (!winData.tabs?.length) {
++      winData.selected = 0;
++      delete winData.title;
++      return Boolean(
++        winData._closedTabs?.length || winData.closedGroups?.length
++      );
++    }
++
++    let selectedTabState = winData.tabs[winData.selected - 1];
++    let entries = selectedTabState?.entries ?? [];
++    let activeIndex = (selectedTabState?.index || entries.length) - 1;
++    activeIndex = Math.max(0, Math.min(activeIndex, entries.length - 1));
++    let activeEntry = entries[activeIndex];
++    if (activeEntry) {
++      winData.title = activeEntry.title || activeEntry.url;
++    } else {
++      delete winData.title;
++    }
++    return true;
++  }
++
++  _sanitizeFloorpPrivateContainerOpenWindows(root) {
++    if (!Array.isArray(root.windows)) {
++      return;
++    }
++
++    let originalWindows = root.windows;
++    let originalSelectedIndex = parseInt(root.selectedWindow || 1, 10) - 1;
++    if (!Number.isInteger(originalSelectedIndex)) {
++      originalSelectedIndex = 0;
++    }
++    originalSelectedIndex = Math.max(
++      0,
++      Math.min(originalSelectedIndex, originalWindows.length - 1)
++    );
++
++    let privateOnlyEmptyWindows = new Set();
++    for (let winData of originalWindows) {
++      let removedOpenTab =
++        this._sanitizeFloorpPrivateContainerWindowState(winData);
++      this._sanitizeFloorpPrivateContainerClosedData(winData);
++      if (removedOpenTab && !winData.tabs.length) {
++        winData.selected = 0;
++        delete winData.title;
++        if (!winData._closedTabs?.length && !winData.closedGroups?.length) {
++          privateOnlyEmptyWindows.add(winData);
++        }
++      }
++    }
++
++    let windows = originalWindows.filter(
++      winData => !privateOnlyEmptyWindows.has(winData)
++    );
++    if (!windows.length && privateOnlyEmptyWindows.size) {
++      windows.push(
++        originalWindows[originalSelectedIndex] ?? originalWindows[0]
++      );
++    }
++
++    let selectedWindow = originalWindows[originalSelectedIndex];
++    let selectedIndex = windows.indexOf(selectedWindow);
++    if (selectedIndex == -1) {
++      for (let index = originalSelectedIndex - 1; index >= 0; index--) {
++        if (windows.includes(originalWindows[index])) {
++          selectedIndex = windows.indexOf(originalWindows[index]);
++          break;
++        }
++      }
++    }
++    if (selectedIndex == -1 && windows.length) {
++      selectedIndex = 0;
++    }
++
++    root.windows = windows;
++    root.selectedWindow = selectedIndex + 1;
++  }
++
++  _sanitizeFloorpPrivateContainerRootState(state) {
++    for (let root of [
++      state?.deferredInitialState,
++      state?.lastSessionState,
++      state,
++    ]) {
++      if (!root) {
++        continue;
++      }
++
++      this._sanitizeFloorpPrivateContainerOpenWindows(root);
++      if (Array.isArray(root._closedWindows)) {
++        root._closedWindows = root._closedWindows.filter(winData =>
++          this._sanitizeFloorpPrivateContainerClosedWindowState(winData)
++        );
++      }
++      root.savedGroups = this._sanitizeFloorpPrivateContainerTabGroups(
++        root.savedGroups
++      );
++    }
+   }
+
+   #initSplitViewIds(state) {
+@@ -6296,6 +6567,9 @@
+     ) {
+       winData.tabs = [];
+     }
++
++    this._sanitizeFloorpPrivateContainerWindowState(winData);
++    this._sanitizeFloorpPrivateContainerClosedData(winData);
+
+     // See SessionStore.#restoreTabs for a description of what
+     // selectTab represents.
+@@ -6639,6 +6913,8 @@
+       return;
+     }
+     lazy.TabState.upgradeLegacyUrlbarOverrideInSession(root);
++    this._sanitizeFloorpPrivateContainerRootState(root);
++
+
+     // Restore closed windows if any.
+     if (root._closedWindows) {
+@@ -7539,6 +7815,19 @@
+     do {
+       var ID = "window" + Math.random();
+     } while (ID in this.#statesToRestore);
++    // SessionSaver can snapshot queued windows before #restoreWindow
++    // assigns fresh IDs. Older sessions may not have either ID yet.
++    const sourceWindowId = this.#windowIds.get(window) ?? ID;
++    for (const winData of state.windows) {
++      for (const entry of winData._closedTabs ?? []) {
++        entry.closedId ??= this.#nextClosedId++;
++        entry.sourceWindowId ??= sourceWindowId;
++        // Selection belongs to the window, not the closed tab snapshot.
++        if (entry.state && Object.hasOwn(entry.state, "selected")) {
++          delete entry.state.selected;
++        }
++      }
++    }
+     WINDOW_RESTORE_IDS.set(window, ID);
+     this.#statesToRestore[ID] = state;
+   }
+@@ -7870,6 +8159,10 @@
+    *          Whether the tab state is worth saving
+    */
+   #shouldSaveTabState(aTabState) {
++    if (isFloorpPrivateContainerTabState(aTabState)) {
++      return false;
++    }
++
+     // If the tab has only a transient about: history entry, no other
+     // session history, and no urlbarOverrideValue, then we don't actually want to
+     // store this tab's data.
+@@ -7998,6 +8291,8 @@
+     // Make sure that we don't modify the global state as provided by
+     // SessionStartup.state.
+     let state = Cu.cloneInto(startupState, {});
++    this._sanitizeFloorpPrivateContainerRootState(state);
++
+     let hasPinnedTabs = false;
+     let defaultState = {
+       windows: [],
+@@ -8055,6 +8350,16 @@
+           // We don't want to increment tIndex here.
+           continue;
+         } else if (window.tabs[tIndex].groupId) {
++          let tabToAdd = window.tabs[tIndex];
++          if (!this.#shouldSaveTabState(tabToAdd)) {
++            if (isFloorpPrivateContainerTabState(tabToAdd)) {
++              this._sanitizeFloorpPrivateContainerWindowState(window);
++              continue;
++            }
++            tIndex++;
++            continue;
++          }
++
+           // Convert any open groups into saved groups.
+           let groupStateToSave = window.groups.find(
+             groupState => groupState.id == window.tabs[tIndex].groupId
+@@ -8169,6 +8474,24 @@
+           // We don't want to increment wIndex here.
+           continue;
+         }
++      }
++
++      if (!window.tabs.length) {
++        let removedWindowIndex = wIndex + 1;
++        state.windows.splice(wIndex, 1);
++
++        if (removedWindowIndex < state.selectedWindow) {
++          state.selectedWindow -= 1;
++        } else if (
++          removedWindowIndex == state.selectedWindow &&
++          state.windows.length
++        ) {
++          state.selectedWindow = Math.min(
++            removedWindowIndex,
++            state.windows.length
++          );
++        }
++        continue;
+       }
+       wIndex++;
+     }

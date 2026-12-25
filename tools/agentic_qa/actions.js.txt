@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: MPL-2.0
+// Static code from the controller checkout. No source or selector comes from a case.
+const [step, marker, done] = arguments;
+(async () => {
+  const win = window.wrappedJSObject;
+  const gb = win.gBrowser;
+  const prefs = Services.prefs;
+  const wait = async predicate => {
+    const deadline = Date.now() + 10000;
+    while (!predicate() && Date.now() < deadline) {
+      await new Promise(resolve => win.setTimeout(resolve, 50));
+    }
+    return !!predicate();
+  };
+  const selected = gb.selectedTab;
+  const homepage = marker.replace("about:robots", "about:blank");
+  const left = marker + "-left";
+  const closed = marker + "-closed";
+  const element = id => win.document.getElementById(id);
+  const vertical = () => gb.tabContainer.verticalMode &&
+    element("vertical-tabs")?.contains(gb.tabContainer);
+  const visible = node => node?.checkVisibility({opacityProperty: true, visibilityProperty: true}) &&
+    node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0;
+  const layout = () => vertical() && visible(gb.tabContainer) && visible(element("panel-sidebar-select-box")) &&
+    !!element("panel-sidebar-box") && prefs.getBoolPref("floorp.panelSidebar.enabled", false);
+  const active = url => gb.selectedBrowser.currentURI.spec === url &&
+    !gb.selectedBrowser.webProgress.isLoadingDocument;
+  const current = tab => {
+    const state = JSON.parse(win.SessionStore.getTabState(tab));
+    return state.entries?.[(state.index ?? state.entries.length) - 1]?.url;
+  };
+  const tracked = (read = current) => Array.from(gb.tabs, tab => ({tab, url: read(tab)}))
+    .filter(({url}) => url === left || url === marker || url === closed);
+  switch (step) {
+    case "startup": {
+      await win.SessionStore.promiseInitialized;
+      await win.SessionStore.promiseAllWindowsRestored;
+      const ready = await wait(() =>
+        win.gBrowserInit.delayedStartupFinished && gb.selectedBrowser &&
+        win.document.getElementById("urlbar") &&
+        prefs.getStringPref("nora.startup.mode", "") === "production"
+      );
+      return { ready: ready && !prefs.getStringPref("nora.startup.error", "") &&
+        !prefs.getBoolPref("nora.dev.allow_http_loader", false) };
+    }
+    case "tabs": {
+      const count = gb.tabs.length;
+      win.BrowserCommands.openTab();
+      const opened = await wait(() => gb.tabs.length === count + 1 && gb.selectedTab !== selected);
+      if (opened) win.BrowserCommands.closeTabOrWindow();
+      return { tab_roundtrip: opened && await wait(() =>
+        gb.tabs.length === count && gb.selectedTab === selected
+      ) };
+    }
+    case "windows": {
+      const count = () => Array.from(Services.wm.getEnumerator("navigator:browser")).length;
+      const before = count();
+      const child = win.OpenBrowserWindow();
+      const opened = await wait(() =>
+        child.gBrowserInit?.delayedStartupFinished && child.gBrowser?.selectedBrowser &&
+        count() === before + 1
+      );
+      child.close();
+      return { window_roundtrip: opened && await wait(() =>
+        child.closed && count() === before && gb.selectedTab === selected
+      ) };
+    }
+    case "sidebar": {
+      const rail = () => element("panel-sidebar-select-box");
+      const browser = gb.selectedBrowser;
+      const uri = browser.currentURI.spec;
+      const preserved = () =>
+        vertical() &&
+        gb.selectedTab === selected && gb.selectedBrowser === browser && browser.currentURI.spec === uri;
+      prefs.setBoolPref("sidebar.verticalTabs", true);
+      if (!await wait(() => rail() && preserved())) return { sidebar_toggled: false };
+      prefs.setBoolPref("floorp.panelSidebar.enabled", false);
+      if (!await wait(() => !rail() && preserved())) return { sidebar_toggled: false };
+      prefs.setBoolPref("floorp.panelSidebar.enabled", true);
+      const restored = await wait(() => rail() && element("panel-sidebar-box") && preserved());
+      return { sidebar_toggled: restored };
+    }
+    case "prefs": {
+      const changed = prefs.getStringPref("browser.startup.homepage") !== homepage;
+      prefs.setStringPref("browser.startup.homepage", homepage);
+      prefs.setIntPref("browser.startup.page", 3);
+      const open = async url => {
+        gb.selectedTab = gb.addTrustedTab(url, {index: gb.tabs.length});
+        return wait(() => active(url));
+      };
+      const before = gb.tabs.length;
+      const pair = await open(left) && await open(closed);
+      if (pair) win.BrowserCommands.closeTabOrWindow();
+      const seeded = pair && await wait(() => gb.tabs.length === before + 1) &&
+        await open(marker) && await wait(() => {
+          // SessionStore may not have flushed the live tabs yet. The host
+          // checks their serialized current entries after the normal quit.
+          const tabs = tracked(tab => tab.linkedBrowser.currentURI.spec);
+          return tabs.length === 2 && tabs[0].url === left &&
+            tabs[1].url === marker && tabs[1].tab === gb.selectedTab;
+        });
+      return { pref_changed: changed && prefs.getStringPref("browser.startup.homepage") === homepage,
+        tabs_seeded: seeded };
+    }
+    case "restore": {
+      const restored = await wait(() => {
+        const tabs = tracked();
+        return [left, marker].every(url => tabs.filter(t => t.url === url).length === 1) &&
+          tabs.every(({tab}) => !tab.hidden) && active(marker) &&
+          Array.from(gb.tabs).every(tab => !tab.linkedPanel ||
+            (!tab.hasAttribute("busy") && !tab.linkedBrowser.webProgress.isLoadingDocument));
+      });
+      const tabs = tracked();
+      // An open background tab may have a live URI before its new history
+      // reaches SessionStore. Leave pending browsers uninstantiated.
+      const reopened = Array.from(gb.tabs).some(tab =>
+        tab.linkedPanel && tab.linkedBrowser.currentURI.spec === closed);
+      return {
+        pref_saved: prefs.getIntPref("browser.startup.page") === 3 &&
+          prefs.getStringPref("browser.startup.homepage") === homepage,
+        session_restored: restored,
+        tab_order: tabs.length === 2 && tabs[0].url === left && tabs[1].url === marker,
+        tab_selected: tabs.some(t => t.url === marker && t.tab === gb.selectedTab) && active(marker),
+        closed_tab_absent: !reopened && !tabs.some(t => t.url === closed),
+      };
+    }
+    case "restored-sidebar": {
+      // Observe the restored layout before interacting. Do not set its preferences again.
+      const restored = await wait(layout);
+      if (restored) gb.tabContainer.advanceSelectedTab(-1, false);
+      const previous = restored && await wait(() =>
+        layout() && gb.selectedTab !== selected && active(left));
+      if (previous) gb.tabContainer.advanceSelectedTab(1, false);
+      return { layout_restored: restored,
+        tab_switch: previous && await wait(() => layout() && gb.selectedTab === selected && active(marker)) };
+    }
+    default:
+      throw new Error("Unknown browser operation");
+  }
+})().then(done, () => done(null));

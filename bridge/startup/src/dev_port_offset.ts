@@ -6,7 +6,7 @@ import {
 } from "#libs/shared/dev-ports/launch_offset.ts";
 
 /**
- * Dev/test launch port resolver for bridge/startup (FDH Gate 2 task 2-B).
+ * Dev/test launch port resolver for bridge/startup.
  *
  * Bridge/startup code runs chrome-privileged inside the launched browser, so
  * the dev/test HTTP loader and preference pages resolve to the ports the

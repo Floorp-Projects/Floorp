@@ -45,6 +45,8 @@ export interface BrowserLaunchOptions {
   ownLinuxSession?: boolean;
   /** Explicit initial page, avoiding a profile's default about: page in dev. */
   initialUrl?: string;
+  /** Additional environment variables scoped to the launched browser child. */
+  env?: Record<string, string>;
 }
 
 export interface IsolatedBrowserLaunchOptions {
@@ -568,6 +570,7 @@ export async function run(
   const marionette = options.marionette ?? true;
   const cmd = browserCommand({ ...options, port, marionette });
   const environment = Deno.env.toObject();
+  Object.assign(environment, options.env ?? {});
   if (marionette) {
     environment.MOZ_REMOTE_ALLOW_SYSTEM_ACCESS = "1";
   }

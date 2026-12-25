@@ -4,39 +4,59 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { noraComponent, NoraComponentBase } from "#features-chrome/utils/base";
-import { createRoot, getOwner, runWithOwner } from "solid-js";
 import { MultirowTabbarClass } from "./multirow-tabbar/multirow-tabbar";
 import { TabbarStyleClass } from "./tabbbar-style/tabbar-style";
+import {
+  getTabbarPositionCSS,
+  TABBAR_MODIFY_CSS_ELEMENT_ID,
+} from "./tabbbar-style/tabbar-style-element.tsx";
+import { config } from "#features-chrome/common/designs/configs.ts";
+
+/**
+ * Inserts, replaces, or removes the positional tabbar stylesheet without
+ * depending on Solid rendering.
+ */
+export function upsertTabbarPositionStyle(
+  css: string | null,
+  targetDocument: Document = document,
+): void {
+  const head = targetDocument.head;
+  if (!head) {
+    return;
+  }
+
+  let styleElement = targetDocument.getElementById(
+    TABBAR_MODIFY_CSS_ELEMENT_ID,
+  ) as HTMLStyleElement | null;
+  if (!css) {
+    styleElement?.remove();
+    return;
+  }
+
+  if (!styleElement) {
+    styleElement = targetDocument.createElement("style");
+    styleElement.id = TABBAR_MODIFY_CSS_ELEMENT_ID;
+    head.appendChild(styleElement);
+  }
+  styleElement.textContent = css;
+}
+
+/**
+ * Applies the configured positional tabbar CSS before normal feature
+ * initialization so the first browser paint already reflects it.
+ */
+export function initBeforeSessionStoreInit() {
+  // Solid rendering starts after SessionStore initialization. Insert the
+  // stylesheet directly here; full initialization replaces it by ID.
+  upsertTabbarPositionStyle(
+    getTabbarPositionCSS(config().tabbar.tabbarPosition),
+  );
+}
 
 @noraComponent(import.meta.hot)
 export default class TabBar extends NoraComponentBase {
   init() {
-    const owner = getOwner();
-    globalThis.SessionStore.promiseInitialized.then(() => {
-      if (owner) {
-        // Ensure the timeout callback runs within Solid owner
-        globalThis.setTimeout(() => {
-          runWithOwner(owner, () => {
-            new TabbarStyleClass();
-            new MultirowTabbarClass();
-          });
-        }, 1000);
-      } else {
-        createRoot(() => {
-          const innerOwner = getOwner();
-          globalThis.setTimeout(() => {
-            if (innerOwner) {
-              runWithOwner(innerOwner, () => {
-                new TabbarStyleClass();
-                new MultirowTabbarClass();
-              });
-            } else {
-              new TabbarStyleClass();
-              new MultirowTabbarClass();
-            }
-          }, 1000);
-        });
-      }
-    });
+    new TabbarStyleClass();
+    new MultirowTabbarClass();
   }
 }

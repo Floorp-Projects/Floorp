@@ -5,6 +5,7 @@ import {
   isAllowedActionUrl,
   isNotificationActive,
   markHistoryField,
+  notificationFeedUrl,
   parseHistory,
   recordImpression,
   resolveContent,
@@ -17,6 +18,7 @@ import type {
   RemoteNotificationFeed,
   RemoteNotificationHistory,
   RemoteNotificationPrefType,
+  SnapshotNotificationChannel,
 } from "./types.ts";
 
 const { AppConstants } = ChromeUtils.importESModule(
@@ -31,13 +33,22 @@ const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
 
 const FEED_URL_PREF = "floorp.notifications.feedUrl";
 const ENABLED_PREF = "floorp.notifications.enabled";
-const HISTORY_PREF = "floorp.notifications.history.v1";
+const DISABLE_ENV = "FLOORP_DISABLE_REMOTE_NOTIFICATIONS";
+const SNAPSHOT_CHANNEL: SnapshotNotificationChannel | undefined =
+  AppConstants.MOZ_UPDATE_CHANNEL === "daylight" ||
+    AppConstants.MOZ_UPDATE_CHANNEL === "starlight"
+    ? AppConstants.MOZ_UPDATE_CHANNEL
+    : undefined;
+const HISTORY_PREF = SNAPSHOT_CHANNEL
+  ? `floorp.notifications.history.v2.${SNAPSHOT_CHANNEL}`
+  : "floorp.notifications.history.v1";
 const LAST_CHECK_PREF = "floorp.notifications.lastCheck";
 const INITIAL_DELAY_PREF = "floorp.notifications.initialDelayMs";
 const INTERVAL_PREF = "floorp.notifications.intervalHours";
-const DEFAULT_FEED_URL =
-  "https://updates.floorp.app/notifications/v1/notifications.json";
-const CACHE_FILE = "floorp-remote-notifications-cache-v1.json";
+const DEFAULT_FEED_URL = notificationFeedUrl(SNAPSHOT_CHANNEL);
+const CACHE_FILE = SNAPSHOT_CHANNEL
+  ? `floorp-remote-notifications-cache-v2-${SNAPSHOT_CHANNEL}.json`
+  : "floorp-remote-notifications-cache-v1.json";
 const NOTIFICATION_VALUE_PREFIX = "floorp-remote-notification:";
 const MAX_FEED_BYTES = 256 * 1024;
 const WINDOW_PRESENT_RETRY_LIMIT = 5;
@@ -121,6 +132,10 @@ function prefInt(name: string, fallback: number): number {
   } catch {
     return fallback;
   }
+}
+
+function disabledByEnvironment(): boolean {
+  return Services.env.get(DISABLE_ENV) !== "";
 }
 
 function loadHistory(): RemoteNotificationHistory {
@@ -239,7 +254,7 @@ function usableFeedUrl(urlText: string): boolean {
 
 function parseFeed(payloadText: string): RemoteNotificationFeed | null {
   try {
-    return validateNotificationFeed(JSON.parse(payloadText));
+    return validateNotificationFeed(JSON.parse(payloadText), SNAPSHOT_CHANNEL);
   } catch {
     return null;
   }
@@ -258,7 +273,11 @@ async function fetchValidatedFeed(
 }
 
 async function loadVerifiedFeed(): Promise<RemoteNotificationFeed | null> {
-  const feedUrl = prefString(FEED_URL_PREF, DEFAULT_FEED_URL);
+  const startupMode = prefString("nora.startup.mode", "");
+  const feedUrl =
+    SNAPSHOT_CHANNEL && startupMode !== "dev" && startupMode !== "test"
+      ? DEFAULT_FEED_URL
+      : prefString(FEED_URL_PREF, DEFAULT_FEED_URL);
   if (!usableFeedUrl(feedUrl)) {
     console.error(
       "[FloorpRemoteNotifications] feed URL is not allowed",
@@ -364,8 +383,13 @@ function targetingLocales(): string[] {
 function targetingContext(now: Date) {
   return {
     now,
+    channel: SNAPSHOT_CHANNEL,
     appVersion: String(NoranekoConstants.version2),
-    firefoxVersion: AppConstants.MOZ_APP_VERSION,
+    firefoxVersion: SNAPSHOT_CHANNEL
+      ? AppConstants.MOZ_APP_VERSION_DISPLAY
+      : AppConstants.MOZ_APP_VERSION,
+    compareGeckoVersions: (left: string, right: string) =>
+      Services.vc.compare(left, right),
     os: Services.appinfo.OS,
     locales: targetingLocales(),
     designInterface: currentDesignInterface(),
@@ -672,7 +696,11 @@ function closeStaleNotifications(win: RemoteNotificationWindow): void {
 }
 
 async function runCheck(): Promise<void> {
-  if (checkRunning || !prefBool(ENABLED_PREF, true)) return;
+  if (
+    checkRunning || disabledByEnvironment() || !prefBool(ENABLED_PREF, true)
+  ) {
+    return;
+  }
   checkRunning = true;
   try {
     const feed = await loadVerifiedFeed();
@@ -701,7 +729,7 @@ function scheduleChecks(): void {
 
 export const FloorpRemoteNotificationService = {
   async init(): Promise<void> {
-    if (initialized) return;
+    if (initialized || disabledByEnvironment()) return;
     initialized = true;
     installWindowObserver();
     await waitForSessionStore();

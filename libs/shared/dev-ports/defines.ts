@@ -60,7 +60,7 @@ export const DEV_PORT_MAX = Math.max(
 
 /**
  * Launch-profile pref carrying the port offset of the dev/test launch that
- * created the profile. Terminology (FDH Gate 2 task 2-B): one offset value
+ * created the profile. Terminology: one offset value
  * shifts every port of `DEV_PORTS` by the same amount, so concurrent dev/test
  * worktrees on one machine can run against disjoint port sets.
  *
@@ -209,7 +209,7 @@ export function isProductionTrustedHttpOrigin(origin: string): boolean {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Port offset (FDH Gate 2 task 2-B)
+// Port offset
 // ─────────────────────────────────────────────────────────────
 
 /**

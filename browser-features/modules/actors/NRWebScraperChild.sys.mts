@@ -24,6 +24,36 @@ import type {
 import { DOMOperations } from "./webscraper/DOMOperations.ts";
 import { FormOperations } from "./webscraper/FormOperations.ts";
 import { ScreenshotOperations } from "./webscraper/ScreenshotOperations.ts";
+
+/**
+ * Error objects thrown by page realm code are not instances of this actor
+ * realm's Error constructor. Read their standard properties defensively so
+ * the structured response preserves TypeError/RangeError/etc. across realms.
+ */
+function readErrorString(
+  error: unknown,
+  property: "message" | "name",
+): string | undefined {
+  try {
+    if (error && typeof error === "object" && property in error) {
+      const value = (error as Record<string, unknown>)[property];
+      if (typeof value === "string") return value;
+    }
+  } catch {
+    // A hostile object can throw from proxy traps or getters. The structured
+    // response must still be returned to the caller.
+  }
+  return undefined;
+}
+
+function stringifyThrownValue(error: unknown): string {
+  try {
+    return String(error);
+  } catch {
+    return "Unstringifiable thrown value";
+  }
+}
+
 export class NRWebScraperChild extends JSWindowActorChild {
   private domOps: DOMOperations | null = null;
   private formOps: FormOperations | null = null;
@@ -469,7 +499,7 @@ export class NRWebScraperChild extends JSWindowActorChild {
     }
     try {
       // Wrap in async IIFE to support `await` expressions in the script
-      const wrapped = `(async () => {\n${script}\n})()`;
+      const wrapped = `return (async () => {\n${script}\n})()`;
       // Use the content window's Function constructor so the code runs
       // in the page's scope (not chrome-privileged).
       const fn = new win.Function(wrapped);
@@ -501,11 +531,10 @@ export class NRWebScraperChild extends JSWindowActorChild {
 
       return { success: true, result, resultType };
     } catch (e: unknown) {
-      const error = e instanceof Error ? e : new Error(String(e));
       return {
         success: false,
-        error: error.message,
-        errorType: error.name,
+        error: readErrorString(e, "message") ?? stringifyThrownValue(e),
+        errorType: readErrorString(e, "name") ?? "Error",
       };
     }
   }

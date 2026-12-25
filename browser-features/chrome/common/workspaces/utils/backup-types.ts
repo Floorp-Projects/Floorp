@@ -41,7 +41,13 @@ export interface WorkspaceBackupTab extends RestorableTab {
   workspaceId?: TWorkspaceID;
 }
 
+// Window-local offsets into the filtered tabs array, never live browser IDs.
+export type BackupLayout =
+  | { kind: "group"; start: number; count: number; label: string }
+  | { kind: "split"; start: number; count: 2 };
+
 export interface WorkspaceBackupWindow {
+  layout?: BackupLayout[];
   /** True for the window that was most recently focused at capture time. */
   isFocused: boolean;
   tabs: WorkspaceBackupTab[];

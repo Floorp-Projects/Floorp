@@ -114,7 +114,9 @@ async function restoreWindowState(state) {
 
 function privateUserContextId() {
   ContextualIdentityService.ensureDataReady();
-  const identity = ContextualIdentityService._identities.find(
+  const identities = ContextualIdentityService.getPublicIdentities?.() ??
+    ContextualIdentityService._identities ?? [];
+  const identity = identities.find(
     /** @param {{ floorpPrivateContainer?: boolean }} candidate */
     (candidate) => candidate.floorpPrivateContainer === true,
   );

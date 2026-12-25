@@ -1,0 +1,51 @@
+name: Verify Daylight update route
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/daylight-route.yml'
+      - 'tools/experimental-candidate.ts'
+      - 'tools/src/daylight_route*.ts'
+      - 'tools/src/daylight_package.ts'
+      - 'tools/src/daylight_formatter_check.ts'
+      - 'tools/src/preview_io.ts'
+      - 'tools/src/local_daylight*.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  daylight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
+        with:
+          deno-version: v2.x
+      - name: Check routing against the pinned Firefox Beta Runtime
+        env:
+          RUNTIME: 89636e493a61cfabe77203fbedafba3f2c6c5cb0
+        run: |
+          set -euo pipefail
+          deno test --no-config --no-lock tools/src/daylight_route.test.ts
+          fixture=$(mktemp -d)
+          base="https://raw.githubusercontent.com/Floorp-Projects/Floorp-Runtime/$RUNTIME"
+          module=toolkit/modules/UpdateUtils.sys.mjs
+          mkdir -p "$fixture/toolkit/modules"
+          curl --fail --silent --show-error --retry 2 "$base/$module" -o "$fixture/$module"
+          curl --fail --silent --show-error --retry 2 "$base/.github/patches/upstream/toolkit-modules-UpdateUtils.sys.mjs.patch" -o "$fixture/runtime.patch"
+          git -C "$fixture" apply runtime.patch
+          echo "7b6ab71ca8525f8e07cb6f93c9fb1136a513c1bbcd9824cbcddd2c27da15e9d8  $fixture/$module" | sha256sum --check
+          deno eval --no-config --no-lock '
+            import {bindDaylightRoute} from "./tools/src/daylight_route.ts";
+            const [file] = Deno.args;
+            Deno.writeTextFileSync(file, bindDaylightRoute(Deno.readTextFileSync(file)));
+          ' "$fixture/$module"
+          node --check "$fixture/$module"
+          echo "59d727d0c5a0558bbd882e541ab46b4fcac69fd3d2c5a8752c92d507fac4a891  $fixture/$module" | sha256sum --check
+          deno run --no-config --no-lock --allow-read="$fixture/$module" tools/src/daylight_formatter_check.ts "$fixture/$module"
+      - name: Check Daylight candidate identity
+        run: deno test --allow-read --allow-write --allow-run=tar --node-modules-dir=none --frozen tools/src/local_daylight.test.ts

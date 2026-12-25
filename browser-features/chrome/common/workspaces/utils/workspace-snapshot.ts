@@ -277,6 +277,7 @@ export interface RestoreTargetBrowser {
       skipAnimation?: boolean;
       inBackground?: boolean;
       createLazyBrowser?: boolean;
+      skipLoad?: boolean;
       userContextId?: number;
       triggeringPrincipal?: unknown;
     },
@@ -595,6 +596,9 @@ export const restoreTabsIntoWindow = async <T extends RestorableTab>(
       tab = gBrowser.addTab(safeState ? "about:blank" : loadUrl, {
         skipAnimation: true,
         inBackground: true,
+        // Let SessionStore perform the only initial navigation. A competing
+        // default blank load can append a third entry to a two-page history.
+        skipLoad: !!safeState,
         // SessionStore restores a state into a lazy browser on first select,
         // so hundreds of restored tabs do not each create a browser.
         createLazyBrowser: !!safeState && !tabSnapshot.isSelected,

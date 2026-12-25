@@ -25,20 +25,30 @@ function removeAllGripsFrom(tabpanels: Element | null): void {
 }
 
 /**
- * Inserts or refreshes drag grips on each split-view panel (same cadence as split handles).
+ * Keeps one drag grip on each active split-view panel.
  */
 export function updatePaneDragGrips(
   logger: ConsoleInstance,
   panelIds: string[],
 ): void {
   const tabpanels = getTabpanels();
-  removeAllGripsFrom(tabpanels);
-
   if (!tabpanels || panelIds.length < 2) {
+    removeAllGripsFrom(tabpanels);
     return;
   }
 
-  for (const pid of panelIds) {
+  const missingPanelIds = new Set(panelIds);
+  for (const grip of tabpanels.querySelectorAll(".floorp-pane-drag-grip")) {
+    const panel = grip.parentElement;
+    if (
+      !panel?.classList.contains("split-view-panel") ||
+      !missingPanelIds.delete(panel.id)
+    ) {
+      grip.remove();
+    }
+  }
+
+  for (const pid of missingPanelIds) {
     const panel = document?.getElementById(pid);
     if (!panel?.classList.contains("split-view-panel")) {
       continue;
@@ -48,9 +58,8 @@ export function updatePaneDragGrips(
       continue;
     }
     grip.className = "floorp-pane-drag-grip";
-    grip.setAttribute("role", "button");
-    grip.setAttribute("aria-label", "Drag to reorder pane");
-    grip.setAttribute("tabindex", "0");
+    // Mouse-only affordance; keep it out of the content area's tab order.
+    grip.setAttribute("aria-hidden", "true");
     grip.addEventListener("mousedown", (ev: Event) => {
       onGripMouseDown(ev as MouseEvent, logger);
     });

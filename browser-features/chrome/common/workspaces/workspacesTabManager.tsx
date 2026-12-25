@@ -67,6 +67,7 @@ export class WorkspacesTabManager {
             this.boundHandleTabClose as EventListener,
           );
           globalThis.addEventListener("TabOpen", this.boundHandleTabOpen);
+          globalThis.addEventListener("TabShow", this.handleTabShow);
         })
         .catch((error: Error) => {
           console.error("Error waiting for windows restore:", error);
@@ -76,6 +77,7 @@ export class WorkspacesTabManager {
             this.boundHandleTabClose as EventListener,
           );
           globalThis.addEventListener("TabOpen", this.boundHandleTabOpen);
+          globalThis.addEventListener("TabShow", this.handleTabShow);
         });
     };
 
@@ -156,34 +158,34 @@ export class WorkspacesTabManager {
       );
     }
 
-    let maybeSelectedWorkspace = this.getWorkspaceIdFromAttribute(
-      globalThis.gBrowser.selectedTab as XULElement,
-    );
-
-    if (!maybeSelectedWorkspace) {
-      maybeSelectedWorkspace = this.getMaybeSelectedWorkspacebyVisibleTabs();
-    }
-    if (maybeSelectedWorkspace) {
-      this.changeWorkspace(maybeSelectedWorkspace);
-    } else {
+    const selectedTab = globalThis.gBrowser.selectedTab as XULElement | null;
+    const selectedWorkspace = selectedTab &&
+      this.getWorkspaceIdFromAttribute(selectedTab);
+    let workspaceId = selectedWorkspace ??
+      this.getMaybeSelectedWorkspacebyVisibleTabs();
+    if (!workspaceId) {
       try {
-        const defaultWorkspaceId = this.dataManagerCtx.getDefaultWorkspaceID();
-        this.changeWorkspace(defaultWorkspaceId);
+        workspaceId = this.dataManagerCtx.getDefaultWorkspaceID();
       } catch (e) {
-        console.error("Failed to change workspace:", e);
+        console.error("Failed to get the default workspace:", e);
         // Fallback: create default workspace when store is empty or invalid
         try {
-          const createdId = this.dataManagerCtx.createWorkspace("Workspace");
-          this.dataManagerCtx.setDefaultWorkspace(createdId);
-          this.changeWorkspace(createdId);
+          workspaceId = this.dataManagerCtx.createWorkspace("Workspace");
+          this.dataManagerCtx.setDefaultWorkspace(workspaceId);
         } catch (createErr) {
-          console.error(
-            "Failed to create and switch to default workspace:",
-            createErr,
-          );
+          console.error("Failed to create the default workspace:", createErr);
+          return;
         }
       }
     }
+
+    // Firefox can adopt tabs before Workspaces initializes in the new window.
+    // Attribute the selected tab before switching so we keep Firefox's
+    // selection and leave the other adopted tabs pending.
+    if (selectedTab && !selectedWorkspace) {
+      this.setWorkspaceIdToAttribute(selectedTab, workspaceId);
+    }
+    this.changeWorkspace(workspaceId);
   }
 
   private boundHandleTabClose: (event: TabEvent) => void;
@@ -195,6 +197,7 @@ export class WorkspacesTabManager {
       this.boundHandleTabClose as EventListener,
     );
     globalThis.removeEventListener("TabOpen", this.boundHandleTabOpen);
+    globalThis.removeEventListener("TabShow", this.handleTabShow);
   }
 
   private handleTabClose = (event: TabEvent) => {
@@ -383,6 +386,25 @@ export class WorkspacesTabManager {
     }
   };
 
+  private handleTabShow = (event: Event) => {
+    const tab = event.target as XULElement;
+    if (!enabled() || tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) {
+      return;
+    }
+    // A hidden restored tab may have no workspace until Firefox reveals it.
+    this.setWorkspaceIdToAttribute(
+      tab,
+      this.dataManagerCtx.getSelectedWorkspaceID(),
+    );
+
+    // Firefox has revealed the tab. Clear the workspace visibility override
+    // on its containers so the native group and split visibility can apply.
+    tab.closest<HTMLElement>("tab-group")?.style.removeProperty("display");
+    tab.closest<HTMLElement>("tab-split-view-wrapper")?.style.removeProperty(
+      "display",
+    );
+  };
+
   public updateTabsVisibility() {
     const currentWorkspaceId = this.dataManagerCtx.getSelectedWorkspaceID();
     const selectedTab = globalThis.gBrowser.selectedTab;
@@ -414,6 +436,10 @@ export class WorkspacesTabManager {
       // Set workspaceId if workspaceId is null
       const workspaceId = this.getWorkspaceIdFromAttribute(tab);
       if (!workspaceId) {
+        if (
+          tab.hasAttribute("hidden") &&
+          !tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+        ) continue;
         this.setWorkspaceIdToAttribute(tab, currentWorkspaceId);
       }
 
@@ -863,7 +889,10 @@ export class WorkspacesTabManager {
       >
     ) {
       if (!tab) continue;
-      if (!tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) {
+      if (
+        !tab.hasAttribute("hidden") &&
+        !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+      ) {
         return tab;
       }
     }

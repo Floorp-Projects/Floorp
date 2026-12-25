@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 export type RemoteNotificationPriority = "info" | "warning" | "critical";
+export type SnapshotNotificationChannel = "daylight" | "starlight";
 export type RemoteNotificationPrefType = "bool" | "int" | "string";
 export type RemoteNotificationPrefOp =
   | "eq"
@@ -69,7 +70,7 @@ export interface RemoteNotification {
 }
 
 export interface RemoteNotificationFeed {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   generatedAt: string;
   notifications: RemoteNotification[];
 }
@@ -90,6 +91,8 @@ export type RemoteNotificationHistory = Record<
 
 export interface RemoteNotificationContext {
   now: Date;
+  channel?: SnapshotNotificationChannel;
+  compareGeckoVersions?: (left: string, right: string) => number;
   appVersion: string;
   firefoxVersion: string;
   os: string;

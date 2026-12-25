@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 const sourceRoot = Deno.args.length === 0
-  ? "_dist/fdh/windows-runtime-source-pin"
+  ? "_dist/windows-runtime-source-pin"
   : Deno.args.length === 2 && Deno.args[0] === "--source-root" &&
       Deno.args[1].trim()
   ? Deno.args[1]
@@ -73,7 +73,7 @@ for (const [source, name] of inputs) {
     ).join("");
 }
 const output =
-  ".github/patches/floorp-runtime/common/fdh-windows-private-profile-token.patch";
+  ".github/patches/floorp-runtime/common/windows-private-profile-token.patch";
 await Deno.writeTextFile(output, patch);
 console.log(
   JSON.stringify({

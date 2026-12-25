@@ -11,12 +11,13 @@ import {
   CardTitle,
 } from "@/components/common/card.tsx";
 import { useTranslation } from "react-i18next";
-import { type ChangeEvent, useEffect, useState } from "react";
-import type { InstalledApp, TProgressiveWebAppObject } from "@/types/pref.ts";
+import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import type { InstalledApp } from "@/types/pref.ts";
 import {
   type Container,
   getContainers,
   getInstalledApps,
+  hasPwaContainers,
   renamePwaApp,
   setSsbContainer,
   uninstallPwaApp,
@@ -25,9 +26,7 @@ import { LayoutGrid } from "lucide-react";
 
 export function InstalledApps() {
   const { t } = useTranslation();
-  const [installedApps, setInstalledApps] = useState<TProgressiveWebAppObject>(
-    {},
-  );
+  const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
   const [containers, setContainers] = useState<Container[]>([]);
   const [selectedApp, setSelectedApp] = useState<InstalledApp | null>(null);
   const [newName, setNewName] = useState("");
@@ -35,16 +34,23 @@ export function InstalledApps() {
   const [error, setError] = useState<string>("");
   // Container features are gated behind the pwa_container_support experiment.
   // When NRGetContainers is not exported, the experiment is disabled.
-  const containerExperimentEnabled =
-    typeof globalThis.NRGetContainers === "function";
+  const containerExperimentEnabled = hasPwaContainers();
   const [activeDialog, setActiveDialog] = useState<AppDialog>(null);
 
+  const listRevision = useRef(0);
+  // A late mutation can update its row, but no longer owns the dialog
+  // after the user closes it or opens a different edit.
+  const dialogRevision = useRef(0);
+
   const fetchApps = async () => {
+    const revision = listRevision.current;
     try {
       const apps = await getInstalledApps();
-      setInstalledApps(apps);
+      if (revision !== listRevision.current) return;
+      setInstalledApps(Object.values(apps));
       setError("");
     } catch (e) {
+      if (revision !== listRevision.current) return;
       setError(t("progressiveWebApp.errorFetchingApps"));
       console.error("Error fetching apps:", e);
     }
@@ -89,6 +95,7 @@ export function InstalledApps() {
   };
 
   const handleRename = (app: InstalledApp) => {
+    dialogRevision.current++;
     setSelectedApp(app);
     setNewName(app.name);
     setError("");
@@ -96,29 +103,58 @@ export function InstalledApps() {
   };
 
   const handleUninstall = (app: InstalledApp) => {
+    dialogRevision.current++;
     setSelectedApp(app);
     setError("");
     setActiveDialog("uninstall");
   };
 
   const handleContainer = (app: InstalledApp) => {
+    dialogRevision.current++;
     setSelectedApp(app);
     setSelectedContainerId(app.userContextId ?? 0);
     setError("");
     setActiveDialog("container");
   };
 
+  // A successful mutation is authoritative. A focus read started earlier
+  // may still return the previous name, container or a removed row.
+  const finishMutation = (
+    edited: InstalledApp,
+    patch: Partial<InstalledApp> | null,
+    revision: number,
+  ) => {
+    listRevision.current++;
+    setInstalledApps((current) => {
+      if (patch === null) return current.filter((app) => app.id !== edited.id);
+      // During a legacy macOS rename, a focus read can see the store
+      // between removal and reinstallation. Restore just the confirmed row.
+      if (!current.some((app) => app.id === edited.id)) {
+        return [...current, { ...edited, ...patch }];
+      }
+      return current.map((app) =>
+        app.id === edited.id ? { ...app, ...patch } : app
+      );
+    });
+    if (revision !== dialogRevision.current) return;
+    setSelectedApp(null);
+    setActiveDialog(null);
+    setError("");
+  };
+
   const executeRename = async () => {
     if (!selectedApp || !newName) return;
 
+    const revision = dialogRevision.current;
     try {
       await renamePwaApp(selectedApp.id, newName);
-      setActiveDialog(null);
-      setError("");
-      setTimeout(() => {
-        fetchApps();
-      }, 1000);
+      finishMutation(
+        selectedApp,
+        { name: newName, short_name: newName },
+        revision,
+      );
     } catch (e) {
+      if (revision !== dialogRevision.current) return;
       setError(t("progressiveWebApp.errorRenaming"));
       console.error("Error renaming app:", e);
     }
@@ -127,14 +163,12 @@ export function InstalledApps() {
   const executeUninstall = async () => {
     if (!selectedApp) return;
 
+    const revision = dialogRevision.current;
     try {
       await uninstallPwaApp(selectedApp.id);
-      setActiveDialog(null);
-      setError("");
-      setTimeout(() => {
-        fetchApps();
-      }, 1000);
+      finishMutation(selectedApp, null, revision);
     } catch (e) {
+      if (revision !== dialogRevision.current) return;
       setError(t("progressiveWebApp.errorUninstalling"));
       console.error("Error uninstalling app:", e);
     }
@@ -143,14 +177,16 @@ export function InstalledApps() {
   const executeSetContainer = async () => {
     if (!selectedApp) return;
 
+    const revision = dialogRevision.current;
     try {
       await setSsbContainer(selectedApp.id, selectedContainerId);
-      setActiveDialog(null);
-      setError("");
-      setTimeout(() => {
-        fetchApps();
-      }, 1000);
+      finishMutation(
+        selectedApp,
+        { userContextId: selectedContainerId },
+        revision,
+      );
     } catch (e) {
+      if (revision !== dialogRevision.current) return;
       setError(
         t(
           e instanceof Error && e.message === "native-context-fixed"
@@ -163,6 +199,7 @@ export function InstalledApps() {
   };
 
   const handleClose = () => {
+    dialogRevision.current++;
     setError("");
     setActiveDialog(null);
   };
@@ -178,7 +215,7 @@ export function InstalledApps() {
         </CardHeader>
         <CardContent>
           {error && <p role="alert" className="text-error mb-4">{error}</p>}
-          {Object.keys(installedApps).length === 0
+          {installedApps.length === 0
             ? (
               <p className="text-base-content/70">
                 {t("progressiveWebApp.noInstalledApps")}
@@ -186,7 +223,7 @@ export function InstalledApps() {
             )
             : (
               <div className="space-y-4">
-                {(Object.values(installedApps) as InstalledApp[]).map((app) => {
+                {installedApps.map((app) => {
                   const containerColor = containerExperimentEnabled
                     ? getContainerColor(app.userContextId)
                     : null;
@@ -228,8 +265,11 @@ export function InstalledApps() {
                                   variant="secondary"
                                   className="ml-1 text-xs underline"
                                   onClick={async () => {
+                                    const revision = dialogRevision.current;
                                     await setSsbContainer(app.id, 0);
-                                    fetchApps();
+                                    finishMutation(app, {
+                                      userContextId: 0,
+                                    }, revision);
                                   }}
                                 >
                                   {t("progressiveWebApp.resetContainer")}

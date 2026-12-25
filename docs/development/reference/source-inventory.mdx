@@ -1,12 +1,12 @@
 ---
 title: "Source Inventory"
 sidebar_label: "Source Inventory"
-floorp_commit: "02ff1d214e208990d70c363287e3ccf1752cf74d"
+floorp_commit: "6835b4d097eadc0ed367c2a55b8266f9505b9997"
 generated: true
 ---
 # Source Inventory
 
-Inventory generated from Floorp commit `02ff1d214e208990d70c363287e3ccf1752cf74d`.
+Inventory generated from Floorp commit `6835b4d097eadc0ed367c2a55b8266f9505b9997`.
 
 ## Source Precedence
 
@@ -47,7 +47,7 @@ Inventory generated from Floorp commit `02ff1d214e208990d70c363287e3ccf1752cf74d
 
 ## Command Sources
 
-- Deno tasks: `deno.json` (35 tasks)
+- Deno tasks: `deno.json` (34 tasks)
 - feles-build CLI: `tools/feles-build.ts` (5 commands)
 
 ## Feature Catalog Sources
@@ -60,13 +60,23 @@ Inventory generated from Floorp commit `02ff1d214e208990d70c363287e3ccf1752cf74d
 
 ## CI Sources
 
+- `.github/workflows/agentic_qa_pr.yml` - triggers: `workflow_run`
+- `.github/workflows/agentic_qa_product.yml` - triggers: `workflow_call`
+- `.github/workflows/agentic_qa_queue.yml` - triggers: `workflow_run`
+- `.github/workflows/agentic_qa.yml` - triggers: `workflow_call`
 - `.github/workflows/assemble-release-bundle.yml` - triggers: `workflow_call`
 - `.github/workflows/build_installers.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/collect_firefox_tests.yml` - triggers: `workflow_dispatch`
-- `.github/workflows/colocated_runner_test.yml` - triggers: `pull_request`, `push`, `workflow_dispatch`
+- `.github/workflows/colocated_runner_test.yml` - triggers: `merge_group`, `pull_request`, `push`, `schedule`, `workflow_call`, `workflow_dispatch`
+- `.github/workflows/daylight-candidate.yml` - triggers: `workflow_call`, `workflow_dispatch`
+- `.github/workflows/daylight-cycle.yml` - triggers: `schedule`, `workflow_dispatch`
+- `.github/workflows/daylight-deliver.yml` - triggers: `schedule`
+- `.github/workflows/daylight-fortnight.yml` - triggers: `schedule`, `workflow_dispatch`
+- `.github/workflows/daylight-os-signing.yml` - triggers: `workflow_call`, `workflow_dispatch`
+- `.github/workflows/daylight-os-tests.yml` - triggers: `pull_request`
+- `.github/workflows/daylight-route.yml` - triggers: `pull_request`, `workflow_dispatch`
 - `.github/workflows/docs_pipeline.yml` - triggers: `pull_request`, `push`, `schedule`, `workflow_dispatch`
-- `.github/workflows/fdh-review-gate.yml` - triggers: `pull_request`
-- `.github/workflows/fdh-trusted-review-gate.yml` - triggers: `issue_comment`, `pull_request_target`
+- `.github/workflows/firefox_product_gate.yml` - triggers: `merge_group`, `pull_request`, `workflow_dispatch`
 - `.github/workflows/firefox_runtime_candidate.yml` - triggers: `schedule`, `workflow_dispatch`
 - `.github/workflows/moderation.yml` - triggers: `issue_comment`, `issues`, `pull_request`
 - `.github/workflows/organize_issue.yml` - triggers: `schedule`, `workflow_dispatch`
@@ -74,14 +84,12 @@ Inventory generated from Floorp commit `02ff1d214e208990d70c363287e3ccf1752cf74d
 - `.github/workflows/package_and_publish_release.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/package.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/ppa_index_check.yml` - triggers: `pull_request`, `push`
+- `.github/workflows/pr_qa_candidate.yml` - triggers: `pull_request`
 - `.github/workflows/publish_alpha.yml` - triggers: `workflow_call`
 - `.github/workflows/publish_ppa.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/publish_release.yml` - triggers: `workflow_call`
 - `.github/workflows/purge_ppa_cache.yml` - triggers: `workflow_dispatch`
-- `.github/workflows/qa3-macos-supervisor.yml` - triggers: `pull_request`, `workflow_dispatch`
-- `.github/workflows/qa3-source-shadow.yml` - triggers: `pull_request`, `workflow_call`, `workflow_dispatch`
-- `.github/workflows/qa3-windows-supervisor.yml` - triggers: `pull_request`, `workflow_dispatch`
+- `.github/workflows/qa_infrastructure.yml` - triggers: `workflow_call`
 - `.github/workflows/update_lepton.yml` - triggers: `schedule`, `workflow_dispatch`
-- `.github/workflows/validate-final-package-qa.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/validate-runtime-provenance.yml` - triggers: `workflow_call`
 - `.github/workflows/verify-release-artifact.yml` - triggers: `workflow_call`

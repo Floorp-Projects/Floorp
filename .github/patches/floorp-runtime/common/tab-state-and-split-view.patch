@@ -2,7 +2,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 index e41d07a03d5..1a06b53b97e 100644
 --- a/browser/components/tabbrowser/Tabbrowser.sys.mjs
 +++ b/browser/components/tabbrowser/Tabbrowser.sys.mjs
-@@ -4975,6 +4975,49 @@ export class Tabbrowser {
+@@ -4975,6 +4975,50 @@ export class Tabbrowser {
      for (var i = 0; i < tabDataList.length; i++) {
        let tabData = tabDataList[i];
  
@@ -33,6 +33,7 @@ index e41d07a03d5..1a06b53b97e 100644
 +      if (
 +        !isPrivateContainerPlaceholder &&
 +        !floorpWorkspaceId &&
++        !tabData.hidden &&
 +        Services.prefs.getBoolPref("floorp.workspaces.enabled", true)
 +      ) {
 +        try {
@@ -52,7 +53,7 @@ index e41d07a03d5..1a06b53b97e 100644
        let userContextId = tabData.userContextId;
        let select = i == selectTab - 1;
        let tab;
-@@ -4992,6 +5035,36 @@ export class Tabbrowser {
+@@ -4992,6 +5036,36 @@ export class Tabbrowser {
        ) {
          tabWasReused = true;
          tab = this.selectedTab;
@@ -89,7 +90,7 @@ index e41d07a03d5..1a06b53b97e 100644
          if (!tabData.pinned) {
            this.unpinTab(tab);
          } else {
-@@ -5036,6 +5109,37 @@ export class Tabbrowser {
+@@ -5036,6 +5110,37 @@ export class Tabbrowser {
            preferredRemoteType,
          });
  
@@ -127,6 +128,21 @@ index e41d07a03d5..1a06b53b97e 100644
          if (select) {
            tabToSelect = tab;
          }
+@@ -5330,8 +5435,13 @@ export class Tabbrowser {
+-      for (let tab of tabs) {
++      for (const [i, tab] of tabs.entries()) {
+         // If tabToSelect is a tab, we didn't reuse the selected tab.
+         if (tabToSelect || !tab.selected) {
+           // Fire a TabOpen event for all unpinned tabs, except reused selected
+           // tabs.
+           if (!tab.pinned) {
+             this.#fireTabOpen(tab, {});
++            // TabOpen listeners can claim tabs before SessionStore hides them.
++            // Preserve ownership only when it was saved with the hidden tab.
++            if (tabDataList[i].hidden && !tabDataList[i].floorpWorkspaceId) {
++              tab.removeAttribute("floorpWorkspaceId");
++            }
+           }
 diff --git a/browser/components/sessionstore/SessionStore.sys.mjs b/browser/components/sessionstore/SessionStore.sys.mjs
 index 9fa4c8e8ccd..03a41e7c401 100644
 --- a/browser/components/sessionstore/SessionStore.sys.mjs
@@ -504,7 +520,26 @@ index 9fa4c8e8ccd..03a41e7c401 100644
 
      // Restore closed windows if any.
      if (root._closedWindows) {
-@@ -7753,6 +8029,10 @@
+@@ -7481,5 +7757,18 @@
+       var ID = "window" + Math.random();
+     } while (ID in this.#statesToRestore);
++    // SessionSaver can snapshot queued windows before #restoreWindow
++    // assigns fresh IDs. Older sessions may not have either ID yet.
++    const sourceWindowId = this.#windowIds.get(window) ?? ID;
++    for (const winData of state.windows) {
++      for (const entry of winData._closedTabs ?? []) {
++        entry.closedId ??= this.#nextClosedId++;
++        entry.sourceWindowId ??= sourceWindowId;
++        // Selection belongs to the window, not the closed tab snapshot.
++        if (entry.state && Object.hasOwn(entry.state, "selected")) {
++          delete entry.state.selected;
++        }
++      }
++    }
+     WINDOW_RESTORE_IDS.set(window, ID);
+     this.#statesToRestore[ID] = state;
+   }
+@@ -7753,6 +8042,10 @@
     *          Whether the tab state is worth saving
     */
    #shouldSaveTabState(aTabState) {
@@ -515,7 +550,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
      // If the tab has only a transient about: history entry, no other
      // session history, and no userTypedValue, then we don't actually want to
      // store this tab's data.
-@@ -7881,6 +8161,8 @@
+@@ -7881,6 +8174,8 @@
      // Make sure that we don't modify the global state as provided by
      // SessionStartup.state.
      let state = Cu.cloneInto(startupState, {});
@@ -524,7 +559,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
      let hasPinnedTabs = false;
      let defaultState = {
        windows: [],
-@@ -7938,6 +8220,16 @@
+@@ -7938,6 +8233,16 @@
            // We don't want to increment tIndex here.
            continue;
          } else if (window.tabs[tIndex].groupId) {
@@ -541,7 +576,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
            // Convert any open groups into saved groups.
            let groupStateToSave = window.groups.find(
              groupState => groupState.id == window.tabs[tIndex].groupId
-@@ -8052,6 +8344,24 @@
+@@ -8052,6 +8357,24 @@
            // We don't want to increment wIndex here.
            continue;
          }
@@ -595,6 +630,57 @@ index 68e8cb51e3b..1f9cf0cbdc8 100644
      if (tab.pinned) {
        tabData.pinned = true;
      }
+diff --git a/browser/components/sessionstore/session.schema.json b/browser/components/sessionstore/session.schema.json
+index 109e8adc83bc1b89955c3a5e6afbc8be41e40c5a..1820331ec0dab9caa0a301eb89b10b4ee594d573 100644
+--- a/browser/components/sessionstore/session.schema.json
++++ b/browser/components/sessionstore/session.schema.json
+@@ -428,6 +428,46 @@
+         "canonicalUrl": {
+           "type": "string"
+         },
++        "disallow": {
++          "description": "Comma-separated disabled docshell capabilities",
++          "type": "string"
++        },
++        "floorpWorkspaceId": {
++          "$comment": "Floorp workspace attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
++        "floorpLastShowWorkspaceId": {
++          "$comment": "Floorp last-shown workspace attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
++        "floorpDisableHistory": {
++          "$comment": "Floorp private-container history suppression",
++          "type": [
++            "null",
++            "boolean",
++            "string"
++          ]
++        },
++        "floorpSplitViewGroupId": {
++          "$comment": "Floorp split-view group attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
++        "floorpSSB": {
++          "$comment": "Floorp site-specific-browser attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
+         "splitViewId": {
+           "$comment": "Introduced Firefox 149, bug 1995818",
+           "type": "integer"
 diff --git a/browser/themes/shared/tabbrowser/content-area.css b/browser/themes/shared/tabbrowser/content-area.css
 index cb629200627..2f2bfe0bd3e 100644
 --- a/browser/themes/shared/tabbrowser/content-area.css
