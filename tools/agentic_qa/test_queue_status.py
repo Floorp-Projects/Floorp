@@ -17,6 +17,47 @@ QUEUE = "c" * 40
 TREE = "d" * 40
 
 
+class Reliability(unittest.TestCase):
+    def test_report_is_read_only(self):
+        path = Path(__file__).resolve().parents[2] / ".github/workflows/agentic_qa_queue.yml"
+        report = yaml.load(path.read_bytes(), Loader=yaml.BaseLoader)["jobs"]["reliability"]
+        self.assertEqual(report["permissions"], {"actions": "read", "checks": "read", "contents": "read"})
+        self.assertIn("github.ref_protected", report["if"])
+        self.assertEqual(report["steps"][0]["with"], {"ref": "${{ github.sha }}", "persist-credentials": "false"})
+
+    def test_count_once_and_never_render_annotation_text(self):
+        import evidence_summary
+        prefix = f"https://api.github.com/repos/{q.REPOSITORY}/check-runs/"
+        job = dict(check_run_url=prefix+"101", name="macos-integration", id=11, runner_id=42, run_attempt=2, conclusion="success",
+                   created_at="2026-01-01T00:00:02Z", started_at="2026-01-01T00:00:08Z")
+        msg = "Flaky browser test passed on one fresh-profile retry: browser-features/ui/a.test.ts"
+        rows = {
+            "actions/workflows/colocated_runner_test.yml/runs?status=completed&per_page=100":
+                dict(workflow_runs=[dict(id=1, event="push"), dict(id=2, event="merge_group")]),
+            "actions/runs/2/jobs?filter=all&per_page=100":
+                dict(total_count=3, jobs=[job, dict(job, id=12, check_run_url=prefix+"102", runner_id=0, conclusion="cancelled")]),
+            "check-runs/101/annotations?per_page=100":
+                [dict(message=m) for m in (msg, msg, msg+"|bad", msg.replace("ui", "../unsafe"))],
+            "check-runs/102/annotations?per_page=100":
+                [dict(message="The job was not acquired by Runner of type hosted even after multiple attempts")],
+        }
+        report = evidence_summary.reliability(rows.__getitem__)
+        self.assertIn("a.test.ts` | 1 |", report)
+        self.assertNotIn("unsafe", report)
+        self.assertNotIn("bad", report)
+        self.assertIn("1 unassigned", report)
+        self.assertIn("6 s", report)
+        self.assertIn("truncated pages: 1", report)
+        del rows["check-runs/101/annotations?per_page=100"]
+        self.assertIn("Missing annotation sets: 1", evidence_summary.reliability(rows.__getitem__))
+        job["check_run_url"] = "https://example.invalid/check-runs/101"
+        with self.assertRaises(ValueError):
+            evidence_summary.annotation_path(job)
+        job["created_at"] = "bad"
+        self.assertIn("Incomplete runs: 1", evidence_summary.reliability(rows.__getitem__))
+        self.assertIn("Unavailable", evidence_summary.reliability({}.__getitem__))
+
+
 class QueueContract(unittest.TestCase):
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
