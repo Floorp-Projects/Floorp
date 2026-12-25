@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { approvedPanelLoad } from "./utils/panel-load.ts";
 import type { Panels } from "./utils/type.ts";
 import {
   isWebPanelChildUrl,
@@ -107,6 +108,23 @@ export class WebsitePanelWindowChild {
       return null;
     }
     return this.panelSidebarData.find((panel) => panel.id === id) ?? null;
+  }
+
+  private get approvedPanel() {
+    const backgroundOnly =
+      window.frameElement?.getAttribute("data-panel-background-only") ??
+        this.currentURL.searchParams.get("floorpWebPanelStartupOnly");
+    const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+      "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+    );
+    return approvedPanelLoad(
+      this.panelSidebarData,
+      this.webpanelId ?? "",
+      this.currentURL.searchParams.get("floorpWebPanelIdentity"),
+      backgroundOnly === "true",
+      Services.prefs.getBoolPref("floorp.panelSidebar.enabled", true) &&
+        !PrivateBrowsingUtils.isWindowPrivate(window),
+    );
   }
 
   get isBmsWindow() {
@@ -216,10 +234,10 @@ export class WebsitePanelWindowChild {
     document.documentElement?.appendChild(style);
   }
 
-  private getContentBrowser(): WebPanelBrowserElement {
+  private getContentBrowser(userContextId: number): WebPanelBrowserElement {
     const browser = prepareWebPanelTab(
       globalThis.gBrowser as unknown as WebPanelTabBrowser,
-      this.userContextId,
+      userContextId,
     );
     globalThis.floorpWebPanelContentBrowser = browser;
     return browser;
@@ -236,14 +254,17 @@ export class WebsitePanelWindowChild {
   /** Initialize the embedded browser and start navigation even when hidden. */
   createWebpanelWindow() {
     const panelId = this.webpanelId;
-    const loadURL = this.loadURL;
+    const approved = this.approvedPanel;
+    // Preference edits may have revoked or replaced a queued startup host.
+    if (!approved) return;
+    const loadURL = approved.url;
     const mainWindow = this.mainWindow;
 
     if (!loadURL || !panelId || !mainWindow) {
       throw new Error("Web panel prerequisites are missing");
     }
 
-    globalThis.floorpBmsUserAgent = this.userAgent;
+    globalThis.floorpBmsUserAgent = approved.userAgent;
     globalThis.bmsLoadedURI = loadURL;
 
     this.hideChromeUi();
@@ -253,10 +274,11 @@ export class WebsitePanelWindowChild {
       "toolbar menubar directories extrachrome",
     );
 
-    const browser = this.getContentBrowser();
+    const browser = this.getContentBrowser(approved.userContextId ?? 0);
 
     // Startup panels are hidden and may never receive an animation frame.
     globalThis.setTimeout(() => {
+      if (window.closed || !this.approvedPanel) return;
       loadUriInWebPanelBrowser(browser, loadURL);
       this.setZoomLevel(browser);
     }, 0);

@@ -74,6 +74,48 @@ export async function runManagementTests() {
           false,
           "destination edit revokes consent",
         );
+        for (const userContextId of [null, undefined, 0]) {
+          prefs.set(key, JSON.stringify({ data: [panel] }));
+          await data.updatePanel({ ...panel, userContextId });
+          assertEquals(
+            panels()[0].loadAtStartupForBadges,
+            true,
+            "equivalent default containers preserve consent",
+          );
+        }
+        prefs.set(key, JSON.stringify({ data: [panel] }));
+        await data.updatePanel({ ...panel, type: "static" });
+        assertEquals(
+          panels()[0].loadAtStartupForBadges,
+          false,
+          "type edit revokes consent",
+        );
+        prefs.set(
+          key,
+          JSON.stringify({
+            data: [{ ...panel, loadAtStartupForBadges: false }],
+          }),
+        );
+        await data.updatePanel({ ...panel, width: 450 });
+        assertEquals(
+          panels()[0].loadAtStartupForBadges,
+          false,
+          "stale editor cannot enable disabled consent",
+        );
+        prefs.set(key, JSON.stringify({ data: [panel] }));
+        const pending = data.updatePanel({ ...panel, width: 500 });
+        prefs.set(
+          key,
+          JSON.stringify({
+            data: [{ ...panel, loadAtStartupForBadges: false }],
+          }),
+        );
+        await pending;
+        assertEquals(
+          panels()[0].loadAtStartupForBadges,
+          false,
+          "CAS conflict preserves disabled consent",
+        );
       } finally {
         if (previous === undefined) prefs.delete(key);
         else prefs.set(key, previous);
@@ -97,7 +139,10 @@ export async function runManagementTests() {
         extensionId: null,
         loadAtStartupForBadges: true,
       });
-      const a = make("A"), b = make("B"), c = make("C"), d = make("D");
+      const a = make("A"),
+        b = { ...make("B"), loadAtStartupForBadges: false },
+        c = make("C"),
+        d = make("D");
       try {
         for (
           const concurrent of [[a, b, c, d], [a, { ...b, width: 450 }, c], [
@@ -110,20 +155,14 @@ export async function runManagementTests() {
           prefs.set(key, JSON.stringify({ data: concurrent }));
           await pending;
           const saved = panels();
-          assertEquals(saved[0].id, "C", "requested move persisted");
+          const expected = [
+            concurrent.find((p) => p.id === "C")!,
+            ...concurrent.filter((p) => p.id !== "C"),
+          ];
           assertEquals(
-            saved.length,
-            concurrent.length,
-            "concurrent membership retained",
-          );
-          assertEquals(
-            JSON.stringify(saved.find((p) => p.id === "B")),
-            JSON.stringify(concurrent.find((p) => p.id === "B")),
-            "concurrent edit/deletion retained",
-          );
-          assert(
-            saved.every((p) => p.loadAtStartupForBadges),
-            "consent flags retained",
+            JSON.stringify(saved),
+            JSON.stringify(expected),
+            "complete ordered panel records and mixed consent are preserved",
           );
         }
         const before = String(prefs.get(key));

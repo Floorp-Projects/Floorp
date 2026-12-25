@@ -74,3 +74,5 @@ export type Sidebar = {
 };
 
 export type MapSidebars = [string, Sidebar][];
+
+export type WebPanelLoad = Panel & { startupOnly?: boolean };

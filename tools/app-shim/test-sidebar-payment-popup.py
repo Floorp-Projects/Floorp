@@ -80,7 +80,8 @@ host = h.HostProcess(app, app/'Contents/MacOS/floorp', profile, run, log)
 client = None
 report = {'status': 'failed', 'profile': str(profile), 'test_pages': 'loopback fixtures only', 'expected_popup_panels': expected_panel_count, 'platform': platform.platform(),
           'bundle_sha256': hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest(),
-          'source_revision': subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()}
+          'app_source_revision': 'unknown',
+          'test_checkout_revision': subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()}
 try:
     def connect():
         if host.poll() is not None:

@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: MPL-2.0
+import type { Panel, Panels } from "./type.ts";
+import { supportsUnreadBadge } from "./unread-badge.ts";
+
+/** The destination approved when an owning window creates a panel host. */
+export function panelLoadIdentity(panel: Panel): string {
+  return JSON.stringify([panel.type, panel.url, panel.userContextId ?? 0]);
+}
+
+/** Revalidate deferred loads against the host's immutable approval snapshot. */
+export function approvedPanelLoad(
+  panels: Panels,
+  id: string,
+  identity: string | null,
+  backgroundOnly: boolean,
+  allowBackground: boolean,
+): Panel | undefined {
+  const panel = panels.find((item) => item.id === id);
+  if (!panel || panel.type !== "web" || panelLoadIdentity(panel) !== identity) {
+    return;
+  }
+  if (
+    backgroundOnly && (!allowBackground || !panel.loadAtStartupForBadges ||
+      !supportsUnreadBadge(panel.url ?? ""))
+  ) return;
+  return panel;
+}

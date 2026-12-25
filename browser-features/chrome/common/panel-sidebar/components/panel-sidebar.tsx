@@ -10,6 +10,7 @@ import { ExtensionSiteBrowser } from "../browsers/extension-site-browser.tsx";
 import { WebSiteBrowser } from "../browsers/web-site-browser.tsx";
 import {
   isFloating,
+  isPanelSidebarEnabled,
   isPanelSidebarHoverPreview,
   panelSidebarConfig,
   panelSidebarData,
@@ -20,6 +21,7 @@ import {
   setSelectedPanelId,
 } from "../data/data.ts";
 import type { Panel } from "../utils/type.ts";
+import { panelLoadIdentity } from "../utils/panel-load.ts";
 import { createEffect, createSignal } from "solid-js";
 import { getExtensionSidebarAction } from "../extension-panels.ts";
 import { supportsUnreadBadge } from "../utils/unread-badge.ts";
@@ -47,6 +49,10 @@ export class CPanelSidebar {
   );
   public readonly unreadBadgeControls = this.badgeControlsSignal[0];
   public readonly setUnreadBadgeControls = this.badgeControlsSignal[1];
+  private panelLoads = new Map<
+    string,
+    { identity: string; startupOnly: boolean }
+  >();
   private panelDisposers: Map<string, () => void> = new Map();
   private get parentElement() {
     return document?.getElementById("panel-sidebar-browser-box") as unknown as
@@ -70,11 +76,18 @@ export class CPanelSidebar {
     this.owner = getOwner();
     const exec = () => {
       createEffect(() => {
-        const ids = new Set(panelSidebarData().map((panel) => panel.id));
-        // Hub writes are observed in every owning window. Dispose pages whose
-        // configuration was removed, even if they were only preloaded.
-        for (const id of this.panelDisposers.keys()) {
-          if (!ids.has(id)) this.unloadPanel(id);
+        const panels = panelSidebarData();
+        const enabled = isPanelSidebarEnabled();
+        // Stop deleted, replaced, and no-longer-authorized background hosts in
+        // every owning window, including children still initializing.
+        for (const [id, load] of this.panelLoads) {
+          const panel = panels.find((item) => item.id === id);
+          if (
+            !panel || panelLoadIdentity(panel) !== load.identity ||
+            (load.startupOnly && (!enabled || !shouldLoadPanelForBadges(panel)))
+          ) {
+            this.unloadPanel(id);
+          }
         }
       });
       createEffect(() => {
@@ -123,7 +136,10 @@ export class CPanelSidebar {
     return panelSidebarData().find((panel) => panel.id === id);
   }
 
-  private createBrowserComponent(panel: Panel) {
+  private createBrowserComponent(panel: Panel, startupOnly: boolean) {
+    if (panel.type === "web") {
+      return <WebSiteBrowser {...panel} startupOnly={startupOnly} />;
+    }
     const components = {
       web: WebSiteBrowser,
       extension: ExtensionSiteBrowser,
@@ -146,7 +162,11 @@ export class CPanelSidebar {
     }
   }
 
-  private renderBrowserComponent(panel: Panel): void {
+  private renderBrowserComponent(panel: Panel, startupOnly = false): void {
+    this.panelLoads.set(panel.id, {
+      identity: panelLoadIdentity(panel),
+      startupOnly,
+    });
     if (!this.parentElement) {
       throw new Error("Parent element not found");
     }
@@ -164,7 +184,7 @@ export class CPanelSidebar {
 
     const exec = () => {
       const dispose = render(
-        () => this.createBrowserComponent(panel),
+        () => this.createBrowserComponent(panel, startupOnly),
         this.parentElement as XULElement,
         {
           hotCtx: import.meta.hot,
@@ -253,6 +273,9 @@ export class CPanelSidebar {
   public showPanel(panel: Panel): void {
     const browser = this.getBrowserElement(panel.id);
     if (browser) {
+      const load = this.panelLoads.get(panel.id);
+      if (load) load.startupOnly = false;
+      browser.setAttribute("data-panel-background-only", "false");
       browser.removeAttribute("hidden");
       browser.setAttribute("flex", "1");
       return;
@@ -270,7 +293,7 @@ export class CPanelSidebar {
       ) {
         continue;
       }
-      this.renderBrowserComponent(panel);
+      this.renderBrowserComponent(panel, true);
       const browser = this.getBrowserElement(panel.id);
       browser?.setAttribute("hidden", "true");
       browser?.removeAttribute("flex");
@@ -325,6 +348,7 @@ export class CPanelSidebar {
 
   /** Dispose the requested browser and clear selection only if it was selected. */
   public unloadPanel(panelId: string) {
+    this.panelLoads.delete(panelId);
     // Cleanup Solid root for this panel if present
     const dispose = this.panelDisposers.get(panelId);
     if (dispose) {
