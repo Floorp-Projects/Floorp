@@ -4,6 +4,13 @@
 
 ## QA infrastructure PRs
 
+The read-only reliability summary runs on scheduled and merge queue CI
+completion. It samples the latest 20 completed PR and queue runs among
+the last 100 completions and lists up to 30 recovered files, once per
+job attempt. Queue wait includes scheduling overhead. Truncated pages,
+unassigned runners and failed jobs are reported separately. Annotations
+are untrusted diagnostics and never influence the verdict.
+
 When signed PR QA needs infrastructure measurements, a verified active
 integration run leaves a pending status and a waiting artifact instead of
 holding a runner. The protected recovery job listens for both integration
