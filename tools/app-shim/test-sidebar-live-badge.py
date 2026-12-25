@@ -100,8 +100,17 @@ with (run/'browser.log').open('w') as log:
         h.wait_for('saved live count',lambda:client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected,15)
         original = client.command('WebDriver:GetWindowHandle')
         original = original.get('value',original) if isinstance(original,dict) else original
-        opened = client.command('WebDriver:NewWindow',{'type':'window'})
-        other = opened.get('value',opened)['handle']
+        before = set(client.handles())
+        client.script('Services.ww.openWindow(window, "chrome://browser/content/browser.xhtml", "_blank", "chrome,dialog=no,all=yes,toolbar=yes,menubar=yes,location=yes,width=700,height=600", null);')
+        def owning_window():
+            for handle in client.handles():
+                if handle in before: continue
+                client.switch(handle)
+                client.context('chrome')
+                if client.script('return window.toolbar.visible && !window.floorpWebPanelWindow'):
+                    return handle
+            return None
+        other = h.wait_for('second ordinary owning window', owning_window, 30)
         client.switch(other)
         client.context('chrome')
         h.wait_for('second owning window badge',lambda:badge()=='3',30)
