@@ -1,6 +1,9 @@
 # RFC: original Firefox tabs and session test gate
 
-Status: documentation-only proposal. No workflow or required check is enabled.
+This RFC records the November 2026 proposal and its evidence. For the current
+workflow and supported validation process, see the
+[Firefox product cohort](firefox-product-cohort.md).
+
 Source baseline: Floorp `7b89a91d51534eeec9d591740f808dd49bb6133b`.
 Evidence snapshot: 2026-11-19, evening JST. Counts below describe selected cases,
 not complete upstream directories or whole-product qualification.

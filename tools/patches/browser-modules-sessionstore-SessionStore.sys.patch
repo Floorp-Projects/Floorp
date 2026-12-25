@@ -375,7 +375,26 @@ index 9fa4c8e8ccd..03a41e7c401 100644
 
      // Restore closed windows if any.
      if (root._closedWindows) {
-@@ -7753,6 +8029,10 @@
+@@ -7481,5 +7757,18 @@
+       var ID = "window" + Math.random();
+     } while (ID in this.#statesToRestore);
++    // SessionSaver can snapshot queued windows before #restoreWindow
++    // assigns fresh IDs. Older sessions may not have either ID yet.
++    const sourceWindowId = this.#windowIds.get(window) ?? ID;
++    for (const winData of state.windows) {
++      for (const entry of winData._closedTabs ?? []) {
++        entry.closedId ??= this.#nextClosedId++;
++        entry.sourceWindowId ??= sourceWindowId;
++        // Selection belongs to the window, not the closed tab snapshot.
++        if (entry.state && Object.hasOwn(entry.state, "selected")) {
++          delete entry.state.selected;
++        }
++      }
++    }
+     WINDOW_RESTORE_IDS.set(window, ID);
+     this.#statesToRestore[ID] = state;
+   }
+@@ -7753,6 +8042,10 @@
     *          Whether the tab state is worth saving
     */
    #shouldSaveTabState(aTabState) {
@@ -386,7 +405,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
      // If the tab has only a transient about: history entry, no other
      // session history, and no userTypedValue, then we don't actually want to
      // store this tab's data.
-@@ -7881,6 +8161,8 @@
+@@ -7881,6 +8174,8 @@
      // Make sure that we don't modify the global state as provided by
      // SessionStartup.state.
      let state = Cu.cloneInto(startupState, {});
@@ -395,7 +414,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
      let hasPinnedTabs = false;
      let defaultState = {
        windows: [],
-@@ -7938,6 +8220,16 @@
+@@ -7938,6 +8233,16 @@
            // We don't want to increment tIndex here.
            continue;
          } else if (window.tabs[tIndex].groupId) {
@@ -412,7 +431,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
            // Convert any open groups into saved groups.
            let groupStateToSave = window.groups.find(
              groupState => groupState.id == window.tabs[tIndex].groupId
-@@ -8052,6 +8344,24 @@
+@@ -8052,6 +8357,24 @@
            // We don't want to increment wIndex here.
            continue;
          }

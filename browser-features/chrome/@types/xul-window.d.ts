@@ -21,6 +21,7 @@ interface GBrowser {
     url: string,
     options?: {
       skipAnimation?: boolean;
+      skipLoad?: boolean;
       inBackground?: boolean;
       userContextId?: number;
       triggeringPrincipal?: unknown;

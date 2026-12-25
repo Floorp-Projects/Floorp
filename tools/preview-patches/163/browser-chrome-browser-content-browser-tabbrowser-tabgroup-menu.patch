@@ -1,0 +1,14 @@
+--- a/browser/chrome/browser/content/browser/tabbrowser/tabgroup-menu.mjs
++++ b/browser/chrome/browser/content/browser/tabbrowser/tabgroup-menu.mjs
+@@ -1372,6 +1372,11 @@
+    * @param {boolean} value
+    */
+   #setSuggestModeSuggestionState(value) {
++    if (value) {
++      this.#tabGroupPropertiesActions.prepend(this.#swatchesContainer);
++    } else {
++      this.querySelector(".tab-group-editor-name").before(this.#swatchesContainer);
++    }
+     this.#setElementVisibility(this.#tabGroupPropertiesActions, !value);
+     this.#setElementVisibility(this.#createTabGroupHeading, !value);
+     this.#setElementVisibility(this.#editTabGroupHeading, !value);

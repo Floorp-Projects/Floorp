@@ -8,6 +8,7 @@ import {
 import {
   settle,
   waitFor,
+  waitForStableTabs,
   withWindows,
 } from "./workspace-last-tab-test-utils.ts";
 import { WORKSPACE_TAB_ATTRIBUTION_ID } from "../utils/workspaces-static-names.ts";
@@ -75,7 +76,10 @@ function openTab(
   history: TabHistory,
   userContextId = 0,
 ): XULElement {
+  // Seed only the requested history. The default blank navigation can
+  // otherwise finish after setTabState and create a spurious Forward entry.
   const tab = win.gBrowser.addTab("about:blank", {
+    skipLoad: true,
     triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
     inBackground: true,
     userContextId,
@@ -216,8 +220,22 @@ async function testWorkspacesModeRoundTrip(): Promise<void> {
         "setup spreads tabs over two workspaces",
       );
 
+      // Selection can start a lazy SessionStore load after the workspace
+      // switch. A navigation during the actual flush must still fail.
+      await waitFor(
+        () =>
+          win.gBrowser.selectedTab === containerTab &&
+          !containerTab.hasAttribute("pending") &&
+          win.gBrowser.selectedBrowser.currentURI?.spec ===
+            containerB.urls[containerB.index - 1],
+        "selected container reaches its seeded history entry",
+      );
+      await waitForStableTabs(win);
       const summary = await backup.backupNow();
       assertEquals(summary.mode, "workspaces", "capture uses workspaces mode");
+      assertHistory(historyTab, historyA, "source history tab");
+      assertHistory(pinnedTab, pinnedA, "source pinned tab");
+      assertHistory(containerTab, containerB, "source container tab");
 
       // Lose the data the backup should bring back.
       workspaces.changeWorkspace(originalA);
@@ -325,6 +343,9 @@ async function testTabsModeRoundTrip(): Promise<void> {
 
       const summary = await backup.backupNow();
       assertEquals(summary.mode, "tabs", "capture uses tabs mode");
+      assertHistory(historyTab, history, "source history tab");
+      assertHistory(pinnedTab, pinned, "source pinned tab");
+      assertHistory(containerTab, container, "source container tab");
 
       removeTabs(win, [historyTab, pinnedTab, containerTab]);
       await settle();

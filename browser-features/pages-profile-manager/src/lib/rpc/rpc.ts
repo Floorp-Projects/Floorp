@@ -13,7 +13,7 @@ declare global {
   }
 }
 
-// Dev-mode detection is offset-agnostic (FDH Gate 2 task 2-B). (The historic
+// Dev-mode detection is offset-agnostic. (The historic
 // const name pointed at the notes server port by accident; the decision is
 // the same "served by a localhost dev server" check.)
 const isProfileManagerDev = moduleUrlServedByDevHttpServer(import.meta.url);

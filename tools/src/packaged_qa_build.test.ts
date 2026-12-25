@@ -64,42 +64,11 @@ Deno.test("pre-mach registration retains production resources and rejects stale 
   }
 });
 
-Deno.test("actual package workflow guard prevents signed, reusable or release QA runs", () => {
+Deno.test("the package workflow leaves local browser test packaging disabled", () => {
   const workflow = Deno.readTextFileSync(
     new URL("../../.github/workflows/package.yml", import.meta.url),
-  ).replaceAll("\r\n", "\n");
-  const start = workflow.indexOf("      - name: Restrict packaged QA");
-  const end = workflow.indexOf(
-    "      - name: Require Runtime artifact token",
-    start,
   );
-  const script = workflow.slice(start, end).split("          script: |\n")[1]
-    .split("\n").map((line) => line.slice(12)).join("\n");
-  const execute = new Function("context", "process", script);
-  const env = {
-    QA_MODULES: '["selected.test.ts"]',
-    QA_MODE: "stable-v2-validation",
-    QA_SKIP_SIGNING: "true",
-    QA_SIGNED_VALIDATION: "false",
-    QA_PLATFORM: "Linux-x64",
-  };
-  execute({ eventName: "workflow_dispatch" }, { env });
-  for (
-    const override of [
-      { QA_MODE: "stable-v2" },
-      { QA_MODE: "legacy" },
-      { QA_SKIP_SIGNING: "false" },
-      { QA_SIGNED_VALIDATION: "true" },
-      { QA_PLATFORM: "Windows-x64" },
-      { QA_MODULES: "[]" },
-      { QA_MODULES: "{}" },
-    ]
-  ) {
-    assertThrows(() =>
-      execute({ eventName: "workflow_dispatch" }, {
-        env: { ...env, ...override },
-      })
-    );
-  }
-  assertThrows(() => execute({ eventName: "workflow_call" }, { env }));
+  assertEquals(workflow.includes("packaged_qa_modules"), false);
+  assertEquals(workflow.includes("FLOORP_PACKAGED_QA"), false);
+  assertEquals(workflow.includes("FLOORP_QA_TEST_MODULES"), false);
 });

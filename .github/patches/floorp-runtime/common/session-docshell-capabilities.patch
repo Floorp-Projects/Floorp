@@ -1,0 +1,16 @@
+diff --git a/browser/components/sessionstore/session.schema.json b/browser/components/sessionstore/session.schema.json
+--- a/browser/components/sessionstore/session.schema.json
++++ b/browser/components/sessionstore/session.schema.json
+@@ -362,6 +362,12 @@
+     },
+     "tab": {
+       "type": "object",
++      "patternProperties": {
++        "^disallow$": {
++          "$comment": "Match the names emitted by CollectDocShellCapabilities, including an empty reset.",
++          "pattern": "^(?:(?:MetaRedirects|Subframes|Images|Media|DNSPrefetch|WindowControl|Auth|ContentRetargeting(?:OnChildren)?)(?:,(?:MetaRedirects|Subframes|Images|Media|DNSPrefetch|WindowControl|Auth|ContentRetargeting(?:OnChildren)?))*)?$"
++        }
++      },
+       "properties": {
+         "entries": {
+           "type": "array",

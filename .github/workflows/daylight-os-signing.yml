@@ -1,0 +1,314 @@
+name: Daylight OS signing
+on:
+  workflow_call:
+    inputs:
+      mode: {type: string, required: true}
+      machine: {type: string, required: true}
+      artifact: {type: string, required: true}
+      sha256: {type: string, required: true}
+    secrets:
+      SIGNPATH_API_TOKEN: {required: false}
+      SIGNPATH_APPROVER_TOKEN: {required: false}
+      APPLE_DEVELOPER_P12_BASE64: {required: false}
+      APPLE_DEVELOPER_P12_PASSWORD: {required: false}
+      APPLE_DEVELOPER_API_KEY_JSON: {required: false}
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [check, windows, macos]
+        description: Check routing or approve one exact Daylight product
+        required: true
+        default: check
+      artifact:
+        type: string
+        description: Daylight candidate artifact ID
+      sha256:
+        type: string
+        description: Approved SHA256 of the candidate ZIP
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  gate:
+    if: >-
+      github.repository_id == '437505831' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 &&
+      ((github.event_name == 'workflow_dispatch' && github.event.sender.type == 'User' &&
+        github.workflow_ref == 'Floorp-Projects/Floorp/.github/workflows/daylight-os-signing.yml@refs/heads/main' &&
+        (github.actor_id == '73892113' || github.actor_id == '50088655' || github.actor_id == '56744841')) ||
+       (github.event_name == 'schedule' &&
+        github.workflow_ref == 'Floorp-Projects/Floorp/.github/workflows/daylight-cycle.yml@refs/heads/main' &&
+        (inputs.mode == 'windows' || inputs.mode == 'macos')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Test Daylight routing without signing credentials
+        run: python3 -B -m unittest discover -s .github/daylight
+      - name: Verify the exact product build and reserve capacity for Stable
+        if: inputs.mode != 'check' && github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.mode }}
+          ARTIFACT: ${{ inputs.artifact }}
+          DIGEST: ${{ inputs.sha256 }}
+        run: python3 .github/daylight/check.py source "$TARGET" "$ARTIFACT" "$DIGEST"
+
+      - name: Check the scheduled build in this run
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MACHINE_VERSION: ${{ inputs.machine }}
+          TARGET: ${{ inputs.mode }}
+          ARTIFACT: ${{ inputs.artifact }}
+          DIGEST: ${{ inputs.sha256 }}
+        run: python3 -I -B -c 'import sys; sys.path.insert(0, ".github/daylight"); import cycle; cycle.gate()'
+
+  windows:
+    needs: gate
+    if: needs.gate.result == 'success' && inputs.mode == 'windows'
+    concurrency: daylight-windows-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      request: ${{ steps.submit.outputs.signing-request-id }}
+      artifact: ${{ steps.core.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Verify unsigned Windows installer tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ inputs.artifact }}
+          DIGEST: ${{ inputs.sha256 }}
+        run: python3 .github/daylight/check.py unpack "$ARTIFACT" "$DIGEST" windows
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: core
+        with:
+          name: daylight-windows-core
+          path: ${{ runner.temp }}/unsigned/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+      - name: Submit Daylight core signing request
+        id: submit
+        uses: signpath/github-action-submit-signing-request@3c306158facd969ebdb385c6845dee38afc2ebf9
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 3b13ba3b-8062-4df7-a4a6-217a5ec352c4
+          project-slug: Floorp
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: daylight-core-signing
+          github-artifact-id: ${{ steps.core.outputs.artifact-id }}
+          wait-for-completion: false
+          wait-for-completion-timeout-in-seconds: 900
+      - name: Inspect the SignPath request for reviewers
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ steps.submit.outputs.signing-request-id }}
+          ARTIFACT_ID: ${{ steps.core.outputs.artifact-id }}
+        run: python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-core-signing "$ARTIFACT_ID"
+
+  approve-windows:
+    needs: windows
+    if: needs.windows.result == 'success' && inputs.mode == 'windows'
+    environment: daylight-signpath-approval
+    concurrency: daylight-windows-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Approve and wait for signed Daylight core
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ needs.windows.outputs.request }}
+          ARTIFACT_ID: ${{ needs.windows.outputs.artifact }}
+        run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-core-signing "$ARTIFACT_ID"
+      - name: Download signed Daylight core
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          REQUEST: ${{ needs.windows.outputs.request }}
+        run: python3 .github/daylight/signpath.py download "$REQUEST" daylight-core setup.exe core/floorp-daylight.exe core/updater.exe
+      - name: Verify unsigned Windows installer tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ inputs.artifact }}
+          DIGEST: ${{ inputs.sha256 }}
+        run: python3 .github/daylight/check.py unpack "$ARTIFACT" "$DIGEST" windows
+      - name: Assemble Daylight installer
+        run: |
+          set -euo pipefail
+          python3 .github/daylight/windows_tree.py "$RUNNER_TEMP/unsigned" daylight-core
+          python3 .github/daylight/check.py product daylight-core windows
+          (cd daylight-core && 7z a -t7z "$RUNNER_TEMP/app.7z" . -mx=9)
+          cat .github/workflows/assets/windows/7zSD.sfx .github/daylight/app.tag "$RUNNER_TEMP/app.7z" > floorp-daylight-windows-x86_64.installer.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: installer
+        with:
+          name: daylight-windows-installer
+          path: floorp-daylight-windows-x86_64.installer.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Submit Daylight installer signing request
+        id: submit
+        uses: signpath/github-action-submit-signing-request@3c306158facd969ebdb385c6845dee38afc2ebf9
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 3b13ba3b-8062-4df7-a4a6-217a5ec352c4
+          project-slug: Floorp
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: daylight-stub-signing
+          github-artifact-id: ${{ steps.installer.outputs.artifact-id }}
+          wait-for-completion: false
+          wait-for-completion-timeout-in-seconds: 900
+      - name: Inspect the SignPath request for reviewers
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ steps.submit.outputs.signing-request-id }}
+          ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}
+        run: python3 .github/daylight/signpath.py inspect "$REQUEST" daylight-stub-signing "$ARTIFACT_ID"
+      - name: Approve and wait for signed Daylight installer
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: ${{ steps.submit.outputs.signing-request-id }}
+          ARTIFACT_ID: ${{ steps.installer.outputs.artifact-id }}
+        run: python3 .github/daylight/signpath.py approve "$REQUEST" daylight-stub-signing "$ARTIFACT_ID"
+      - name: Download signed Daylight installer
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          REQUEST: ${{ steps.submit.outputs.signing-request-id }}
+        run: python3 .github/daylight/signpath.py download "$REQUEST" daylight-signed floorp-daylight-windows-x86_64.installer.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-windows-signed
+          path: daylight-signed/floorp-daylight-windows-x86_64.installer.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    needs: gate
+    if: needs.gate.result == 'success' && inputs.mode == 'macos'
+    concurrency: daylight-macos-signing
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Verify unsigned universal app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ inputs.artifact }}
+          DIGEST: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          python3 .github/daylight/check.py unpack "$ARTIFACT" "$DIGEST" macos
+          cd "$RUNNER_TEMP"
+          file=apple-codesign-0.29.0-aarch64-apple-darwin
+          curl -fsSL --retry 2 "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/$file.tar.gz" -o rc.tar.gz
+          echo 'd1a532150adaf90048260d76359261aa716abafc45c53c5dc18845029184334a  rc.tar.gz' | shasum -a 256 -c -
+          tar xzf rc.tar.gz "$file/rcodesign"
+          install -m 755 "$file/rcodesign" rcodesign
+      - name: Sign with the shared Developer ID
+        env:
+          P12: ${{ secrets.APPLE_DEVELOPER_P12_BASE64 }}
+          PASSWORD: ${{ secrets.APPLE_DEVELOPER_P12_PASSWORD }}
+        run: bash .github/daylight/mac.sh sign
+      - name: Notarize and staple Daylight
+        env:
+          NOTARY: ${{ secrets.APPLE_DEVELOPER_API_KEY_JSON }}
+        run: bash .github/daylight/mac.sh notarize
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-macos-signed
+          path: ${{ runner.temp }}/signed/floorp-daylight-macOS-universal.dmg
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-macos-tree
+          path: ${{ runner.temp }}/daylight-macos-tree.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  verify-windows:
+    needs: approve-windows
+    if: needs.approve-windows.result == 'success' && inputs.mode == 'windows'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: daylight-windows-signed
+          path: signed
+      - name: Verify the signed tree and install on a disposable Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Assert-DaylightSignature([string] $Path) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $Path
+            if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) {
+              throw "Invalid or untimestamped file $Path"
+            }
+            $fingerprint = $signature.SignerCertificate.GetCertHashString('SHA256')
+            if ($fingerprint -ne 'dfd961756488f6536c6b91612f2f7ee76e55c2abf455e329af2b67c3ca0cac55') {
+              throw "Unexpected SignPath certificate for $Path"
+            }
+          }
+          $installer = 'signed/floorp-daylight-windows-x86_64.installer.exe'
+          Assert-DaylightSignature $installer
+          7z x $installer -oextracted -y
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract installer' }
+          foreach ($name in 'setup.exe','core/floorp-daylight.exe','core/updater.exe') {
+            Assert-DaylightSignature (Join-Path 'extracted' $name)
+          }
+          function Assert-SignedTree([string] $Root) {
+            $files = @(Get-ChildItem -LiteralPath $Root -Recurse -Force -File |
+              Where-Object { $_.Extension -in '.exe', '.dll' })
+            if (!$files.Count) { throw "Empty installation at $Root" }
+            foreach ($file in $files) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+              if ($sig.Status -ne 'Valid') { throw "Invalid signature on $($file.FullName)" }
+            }
+            Write-Host "Verified $($files.Count) executables and DLLs under $Root"
+          }
+          Assert-SignedTree 'extracted'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          $root = Join-Path $env:RUNNER_TEMP 'daylight-verify'
+          if (Test-Path -LiteralPath $root) { throw 'Expected fresh install path' }
+          $ini = Join-Path $env:RUNNER_TEMP 'daylight-install.ini'
+          @('[Install]',"InstallDirectoryPath=$root",'DesktopShortcut=false',
+            'StartMenuShortcuts=false','MaintenanceService=false') |
+            Set-Content -LiteralPath $ini -Encoding unicode
+          $process = Start-Process -FilePath (Resolve-Path $installer).Path -WindowStyle Hidden -ArgumentList ('/INI="' + $ini + '"') -PassThru
+          try {
+            if (!$process.WaitForExit(300000)) {
+              $process.Kill($true)
+              throw 'Daylight install timed out'
+            }
+            if ($process.ExitCode -ne 0) { throw 'Daylight install failed' }
+          } finally {
+            $process.Dispose()
+          }
+          if (Test-Path -LiteralPath (Join-Path $root 'floorp.exe')) { throw 'Mixed installation' }
+          foreach ($name in 'floorp-daylight.exe','updater.exe') {
+            $file = Join-Path $root $name
+            Assert-DaylightSignature $file
+            if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath (Join-Path 'extracted/core' $name)).Hash) {
+              throw "Installed $name differs from package"
+            }
+          }
+          Assert-SignedTree $root

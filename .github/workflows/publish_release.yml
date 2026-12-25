@@ -15,10 +15,6 @@ on:
         description: 'Exact JSON identity: {"name":string,"id":positive integer,"digest":"sha256:<64 lowercase hex>"}'
         type: string
         required: true
-      installer_artifact_ids:
-        description: "Exact installer IDs from the assembled bundle"
-        type: string
-        required: true
       publish_ppa:
         description: "Publish the release DEB through the existing PPA workflow"
         type: boolean
@@ -26,10 +22,13 @@ on:
         default: false
     secrets:
       UPDATES_ACTIONS_TOKEN:
-        description: "Token scoped only to dispatching and reading Floorp-Updates Actions"
+        description: "Token for dispatching and reading Floorp-Updates Actions"
         required: true
       PORTABLE_ACTIONS_TOKEN:
-        description: "Token scoped only to dispatching and reading Floorp-Portable-v2 Actions"
+        description: "Token for dispatching and reading Floorp-Portable-v2 Actions"
+        required: true
+      NIX_ACTIONS_TOKEN:
+        description: "Token for dispatching and reading Floorp-Nix Actions"
         required: true
       KEYMASK:
         required: false
@@ -70,17 +69,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  final-package-qa:
-    uses: ./.github/workflows/validate-final-package-qa.yml
-    with:
-      package_run_id: ${{ inputs.source_workflow_run_id }}
-      floorp_head_sha: ${{ github.sha }}
-      bundle_artifact: ${{ inputs.bundle_artifact }}
-      installer_artifact_ids: ${{ inputs.installer_artifact_ids }}
-
   prepare_release:
     name: Validate immutable bundle and create draft release
-    needs: final-package-qa
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -387,7 +377,7 @@ jobs:
 
   release_check:
     name: Manual approval and public release gate
-    needs: [final-package-qa, prepare_release]
+    needs: prepare_release
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: Deploy-to-installer-release
@@ -405,7 +395,7 @@ jobs:
           path: ${{ runner.temp }}/expected-release-bundle
           merge-multiple: true
 
-      - name: Revalidate the QA-approved draft and mark it public
+      - name: Revalidate the approved draft and mark it public
         uses: actions/github-script@v7
         env:
           DRAFT_RELEASE_ID: ${{ needs.prepare_release.outputs.draft_release_id }}
@@ -425,7 +415,7 @@ jobs:
                 artifact.digest !== expectedBundle.digest ||
                 artifact.workflow_run?.id !== context.runId ||
                 artifact.workflow_run?.head_sha !== process.env.FLOORP_HEAD_SHA) {
-              throw new Error("The final QA bundle changed while waiting for approval");
+              throw new Error("The release bundle changed while waiting for approval");
             }
 
             const releaseId = Number(process.env.DRAFT_RELEASE_ID);
@@ -437,7 +427,7 @@ jobs:
             });
             if (draft.prerelease || draft.tag_name !== process.env.RELEASE_TAG ||
                 draft.target_commitish !== process.env.FLOORP_HEAD_SHA) {
-              throw new Error("The exact release must still match the QA source");
+              throw new Error("The exact release must still match the release source");
             }
 
             const dir = path.join(process.env.RUNNER_TEMP, "expected-release-bundle");
@@ -452,7 +442,7 @@ jobs:
               for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
               if (asset.size !== fs.statSync(file).size ||
                   asset.digest !== `sha256:${hash.digest("hex")}`) {
-                throw new Error(`Draft asset differs from the QA bundle: ${asset.name}`);
+                throw new Error(`Draft asset differs from the release bundle: ${asset.name}`);
               }
             }
 
@@ -473,7 +463,7 @@ jobs:
               }));
             }
             if (object && (object.type !== "commit" || object.sha !== process.env.FLOORP_HEAD_SHA)) {
-              throw new Error("The release tag already points outside the QA source");
+              throw new Error("The release tag already points outside the release source");
             }
             // A retry after successful publication still verifies the same release.
             if (draft.draft) {
@@ -1020,6 +1010,62 @@ jobs:
               await new Promise((resolve) => setTimeout(resolve, 10000));
             }
             throw new Error("Timed out waiting for the exact Portable build run");
+
+  trigger_nix:
+    name: Build the exact public Floorp Nix release
+    needs: [prepare_release, publish_updates]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Dispatch and wait for only the returned Nix run
+        uses: actions/github-script@v7
+        env:
+          FLOORP_VERSION: ${{ needs.prepare_release.outputs.floorp_version }}
+        with:
+          github-token: ${{ secrets.NIX_ACTIONS_TOKEN }}
+          script: |
+            const owner = "Floorp-Projects";
+            const repo = "Floorp-Nix";
+            const response = await github.request(
+              "POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches",
+              {
+                owner,
+                repo,
+                workflow_id: "build.yml",
+                ref: "main",
+                return_run_details: true,
+                inputs: {version: process.env.FLOORP_VERSION},
+                headers: {"X-GitHub-Api-Version": "2026-03-10"},
+              },
+            );
+            const runId = response.data?.workflow_run_id;
+            if (response.status !== 200 || !Number.isSafeInteger(runId) || runId < 1) {
+              throw new Error("Nix dispatch did not return a positive workflow_run_id");
+            }
+            for (let attempt = 1; attempt <= 360; attempt += 1) {
+              const {data: run} = await github.rest.actions.getWorkflowRun({
+                owner,
+                repo,
+                run_id: runId,
+              });
+              if (
+                run.id !== runId || run.event !== "workflow_dispatch" ||
+                run.head_branch !== "main" || run.path !== ".github/workflows/build.yml"
+              ) {
+                throw new Error("Returned Nix run does not match the dispatched workflow");
+              }
+              if (run.status === "completed") {
+                if (run.conclusion !== "success") {
+                  throw new Error(`Nix build concluded ${run.conclusion}`);
+                }
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 10000));
+            }
+            throw new Error("Timed out waiting for the exact Nix build run");
 
   publish_ppa:
     name: Publish the exact source-run DEB to PPA

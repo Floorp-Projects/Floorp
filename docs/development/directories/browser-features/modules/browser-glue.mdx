@@ -1,34 +1,20 @@
 ---
 title: "BrowserGlue & Window Actors"
 sidebar_label: "BrowserGlue"
-floorp_commit: "d63287a47fedee13db50dd4da56798400da392c6"
+floorp_commit: "17236d1ddbdd48b2779c884df6603e34a3d2bba9"
 generated: true
 ---
 # BrowserGlue & Window Actors
 
-This page is intentionally seeded before Codex rewrites it from the source inventory and allowed source files.
+`browser-features/modules/modules/BrowserGlue.sys.mts` defines
+`JS_WINDOW_ACTORS` and registers it with
+`ActorManagerParent.addJSWindowActors`. The startup loader imports
+BrowserGlue before initializing browser chrome features.
 
-## Source Anchors
+When adding an actor, point the relevant parent or child entry to its
+module under `browser-features/modules/actors` and scope registration to
+the pages, frame types, and processes that use it. Review the existing
+configuration for the page before changing its actor registration.
 
-- Firefox Base: `static/gecko/pref/override.ini`
-- ESM Modules: `browser-features/modules/modules/BrowserGlue.sys.mts`
-- Bridge: `bridge/startup/src/chrome_root.ts`
-- Chrome UI: `browser-features/chrome/common/mod.ts`
-- Pages: `browser-features/pages-settings/vite.config.ts`
-- Loader entrypoint: `bridge/loader-features/loader/index.ts`
-- Loader module registry: `bridge/loader-features/loader/modules.ts`
-- Loader module hooks: `bridge/loader-features/loader/modules-hooks.ts`
-- Chrome feature overview: `browser-features/chrome/README.md`
-- Static chrome feature discovery: `browser-features/chrome/static/mod.ts`
-- Gecko version configuration: `static/gecko/config/README.md`
-- Settings app entry: `browser-features/pages-settings/src/main.tsx`
-- Settings routes: `browser-features/pages-settings/src/App.tsx`
-- Browser test runner: `tools/src/colocated_test_runner.ts`
-- Browser test result collector: `tools/src/browser_test_collector.ts`
-- Development inspection CLI: `tools/dev-tool.ts`
-- Build CLI: `tools/feles-build.ts`
-- Root Deno tasks: `deno.json`
-- Chrome feature discovery: `browser-features/chrome/common/mod.ts`
-- Window Actors: `browser-features/modules/modules/BrowserGlue.sys.mts`
-- Bridge loader: `bridge/startup/src/chrome_root.ts`
-- Loader dev server: `bridge/loader-features/vite.config.ts`
+The [Window Actor catalog](../../../features/browser-features/window-actors.mdx)
+points to existing registrations.

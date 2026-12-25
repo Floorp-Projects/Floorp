@@ -9,6 +9,7 @@ import {
 import {
   settle,
   waitFor,
+  waitForStableTabs,
   withWindows,
 } from "./workspace-last-tab-test-utils.ts";
 import { formatBackupFileName } from "../utils/workspaces-backup-helpers.ts";
@@ -203,6 +204,7 @@ async function testBackup500Tabs(): Promise<void> {
       assert(backup, "backup API");
       await addPendingTabs(win, 500, "u01");
       await settle();
+      await waitForStableTabs(win);
       const run = await measureJank(() => backup!.backupNow());
       log(
         `U-01 500 tabs: backupNow ${run.durationMs.toFixed(0)} ms, ` +
@@ -228,7 +230,11 @@ async function testRestore500TabsLazily(): Promise<void> {
       const summary = await backup!.backupNow();
       assertEquals(summary.mode, "tabs", "tabs mode capture");
       for (const tab of tabs) win.gBrowser.removeTab(tab, { animate: false });
-      await settle();
+      await waitFor(
+        () => tabs.every((tab) => !tab.isConnected),
+        "U-02 fixture tabs removed before measurement",
+      );
+      await waitForStableTabs(win);
       await minimizeMemory();
       const memBefore = residentBytes();
       const run = await measureJank(() =>

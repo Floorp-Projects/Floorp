@@ -6,7 +6,7 @@ import {
 } from "../../../libs/shared/dev-ports/launch_offset.ts";
 
 /**
- * Dev/test launch port resolver (FDH Gate 2 task 2-B).
+ * Dev/test launch port resolver.
  *
  * Ties the shared port table to the launch profile: when the dev/test launch
  * runs with `--port-offset`, the launcher writes the integer pref

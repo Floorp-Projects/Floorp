@@ -152,7 +152,14 @@ export class SiteSpecificBrowserManager {
         return;
       }
       void this.onCurrentTabChangedOrLoaded(browser).catch((error) => {
-        console.error("[SiteSpecificBrowserManager] Page check failed:", error);
+        // Store diagnostic text without keeping an Error from a browser window.
+        const detail = error instanceof Error
+          ? error.stack ?? error.message
+          : String(error);
+        console.error(
+          "[SiteSpecificBrowserManager] Page check failed:",
+          detail,
+        );
       });
     },
   };
