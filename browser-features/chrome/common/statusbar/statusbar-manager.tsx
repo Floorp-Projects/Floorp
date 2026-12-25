@@ -82,14 +82,20 @@ export class StatusBarManager {
 
     customizableUI.registerToolbarNode(statusbarNode);
 
-    //move elem to bottom of window
-    const appContent = document?.querySelector("#appcontent");
-    if (!appContent) {
+    // Move elem to bottom of window. Firefox 162 removed #appcontent;
+    // the content row is now #browser, whose parent is the window body
+    // column that stacks full-width toolbars at the bottom. Appending
+    // to #browser itself would wrongly make the bar a column in that
+    // row, so fall back to #browser's parent instead of giving up.
+    const bottomHost = document?.querySelector("#appcontent") ??
+      document?.getElementById("browser")?.parentElement ??
+      null;
+    if (!bottomHost) {
       console.warn(
-        "[StatusBarManager] #appcontent not found; status bar will not be moved to bottom.",
+        "[StatusBarManager] No bottom container (#appcontent or #browser parent) found; status bar will not be moved to bottom.",
       );
     } else {
-      appContent.appendChild(statusbarNode);
+      bottomHost.appendChild(statusbarNode);
     }
 
     // Set up button press handler
