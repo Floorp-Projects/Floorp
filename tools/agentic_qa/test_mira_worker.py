@@ -612,6 +612,33 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(design_schema.offline_plan(files + [change(path)]))
         self.assertIsNone(design_schema.offline_plan([dict(files[0], status="added")]))
 
+    def test_fixture_protocol_requires_all_six_exact_patches(self):
+        import hashlib
+        import daylight_scope as day
+        import design_schema as schema
+        rows = [dict(filename=path, status="modified", additions=1, deletions=1,
+                     patch=f"@@ -1 +1 @@\n-before\n+after {i}") for i, path in enumerate(day._FIXTURE_PROTOCOL)]
+        self.assertEqual(len(rows), 6)
+        self.assertIsNone(schema.offline_plan(rows))
+        expected = {r["filename"]: hashlib.sha256(r["patch"].encode()).hexdigest() for r in rows}
+        with patch.object(day, "_FIXTURE_PROTOCOL", expected):
+            plan = dict(scope="offline-qa", infrastructure=list(schema.INFRASTRUCTURE))
+            self.assertEqual(len(plan["infrastructure"]), 18)
+            self.assertEqual(schema.offline_plan(rows[::-1]), plan)
+            self.assertIn(", ".join(schema.INFRASTRUCTURE), audit.policy_for(rows))
+            for i, row in enumerate(rows):
+                others = rows[:i] + rows[i + 1:]
+                self.assertIsNone(schema.offline_plan(others))
+                for edit in (dict(status="added"), dict(previous_filename="other"), dict(patch=None),
+                             dict(filename=others[0]["filename"]), dict(deletions=2),
+                             dict(patch=row["patch"].replace("after", "other"))):
+                    altered = others + [dict(row, **edit)]
+                    self.assertFalse(day.offline_paths(altered))
+                    self.assertIsNone(schema.offline_plan(altered))
+                    self.assertEqual(audit.policy_for(altered), audit.POLICY)
+            for path in ("tools/agentic_qa/controller.py", "browser-features/ui.ts", *day._RUNNER_PROTOCOL):
+                self.assertIsNone(schema.offline_plan(rows + [dict(rows[0], filename=path)]))
+
     def test_host_runner_protocol_binds_every_patch_after_recovery(self):
         import hashlib
         import daylight_scope as day

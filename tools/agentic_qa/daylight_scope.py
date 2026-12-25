@@ -252,7 +252,30 @@ _RUNNER_PROTOCOL = {
 }
 
 
+# Only the complete reviewed settings and workspace stabilization patch.
+_FIXTURE_PROTOCOL = {
+    "browser-features/chrome/common/workspaces/test/workspacesBackupQaG1Capture.test.ts": "63d4577cc67fb1b1c05a926442974c99a76bd6e86bc806cce9cff091085aab16",
+    "browser-features/chrome/common/workspaces/test/workspacesBackupQaG1LimitsTabs.test.ts": "a6980eb4e8c8da802e7c9b26ba947ffa92f604bc934f40ed39ea65512ebffbf9",
+    "browser-features/chrome/common/workspaces/test/workspacesBackupQaG8Perf.test.ts": "30dc8ee91c202deabba97415278c28516ea1c366ac5ef0313279988a09b42e8c",
+    "browser-features/pages-settings/test/integration/advanced.test.ts": "fce5e74655e81c74708b79a0da2ffc1d1d2251bb1e3303e72fd18307f2acc2ca",
+    "browser-features/pages-settings/test/integration/settings.test.ts": "e0738515afb3f63f3a37cc552e42075e16531948463a6bb28f044bdf30346d29",
+    "libs/ui/test/page-fixture.ts": "3e98a2ba5038e33a883e5c464079dea700bb3e507ac5e790d98da7e72c56e12f"
+}
+
+
+def fixture_protocol(changes):
+    return (type(changes) is list and len(changes) == len(_FIXTURE_PROTOCOL)
+            and all(type(r) is dict and type(r.get("filename")) is str
+                    and r.get("status") == "modified" and r.get("previous_filename") is None
+                    and _complete(r, scan=False) for r in changes)
+            and {r["filename"] for r in changes} == set(_FIXTURE_PROTOCOL)
+            and all(hashlib.sha256(r["patch"].encode()).hexdigest() == _FIXTURE_PROTOCOL[r["filename"]]
+                    for r in changes))
+
+
 def offline_paths(changes):
+    if fixture_protocol(changes):
+        return True
     if type(changes) is not list or not 0 < len(changes) <= len(_OFFLINE):
         return False
     # Select the same receipt policy before and after missing-patch recovery.

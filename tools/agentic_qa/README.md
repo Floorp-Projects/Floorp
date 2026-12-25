@@ -33,6 +33,12 @@ No PR number or branch grants admission. Any new edit, missing file or
 mixed policy change falls outside this protocol. The signed audit, current
 build, full measurements and required checks still apply.
 
+A separate six-file protocol covers only the settings and workspace
+[test fixture diff](https://github.com/Floorp-Projects/Floorp/compare/0d2e7627e4512dec21ba2133946b32b6410a8a28...e72851c93e1b258a3afcd8b4c5c0c64b2be0bb76).
+Use `0d2e762 e72851c` for this comparison in the command below. All six
+modified patches must match together. The independent audit, browser CI,
+18 probes and queue validation remain mandatory.
+
 To reproduce each SHA-256 entry in `daylight_scope.py`, run
 `git diff --no-color --no-ext-diff -U3 --inter-hunk-context=1 913b837 6d6194e -- <path>`
 in the source checkout. Hash the UTF-8 text starting at the first hunk

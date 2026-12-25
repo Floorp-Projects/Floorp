@@ -56,6 +56,9 @@ INFRASTRUCTURE = ("citations", "execution", "final", "format", "matrix", "measur
 
 
 def infrastructure(changes):
+    from daylight_scope import fixture_protocol
+    if fixture_protocol(changes):
+        return {"infrastructure": list(INFRASTRUCTURE)}
     paths = [p for row in changes for p in (row["filename"], row.get("previous_filename")) if p]
     if any(p.startswith(("tools/agentic_qa/", "tools/firefox-product-tests/")) or p in (
             "tools/src/colocated_test_runner.ts", "tools/src/colocated_test_runner.test.ts",
