@@ -25,6 +25,7 @@ A browser built for keeping the Open, Private and Sustainable Web alive. Based o
 [license-url]: https://github.com/Floorp-Projects/Floorp/blob/main/LICENSE
 
 <!-- PROJECT LOGO -->
+
 <br />
 <div align="center">
   <a href="https://github.com/Floorp-Projects/Floorp">
