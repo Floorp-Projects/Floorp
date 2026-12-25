@@ -123,6 +123,12 @@ export const SETTING_FIELDS: SettingFieldDefinition[] = [
     "titleKey": "panelSidebar.autoUnloadOnClose",
   },
   {
+    "id": "prefer-over-firefox-sidebar",
+    "route": "/features/sidebar",
+    "titleKey": "panelSidebar.preferOverFirefoxSidebar",
+    "descriptionKey": "panelSidebar.preferOverFirefoxSidebarDescription",
+  },
+  {
     "id": "show-addons-manager-shortcut",
     "route": "/features/sidebar",
     "titleKey": "panelSidebar.showAddonsManagerShortcut",

@@ -41,6 +41,11 @@ const tests: TestCase[] = [
                 manageOnBmsDescription:
                   "You won't be able to manage workspaces using the toolbar button.",
               },
+              panelSidebar: {
+                preferOverFirefoxSidebar: "Prioritize panel sidebar tools",
+                preferOverFirefoxSidebarDescription:
+                  "Open registered tools in the panel sidebar instead of the Firefox sidebar.",
+              },
             },
           },
           "ja-JP": {
@@ -99,6 +104,23 @@ const tests: TestCase[] = [
         field!.title,
         "Show workspace name next to the icon",
         "Field title uses fallback translation",
+      );
+      const redirectField = documents.find((document) =>
+        document.route ===
+          "/features/sidebar?setting=prefer-over-firefox-sidebar"
+      );
+      assert(
+        redirectField,
+        "Native-sidebar redirect preference is indexed as a direct field",
+      );
+      assertEquals(
+        redirectField!.title,
+        "Prioritize panel sidebar tools",
+        "Redirect field title uses the visible setting label",
+      );
+      assert(
+        redirectField!.preview.includes("instead of the Firefox sidebar"),
+        "Redirect field preview explains the behavior",
       );
       assertEquals(
         new Set(documents.map((document) => document.id)).size,
