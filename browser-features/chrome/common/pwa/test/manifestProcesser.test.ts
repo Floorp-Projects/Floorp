@@ -237,6 +237,49 @@ const tests: TestCase[] = [
     },
   },
   {
+    name: "web manifest cache evicts the oldest URL after twenty entries",
+    async fn() {
+      let reads = 0;
+      await withMockedManifestObtainer(() => {
+        reads++;
+        return Promise.resolve(makeWebManifest());
+      }, async () => {
+        const processer = new ManifestProcesser();
+        const windowGlobal = {};
+        const firstUrl = "https://example.com/route-0";
+        const latestUrl = "https://example.com/route-20";
+
+        for (let index = 0; index <= 20; index++) {
+          await processer.getWebManifestMetadata(
+            makeBrowserForManifest(
+              `https://example.com/route-${index}`,
+              windowGlobal,
+            ),
+          );
+        }
+        assertEquals(reads, 21, "each initial route is read once");
+
+        await processer.getWebManifestMetadata(
+          makeBrowserForManifest(firstUrl, windowGlobal),
+        );
+        assertEquals(
+          reads,
+          22,
+          "the oldest route is refetched after eviction",
+        );
+
+        await processer.getWebManifestMetadata(
+          makeBrowserForManifest(latestUrl, windowGlobal),
+        );
+        assertEquals(
+          reads,
+          22,
+          "the newest route remains cached while older entries are evicted",
+        );
+      });
+    },
+  },
+  {
     name:
       "missing browsing context bypasses the document cache without throwing",
     async fn() {

@@ -14,6 +14,8 @@ const { ManifestProcessor } = ChromeUtils.importESModule(
   "moz-src:///dom/manifest/ManifestProcessor.sys.mjs",
 );
 
+const MAX_WEB_MANIFEST_CACHE_ENTRIES_PER_DOCUMENT = 20;
+
 function cloneManifest(manifest: Manifest | null): Manifest | null {
   if (!manifest) {
     return null;
@@ -75,6 +77,12 @@ export class ManifestProcesser {
 
     const pending = this.fetchWebManifest(browser);
     documentCache.set(cacheKey, pending);
+    if (documentCache.size > MAX_WEB_MANIFEST_CACHE_ENTRIES_PER_DOCUMENT) {
+      const oldestKey = documentCache.keys().next().value;
+      if (oldestKey) {
+        documentCache.delete(oldestKey);
+      }
+    }
     return pending;
   }
 
@@ -84,7 +92,9 @@ export class ManifestProcesser {
    * do not issue duplicate network requests. Rejected lookups remain cached as
    * well because retrying a rate-limited or failing endpoint within the same
    * document can amplify the failure. The cache is keyed by the document's
-   * window global, so even a same-URL reload naturally uses a fresh entry.
+   * window global, so even a same-URL reload naturally uses a fresh entry. Each
+   * document keeps at most 20 URL entries in insertion order, bounding memory
+   * growth on long-lived SPA sessions at the cost of refetching older routes.
    * Explicit install/open actions may invalidate the current entry to avoid
    * installing metadata mutated after the passive check.
    */
