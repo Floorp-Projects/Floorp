@@ -59,6 +59,11 @@ export class PanelSidebarElem {
 
     void this.sidebarReady.then(() => {
       if (isPanelSidebarEnabled()) this.ctx.preloadBadgePanels();
+    }).catch((error: unknown) => {
+      console.error(
+        "[PanelSidebar] Failed to initialize startup panels",
+        error,
+      );
     });
 
     render(() => this.style(), document?.head);
@@ -84,7 +89,12 @@ export class PanelSidebarElem {
       createEffect(
         on(isPanelSidebarEnabled, (enabled, wasEnabled) => {
           if (!enabled || wasEnabled !== false) return;
-          void this.restoreSelectedPanel();
+          void this.restoreSelectedPanel().catch((error: unknown) => {
+            console.error(
+              "[PanelSidebar] Failed to restore sidebar panels",
+              error,
+            );
+          });
         }),
       );
     };
