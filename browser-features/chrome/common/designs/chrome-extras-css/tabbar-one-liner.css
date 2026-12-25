@@ -9,7 +9,8 @@
  * `fill_urlbar` / `on_bottom` is spelled out separately.
  *
  * Which branch was taken (and why):
- *  - `responsive` OFF  → the fixed-width layout, no media query;
+ *  - `responsive` OFF  → the fixed-proportion layout, with a Floorp-specific
+ *    minimum navbar width so toolbar items overflow instead of covering tabs;
  *  - `combine_navbar` OFF → nav-bar and TabsToolbar stay separate toolbars;
  *  - `tabbar_first` OFF  → nav-bar first, tab bar after it;
  *  - `fill_urlbar` OFF   → `--uc-navbar-width-origin: 40vw`.
@@ -27,7 +28,15 @@
 
 :root {
   --uc-navbar-width-origin: 40vw;
-  --uc-navbar-width: var(--uc-navbar-width-origin);
+  /* Navigation, extension, overflow and menu buttons plus margins. */
+  --uc-oneliner-toolbar-reserve: 240px;
+  --uc-navbar-width: max(
+    var(--uc-navbar-width-origin),
+    calc(
+      var(--urlbar-container-min-width, 275px) +
+        var(--uc-oneliner-toolbar-reserve)
+    )
+  );
   --uc-tabbar-width: calc(100vw - var(--uc-navbar-width));
   --uc-navbar-margin: calc(var(--uc-navbar-width) + var(--uc-navbar-gap, 0px));
   --uc-navbar-gap: 10px;
@@ -42,20 +51,18 @@
   --uc-navbar-block: 3px;
 }
 
-#nav-bar {
+:root:not([customizing]) #nav-bar {
   --uc-navbar-double-block: calc(2 * var(--uc-navbar-block, 0px));
   height: calc(var(--uc-tabbar-height) - var(--uc-navbar-double-block)) !important;
   margin-top: calc(var(--uc-tabbar-hide-height) + var(--uc-navbar-double-block)) !important;
   margin-bottom: var(--uc-navbar-block, 0px) !important;
 }
 
-#titlebar,
-#toolbar-menubar,
-#TabsToolbar {
+:root:not([customizing]) :is(#titlebar, #toolbar-menubar, #TabsToolbar) {
   transform: translateY(var(--uc-navbar-block, 0px));
 }
 
-#TabsToolbar > .titlebar-buttonbox-container {
+:root:not([customizing]) #TabsToolbar > .titlebar-buttonbox-container {
   transform: translateY(calc(-1 * var(--uc-navbar-block, 0px)));
 }
 
@@ -79,10 +86,13 @@
   min-height: calc(var(--urlbar-container-height) - 2px) !important;
 }
 
-#urlbar-container {
-  min-width: calc(
-    var(--uc-oneliner-urlbar-base-width, 50px) + 24px + 2 * var(--toolbarbutton-padding-inner)
-  ) !important;
+:is(#urlbar-container, #wrapper-urlbar-container) {
+  flex-shrink: 1 !important;
+  min-width: var(--urlbar-container-min-width, 275px) !important;
+}
+
+:root[customizing] :is(#urlbar-container, #wrapper-urlbar-container) {
+  min-width: calc(var(--urlbar-container-min-width, 275px) - 30px) !important;
 }
 
 #urlbar[breakout][breakout-extend] {
@@ -98,12 +108,13 @@ toolbarspring.chromeclass-toolbar-additional {
   display: none !important;
 }
 
-/* `tabbar_first` OFF: nav-bar first. */
-#TabsToolbar {
+/* `tabbar_first` OFF: nav-bar first. Customization needs the full width
+ * because overflow is disabled there. */
+:root:not([customizing]) #TabsToolbar {
   margin-inline-start: var(--uc-navbar-margin) !important;
 }
 
-#nav-bar {
+:root:not([customizing]) #nav-bar {
   margin-inline-end: var(--uc-tabbar-width) !important;
 }
 

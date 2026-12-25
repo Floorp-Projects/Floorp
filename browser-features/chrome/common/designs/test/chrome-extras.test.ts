@@ -592,6 +592,37 @@ function testNativeImplementationsAvoidLeptonLayoutTokens(): void {
   }
 }
 
+function testTabbarOneLinerUsesBoundedAdaptiveWidth(): void {
+  const css = stripComments(CHROME_EXTRAS_CSS.tabbarOneLiner);
+  assert(
+    css.includes("flex-shrink: 1 !important"),
+    "the one-liner urlbar must be allowed to shrink",
+  );
+  assert(
+    css.includes("min-width: var(--urlbar-container-min-width, 275px)"),
+    "the one-liner urlbar must keep Gecko's adaptive minimum width",
+  );
+  assert(
+    css.includes("--uc-oneliner-toolbar-reserve:"),
+    "the one-liner navbar must reserve space for non-overflowing controls",
+  );
+  assert(
+    css.includes(":root[customizing]") &&
+      css.includes("var(--urlbar-container-min-width, 275px) - 30px"),
+    "customize mode must keep Gecko's reduced urlbar width usable",
+  );
+  assert(
+    /max\([\s\S]*var\(--uc-navbar-width-origin\)[\s\S]*var\(--urlbar-container-min-width, 275px\)/
+      .test(css),
+    "the one-liner navbar width must be the larger of 40vw and its practical minimum",
+  );
+  assert(
+    css.includes(":root:not([customizing]) #TabsToolbar") &&
+      css.includes(":root:not([customizing]) #nav-bar"),
+    "customize mode must release the one-liner margins because overflow is disabled",
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Tests — assembling the stylesheet
 // ---------------------------------------------------------------------------
@@ -1075,6 +1106,200 @@ function injectedStyle(): HTMLElement | null {
   return document.getElementById(CHROME_EXTRAS_STYLE_ID);
 }
 
+const nextFrame = () =>
+  new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+
+async function settleBrowserLayout(ms = 300): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+  await nextFrame();
+}
+
+function chromeElement(id: string): Element {
+  const result = document.getElementById(id);
+  assert(result !== null, `#${id} should exist`);
+  return result;
+}
+
+function computedChromeStyle(element: Element): CSSStyleDeclaration {
+  const style = getComputedStyle(element);
+  assert(style !== null, `#${element.id} must have computed styles`);
+  return style;
+}
+
+function assertOneLinerGeometry(width: number): void {
+  const navRect = chromeElement("nav-bar").getBoundingClientRect();
+  const tabsRect = chromeElement("TabsToolbar").getBoundingClientRect();
+  const target = chromeElement("nav-bar-customization-target");
+  const urlbarRect = chromeElement("urlbar-container").getBoundingClientRect();
+  assert(
+    navRect.right <= tabsRect.left + 1,
+    `at ${width}px the navbar must end before the tab strip (nav right: ${navRect.right}, tabs left: ${tabsRect.left})`,
+  );
+
+  const controls = [...target.children];
+  for (const id of ["nav-bar-overflow-button", "PanelUI-button"]) {
+    const control = document.getElementById(id);
+    if (control) controls.push(control);
+  }
+  for (const control of controls) {
+    const rect = control.getBoundingClientRect();
+    if (rect.width === 0) continue;
+    assert(
+      rect.right <= tabsRect.left + 1,
+      `at ${width}px #${control.id} must not overlap the tab strip (right: ${rect.right}, tabs left: ${tabsRect.left})`,
+    );
+  }
+
+  const rootStyle = getComputedStyle(document.documentElement);
+  assert(
+    rootStyle !== null,
+    "the browser chrome root must have computed styles",
+  );
+  const minimum = parseFloat(
+    rootStyle.getPropertyValue("--urlbar-container-min-width"),
+  );
+  assert(
+    Number.isFinite(minimum),
+    "Gecko's adaptive urlbar minimum width should resolve",
+  );
+  assert(
+    urlbarRect.width >= minimum - 2,
+    `at ${width}px the urlbar should keep its adaptive minimum width (actual: ${urlbarRect.width}, minimum: ${minimum})`,
+  );
+  if (width === 960) {
+    assert(
+      tabsRect.width < window.innerWidth * 0.5,
+      `at ${width}px the tab strip should shrink below half the window (actual: ${tabsRect.width}, window: ${window.innerWidth})`,
+    );
+  }
+}
+
+/**
+ * Regression test for Floorp #3387. Enabling the one-liner must itself make
+ * the overflowable toolbar re-evaluate; no additional window resize is needed.
+ */
+async function testTabbarOneLinerOverflowsInsteadOfCoveringTabs(): Promise<
+  void
+> {
+  const before = config();
+  const originalOuterWidth = window.outerWidth;
+  const originalOuterHeight = window.outerHeight;
+  const wasMaximized =
+    document.documentElement.getAttribute("sizemode") === "maximized";
+  const dummyClass = "chrome-extras-test-overflow-button";
+  const cleanupDummies = () => {
+    document.querySelectorAll(`.${dummyClass}`).forEach((dummy) =>
+      dummy.remove()
+    );
+  };
+
+  try {
+    updateChromeExtrasSetting("tabbarOneLiner", false);
+    await settleBrowserLayout(100);
+
+    window.resizeTo(960, originalOuterHeight);
+    await settleBrowserLayout();
+
+    const target = chromeElement("nav-bar-customization-target");
+    const unifiedExtensionsButton = document.getElementById(
+      "unified-extensions-button",
+    );
+    for (let index = 0; index < 3; index++) {
+      const button = document.createXULElement("toolbarbutton");
+      button.id = `chrome-extras-test-overflow-button-${index}`;
+      button.setAttribute("class", dummyClass);
+      button.setAttribute(
+        "style",
+        "width: 32px; min-width: 32px; height: 32px;",
+      );
+      target.insertBefore(button, unifiedExtensionsButton);
+    }
+
+    updateChromeExtrasSetting("tabbarOneLiner", true);
+    await settleBrowserLayout(500);
+
+    assert(
+      (injectedStyle()?.textContent ?? "").includes(
+        "flex-shrink: 1 !important",
+      ),
+      "the mounted one-liner stylesheet must allow the urlbar to shrink",
+    );
+    for (let index = 0; index < 3; index++) {
+      const button = document.getElementById(
+        `chrome-extras-test-overflow-button-${index}`,
+      );
+      assert(
+        button?.parentElement?.id === "widget-overflow-list",
+        "extra toolbar buttons should move to the overflow list without another resize",
+      );
+    }
+    assertOneLinerGeometry(960);
+
+    window.resizeTo(550, originalOuterHeight);
+    await settleBrowserLayout();
+    assertOneLinerGeometry(550);
+
+    const root = document.documentElement;
+    const hadCustomizing = root.hasAttribute("customizing");
+    try {
+      root.setAttribute("customizing", "true");
+      await settleBrowserLayout(50);
+      const navStyle = computedChromeStyle(chromeElement("nav-bar"));
+      const tabsStyle = computedChromeStyle(chromeElement("TabsToolbar"));
+      const urlbarStyle = computedChromeStyle(
+        chromeElement("urlbar-container"),
+      );
+      const rootStyle = computedChromeStyle(root);
+      const tabsMargin = parseFloat(
+        tabsStyle.getPropertyValue("margin-inline-start"),
+      );
+      const navMargin = parseFloat(
+        navStyle.getPropertyValue("margin-inline-end"),
+      );
+      assert(
+        tabsMargin < 100 && navMargin < 100,
+        `customizing must release the one-liner margins (tabs: ${tabsMargin}, nav: ${navMargin})`,
+      );
+      const navRect = chromeElement("nav-bar").getBoundingClientRect();
+      const tabsRect = chromeElement("TabsToolbar").getBoundingClientRect();
+      assert(
+        navRect.top >= tabsRect.bottom - 1,
+        `customizing must separate the toolbar rows (nav top: ${navRect.top}, tabs bottom: ${tabsRect.bottom})`,
+      );
+      const adaptiveMinimum = parseFloat(
+        rootStyle.getPropertyValue("--urlbar-container-min-width"),
+      );
+      const urlbarMinimum = parseFloat(
+        urlbarStyle.getPropertyValue("min-width"),
+      );
+      assert(
+        Math.abs(urlbarMinimum - (adaptiveMinimum - 30)) <= 2,
+        `customizing should keep Gecko's reduced urlbar width (actual: ${urlbarMinimum}, expected: ${
+          adaptiveMinimum - 30
+        })`,
+      );
+    } finally {
+      if (hadCustomizing) {
+        root.setAttribute("customizing", "true");
+      } else {
+        root.removeAttribute("customizing");
+      }
+      await settleBrowserLayout(50);
+    }
+  } finally {
+    cleanupDummies();
+    setConfig(before);
+    if (wasMaximized) {
+      window.maximize();
+    } else {
+      window.resizeTo(originalOuterWidth, originalOuterHeight);
+    }
+    await settleBrowserLayout();
+  }
+}
+
 function withStyleManager(fn: (manager: StyleManager) => void): void {
   const mountedStyle = injectedStyle();
   createRoot((dispose) => {
@@ -1214,6 +1439,10 @@ export async function runAllTests(): Promise<void> {
       fn: testNativeImplementationsAvoidLeptonLayoutTokens,
     },
     {
+      name: "tabbar one-liner uses bounded adaptive width",
+      fn: testTabbarOneLinerUsesBoundedAdaptiveWidth,
+    },
+    {
       name: "scaffold defines sidebar and toolbarbutton tokens",
       fn: testScaffoldDefinesSidebarAndToolbarbuttonTokens,
     },
@@ -1273,6 +1502,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "live Lepton toggle turns off old rule",
       fn: testLiveLeptonToggleTurnsOffOldRule,
+    },
+    {
+      name: "tabbar one-liner overflows instead of covering tabs",
+      fn: testTabbarOneLinerOverflowsInsteadOfCoveringTabs,
     },
     {
       name: "chrome extras store round trip",

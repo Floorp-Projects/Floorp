@@ -188,6 +188,7 @@ export class StyleManager {
    * Re-appending on every design change puts chrome-extras back on top.
    */
   private setupChromeExtrasEffects() {
+    let previousLayoutKey: string | undefined;
     createEffect(() => {
       const settings = getChromeExtrasSettings();
       // Revamped headers live in sidebar documents, including webext-panels.
@@ -203,16 +204,36 @@ export class StyleManager {
           settings.hiddenSidebarHeader,
         );
       }
-      const css = buildChromeExtrasCSS(
-        settings,
-        config().globalConfigs.userInterface,
-      );
+      const design = config().globalConfigs.userInterface;
+      const css = buildChromeExtrasCSS(settings, design);
       this.applyStyle(CHROME_EXTRAS_STYLE_ID, css, true);
+      const layoutKey = settings.tabbarOneLiner
+        ? `one-liner:${design}`
+        : "separate-rows";
+      if (
+        previousLayoutKey !== undefined && previousLayoutKey !== layoutKey
+      ) {
+        this.scheduleToolbarOverflowRecalculation();
+      }
+      previousLayoutKey = layoutKey;
     });
 
     createEffect(() => {
       void config().globalConfigs.userInterface;
       this.reappendStyle(CHROME_EXTRAS_STYLE_ID);
+    });
+  }
+
+  private scheduleToolbarOverflowRecalculation() {
+    const win = document.defaultView;
+    if (!win) {
+      return;
+    }
+    // OverflowableToolbar only re-evaluates on window resize events.
+    win.requestAnimationFrame(() => {
+      if (!win.closed) {
+        win.dispatchEvent(new Event("resize"));
+      }
     });
   }
 
