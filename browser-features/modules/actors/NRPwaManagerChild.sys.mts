@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { isValidSsbId, isValidUserContextId } from "./pwaManagerValidation.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -90,7 +91,7 @@ export class NRPwaManagerChild extends JSWindowActorChild {
           exportAsync(
             "NRSetSsbContainer",
             (id: unknown, userContextId: unknown) => {
-              if (typeof id !== "string" || typeof userContextId !== "number") {
+              if (!isValidSsbId(id) || !isValidUserContextId(userContextId)) {
                 return Promise.reject("invalid-arguments");
               }
               return this.NRSetSsbContainer(id, userContextId);
