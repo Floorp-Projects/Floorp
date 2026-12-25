@@ -138,13 +138,17 @@ function testBarePrintablePredicateIsExact(): void {
     true,
     "a single unmodified printable key should be guarded",
   );
+  assertEquals(
+    isBarePrintableKeyEvent(predicateEvent({ key: "?", shiftKey: true })),
+    true,
+    "a shifted printable key types text and should be guarded",
+  );
   for (
     const event of [
       predicateEvent({ key: "Escape" }),
       predicateEvent({ altKey: true }),
       predicateEvent({ ctrlKey: true }),
       predicateEvent({ metaKey: true }),
-      predicateEvent({ shiftKey: true }),
       predicateEvent({ isComposing: true }),
       predicateEvent({ getModifierState: (name) => name === "AltGraph" }),
     ]

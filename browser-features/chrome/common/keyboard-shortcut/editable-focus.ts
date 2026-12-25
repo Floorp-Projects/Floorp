@@ -23,7 +23,8 @@ export function isPrintableKeyValue(key: string): boolean {
 }
 
 /**
- * Identify unmodified text input for the editable typing guard.
+ * Identify text input for the editable typing guard. Shift only changes the
+ * typed character, so Shift+key counts as text too.
  * Matching still uses KeyboardEvent.code in the controller.
  */
 export function isBarePrintableKeyEvent(event: KeyboardEvent): boolean {
@@ -31,7 +32,6 @@ export function isBarePrintableKeyEvent(event: KeyboardEvent): boolean {
     !event.altKey &&
     !event.ctrlKey &&
     !event.metaKey &&
-    !event.shiftKey &&
     !event.isComposing &&
     !event.getModifierState?.("AltGraph");
 }
