@@ -31,7 +31,6 @@ export function Interface() {
     <Card className={styles.section}>
       <CardHeader>
         <CardTitle>{t("design.interface")}</CardTitle>
-        <p className={styles.description}>{t("design.interfaceDescription")}</p>
       </CardHeader>
       <CardContent>
         <fieldset className={styles.choices}>
