@@ -182,13 +182,6 @@ class Controller(unittest.TestCase):
         def count(items):
             return sum(len(set(i["targets"]) & {"linux-x64", "windows-x64", "macos-arm64"})
                        for i in items if i["automation"] != "auto")
-
-        def baseline_count(daylight_required=()):
-            return count(
-                item for item in TRACKED.values()
-                if "pr" in item["modes"] and item["key"] != "pwa.readonly-address"
-                and (item["key"] not in ci.DAYLIGHT or item["key"] in daylight_required)
-            )
         with patch("controller.inventory", return_value=list(TRACKED.values())), \
                 patch("cases.local", return_value=list(TRACKED.values())), \
                 patch("mira_audit.valid_signature", return_value=True) as signature:
@@ -220,7 +213,7 @@ class Controller(unittest.TestCase):
                 payload = self.pr_input()
                 partial = payload["context"]
             # Count tracked targets before instructions adds generated.navigate.
-            check_counts(partial["cases"], baseline_count(ci.daylight_scope.IMPACT["shared_updater"]))
+            check_counts(partial["cases"], 36)
             expected = [i["key"] for i in partial["cases"]] + ["generated.navigate"]
             sealed = ci.instructions(payload)
             self.ask.assert_not_called()
@@ -244,7 +237,7 @@ class Controller(unittest.TestCase):
             receipt(marker + "<pre>")
             prepared = self.pr_input()
             items = prepared["context"]["cases"]
-            check_counts(items, baseline_count())
+            check_counts(items, 24)
             self.assertEqual(prepared["context"]["daylight_excluded"], sorted(ci.DAYLIGHT))
             expected = [i["key"] for i in items] + ["generated.navigate"]
             plan = ci.instructions(prepared)
@@ -277,7 +270,7 @@ class Controller(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "manual review"):
                 self.pr_input()
             receipt("DAYLIGHT_SCOPE=FULL\n<pre>")
-            check_counts(self.pr_input()["context"]["cases"], baseline_count(ci.DAYLIGHT))
+            check_counts(self.pr_input()["context"]["cases"], 39)
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
 

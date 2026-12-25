@@ -438,7 +438,6 @@ def scenario_module(key):
     import auto_layout
     import auto_apps
     import auto_address
-    import auto_context_menu
     return {
         "workspaces.reopen-recent-backup": auto_history,
         "workspaces.upgrade-workspace-backup": auto_history,
@@ -446,8 +445,6 @@ def scenario_module(key):
         "workspaces.archive-history": auto_layout,
         "workspaces.reopen-layout": auto_layout,
         "workspaces.restored-sidebar-workspaces": auto_layout,
-        "context-menu.hidden-row-stability": auto_context_menu,
-        "context-menu.enrollment-gate": auto_context_menu,
         "common.two-window-restart": auto_apps,
         "pwa.readonly-address": auto_address,
         "pwa.confirm-removal": auto_apps,

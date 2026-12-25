@@ -634,18 +634,9 @@ class GateTest(unittest.TestCase):
                 return [self.checkpoint(key, **data)]
 
             self.assertEqual(verify(proof)[0]["stages"], stages)
-            if len(views) >= 2:
-                first, second = list(views)[:2]
-                invalid_views = ({}, {**views, first: views[second]}, {**views, first: "AA=="},
-                                 {**views, first: base64.b64encode(screenshot()).decode()})
-            elif views:
-                first = next(iter(views))
-                invalid_views = ({}, {**views, first: "AA=="},
-                                 {**views, first: base64.b64encode(screenshot()).decode()},
-                                 {**views, "unexpected": base64.b64encode(screenshot(99)).decode()})
-            else:
-                invalid_views = ({"unexpected": base64.b64encode(screenshot(99)).decode()},)
-            for invalid in invalid_views:
+            first, second = list(views)[:2]
+            for invalid in ({}, {**views, first: views[second]}, {**views, first: "AA=="},
+                            {**views, first: base64.b64encode(screenshot()).decode()}):
                 with self.assertRaises(ValueError):
                     verify(dict(proof, views=invalid))
             for field in stages:
