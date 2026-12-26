@@ -422,10 +422,9 @@ class Controller(unittest.TestCase):
                 scenario({1: lambda run: run.update(status="completed", conclusion="failure")})
             with self.assertRaisesRegex(ValueError, "timed out"):
                 scenario({})
-            # A delayed completion landing one second before the deadline is accepted;
-            # the same success landing exactly at it is a hard failure.
+            # Only a delayed completion landing before the deadline is accepted.
             for event, sha, budget in (("pull_request", HEAD, 720), ("merge_group", queue, 240)):
-                for extra, accepted in ((-1, True), (0, False)):
+                for extra, accepted in ((-1, True), (0, False), (1, False)):
                     try:
                         evidence = scenario({1: done}, event=event, sha=sha, delay=(budget + extra - 15) / 2)
                         self.assertEqual((accepted, evidence["run"]), (True, 456))

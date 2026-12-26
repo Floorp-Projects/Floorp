@@ -239,6 +239,7 @@ def _successful_job_steps(job):
 
 def _daylight_run_once(endpoint, number, pr, event, sha, branch, *, pending=False, deadline=None):
     rows = infra_evidence.inventory(endpoint, deadline=deadline)["workflow_runs"]
+    require(deadline is None or time.monotonic() < deadline, "Daylight test wait timed out")
     if event == "pull_request":
         rows = [row for row in rows if infra_evidence.possibly_current(row, number)]
     require(rows, "No deterministic Daylight test run")
@@ -317,7 +318,6 @@ def collect_daylight_tests(number, base, head, pr, integration, *, event="pull_r
     while row["status"] != "completed":
         time.sleep(min(15, max(0, deadline - time.monotonic())))
         row = select(pending=True)
-        require(deadline - time.monotonic() > 0, "Daylight test wait timed out")
         require((row["id"], row["run_attempt"]) == identity, "Daylight test run replaced")
     run, attempt = row["id"], row["run_attempt"]
     jobs = infra_evidence._pages(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100", "jobs")
