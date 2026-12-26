@@ -38,6 +38,15 @@ export function supportsUnreadBadge(configuredURL: string): boolean {
   return getService(configuredURL) !== undefined;
 }
 
+/** Check whether the committed document is on this product's count-bearing route. */
+export function isSupportedUnreadBadgeDocument(
+  configuredURL: string,
+  documentURL: string,
+): boolean {
+  const service = getService(configuredURL);
+  return !!service && getService(documentURL) === service;
+}
+
 // Gecko has already loaded and validated this icon for the inner tab.
 // Only mirror in-memory raster data. In particular, never load a page-supplied
 // remote URL or an SVG into browser chrome.

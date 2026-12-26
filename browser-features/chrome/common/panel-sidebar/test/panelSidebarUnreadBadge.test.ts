@@ -8,6 +8,7 @@ import {
   createUnreadBadgeState,
   getUnreadBadge as readBadgeSignal,
   getUnreadFavicon,
+  isSupportedUnreadBadgeDocument,
   shouldPersistUnreadBadgeSignal,
   supportsUnreadBadge,
 } from "../utils/unread-badge.ts";
@@ -167,6 +168,11 @@ export async function runAllTests(): Promise<void> {
           false,
           "unknown title is not a clear signal",
         );
+        assertEquals(
+          shouldPersistUnreadBadgeSignal("2", "2"),
+          true,
+          "a visible live count is persisted",
+        );
         assertEquals(update("(3) WhatsApp"), "3", "changed count reappears");
         assertEquals(update("(0) WhatsApp"), "", "explicit zero clears");
         assertEquals(update("(3) WhatsApp"), "3", "count reappears after zero");
@@ -255,9 +261,19 @@ export async function runAllTests(): Promise<void> {
           "unread",
         );
         assertEquals(
-          getUnreadBadge(url, url, "Google Messages for web: Conversations"),
-          "",
+          readBadgeSignal(url, url, "Google Messages for web: Conversations"),
+          undefined,
           "no count",
+        );
+        assertEquals(
+          isSupportedUnreadBadgeDocument(url, "https://messages.google.com/"),
+          false,
+          "off-route Messages page is not a profile-wide clear signal",
+        );
+        assertEquals(
+          isSupportedUnreadBadgeDocument(url, url),
+          true,
+          "count-bearing Messages route is supported",
         );
       },
     },

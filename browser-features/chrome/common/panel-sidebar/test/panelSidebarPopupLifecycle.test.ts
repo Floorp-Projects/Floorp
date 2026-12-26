@@ -1347,7 +1347,7 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
   }
 }
 
-async function testHoverCannotPromoteStartupConsent(): Promise<void> {
+async function testExplicitOpenLaterPreviewIdentityEdit(): Promise<void> {
   const key = "floorp.panelSidebar.config",
     dataKey = "floorp.panelSidebar.data";
   const config = Services.prefs.getStringPref(key, "{}"),
@@ -1404,37 +1404,19 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
       () => !!owner.document.getElementById("sidebar-panel-hover-consent"),
       "hover fixture preloads",
     );
-    const host = owner.document.getElementById("sidebar-panel-hover-consent")!;
-    const button = owner.document.querySelector(
+    const explicitButton = owner.document.querySelector(
       '[data-panel-id="hover-consent"]',
     )!;
-    const currentButton = owner.document.querySelector(
-      '[data-panel-id="hover-consent"]',
+    explicitButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await waitFor(
+      () =>
+        owner.gFloorpPanelSidebarCurrentPanel === "hover-consent" &&
+        !!owner.document.getElementById("sidebar-panel-hover-consent"),
+      "fresh host opens explicitly after startup revocation",
+    );
+    const retainedHost = owner.document.getElementById(
+      "sidebar-panel-hover-consent",
     )!;
-    currentButton.dispatchEvent(
-      new MouseEvent("mouseover", { bubbles: true }),
-    );
-    await waitFor(
-      () => host.getAttribute("flex") === "1",
-      "hover preview reveals host",
-    );
-    assertEquals(
-      host.getAttribute("data-panel-background-only"),
-      "true",
-      "preview keeps startup-only classification",
-    );
-    button.dispatchEvent(
-      new MouseEvent("mouseout", {
-        bubbles: true,
-        relatedTarget: owner.document.documentElement,
-      }),
-    );
-    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 450));
-    currentButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await waitFor(
-      () => owner.gFloorpPanelSidebarCurrentPanel === "hover-consent",
-      "click promotes the initial preview to an explicit open",
-    );
     owner.document.getElementById("panel-sidebar-close")?.dispatchEvent(
       new Event("command"),
     );
@@ -1442,7 +1424,10 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
       () => owner.gFloorpPanelSidebarCurrentPanel === null,
       "closing the panel retains the host with Auto Unload disabled",
     );
-    assert(host.isConnected, "retained host remains mounted after close");
+    assert(
+      retainedHost.isConnected,
+      "fresh host remains mounted after close with Auto Unload disabled",
+    );
     const clickPinButton = owner.document.querySelector(
       '[data-panel-id="hover-consent"]',
     )!;
@@ -1450,10 +1435,10 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
       new MouseEvent("mouseover", { bubbles: true }),
     );
     await waitFor(
-      () => host.getAttribute("flex") === "1",
+      () => retainedHost.getAttribute("flex") === "1",
       "later hover previews the retained host",
     );
-    button.dispatchEvent(
+    explicitButton.dispatchEvent(
       new MouseEvent("mouseout", {
         bubbles: true,
         relatedTarget: owner.document.documentElement,
@@ -1467,7 +1452,7 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
       }),
     );
     await waitFor(
-      () => !host.isConnected,
+      () => !retainedHost.isConnected,
       "identity edit retires the host after a later preview",
     );
     await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 300));
@@ -1483,10 +1468,6 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
     Services.prefs.setStringPref(
       dataKey,
       JSON.stringify({ data: [{ ...panel, loadAtStartupForBadges: false }] }),
-    );
-    await waitFor(
-      () => !host.isConnected,
-      "revocation unloads a merely previewed preload",
     );
     const previewButton = owner.document.querySelector(
       '[data-panel-id="hover-consent"]',
@@ -1544,11 +1525,127 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
   }
 }
 
+async function testStartupHoverRevocation(): Promise<void> {
+  const key = "floorp.panelSidebar.config",
+    dataKey = "floorp.panelSidebar.data";
+  const config = Services.prefs.getStringPref(key, "{}"),
+    data = Services.prefs.getStringPref(dataKey, "{}");
+  const owned = [key, dataKey].map((name) =>
+    Services.prefs.prefHasUserValue(name)
+  );
+  const enabledKey = "floorp.panelSidebar.enabled",
+    enabledOwned = Services.prefs.prefHasUserValue(enabledKey),
+    enabledValue = Services.prefs.getBoolPref(enabledKey, true);
+  let child: PopupWindow | null = null;
+  const offline = Services.io.offline;
+  const managed = Services.io.manageOfflineStatus;
+  try {
+    Services.prefs.setBoolPref(enabledKey, true);
+    Services.io.manageOfflineStatus = false;
+    Services.io.offline = true;
+    Services.prefs.setStringPref(
+      key,
+      JSON.stringify({
+        ...JSON.parse(config),
+        overlay: true,
+        openOnHover: true,
+        autoUnload: false,
+      }),
+    );
+    const panel = {
+      id: "hover-revoke",
+      type: "web",
+      url: "https://web.whatsapp.com/",
+      width: 300,
+      icon: null,
+      userContextId: 0,
+      zoomLevel: null,
+      userAgent: null,
+      extensionId: null,
+      loadAtStartupForBadges: true,
+    };
+    Services.prefs.setStringPref(dataKey, JSON.stringify({ data: [panel] }));
+    child = Services.ww.openWindow(
+      window as unknown as mozIDOMWindowProxy,
+      "chrome://browser/content/browser.xhtml",
+      "_blank",
+      "chrome,dialog=no,all=yes,toolbar=yes,menubar=yes,location=yes,width=700,height=600",
+      null as unknown as nsISupports,
+    ) as PopupWindow;
+    const owner = ChromeUtils.waiveXrays(child) as PopupWindow;
+    owner.focus();
+    await waitFor(
+      () => owner.gBrowserInit?.delayedStartupFinished === true,
+      "startup-revoke fixture native startup completes",
+    );
+    await waitFor(
+      () => !!owner.document.getElementById("sidebar-panel-hover-revoke"),
+      "eligible startup panel preloads",
+    );
+    const host = owner.document.getElementById("sidebar-panel-hover-revoke")!;
+    const button = owner.document.querySelector(
+      '[data-panel-id="hover-revoke"]',
+    )!;
+    button.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    await waitFor(
+      () => host.getAttribute("flex") === "1",
+      "startup hover reveals panel preview",
+    );
+    assertEquals(
+      host.getAttribute("data-panel-background-only"),
+      "true",
+      "startup hover remains a preview without a click",
+    );
+    button.dispatchEvent(
+      new MouseEvent("mouseout", {
+        bubbles: true,
+        relatedTarget: owner.document.documentElement,
+      }),
+    );
+    await waitFor(
+      () =>
+        host.isConnected &&
+        owner.document.documentElement.style.getPropertyValue(
+            "--panel-sidebar-display",
+          ) === "none",
+      "retracted startup preview keeps the same startup-only host",
+    );
+    assertEquals(
+      host.getAttribute("data-panel-background-only"),
+      "true",
+      "retracted preview keeps startup-only classification",
+    );
+    Services.prefs.setStringPref(
+      dataKey,
+      JSON.stringify({ data: [{ ...panel, loadAtStartupForBadges: false }] }),
+    );
+    await waitFor(
+      () => !host.isConnected,
+      "revoking startup consent unloads the same previewed host",
+    );
+    assert(
+      !owner.document.getElementById("sidebar-panel-hover-revoke"),
+      "startup revocation creates no replacement host",
+    );
+  } finally {
+    child?.close();
+    if (enabledOwned) Services.prefs.setBoolPref(enabledKey, enabledValue);
+    else Services.prefs.clearUserPref(enabledKey);
+    Services.io.offline = offline;
+    Services.io.manageOfflineStatus = managed;
+    [key, dataKey].forEach((name, index) => {
+      if (owned[index]) {
+        Services.prefs.setStringPref(name, index === 0 ? config : data);
+      } else Services.prefs.clearUserPref(name);
+    });
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runPanelSidebarLoadTests();
   await runUnreadBadgeTests();
   await runTests("panelSidebarPopupLifecycle.test.ts", [{
-    name: "hover consent from default, enabled and disabled initial states",
+    name: "explicit open, later preview, and identity edit use a fresh host",
     fn: async () => {
       const key = "floorp.panelSidebar.enabled",
         owned = Services.prefs.prefHasUserValue(key),
@@ -1558,7 +1655,7 @@ export async function runAllTests(): Promise<void> {
           if (enabled === undefined) Services.prefs.clearUserPref(key);
           else Services.prefs.setBoolPref(key, enabled);
           const effective = Services.prefs.getBoolPref(key, true);
-          await testHoverCannotPromoteStartupConsent();
+          await testExplicitOpenLaterPreviewIdentityEdit();
           assertEquals(
             Services.prefs.getBoolPref(key, true),
             effective,
@@ -1575,6 +1672,10 @@ export async function runAllTests(): Promise<void> {
         else Services.prefs.clearUserPref(key);
       }
     },
+  }, {
+    name:
+      "startup hover revocation stays isolated from explicit identity edits",
+    fn: testStartupHoverRevocation,
   }, {
     name: "native payment popup does not preload messaging panels",
     fn: testPaymentPopupDoesNotPreloadSidebar,

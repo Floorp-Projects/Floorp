@@ -49,6 +49,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         fixture_count = 7 if 'private=1' in self.path else signal['count']
         if self.path.startswith('/fixture-count'):
             body = '' if fixture_count is None else str(fixture_count)
+        elif self.path.startswith('/settings'):
+            body = '<title>Google Messages Settings</title>'
         else:
             # This is the fixture's own page script, not injected feature code.
             title = ('('+str(fixture_count)+') ' if fixture_count is not None else '')+'Google Messages for web: Conversations'
@@ -136,6 +138,24 @@ with (run/'browser.log').open('w') as log:
         client.switch(original)
         client.context('chrome')
         assert badge()=='3', 'shared cache repair must retain the original live badge before dismissal'
+        # An unsupported same-origin page in one window may clear that window's
+        # display, but must not erase the other window's saved last-seen count.
+        client.switch(other)
+        client.context('chrome')
+        client.script('const outer=document.getElementById("sidebar-panel-live-fixture");const inner=outer.browsingContext.associatedWindow.floorpWebPanelContentBrowser;inner.loadURI(Services.io.newURI("https://messages.google.com/settings"),{triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});')
+        h.wait_for('unsupported same-origin Messages page',lambda:client.script('return document.getElementById("sidebar-panel-live-fixture").browsingContext.associatedWindow.floorpWebPanelContentBrowser.currentURI.spec==="https://messages.google.com/settings"'),20)
+        h.wait_for('off-route window clears its local badge',lambda:badge()=='',15)
+        time.sleep(2.2)
+        assert client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected, 'off-route window must not erase profile-wide saved count'
+        client.switch(original)
+        client.context('chrome')
+        assert badge()=='3', 'off-route page in another window must not affect the original live badge'
+        client.switch(other)
+        client.context('chrome')
+        client.script('const inner=document.getElementById("sidebar-panel-live-fixture").browsingContext.associatedWindow.floorpWebPanelContentBrowser;inner.loadURI(Services.io.newURI("https://messages.google.com/web/"),{triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});')
+        h.wait_for('supported Messages route restored',lambda:badge()=='3',20)
+        client.switch(original)
+        client.context('chrome')
         # A private panel must neither restore nor overwrite the normal count.
         signal['count'] = None
         before_private = set(client.handles())
@@ -173,15 +193,18 @@ with (run/'browser.log').open('w') as log:
         client.script('document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\').dispatchEvent(new Event("command")); document.getElementById("webpanel-context").hidePopup();')
         h.wait_for('dismissed mounted badge',lambda:badge()=='',10)
         h.wait_for('other owning window may repopulate the shared live cache',lambda:client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected,15)
+        client.script('const name=arguments[0];window.__badgeSavedChanges=[];window.__badgeSavedObserver={observe(){window.__badgeSavedChanges.push(Services.prefs.getStringPref(name,""));}};Services.prefs.addObserver(name,window.__badgeSavedObserver);',saved)
         time.sleep(2.2)
         assert client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected, 'dismissed window must not erase the other window’s republished last-seen snapshot'
+        changes=client.script('const name=arguments[0];Services.prefs.removeObserver(name,window.__badgeSavedObserver);return window.__badgeSavedChanges;',saved)
+        assert '' not in changes, f'dismissed window cleared the shared count after repopulation: {changes!r}'
         client.switch(other)
         client.context('chrome')
         assert badge()=='3', 'dismissal in one window must not clear the other window badge'
         client.switch(original)
         client.context('chrome')
         assert badge()=='', 'shared cache repair must not cancel this window’s dismissal'
-        report['dismissal_contract_is_window_local']=True
+        report.update(dismissal_contract_is_window_local=True,post_repopulation_preference_clears=0,unchanged_live_signal_keeps_local_dismissal=True)
         client.script('window.__oldBadgeButton=document.getElementById("live-fixture");window.__oldBadgeHost=document.getElementById("sidebar-panel-live-fixture");window.__oldBadgeContent=ChromeUtils.waiveXrays(window.__oldBadgeHost.contentWindow).floorpWebPanelContentBrowser;const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));p.data[0].width=420;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));')
         h.wait_for('observable button remount',lambda:client.script('return !window.__oldBadgeButton.isConnected && !!document.getElementById("live-fixture") && document.getElementById("live-fixture") !== window.__oldBadgeButton'),15)
         assert client.script('return document.getElementById("sidebar-panel-live-fixture") === window.__oldBadgeHost && ChromeUtils.waiveXrays(window.__oldBadgeHost.contentWindow).floorpWebPanelContentBrowser === window.__oldBadgeContent'), 'content browser changed during button remount'
@@ -295,7 +318,7 @@ with (run/'browser.log').open('w') as log:
         h.wait_for('pin window closes',lambda:pinned not in client.handles(),15)
         report['click_to_pin_retains_initialized_session_after_revocation']=True
         functional_success(report)
-        report.update(mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=4,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
+        report.update(unsupported_route_is_window_local=True,mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=4,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
     finally:
         if client: client.close()
         if host: host.close()

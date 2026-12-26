@@ -20,6 +20,7 @@ import {
   createUnreadBadgeState,
   getUnreadBadge,
   getUnreadFavicon,
+  isSupportedUnreadBadgeDocument,
   shouldPersistUnreadBadgeSignal,
   supportsUnreadBadge,
 } from "../utils/unread-badge.ts";
@@ -74,7 +75,6 @@ export function PanelSidebarButton(props: {
     const saved = savedUnreadBadgeForPanel(props.panel);
     let savedCount = saved?.count ?? "";
     let awaitingLiveCount = !!savedCount;
-    let sawEligiblePage = false;
     const saveCount = (count: string) => {
       if (!saved) return;
       saved.write(count);
@@ -131,22 +131,23 @@ export function PanelSidebarButton(props: {
       const signal = eligible
         ? getUnreadBadge(url, uri.spec, page.documentTitle)
         : "";
+      const supportedDocument = eligible &&
+        isSupportedUnreadBadgeDocument(url, uri.spec);
       const liveCount = badgeState.update(signal);
       const viewing = selectedPanelId() === id && isPanelSidebarVisible();
       if (eligible) {
-        sawEligiblePage = true;
         if (signal !== undefined) {
           awaitingLiveCount = false;
-          if (shouldPersistUnreadBadgeSignal(signal, liveCount)) {
+          if (
+            supportedDocument &&
+            shouldPersistUnreadBadgeSignal(signal, liveCount)
+          ) {
             saveCount(liveCount);
           }
-        } else if (viewing) {
+        } else if (supportedDocument && viewing) {
           awaitingLiveCount = false;
           saveCount("");
         }
-      } else if (sawEligiblePage && uri && uri.spec !== "about:blank") {
-        awaitingLiveCount = false;
-        saveCount("");
       }
       const showSaved = !!eligible && signal === undefined && awaitingLiveCount;
       setRestored(showSaved);
