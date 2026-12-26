@@ -447,7 +447,7 @@ class Recovery(unittest.TestCase):
                     self.assertEqual(self.target(), "runs/23/rerun")
 
     def test_status_history_rejects_inconsistent_or_excessive_pages(self):
-        import waiting_evidence
+        import contract
         rows = [self.unrelated_status(1000 - index) for index in range(101)]
         calls = []
 
@@ -459,15 +459,15 @@ class Recovery(unittest.TestCase):
                 return rows[100:]
             raise AssertionError(endpoint)
 
-        self.assertEqual(len(waiting_evidence.status_history(github_api=api, head=HEAD)), 101)
+        self.assertEqual(len(contract.commit_status_history(github_api=api, head=HEAD)), 101)
         self.assertIn(f"commits/{HEAD}/statuses?per_page=100&page=2", calls)
 
         duplicate = [dict(rows[99]), rows[99]]
         with self.assertRaisesRegex(ValueError, "Duplicate commit status"):
-            waiting_evidence.status_history(lambda endpoint: duplicate, HEAD)
+            contract.commit_status_history(lambda endpoint: duplicate, HEAD)
         malformed = [dict(rows[0], id=None)]
         with self.assertRaisesRegex(ValueError, "Invalid commit status"):
-            waiting_evidence.status_history(lambda endpoint: malformed, HEAD)
+            contract.commit_status_history(lambda endpoint: malformed, HEAD)
 
         first_reads = 0
 
@@ -479,7 +479,7 @@ class Recovery(unittest.TestCase):
             return rows[100:]
 
         with self.assertRaisesRegex(ValueError, "Changed commit status history"):
-            waiting_evidence.status_history(changed, HEAD)
+            contract.commit_status_history(changed, HEAD)
 
         full = [self.unrelated_status(3000 - index) for index in range(1000)]
 
@@ -488,7 +488,18 @@ class Recovery(unittest.TestCase):
             return full[(page - 1) * 100:page * 100]
 
         with self.assertRaisesRegex(ValueError, "Excessive commit status history"):
-            waiting_evidence.status_history(capped, HEAD)
+            contract.commit_status_history(capped, HEAD)
+
+    def test_waiting_marker_parser_ignores_nonstring_and_malformed_names(self):
+        import contract
+        self.assertIsNone(contract.parse_waiting_marker(None))
+        self.assertIsNone(contract.parse_waiting_marker(23))
+        self.assertIsNone(contract.parse_waiting_marker("qa-waiting-23-1-9"))
+        self.assertIsNone(contract.parse_waiting_marker("qa-waiting-23-1-9-7-extra"))
+        self.assertEqual(contract.parse_waiting_marker("qa-waiting-23-1-9-7"),
+                         dict(kind="integration", run=23, attempt=1, pr=9, waiting=7))
+        self.assertEqual(contract.parse_waiting_marker("qa-package-waiting-23-1-9-7"),
+                         dict(kind="package", run=23, attempt=1, pr=9, waiting=7))
 
     def test_two_stage_entrypoint_success_and_repeat_rejection(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
@@ -763,7 +774,7 @@ class Recovery(unittest.TestCase):
                     f"actions/runs/{qa}/artifacts?per_page=100": dict(total_count=1, artifacts=[self.marker]),
                     f"actions/runs/{integration}": self.run,
                     "pulls/3448": self.pr,
-                }), patch("pr_build._merge_binding", side_effect=pr_build.MergeBindingMismatch(
+                }), patch("pr_build._merge_binding", side_effect=ValueError(
                     "Package workflow revision is unrelated to the current PR base and head")):
             with self.assertRaisesRegex(ValueError, "stale integration merge binding"):
                 self.target()

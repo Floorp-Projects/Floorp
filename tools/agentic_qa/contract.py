@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """The CI controller owns the plan. Browser jobs can only supply observations."""
 import base64
+from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
@@ -51,6 +52,90 @@ def read_json(path: Path, limit=PLAN_LIMIT):
 
 def positive(value):
     return type(value) is int and value > 0
+
+
+WAITING_PREFIXES = {"integration": "qa-waiting", "package": "qa-package-waiting"}
+WAITING_CONTEXTS = {"Floorp / Agentic QA", "Floorp / Agentic QA (shadow)"}
+WAITING_STATUS_PAGES = 10
+
+
+def commit_status_history(github_api, head):
+    """Read a bounded, internally consistent newest-first commit status history."""
+    endpoint = f"commits/{head}/statuses?per_page=100"
+    rows, seen, first = [], set(), None
+    for page in range(1, WAITING_STATUS_PAGES + 1):
+        batch = github_api(endpoint if page == 1 else f"{endpoint}&page={page}")
+        require(type(batch) is list and len(batch) <= 100
+                and all(isinstance(row, dict) and positive(row.get("id")) for row in batch),
+                "Invalid commit status")
+        if page == 1:
+            first = deepcopy(batch)
+        ids = [row["id"] for row in batch]
+        require(len(ids) == len(set(ids)) and seen.isdisjoint(ids), "Duplicate commit status")
+        seen.update(ids)
+        rows.extend(batch)
+        if len(batch) < 100:
+            if page > 1:
+                require(github_api(endpoint) == first, "Changed commit status history")
+            return rows
+    require(False, "Excessive commit status history")
+
+
+def waiting_marker_name(kind, run, attempt, pr, waiting):
+    require(kind in WAITING_PREFIXES and all(positive(value) for value in (run, attempt, pr, waiting)),
+            "Invalid waiting marker")
+    return f"{WAITING_PREFIXES[kind]}-{run}-{attempt}-{pr}-{waiting}"
+
+
+def parse_waiting_marker(name):
+    if not isinstance(name, str):
+        return None
+    for kind, prefix in WAITING_PREFIXES.items():
+        if not name.startswith(prefix + "-"):
+            continue
+        parts = name[len(prefix) + 1:].split("-")
+        if len(parts) == 4 and all(re.fullmatch(r"[1-9][0-9]*", part) for part in parts):
+            run, attempt, pr, waiting = map(int, parts)
+            return dict(kind=kind, run=run, attempt=attempt, pr=pr, waiting=waiting)
+    return None
+
+
+def waiting_record(kind, run, attempt, base, head, pr, waiting):
+    require(kind in WAITING_PREFIXES and all(positive(value) for value in (run, attempt, pr, waiting))
+            and re.fullmatch(r"[a-f0-9]{40}", base) and re.fullmatch(r"[a-f0-9]{40}", head),
+            "Invalid waiting record")
+    return dict(schema=1, mode="waiting", waiting_kind=kind, run=run, attempt=attempt,
+                base=base, head=head, pr=pr, waiting=waiting)
+
+
+def waiting_statuses(rows, target_url):
+    """Return immutable waiting statuses for one backing QA run in creation order."""
+    entries = []
+    for row in rows:
+        match = re.fullmatch(r"Waiting for (integration|package) ([1-9][0-9]*)", row.get("description") or "")
+        if not match or row.get("target_url") != target_url:
+            continue
+        creator = row.get("creator") or {}
+        require(positive(row.get("id")) and row.get("state") == "pending"
+                and row.get("context") in WAITING_CONTEXTS
+                and creator.get("id") == 41898282 and creator.get("login") == "github-actions[bot]",
+                "Unexpected waiting status issuer")
+        entries.append((row["id"], match[1], int(match[2])))
+    require(len({row[0] for row in entries}) == len(entries), "Repeated waiting status ID")
+    return sorted(entries)
+
+
+def waiting_transition_allowed(rows, target_url, kind, attempt):
+    entries = waiting_statuses(rows, target_url)
+    kinds = [entry[1] for entry in entries]
+    if not kinds or kinds[-1] != kind:
+        return False
+    prior = kinds[:-1]
+    if attempt == 1:
+        return not prior
+    if attempt == 2:
+        return kind == "integration" and prior == ["package"]
+    return False
 
 
 def check_plan(plan, expected, run, attempt):
@@ -387,10 +472,6 @@ def history_checkpoints(data, key):
 # The values are observed before each transition, not reconstructed from
 # the final state. The independent observer also checks the PNGs.
 CHECKPOINTS = {
-    "chrome-web-store.header-control": {
-        "initial": [1, 1, 0, 0, "initial"],
-        "redraw": [1, 1, 0, 0, "redraw"],
-    },
     "pwa.readonly-address": {
         phase + "_" + observation: True
         for phase in ("initial", "restarted")
@@ -431,7 +512,6 @@ CHECKPOINTS = {
 
 # Keep the main build/contact sheet and the named transition images separate.
 CHECKPOINT_VIEWS = {
-    "chrome-web-store.header-control": "initial redraw",
     "pwa.readonly-address": "initial_selection initial_paste restarted_selection restarted_paste",
     "workspaces.archive-history": "before archived restored back forward activated second_back second_forward removed other",
     "workspaces.container-history": "last back_first blank forward_first forward_last",

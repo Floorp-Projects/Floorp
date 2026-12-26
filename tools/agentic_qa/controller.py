@@ -12,14 +12,14 @@ import time
 
 import cases
 from cases import require
-from contract import (RUNNERS, binding, canonical, check_plan, digest, write_plan,
-                      inspect_results, positive, read_json)
+from contract import (RUNNERS, binding, canonical, check_plan, commit_status_history,
+                      digest, inspect_results, positive, read_json, waiting_record,
+                      waiting_statuses, write_plan)
 import devin
 import design_schema
 import infra_evidence
 import visual
 import verification
-import waiting_evidence
 import daylight_scope
 import device_delivery
 from contract import DAYLIGHT
@@ -250,9 +250,9 @@ def may_defer_integration(run, attempt, head):
         return True
     if attempt != 2:
         return False
-    rows = waiting_evidence.status_history(github_api, head)
+    rows = commit_status_history(github_api, head)
     target = f"https://github.com/{pr_build.REPOSITORY}/actions/runs/{run}"
-    kinds = [entry[1] for entry in waiting_evidence.waiting_statuses(rows, target)]
+    kinds = [entry[1] for entry in waiting_statuses(rows, target)]
     return kinds == ["package"]
 
 
@@ -270,7 +270,7 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
                 number = pr_build.associated_pr(package)
                 require_current_main(sha)
                 require(attempt == 1, "Package wait cannot be recovered again")
-                return waiting_evidence.record("package", run, attempt, sha, event["head_sha"],
+                return waiting_record("package", run, attempt, sha, event["head_sha"],
                                                number, package["id"])
             require(package["status"] == "completed" and package["conclusion"] == "success",
                     "Latest package run is incomplete, failed or superseded")
@@ -324,7 +324,7 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
                 waiting = pending_integration(number, base, head)
                 if waiting:
                     if may_defer_integration(run, attempt, head):
-                        return waiting_evidence.record("integration", run, attempt, base, head, number, waiting)
+                        return waiting_record("integration", run, attempt, base, head, number, waiting)
                     inline_wait = True
             context["infrastructure"] = infra_evidence.collect(
                 number, base, head, wait=inline_wait or not (fresh or defer))

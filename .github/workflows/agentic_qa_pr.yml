@@ -129,7 +129,7 @@ jobs:
               if (page === 1) firstFingerprint = statusFingerprint(batch);
               batch.forEach(row => seen.add(row.id));
               existing.push(...batch);
-              if (batch.some(row => row.context === contextName) || batch.length < 100) {
+              if (batch.length < 100) {
                 if (page > 1) {
                   const {data: firstAgain} = await github.rest.repos.listCommitStatusesForRef({
                     ...context.repo, ref: source.head_sha, per_page: 100, page: 1
@@ -139,9 +139,6 @@ jobs:
                     return;
                   }
                 }
-                const sameContext = existing.filter(row => row.context === contextName)
-                  .sort((a, b) => b.id - a.id);
-                latest = sameContext[0];
                 break;
               }
               if (page === 10) {
@@ -149,9 +146,16 @@ jobs:
                 return;
               }
             }
+            const sameContext = existing.filter(row => row.context === contextName)
+              .sort((a, b) => b.id - a.id);
+            latest = sameContext[0];
             const target = latest && typeof latest.target_url === "string" ?
               /\/actions\/runs\/([1-9][0-9]*)(?:[/?#]|$)/.exec(latest.target_url) : null;
             if (latest && (!target || Number(target[1]) > context.runId)) return;
+            if (existing.length >= 999) {
+              core.setFailed("Excessive commit status history");
+              return;
+            }
             const {data: status} = await github.rest.repos.createCommitStatus({
               ...context.repo, sha: source.head_sha, context: contextName,
               state: pending ? "pending" : ok ? "success" : "failure",

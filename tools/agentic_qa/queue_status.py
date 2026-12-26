@@ -12,10 +12,11 @@ import tempfile
 import time
 
 from cases import require
-from contract import canonical, check_plan, digest, positive, read_json
+from contract import (canonical, check_plan, commit_status_history, digest,
+                      parse_waiting_marker, positive, read_json, waiting_marker_name,
+                      waiting_record, waiting_transition_allowed)
 from pr_build import REPOSITORY, WORKFLOW as PR_CANDIDATE, current_main, github_api
 import transport
-import waiting_evidence
 
 
 CONTEXT = {"shadow": "Floorp / Agentic QA (shadow)", "enforce": "Floorp / Agentic QA"}
@@ -24,6 +25,7 @@ CI = ".github/workflows/colocated_runner_test.yml"
 PR_QA = ".github/workflows/agentic_qa_pr.yml"
 SHA = r"[a-f0-9]{40}"
 REPORT_LIMIT = 24 * 1024**2
+WAITING_LIMIT = 16384
 
 
 class StaleRecovery(ValueError):
@@ -84,7 +86,7 @@ def snapshot(source, base, number):
 def latest(head, mode):
     # GitHub returns newest first. Never search for an older green result,
     # or accept the other rollout's status when this context is absent.
-    rows = waiting_evidence.status_history(github_api, head)
+    rows = commit_status_history(github_api, head)
     status = next((r for r in rows if r["context"] == CONTEXT[mode]), None)
     if status is None:
         return None
@@ -122,6 +124,32 @@ def artifact(items, run, base, name, root, limit, filename=None):
     require(archive.stat().st_size == item["size_in_bytes"], "Changed controller archive")
     transport.unpack(archive, root, limit, filename)
     return item["id"]
+
+
+def waiting_artifact(items, expected):
+    """Verify the exact immutable waiting artifact, when present and unexpired."""
+    kind, run, attempt = expected["waiting_kind"], expected["run"], expected["attempt"]
+    pr, waiting, base = expected["pr"], expected["waiting"], expected["base"]
+    name = waiting_marker_name(kind, run, attempt, pr, waiting)
+    matches = [item for item in items if item["name"] == name]
+    if not matches:
+        return False
+    require(len(matches) == 1, "Duplicate waiting evidence")
+    item = matches[0]
+    if item["expired"]:
+        return False
+    require(positive(item["id"]) and positive(item["size_in_bytes"]) and item["size_in_bytes"] <= WAITING_LIMIT
+            and item["workflow_run"]["id"] == run and item["workflow_run"]["head_sha"] == base
+            and re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"]), "Unverifiable waiting evidence")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        archive = root / (name + ".zip")
+        transport.download(f"actions/artifacts/{item['id']}/zip", archive, item["digest"][7:], WAITING_LIMIT)
+        require(archive.stat().st_size == item["size_in_bytes"], "Changed waiting evidence archive")
+        transport.unpack(archive, root, WAITING_LIMIT, "waiting.json")
+        payload = read_json(root / "waiting.json", WAITING_LIMIT)
+    require(canonical(payload) == canonical(expected), "Unbound waiting evidence")
+    return True
 
 
 def current_review(record):
@@ -223,12 +251,12 @@ def unassigned(job):
 
 def valid_waiting(qa, attempt, base, head, number, waiting_id, kind, statuses):
     """Validate the current artifact and the durable one-pass stage sequence."""
-    expected = waiting_evidence.record(kind, qa, attempt, base, head, number, waiting_id)
+    expected = waiting_record(kind, qa, attempt, base, head, number, waiting_id)
     listing = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
     require(len(listing["artifacts"]) == listing["total_count"], "Incomplete waiting artifact inventory")
-    if not waiting_evidence.verify(listing["artifacts"], expected):
+    if not waiting_artifact(listing["artifacts"], expected):
         return False
-    return waiting_evidence.transition_allowed(statuses, RUNS + str(qa), kind, attempt)
+    return waiting_transition_allowed(statuses, RUNS + str(qa), kind, attempt)
 
 
 def recovery_target(run, mode, base):
@@ -255,7 +283,9 @@ def recovery_target(run, mode, base):
     # GitHub may report the common ancestor. Verify the real merge parents.
     try:
         pr_build._merge_binding(pr, run, base, ref)
-    except pr_build.MergeBindingMismatch as error:
+    except ValueError as error:
+        if str(error) != "Package workflow revision is unrelated to the current PR base and head":
+            raise
         raise StaleRecovery("stale integration merge binding") from error
     rows = evidence.inventory(f"actions/workflows/colocated_runner_test.yml/runs?event=pull_request&head_sha={head}&per_page=100")
     latest_run = max((r for r in rows["workflow_runs"] if evidence.possibly_current(r, number)), key=lambda r: r["id"])
@@ -286,7 +316,7 @@ def recovery_target(run, mode, base):
                         and measures[0]["conclusion"] == "success"):
                     return f"jobs/{measures[0]['id']}/rerun"
 
-    statuses = waiting_evidence.status_history(github_api, head)
+    statuses = commit_status_history(github_api, head)
     status = next((s for s in statuses if s["context"] == CONTEXT[mode]), None)
     waiting_id = None
     if status:
@@ -381,7 +411,7 @@ def package_recovery_target(run, mode, base):
     if not packages or max(row["id"] for row in packages) != rid:
         return
 
-    statuses = waiting_evidence.status_history(github_api, head)
+    statuses = commit_status_history(github_api, head)
     status = next((s for s in statuses if s["context"] == CONTEXT[mode]), None)
     waiting_id = None
     if status:
@@ -422,7 +452,7 @@ def recover():
         qa = source["id"]
         listing = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
         markers = [marker for item in listing["artifacts"]
-                   if (marker := waiting_evidence.parse_marker(item["name"])) and marker["run"] == qa]
+                   if (marker := parse_waiting_marker(item["name"])) and marker["run"] == qa]
         ids = list(dict.fromkeys(marker["waiting"] for marker in markers if marker["kind"] == "integration"))
         package_ids = list(dict.fromkeys(marker["waiting"] for marker in markers if marker["kind"] == "package"))
     elif source["path"] == CI and source["event"] == "pull_request":

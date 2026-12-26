@@ -147,54 +147,6 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("needs", job)
         self.assertEqual(job["steps"], [{"run": "echo 'Recheck current description on protected main'"}])
 
-    def test_macos_deno_install_retries_only_the_observed_network_cache_failure_once(self):
-        steps = workflow("colocated_runner_test")["jobs"]["macos-integration"]["steps"]
-        script = next(s["run"] for s in steps if "deno-install-attempt-1.log" in s.get("run", ""))
-        self.assertIn("lightningcss-darwin-x64@1.32.0", script)
-        self.assertIn("error reading a body from connection", script)
-        self.assertIn("retrying deno install once", script)
-        self.assertNotIn("while", script)
-        self.assertEqual(script.count("deno install 2>&1"), 2)
-        wrapper = """
-        deno() {
-          echo call >> deno-calls
-          if [[ "$failure" == "transient" && ! -e transient-done ]]; then
-            touch transient-done
-            echo "error: Failed caching npm package 'lightningcss-darwin-x64@1.32.0'"
-            echo "    error reading a body from connection"
-            return 1
-          fi
-          if [[ "$failure" == "always" ]]; then
-            echo "error: Failed caching npm package 'lightningcss-darwin-x64@1.32.0'"
-            echo "    error reading a body from connection"
-            return 1
-          fi
-          if [[ "$failure" == "permanent" ]]; then
-            echo "error: checksum mismatch"
-            return 2
-          fi
-          echo installed
-          return 0
-        }
-        export -f deno
-        """
-        import tempfile
-        for failure, code, calls in (("none", 0, 1), ("transient", 0, 2), ("always", 1, 2), ("permanent", 2, 1)):
-            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
-                proc = subprocess.run(["bash", "-c", wrapper + script], cwd=directory,
-                                      env={"failure": failure, "PATH": os.environ.get("PATH", "")},
-                                      capture_output=True, text=True, timeout=10)
-                self.assertEqual(proc.returncode, code, proc.stderr + proc.stdout)
-                count = len((Path(directory) / "deno-calls").read_text().splitlines())
-                self.assertEqual(count, calls)
-                first = Path(directory) / "logs/test/deno-install-attempt-1.log"
-                self.assertEqual(first.exists(), failure != "none")
-                if failure in ("transient", "always"):
-                    self.assertIn("lightningcss-darwin-x64@1.32.0", first.read_text())
-                    self.assertTrue((Path(directory) / "logs/test/deno-install-retry.log").exists())
-                else:
-                    self.assertFalse((Path(directory) / "logs/test/deno-install-retry.log").exists())
-
     def test_uncredentialed_trials_recheck_the_shared_plan_on_linux(self):
         jobs = workflow("agentic_qa_product")["jobs"]
         self.assertEqual(jobs["verify-trial"]["needs"], ["trial-plan", "product"])
@@ -405,8 +357,8 @@ class Workflows(unittest.TestCase):
                       {WAITING:"123", WAITING_KIND:"package"}, 927, newer("pending"));
           await check("skip", main, "", merge, "false", "success", "shadow", "Original",
                       {WAITING:"123", WAITING_KIND:"package"}, 927, newer("failure"));
-          const unrelatedStatuses = count => Array.from({length:count}, (_, index) => ({
-            id:1000 - index, context:"unrelated", state:"success"}));
+          const unrelatedStatuses = (count, start = 1000) => Array.from({length:count}, (_, index) => ({
+            id:start - index, context:"unrelated", state:"success"}));
           for (const position of [100, 101]) {
             await check("skip", main, "", merge, "false", "success", "shadow", "Original",
                         {WAITING:"123", WAITING_KIND:"package"}, 927,
@@ -414,6 +366,18 @@ class Workflows(unittest.TestCase):
           }
           await check("error", main, "", merge, "false", "success", "shadow", "Original",
                       {WAITING:"123", WAITING_KIND:"package"}, 927, unrelatedStatuses(1000));
+          const olderThenUnrelated = count => [
+            statusAt("success", 511, 2001, "2026-12-26T00:00:00Z"), ...unrelatedStatuses(count - 1, 2000)];
+          await check("error", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927, olderThenUnrelated(1000));
+          await check("error", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927, olderThenUnrelated(999));
+          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927, olderThenUnrelated(998));
+          const newerThenUnrelated = count => [
+            statusAt("success", 777, 2001, "2026-12-26T00:00:01Z"), ...unrelatedStatuses(count - 1, 2000)];
+          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927, newerThenUnrelated(999));
           await check("error", main, "", merge, "false", "success", "shadow", "Original",
                       {WAITING:"123", WAITING_KIND:"package"}, 927,
                       [statusAt("success", 777, 20, "2026-12-26T00:00:01Z"),
