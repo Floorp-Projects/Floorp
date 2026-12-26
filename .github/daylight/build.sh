@@ -20,6 +20,7 @@ export MOZ_BUILD_DATE="$(date -u +%Y%m%d%H%M%S)"
   test "$(git rev-parse HEAD)" = 89636e493a61cfabe77203fbedafba3f2c6c5cb0
   test "$(git rev-parse 'HEAD^{tree}')" = 10f49f5a1182f24827c30f49a8aecf304f9bf543
   test -z "$(git status --porcelain)"
+  python3 -B "$support/beta.py" apply
   for patch in .github/patches/upstream/*.patch; do
     git apply --ignore-space-change --ignore-whitespace "$patch"
   done

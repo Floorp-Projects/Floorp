@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Propose next Daylight Firefox Beta
+on:
+  schedule:
+    - cron: '21 3 * * 2'
+  workflow_dispatch: {}
+permissions: {}
+concurrency:
+  group: daylight-beta
+  cancel-in-progress: false
+
+jobs:
+  observe:
+    if: >-
+      github.repository_id == '437505831' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    outputs:
+      display: ${{ steps.beta.outputs.display }}
+      pin: ${{ steps.beta.outputs.pin }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Validate the reviewed baseline
+        run: python3 -B -m unittest discover -s .github/daylight
+      - name: Observe Mozilla Beta and compose a newer major without executing it
+        id: beta
+        run: python3 -B .github/daylight/beta.py propose
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Validate the simulated next-major lock
+        if: steps.beta.outputs.display != ''
+        run: python3 -B -m unittest discover -s .github/daylight
+      - if: steps.beta.outputs.display != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-beta-proposal
+          path: .github/daylight/beta.json
+          if-no-files-found: error
+          retention-days: 7
+
+  propose:
+    needs: observe
+    if: github.event_name == 'schedule' && needs.observe.outputs.display != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    env:
+      DISPLAY_VERSION: ${{ needs.observe.outputs.display }}
+      BETA_PIN: ${{ needs.observe.outputs.pin }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Reproduce and validate the exact handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$DISPLAY_VERSION" =~ ^[1-9][0-9]{1,3}\.0b[1-9][0-9]*$ ]]
+          [[ "$BETA_PIN" =~ ^[A-Za-z0-9+/]+={0,2}$ ]]
+          cp .github/daylight/beta.json "$RUNNER_TEMP/previous-beta.json"
+          echo "$BETA_PIN" | base64 -d > .github/daylight/beta.json
+          python3 -B - <<'PY'
+          import os
+          import sys
+          sys.path.insert(0, ".github/daylight")
+          from beta_pin import PIN
+          if PIN["display"] != os.environ["DISPLAY_VERSION"]:
+              raise SystemExit("Daylight Beta handoff display mismatch")
+          PY
+          python3 -B .github/daylight/beta.py verify "$RUNNER_TEMP/previous-beta.json"
+          test "$(git diff --name-only --no-renames)" = .github/daylight/beta.json
+          test "$(git ls-files -s -- .github/daylight/beta.json | awk '{print $1}')" = 100644
+
+      - name: Commit only the Daylight Beta lock
+        run: |
+          set -euo pipefail
+          branch="bot/daylight-beta-${DISPLAY_VERSION%%.*}"
+          git switch -q -c "$branch"
+          git add -- .github/daylight/beta.json
+          test "$(git diff --cached --name-only --no-renames)" = .github/daylight/beta.json
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "Daylight: propose Firefox $DISPLAY_VERSION" \
+            -m "Exact source lock proposed by .github/workflows/daylight-beta.yml."
+          echo "branch=$branch" >> "$GITHUB_ENV"
+
+      - name: Create draft review PR and start its checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branch="$branch"
+          title="Daylight: qualify Firefox $DISPLAY_VERSION"
+          [[ "$(gh api repos/{owner}/{repo}/branches/main --jq .commit.sha)" == "$GITHUB_SHA" ]]
+          validate_proposal_head() {
+            local head_sha parent status diff mode identity
+            head_sha="$1"
+            [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+            git fetch -q --no-tags --depth=2 --filter=blob:none origin "$head_sha" || return 1
+            parent="$(git show -s --format=%P "$head_sha")" || return 1
+            read -ra parents <<<"$parent"
+            [[ "${#parents[@]}" == 1 ]] || return 1
+            parent="${parents[0]}"
+            status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$parent...$GITHUB_SHA" --jq .status)" || return 1
+            [[ "$status" == ahead || "$status" == identical ]] || return 1
+            diff="$(git diff --name-only --no-renames "$parent" "$head_sha")" || return 1
+            [[ "$diff" == .github/daylight/beta.json ]] || return 1
+            mode="$(git ls-tree "$head_sha" -- .github/daylight/beta.json | awk '{print $1}')"
+            [[ "$mode" == 100644 ]] || return 1
+            git show "$head_sha:.github/daylight/beta.json" > "$RUNNER_TEMP/head-beta.json" || return 1
+            cmp -s "$RUNNER_TEMP/head-beta.json" .github/daylight/beta.json || return 1
+            identity="$(git show -s --format='%an|%ae|%cn|%ce' "$head_sha")"
+            [[ "$identity" == 'github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com|github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com' ]]
+          }
+          open_prs="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
+            --head "$branch" --json number --jq length)"
+          if [[ "$open_prs" != 0 ]]; then
+            if [[ "$open_prs" != 1 ]]; then
+              echo "Multiple open proposals exist for $branch; manual review is required."
+              exit 1
+            fi
+            read -r pr_number pr_draft head_sha owner <<<"$(gh pr list --repo "$GITHUB_REPOSITORY" \
+              --state open --base main --head "$branch" \
+              --json number,isDraft,headRefOid,headRepositoryOwner \
+              --jq '.[0] | [.number, .isDraft, .headRefOid, .headRepositoryOwner.login] | @tsv')"
+            if [[ -z "$pr_number" || "$pr_draft" != true || "$owner" != Floorp-Projects ]]; then
+              echo "The open $branch proposal is not a same-repository draft; manual review is required."
+              exit 1
+            fi
+            if ! validate_proposal_head "$head_sha"; then
+              echo "The open $branch draft head does not reproduce the reviewed lock; not pushing or dispatching."
+              exit 1
+            fi
+            check_heads="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow daylight-os-tests.yml \
+              --branch "$branch" --event workflow_dispatch --limit 100 --json headSha --jq '.[].headSha')"
+            if ! grep -Fxq "$head_sha" <<<"$check_heads"; then
+              gh workflow run daylight-os-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+              echo "Resumed Daylight checks for the interrupted draft dispatch."
+            else
+              echo "Daylight checks were already dispatched for the validated draft head."
+            fi
+            exit 0
+          fi
+          closed_unmerged="$(gh pr list --repo "$GITHUB_REPOSITORY" --state closed --base main \
+            --head "$branch" --json mergedAt --jq '[.[] | select(.mergedAt == null)] | length')"
+          if [[ "$closed_unmerged" != 0 ]]; then
+            echo "A $branch proposal was closed without merging; not repeating the same major automatically."
+            exit 0
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" >/dev/null 2>&1; then
+            echo "$branch already exists without an open PR; manual review is required."
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/daylight-beta-pr.md" <<EOF_PR
+          ## Summary
+
+          - Propose the exact Firefox Beta source lock \`$DISPLAY_VERSION\` for Daylight only.
+          - The lock was composed from pinned Git objects without executing upstream source.
+          - Stable, the canonical Runtime lock, signing inputs, releases and update feeds are unchanged.
+
+          ## Review focus
+
+          - Reproduce the combined tree in CI and inspect upstream updater, signing and packaging changes.
+          - Confirm private verifier compatibility before merging. Native qualification is still required.
+          - This draft never requests signing or publication.
+          EOF_PR
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c core.fsmonitor= -c core.hooksPath=/dev/null \
+            -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push -q --no-verify --force-with-lease="refs/heads/$branch:" \
+            origin "HEAD:refs/heads/$branch"
+          gh pr create --repo "$GITHUB_REPOSITORY" --draft --base main --head "$branch" \
+            --title "$title" --body-file "$RUNNER_TEMP/daylight-beta-pr.md"
+          gh workflow run daylight-os-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"

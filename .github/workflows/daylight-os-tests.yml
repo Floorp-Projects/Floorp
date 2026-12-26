@@ -1,13 +1,20 @@
 name: Daylight signing contract tests
 on:
+  workflow_dispatch: {}
+  merge_group:
+    types: [checks_requested]
   pull_request:
     paths:
       - '.github/daylight/**'
       - '.github/patches/floorp-runtime/daylight/**'
+      - '.github/workflows/daylight-beta.yml'
       - '.github/workflows/daylight-candidate.yml'
       - '.github/workflows/daylight-cycle.yml'
       - '.github/workflows/daylight-deliver.yml'
+      - '.github/workflows/daylight-feed-signal.yml'
       - 'tools/experimental-candidate.ts'
+      - 'tools/src/experimental_candidate.ts'
+      - 'tools/src/experimental_candidate.test.ts'
       - '.github/workflows/daylight-os-*.yml'
 permissions:
   contents: read
@@ -25,3 +32,28 @@ jobs:
       - run: bash .github/daylight/test_mac.sh
       - run: bash -n .github/daylight/universal.sh
       - run: bash -n .github/daylight/inject.sh
+
+  beta-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Reproduce a proposed Firefox Beta tree without executing it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          path=.github/daylight/beta.json
+          if git cat-file -e "HEAD^1:$path"; then
+            git show "HEAD^1:$path" > "$RUNNER_TEMP/previous.json"
+            if cmp -s "$path" "$RUNNER_TEMP/previous.json"; then
+              echo "Daylight Beta lock is unchanged; beta.py verify returns before any network use."
+            else
+              python3 -B .github/daylight/beta.py verify "$RUNNER_TEMP/previous.json"
+            fi
+          else
+            python3 -B .github/daylight/beta.py verify bootstrap
+          fi

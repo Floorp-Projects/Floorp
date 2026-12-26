@@ -1,0 +1,187 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Signal approved Daylight update feed
+on:
+  workflow_run:
+    workflows: ["Deliver approved Daylight prerelease"]
+    types: [completed]
+    branches: [main]
+permissions: {}
+concurrency:
+  group: daylight-feed-signal
+  cancel-in-progress: false
+
+jobs:
+  verify_proof:
+    if: >-
+      github.repository_id == '437505831' &&
+      github.ref == 'refs/heads/main' && github.ref_protected == true &&
+      github.event.workflow_run.status == 'completed' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'schedule' &&
+      github.event.workflow_run.workflow_id == 461347241 &&
+      github.event.workflow_run.path == '.github/workflows/daylight-deliver.yml' &&
+      github.event.workflow_run.repository.id == 437505831 &&
+      github.event.workflow_run.head_repository.id == 437505831 &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    outputs:
+      proof: ${{ steps.proof.outputs.proof }}
+      release: ${{ steps.proof.outputs.release }}
+    steps:
+      - id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_REPOSITORY_ID: ${{ github.repository_id }}
+          CURRENT_REF: ${{ github.ref }}
+          CURRENT_REF_PROTECTED: ${{ github.ref_protected }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_STATUS: ${{ github.event.workflow_run.status }}
+          SOURCE_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
+          SOURCE_WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          SOURCE_PATH: ${{ github.event.workflow_run.path }}
+          SOURCE_REPOSITORY_ID: ${{ github.event.workflow_run.repository.id }}
+          SOURCE_HEAD_REPOSITORY_ID: ${{ github.event.workflow_run.head_repository.id }}
+          SOURCE_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SOURCE_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          python3 - <<'PY'
+          import http.client
+          import json
+          import os
+          import re
+
+          required = {
+              "CURRENT_REPOSITORY_ID": "437505831",
+              "CURRENT_REF": "refs/heads/main",
+              "CURRENT_REF_PROTECTED": "true",
+              "SOURCE_STATUS": "completed",
+              "SOURCE_CONCLUSION": "success",
+              "SOURCE_EVENT": "schedule",
+              "SOURCE_WORKFLOW_ID": "461347241",
+              "SOURCE_PATH": ".github/workflows/daylight-deliver.yml",
+              "SOURCE_REPOSITORY_ID": "437505831",
+              "SOURCE_HEAD_REPOSITORY_ID": "437505831",
+              "SOURCE_HEAD_BRANCH": "main",
+              "SOURCE_RUN_ATTEMPT": "1",
+          }
+          if any(os.environ.get(key) != expected for key, expected in required.items()):
+              raise SystemExit("Untrusted Daylight producer workflow run")
+          if not re.fullmatch(r"[0-9a-f]{40}", os.environ.get("SOURCE_HEAD_SHA", "")):
+              raise SystemExit("Untrusted Daylight producer revision")
+          try:
+              run_id = int(os.environ["SOURCE_RUN_ID"])
+          except (KeyError, ValueError):
+              raise SystemExit("Invalid Daylight producer run") from None
+          if run_id <= 0:
+              raise SystemExit("Invalid Daylight producer run")
+
+          connection = http.client.HTTPSConnection("api.github.com", 443, timeout=30)
+          try:
+              connection.request(
+                  "GET",
+                  f"/repos/Floorp-Projects/Floorp/actions/runs/{run_id}/artifacts?per_page=100",
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                      "User-Agent": "Floorp-Daylight-feed-signal/1.0",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              response = connection.getresponse()
+              payload = response.read(1024 * 1024)
+          finally:
+              connection.close()
+          if response.status != 200:
+              raise SystemExit(f"Could not inspect producer artifacts: HTTP {response.status}")
+          try:
+              inventory = json.loads(payload)
+          except json.JSONDecodeError:
+              raise SystemExit("Invalid producer artifact inventory") from None
+          artifacts = inventory.get("artifacts")
+          if (type(inventory.get("total_count")) is not int or type(artifacts) is not list or
+                  inventory["total_count"] != len(artifacts) or len(artifacts) > 100):
+              raise SystemExit("Incomplete producer artifact inventory")
+          proof = re.compile(r"daylight-feed-proof-v1-([1-9][0-9]*)\.json")
+          matches = []
+          for artifact in artifacts:
+              name = artifact.get("name") if type(artifact) is dict else None
+              match = proof.fullmatch(name or "")
+              if match:
+                  matches.append((artifact, match))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              if not matches:
+                  print("proof=false", file=output)
+                  print("release=", file=output)
+                  print("::notice title=Daylight update signal skipped::No non-expired proof artifact is present on this producer run.")
+                  raise SystemExit(0)
+              if len(matches) != 1:
+                  raise SystemExit("Ambiguous Daylight feed proof artifacts")
+              artifact, match = matches[0]
+              workflow_run = artifact.get("workflow_run") or {}
+              digest = artifact.get("digest") or ""
+              if (artifact.get("expired") is not False or
+                      type(artifact.get("id")) is not int or artifact["id"] <= 0 or
+                      type(artifact.get("size_in_bytes")) is not int or
+                      not 0 < artifact["size_in_bytes"] <= 64 * 1024 or
+                      not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or
+                      workflow_run.get("id") != run_id or
+                      workflow_run.get("repository_id") != 437505831 or
+                      workflow_run.get("head_repository_id") != 437505831 or
+                      workflow_run.get("head_branch") != "main" or
+                      workflow_run.get("head_sha") != os.environ["SOURCE_HEAD_SHA"]):
+                  raise SystemExit("Missing exact non-expired Daylight feed proof")
+              print("proof=true", file=output)
+              print("release=" + match.group(1), file=output)
+              print("Verified exact non-expired Daylight feed proof artifact", match.group(1))
+          PY
+
+  dispatch_signal:
+    needs: verify_proof
+    if: needs.verify_proof.outputs.proof == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Dispatch fixed keyless Daylight consumer workflow
+        env:
+          UPDATE_SERVER_TOKEN: ${{ secrets.UPDATE_SERVER_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import http.client
+          import os
+
+          token = os.environ.get("UPDATE_SERVER_TOKEN", "")
+          if not token:
+              print("::error title=Daylight update signal unavailable::Repository secret UPDATE_SERVER_TOKEN is missing. Restore the existing Stable updater token for Floorp-Projects/Floorp-Updates. The immutable release proof remains valid, the protected schedule remains the independent repair path, and no backfill was attempted.")
+              raise SystemExit(1)
+          body = b'{"ref":"main"}'
+          connection = http.client.HTTPSConnection("api.github.com", 443, timeout=30)
+          try:
+              connection.request(
+                  "POST",
+                  "/repos/Floorp-Projects/Floorp-Updates/actions/workflows/daylight-updates.yml/dispatches",
+                  body=body,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": "Bearer " + token,
+                      "Content-Length": str(len(body)),
+                      "Content-Type": "application/json; charset=utf-8",
+                      "User-Agent": "Floorp-Daylight-feed-signal/1.0",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              response = connection.getresponse()
+              response.read(4096)
+          finally:
+              connection.close()
+          if response.status != 204:
+              print(f"::error title=Daylight update signal dispatch failed::UPDATE_SERVER_TOKEN dispatch was denied with HTTP {response.status}. Restore the existing Stable updater token's workflow-dispatch access to Floorp-Projects/Floorp-Updates. The immutable release proof remains valid, the protected schedule remains the independent repair path, and no backfill was attempted.")
+              raise SystemExit(1)
+          print("::notice title=Daylight update signal sent::Requested the fixed Floorp-Updates daylight-updates.yml workflow on main with no inputs.")
+          PY

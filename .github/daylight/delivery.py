@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Bind one scheduled release to a member-approved detached MAR receipt."""
 import base64
+import io
 from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
@@ -12,15 +13,42 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.parse
+import urllib.request
 
 import cycle
 import fortnight as release
 import full_mar
+import release_feed
+import update_feed
 from check import PINS, REPO, require
 
 CERT = Path(__file__).resolve().parents[1] / "patches/floorp-runtime/daylight/floorp-daylight-primary.der"
 METADATA = "candidate-metadata.json"
 REQUEST = "daylight-request-id"
+
+RECORD_SCHEMA = "floorp-daylight-delivery-record-v1"
+
+
+def plan_record(plan, feed):
+    require(type(plan) is dict and type(feed) is dict, "Invalid delivery record input")
+    return {
+        "schema": RECORD_SCHEMA,
+        "release_plan": plan,
+        "update_feed": feed,
+    }
+
+
+def split_plan_record(record):
+    require(type(record) is dict, "Invalid delivery record")
+    if record.get("schema") != RECORD_SCHEMA:
+        require(type(record.get("release")) is int, "Invalid delivery record")
+        return record, None
+    require(set(record) == {"schema", "release_plan", "update_feed"} and
+            type(record["release_plan"]) is dict and type(record["update_feed"]) is dict and
+            record["update_feed"].get("schema") == update_feed.SCHEMA,
+            "Invalid delivery record")
+    return record["release_plan"], record["update_feed"]
 
 
 def sha(data):
@@ -76,6 +104,98 @@ def inventory(root):
     return files
 
 
+def automatic_feed(plan, feed):
+    """Return the approved canonical release-feed bytes, or None for a historical six-asset record."""
+    require(type(plan) is dict and type(feed) is dict, "Invalid approved release feed")
+    update_feed.validate(feed)
+    require(plan.get("tag") == feed.get("tag"), "Delivery record tag mismatch")
+    files = plan.get("files")
+    require(type(files) is dict, "Invalid approved release inventory")
+    if files.keys() == release.FILES:
+        return None
+    require(files.keys() == release.FILES | {release_feed.ASSET},
+            "Automatic release requires exactly six product assets and daylight-update-feed.json")
+    products = {name: files[name] for name in release.FILES}
+    raw = release_feed.build(plan["release"], plan["commit"], products, feed)
+    row = files[release_feed.ASSET]
+    require(type(row) is list and len(row) == 3 and type(row[0]) is int and row[0] > 0 and
+            row[1] == len(raw) and row[2] == "sha256:" + sha(raw),
+            "Approved release feed asset does not match the delivery record")
+    return raw
+
+
+def trusted_proof_run(run):
+    try:
+        return (
+            run["status"] == "completed" and run["conclusion"] == "success" and
+            run["event"] == "schedule" and run["path"] == ".github/workflows/daylight-deliver.yml" and
+            run["workflow_id"] == 461347241 and run["run_attempt"] == 1 and
+            run["repository"]["id"] == run["head_repository"]["id"] == 437505831 and
+            run["head_branch"] == "main" and re.fullmatch(r"[0-9a-f]{40}", run["head_sha"])
+        )
+    except (KeyError, TypeError):
+        return False
+
+
+def proof_status(plan, raw):
+    release_feed.validate(raw)
+    expected_size = len(raw)
+    expected_digest = "sha256:" + sha(raw)
+    name = release_feed.proof_name(plan["release"])
+    page = release.api(f"actions/artifacts?name={name}&per_page=100")
+    require(page["total_count"] == len(page["artifacts"]), "Incomplete proof inventory")
+    current = []
+    expired = False
+    for item in page["artifacts"]:
+        require(item.get("name") == name, "Unexpected proof artifact")
+        try:
+            run_id = int(item["workflow_run"]["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        run = release.api(f"actions/runs/{run_id}")
+        if not trusted_proof_run(run):
+            continue
+        require(item.get("digest") == expected_digest and item.get("size_in_bytes") == expected_size,
+                "Conflicting Daylight feed proof")
+        if item.get("expired"):
+            expired = True
+        else:
+            current.append(item)
+    require(len(current) <= 1, "Ambiguous Daylight feed proof")
+    if current:
+        return "current"
+    if expired:
+        return "expired"
+    return "missing"
+
+
+def record_proof_state(record):
+    plan, feed = split_plan_record(record)
+    if feed is None:
+        return "none"
+    raw = automatic_feed(plan, feed)
+    if raw is None:
+        return "unapproved"
+    return proof_status(plan, raw)
+
+
+def download_public_feed(tag, *, opener=None):
+    release.version(tag)
+    asset = urllib.parse.quote(release_feed.ASSET, safe="")
+    token = urllib.parse.quote(tag, safe="")
+    url = f"https://github.com/{REPO}/releases/download/{token}/{asset}"
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "Floorp-Daylight-release-feed-verifier/1.0"}
+    )
+    opener = opener or urllib.request.urlopen
+    with opener(request, timeout=30) as response:
+        status = getattr(response, "status", 200)
+        raw = response.read(release_feed.LIMIT + 1)
+    require(status == 200, "Public release feed download failed")
+    require(len(raw) <= release_feed.LIMIT, "Public release feed exceeds 64 KiB")
+    return raw
+
+
 def request(root, version, previous, run, artifact):
     meta = (root / METADATA).read_bytes()
     product = json.loads(meta)
@@ -117,8 +237,9 @@ def prepare(tmp):
 
 
 def release_notes(key, commit, files):
-    return ("Experimental Daylight build. Manual downloads only. Apple platform passkeys "
-             "are temporarily unavailable on macOS.\n\nDaylight approval `" + key + "` for `" + commit + "`\n\n" +
+    return ("Experimental Daylight build. Update offers are limited to platforms with verified "
+             "compatible signed MARs. Apple platform passkeys are temporarily unavailable on macOS.\n\n" +
+             "Daylight approval `" + key + "` for `" + commit + "`\n\n" +
              "\n".join(f"- `{name}` {digest}" for name, (_, digest) in sorted(files.items())))
 
 
@@ -142,27 +263,35 @@ def reconcile(tmp, last):
         artifact = cycle.exact(run, {name: item}, name)
         folder = tmp / ("review-" + str(artifact["id"]))
         full_mar.extract(artifact, run, {"plan.json"}, folder)
-        plan = json.loads((folder / "plan.json").read_bytes())
-        require(plan["release"] == last["id"] and (not verified or verified == plan),
+        record = json.loads((folder / "plan.json").read_bytes())
+        plan, _feed = split_plan_record(record)
+        require(plan["release"] == last["id"] and (not verified or verified == record),
                 "Conflicting delivery records")
-        verified = plan
+        verified = record
     if verified:
-        prior = release.api(f"releases/{int(verified['previous'])}")
+        plan, _feed = split_plan_record(verified)
+        prior = release.api(f"releases/{int(plan['previous'])}")
         require(prior["prerelease"] and prior["immutable"] and
-                release.proposal(prior, last, published=True) == verified,
+                release.proposal(prior, last, published=True, optional_feed=True) == plan,
                 "Published release differs from the delivery record")
-        release.check_public(prior, verified)
+        release.check_public(prior, plan, optional_feed=True)
         require(release.stable()[0] != last["id"], "Daylight became Latest")
     elif "Daylight approval `" in (last.get("body") or ""):
         raise ValueError("Missing delivery record during recovery window")
+    return verified
 
 
 def lookup(tmp):
     last, due = release.previous()
     now = datetime.now(timezone.utc)
+    record = None
     if now < due - timedelta(days=13):
-        reconcile(tmp, last)
+        record = reconcile(tmp, last)
     if now < due:
+        if record:
+            state = record_proof_state(record)
+            recovery = state if state in {"missing", "expired"} else None
+            return {"recovery": recovery, "proof_state": state}
         return
     run = cycle.previous_build(due)
     if not run or run["status"] != "completed":
@@ -176,8 +305,9 @@ def lookup(tmp):
     return last, run, candidate, key
 
 
-def stage(last, tag, commit, key, root):
+def stage(last, tag, commit, key, root, feed):
     files = inventory(root)
+    update_feed.validate(feed)
     notes = release_notes(key, commit, files)
     fields = dict(tag_name=tag, target_commitish=commit, name="Floorp Daylight " + tag[1:],
                   body=notes, prerelease=True, draft=True)
@@ -194,29 +324,43 @@ def stage(last, tag, commit, key, root):
             ["gh", "api", "--method", "POST", f"repos/{REPO}/releases", "--input", "-"],
             input=canonical(dict(fields, make_latest="false")), stderr=subprocess.DEVNULL)))
     draft, = drafts
-    path = f"releases/{int(draft['id'])}"
-    for name in [*files, None]:
+    release_id = int(draft["id"])
+    feed_bytes = release_feed.build(release_id, commit, files, feed)
+    expected = dict(files)
+    expected[release_feed.ASSET] = [len(feed_bytes), "sha256:" + sha(feed_bytes)]
+    path = f"releases/{release_id}"
+
+    def upload(name, stream, size, content_type):
+        connection = http.client.HTTPSConnection("uploads.github.com", timeout=300)
+        try:
+            asset = urllib.parse.quote(name, safe="")
+            connection.request("POST", f"/repos/{REPO}/{path}/assets?name={asset}", stream,
+                               {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                                "Content-Type": content_type,
+                                "Content-Length": str(size)})
+            require(connection.getresponse().status == 201, "Asset upload failed")
+        finally:
+            connection.close()
+
+    for name in [*files, release_feed.ASSET, None]:
         draft = release.api(path)
         require(all(draft[k] == v for k, v in fields.items()), "Foreign draft")
         existing = {a["name"]: [a["size"], a["digest"]] for a in draft["assets"]}
         require(len(existing) == len(draft["assets"]) and
-                all(files.get(k) == v for k, v in existing.items()), "Unexpected asset")
+                all(expected.get(k) == v for k, v in existing.items()), "Unexpected asset")
         if name and name not in existing:
-            with (root / name).open("rb") as stream:
-                upload = http.client.HTTPSConnection("uploads.github.com", timeout=300)
-                try:
-                    upload.request("POST", f"/repos/{REPO}/{path}/assets?name={name}", stream,
-                                   {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
-                                    "Content-Type": "application/octet-stream",
-                                    "Content-Length": str(files[name][0])})
-                    require(upload.getresponse().status == 201, "Asset upload failed")
-                finally:
-                    upload.close()
-    return release.proposal(last, draft)
+            if name == release_feed.ASSET:
+                upload(name, io.BytesIO(feed_bytes), len(feed_bytes), "application/json")
+            else:
+                with (root / name).open("rb") as stream:
+                    upload(name, stream, files[name][0], "application/octet-stream")
+    return release.proposal(last, draft, feed_asset=True)
 
 
 def prepare_draft(tmp):
-    last, run, artifact, key = lookup(tmp)
+    found = lookup(tmp)
+    require(type(found) is tuple, "No approved Daylight candidate is due")
+    last, run, artifact, key = found
     require(key == os.environ["REQUEST_ID"] and not json.loads(release.APPROVAL.read_bytes()),
             "Changed request or manual plan")
     receipt = json.loads((tmp / "receipt.json").read_bytes())
@@ -224,18 +368,76 @@ def prepare_draft(tmp):
             "Wrong receipt")
     root = tmp / "payload"
     full_mar.extract(artifact, run, release.FILES | {METADATA}, root)
-    version = json.loads((root / METADATA).read_bytes())["sources"]["linux"]["machineVersion"]
+    metadata = json.loads((root / METADATA).read_bytes())
+    version = metadata["sources"]["linux"]["machineVersion"]
     tag = "v" + version
     require(release.version(tag) > release.version(last["tag_name"]) and
             sha(request(root, version, last["id"], run, artifact)) == key, "Approval mismatch")
     for target, signature in receipt["signatures"].items():
         path = root / f"floorp-daylight-{target}-full.mar"
         path.write_bytes(assemble(preimage(path.read_bytes()), signature))
+    for target in full_mar.FILES:
+        path = root / f"floorp-daylight-{target}-full.mar"
+        full_mar.require_mar_version(path, target, full_mar.metadata_version(metadata["sources"][target]))
     head = os.environ["GITHUB_SHA"]
     release.preflight(head, dict(commit=run["head_sha"], tag=tag))
-    plan = stage(last, tag, run["head_sha"], key, root)
-    (tmp / "plan.json").write_bytes(canonical(plan))
+    feed = update_feed.build(metadata, tag, root)
+    plan = stage(last, tag, run["head_sha"], key, root, feed)
+    (tmp / "plan.json").write_bytes(canonical(plan_record(plan, feed)))
     cycle.emit(release=plan["release"])
+
+
+def feed_preflight():
+    expected = dict(
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_REPOSITORY_ID="437505831",
+        GITHUB_REF="refs/heads/main",
+        GITHUB_REF_PROTECTED="true",
+        GITHUB_EVENT_NAME="schedule",
+        GITHUB_RUN_ATTEMPT="1",
+        GITHUB_WORKFLOW_REF=REPO + "/.github/workflows/daylight-deliver.yml@refs/heads/main",
+    )
+    require(all(os.getenv(key) == value for key, value in expected.items()),
+            "Protected schedule only")
+    head = os.environ.get("GITHUB_SHA", "")
+    require(re.fullmatch("[0-9a-f]{40}", head), "Missing workflow revision")
+    require(release.api("branches/main")["commit"]["sha"] == head, "Stale workflow revision")
+    for workflow in release.STABLE_WORKFLOWS:
+        require(not release.active_workflow(workflow), "Stable has priority")
+
+
+def publish_proof(tmp):
+    last, due = release.previous()
+    require(datetime.now(timezone.utc) < due - timedelta(days=13),
+            "Outside the Daylight proof recovery window")
+    feed_preflight()
+    record = reconcile(tmp, last)
+    require(record, "Missing approved delivery record")
+    plan, feed = split_plan_record(record)
+    require(feed is not None, "Approved delivery record has no update feed")
+    raw = automatic_feed(plan, feed)
+    require(raw is not None,
+            "Approved release has no immutable daylight-update-feed.json asset; no backfill")
+    state = proof_status(plan, raw)
+    digest = sha(raw)
+    if state == "current":
+        cycle.emit(proof_needed="false", proof_state=state, proof_digest=digest)
+        print("Current Daylight feed proof already exists")
+        return
+    require(state in {"missing", "expired"}, "Unexpected proof state")
+    require(download_public_feed(plan["tag"]) == raw,
+            "Public immutable release feed differs from the approved delivery record")
+    path = tmp / release_feed.proof_name(plan["release"])
+    require(not path.is_symlink(), "Unsafe proof output path")
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        require(path.read_bytes() == raw, "Existing proof output differs")
+    else:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(raw)
+    cycle.emit(proof_needed="true", proof_state=state, proof_digest=digest, proof_path=str(path))
+    print("Prepared exact Daylight feed proof", state)
 
 
 if __name__ == "__main__":
@@ -245,8 +447,13 @@ if __name__ == "__main__":
         prepare(tmp)
     elif task == "lookup":
         found = lookup(tmp)
-        if found:
-            cycle.emit(request=found[-1])
+        if type(found) is dict:
+            cycle.emit(update_recovery="true" if found["recovery"] else "false",
+                       proof_state=found["proof_state"])
+        elif found:
+            cycle.emit(request=found[-1], update_recovery="false", proof_state="none")
+        else:
+            cycle.emit(update_recovery="false", proof_state="none")
     elif task == "receipt":
         result = cycle.receipt(os.environ["REQUEST_ID"])
         if result:
@@ -257,8 +464,12 @@ if __name__ == "__main__":
     elif task == "stage":
         prepare_draft(tmp)
     elif task == "publish":
-        plan = json.loads((tmp / "plan.json").read_bytes())
+        record = json.loads((tmp / "plan.json").read_bytes())
+        plan, _feed = split_plan_record(record)
         require(not json.loads(release.APPROVAL.read_bytes()), "Manual plan present")
-        release.run(datetime.now(timezone.utc), plan, os.environ["GITHUB_SHA"], True)
+        release.run(datetime.now(timezone.utc), plan, os.environ["GITHUB_SHA"], True, feed_asset=True)
+        cycle.emit(published="true")
+    elif task == "proof":
+        publish_proof(tmp)
     else:
         raise SystemExit("Unknown task")
