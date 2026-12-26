@@ -74,6 +74,15 @@ interface BuildOptions {
   bundledTrial?: boolean;
   /** Channel-specific machine version used by packaged candidate builds. */
   machineVersion?: string;
+  featureHostStarlight?: string;
+}
+
+function featureHostStarlightValue(value: string | undefined): string {
+  if (value === undefined || value === "false") return "false";
+  if (value === "true") return "true";
+  throw new Error(
+    'NORA_FEATURE_HOST_STARLIGHT must be exactly "true" or "false" when set.',
+  );
 }
 
 export function buildPlan(
@@ -109,6 +118,11 @@ export function buildPlan(
 
   const version = options.machineVersion ?? packageVersion();
   const deno = options.executable ?? Deno.execPath();
+  const featureHostStarlight = featureHostStarlightValue(
+    options.featureHostStarlight,
+  );
+  const featureHostStarlightEnv =
+    `--env.NORA_FEATURE_HOST_STARLIGHT=${featureHostStarlight}`;
 
   const devCommands: CommandTuple[] = [
     [
@@ -129,6 +143,7 @@ export function buildPlan(
         `--env.MODE=${buildMode}`,
         `--env.__BUILDID2__=${buildid2}`,
         `--env.__VERSION2__=${version}`,
+        featureHostStarlightEnv,
       ],
       path.join(PROJECT_ROOT, "bridge/loader-modules"),
     ],
@@ -273,6 +288,7 @@ export function buildPlan(
         `--env.MODE=${buildMode}`,
         `--env.__BUILDID2__=${buildid2}`,
         `--env.__VERSION2__=${version}`,
+        featureHostStarlightEnv,
       ],
       path.join(PROJECT_ROOT, "bridge/loader-modules"),
     ],
@@ -313,6 +329,7 @@ export async function run(
       executable,
       packagedQaFlag: Deno.env.get("FLOORP_PACKAGED_QA"),
       qaModules: Deno.env.get("FLOORP_QA_TEST_MODULES"),
+      featureHostStarlight: Deno.env.get("NORA_FEATURE_HOST_STARLIGHT"),
     },
   );
   logger.info(`Building features with mode=${mode}`);

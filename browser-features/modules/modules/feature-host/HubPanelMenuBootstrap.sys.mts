@@ -10,24 +10,24 @@ import {
 import {
   HUB_MENU_FEATURE_PREF_DEFAULT,
   HUB_MENU_MANUAL_HOST_PREF_DEFAULT,
-  selectHubPanelMenuStartupMode,
 } from "./HubPanelMenuStartupSelection.ts";
+import {
+  FEATURE_HOST_STARLIGHT_HUB_PANEL_MENU_DISABLE_PREF,
+} from "./FeatureHostRuntimeGate.ts";
+import { evaluateCurrentFeatureHostRuntimeGate } from "./FeatureHostRuntimeGate.sys.mts";
 import { isCandidateFeatureWindow } from "./WindowIdentity.sys.mts";
+import { HUB_PANEL_MENU_FEATURE_ID } from "./HubPanelMenuCommand.ts";
 
-const STARTUP_SELECTION = featureRecovery.blocked ||
-    (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test")
-  ? "legacy"
-  : selectHubPanelMenuStartupMode(
-    Services.prefs.getStringPref("nora.startup.mode", ""),
-    Services.prefs.getBoolPref(
-      "nora.dev.hub_menu_feature",
-      HUB_MENU_FEATURE_PREF_DEFAULT,
-    ),
-    Services.prefs.getBoolPref(
-      "nora.dev.hub_menu_manual_host",
-      HUB_MENU_MANUAL_HOST_PREF_DEFAULT,
-    ),
-  );
+const STARTUP_GATE = evaluateCurrentFeatureHostRuntimeGate({
+  featureId: HUB_PANEL_MENU_FEATURE_ID,
+  featureEnabledPref: "nora.dev.hub_menu_feature",
+  featureEnabledDefault: HUB_MENU_FEATURE_PREF_DEFAULT,
+  manualHostPref: "nora.dev.hub_menu_manual_host",
+  manualHostDefault: HUB_MENU_MANUAL_HOST_PREF_DEFAULT,
+  starlightDisabledPref: FEATURE_HOST_STARLIGHT_HUB_PANEL_MENU_DISABLE_PREF,
+  recoveryBlocked: featureRecovery.blocked,
+});
+const STARTUP_SELECTION = STARTUP_GATE.startupSelection;
 
 let hostStartup: Promise<M0FeatureHost> | null = null;
 
@@ -45,7 +45,8 @@ export function initializeHubPanelMenuFeature() {
 }
 
 export function usesExperimentalHubPanelMenu(window: Window): boolean {
-  return STARTUP_SELECTION !== "legacy" && isCandidateFeatureWindow(window);
+  return (STARTUP_SELECTION === "pinned" || STARTUP_SELECTION === "manual") &&
+    isCandidateFeatureWindow(window);
 }
 
 export function registerHubPanelMenuAdapter(

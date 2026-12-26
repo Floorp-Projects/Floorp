@@ -48,6 +48,34 @@ Deno.test("only an explicit test assembly enables the bundled startup loader", (
   }
 });
 
+Deno.test("the Starlight FeatureHost compile target is explicit, validated and false by default", () => {
+  for (const mode of ["production", "dev", "test"] as const) {
+    const { commands } = buildPlan(mode, "fixed");
+    const modules = commands.find(([, dir]) =>
+      basename(dir) === "loader-modules"
+    );
+    assert(modules, "loader-modules build exists");
+    assert(
+      modules[0].includes("--env.NORA_FEATURE_HOST_STARLIGHT=false"),
+      `default false in ${mode}: ${modules[0].join(" ")}`,
+    );
+  }
+
+  const enabled = buildPlan("production", "fixed", {
+    featureHostStarlight: "true",
+  }).commands.find(([, dir]) => basename(dir) === "loader-modules");
+  assert(enabled);
+  assert(enabled[0].includes("--env.NORA_FEATURE_HOST_STARLIGHT=true"));
+
+  for (const invalid of ["1", "TRUE", "yes", ""]) {
+    assertThrows(
+      () => buildPlan("production", "fixed", { featureHostStarlight: invalid }),
+      Error,
+      "NORA_FEATURE_HOST_STARLIGHT",
+    );
+  }
+});
+
 Deno.test("trial build includes the local pages, browser chrome and Core in one test tree", () => {
   const { commands, usePackagedAssets, packagedQa } = buildPlan(
     "test",
@@ -72,6 +100,7 @@ Deno.test("trial build includes the local pages, browser chrome and Core in one 
     "--env.MODE=test",
     "--env.__BUILDID2__=fixed",
     "--env.__VERSION2__=" + packageVersion(),
+    "--env.NORA_FEATURE_HOST_STARLIGHT=false",
   ]);
   const chrome = builds.get("loader-features");
   assert(chrome && chrome[2].endsWith("vite-build.ts"));

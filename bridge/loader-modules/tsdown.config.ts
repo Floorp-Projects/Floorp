@@ -8,6 +8,7 @@ export default defineConfig({
   outDir: "_dist",
   format: "esm",
   target: "esnext",
+  define: { "import.meta.env.NORA_FEATURE_HOST_STARLIGHT": "undefined" },
   external: /^resource:\/\/|^chrome:\/\//,
   plugins: [genJarmnPlugin("resource", "noraneko", "resource")],
 });
