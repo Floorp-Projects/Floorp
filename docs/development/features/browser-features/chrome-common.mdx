@@ -1,7 +1,7 @@
 ---
 title: "Common Chrome Feature Catalog"
 sidebar_label: "Common Chrome"
-floorp_commit: "d63287a47fedee13db50dd4da56798400da392c6"
+floorp_commit: "51ad659e965b646dbbfdb67b5080389227835878"
 generated: true
 ---
 # Common Chrome Feature Catalog
@@ -26,7 +26,7 @@ Common chrome features are discovered from `browser-features/chrome/common/mod.t
 | idle-memory-reclaim | `browser-features/chrome/common/idle-memory-reclaim/index.ts` | `default class IdleMemoryReclaim`, `init` | Owns the idle memory reclaim feature through the IdleMemoryReclaim chrome component. |
 | keyboard-shortcut | `browser-features/chrome/common/keyboard-shortcut/index.ts` | `default class KeyboardShortcut`, `init` | Owns the keyboard shortcut feature through the KeyboardShortcut chrome component and wires `service`, `config`. |
 | modal-parent | `browser-features/chrome/common/modal-parent/index.ts` | `default class ModalParent`, `init` | Owns the modal parent feature through the ModalParent chrome component and wires `modalManager`, `modalElement`, `data/data`. |
-| mouse-gesture | `browser-features/chrome/common/mouse-gesture/index.ts` | `default class MouseGesture`, `init` | Owns the mouse gesture feature through the MouseGesture chrome component and wires `service`, `config`, `components/GestureDisplay`. |
+| mouse-gesture | `browser-features/chrome/common/mouse-gesture/index.ts` | `default class MouseGesture`, `init` | Owns the mouse gesture feature through the MouseGesture chrome component and wires `context-menu-extension-control`, `context-menu-migration`, `service`. |
 | panel-sidebar | `browser-features/chrome/common/panel-sidebar/index.ts` | `default class PanelSidebar`, `init` | Owns the panel sidebar feature through the PanelSidebar chrome component and wires `components/panel-sidebar`, `components/sidebar`, `components/sidebar-contextMenu`. |
 | private-container | `browser-features/chrome/common/private-container/index.ts` | `default class PrivateContainer`, `init` | Owns the private container feature through the PrivateContainer chrome component and wires `browser-private-container`, `context-menu`. |
 | profile-manager | `browser-features/chrome/common/profile-manager/index.ts` | `default class ProfileManager`, `init` | Owns the profile manager feature through the ProfileManager chrome component and wires `service`. |
