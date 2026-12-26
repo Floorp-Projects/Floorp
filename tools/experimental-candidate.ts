@@ -81,7 +81,7 @@ function requireIniIdentity(
   }
 }
 
-async function unpackApprovedRuntime(
+export async function unpackApprovedRuntime(
   input: string,
   workspace: string,
   pin: PrivateCandidatePin,
@@ -164,7 +164,7 @@ async function unpackApprovedRuntime(
   return { floorp, appRoot, source };
 }
 
-async function assembleProductFiles(
+export async function assembleProductFiles(
   floorp: string,
   pin: ProductPin,
   machineVersion: string,
@@ -290,7 +290,7 @@ export async function assembleDaylightProduct(
   return version;
 }
 
-async function provePrivateBuild(
+export async function provePrivateBuild(
   floorp: string,
   pin: ProductPin,
   machineVersion: string,
