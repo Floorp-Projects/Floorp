@@ -227,6 +227,8 @@ class Beta(unittest.TestCase):
 WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/daylight-beta.yml"
 GIT = shutil.which("git") or "/usr/bin/git"
 BRANCH = "bot/daylight-beta-164"
+CREATE_STEP = "Create draft review PR"
+REF = "refs/heads/" + BRANCH
 
 
 def workflow_script(name):
@@ -279,24 +281,46 @@ class WorkflowShell(unittest.TestCase):
         self.make_objects()
         self.make_repo()
 
+    def git_env(self):
+        return {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+
     def dg(self, repo, *args, check=True, input=None):
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1",
-               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
         r = subprocess.run([GIT, "-C", str(repo), *args], input=input, text=True,
-                           capture_output=True, env=env)
+                           capture_output=True, env=self.git_env())
         if check and r.returncode:
             raise AssertionError("git failed: " + " ".join(args) + "\n" + r.stderr)
         return r.stdout.strip()
 
     def bare(self, *args):
-        return subprocess.check_output([GIT, "--git-dir", str(self.remote), *args], text=True).strip()
+        return subprocess.check_output([GIT, "--git-dir", str(self.remote), *args],
+                                       text=True, env=self.git_env()).strip()
+
+    def show_bytes(self, spec):
+        return subprocess.check_output([GIT, "-C", str(self.repo), "show", spec], env=self.git_env())
 
     def install_stubs(self):
-        gitstub = """#!/usr/bin/env python3
-import json,os,re,sys
+        gitstub = r"""#!/usr/bin/env python3
+import json,os,re,subprocess,sys
 args=sys.argv[1:]
-safe=[re.sub(r'(extraheader=).*',r'\\1<redacted>',x) for x in args]
-with open(os.environ['GIT_LOG'],'a') as f: f.write(json.dumps(safe)+'\\n')
+safe=[re.sub(r'(extraheader=).*',r'\1<redacted>',x) for x in args]
+with open(os.environ['GIT_LOG'],'a') as f: f.write(json.dumps(safe)+'\n')
+joined=' '.join(args)
+fail=os.environ.get('GIT_FAIL','')
+if fail and fail in joined:
+ print('forced git transport failure',file=sys.stderr); sys.exit(1)
+mode=os.environ.get('LS_REMOTE_MODE','')
+if mode and 'ls-remote' in args:
+ if mode=='empty0': sys.exit(0)
+ if mode=='junk2': print('junk'); sys.exit(2)
+ print('unknown ls-remote mode',file=sys.stderr); sys.exit(1)
+if 'push' in args: print('remote: create-pull-request hint',file=sys.stderr)
+if 'push' in args and os.environ.get('RACE_BRANCH'):
+ b=os.environ['RACE_BRANCH']; ref='refs/heads/'+b
+ r=subprocess.run([REAL_GIT,'--git-dir',os.environ['REMOTE'],'rev-parse','--verify',ref],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+ if r.returncode:
+  sha=os.environ.get('RACE_HEAD') or subprocess.check_output([REAL_GIT,'rev-parse','HEAD'],text=True).strip()
+  subprocess.check_call([REAL_GIT,'push','-q',os.environ['REMOTE'],sha+':'+ref],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 mp={'https://github.com/mozilla-firefox/firefox.git':os.environ['MOZILLA_REMOTE'],
  'https://github.com/Floorp-Projects/Floorp-Runtime.git':os.environ['RUNTIME_REMOTE']}
 args=[mp.get(x,x) for x in args]
@@ -312,7 +336,10 @@ a=sys.argv[1:]
 def save(): json.dump(S,open(P,'w'))
 def val(x): return a[a.index(x)+1] if x in a else ''
 def die(): sys.exit(1)
-if S.get('fail') and S['fail'] in ' '.join(a): die()
+joined=' '.join(a)
+if S.get('fail') and S['fail'] in joined: die()
+for key,out in S.get('out',{}).items():
+ if key in joined: print(out); sys.exit(0)
 def anc(x,y,repo=None):
  c=['git']+(['--git-dir',repo] if repo else [])+['merge-base','--is-ancestor',x,y]
  return subprocess.run(c,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
@@ -322,7 +349,7 @@ def compare(x,y,repo=None):
  if anc(y,x,repo): return 'behind'
  return 'diverged'
 def prs():
- return [p for p in S['prs'] if p.get('state','open')==val('--state') and p['base']==val('--base') and p['head']==val('--head')]
+ return [p for p in S['prs'] if p.get('_state',p.get('state','open'))==val('--state') and p['base']==val('--base') and p['head']==val('--head')]
 if a[:1]==['api']:
  pos=[]; skip=False
  for x in a[1:]:
@@ -350,41 +377,27 @@ if a[:1]==['api']:
  if '/compare/' in path:
   x,y=path.split('/compare/',1)[1].split('...',1)
   status=compare(x,y)
-  print(status if jq else json.dumps({'status':status})); sys.exit(0)
- if '/git/ref/heads/' in path:
-  b=path.split('/git/ref/heads/',1)[1]
-  r=subprocess.run(['git','--git-dir',os.environ['REMOTE'],'rev-parse','--verify','refs/heads/'+b],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-  if r.returncode: die()
-  print(json.dumps({'ref':'refs/heads/'+b})); sys.exit(0)
+  print(status); sys.exit(0)
  die()
 if a[:2]==['pr','list']:
  rows=prs(); jq=val('--jq')
- if jq=='length': print(len(rows)); sys.exit(0)
  if 'select(.mergedAt == null)' in jq: print(sum(p.get('mergedAt') is None for p in rows)); sys.exit(0)
- if rows:
-  p=rows[0]; out=[]
-  for f in val('--json').split(','):
-   v=p['owner'] if f=='headRepositoryOwner' else p.get(f)
-   out.append(str(v).lower() if isinstance(v,bool) else str(v))
-  print('\t'.join(out))
- sys.exit(0)
+ if 'length as $n' in jq:
+  if len(rows)!=1: print(len(rows)); sys.exit(0)
+  p=rows[0]
+  if type(p.get('number')) is not int: print(1); sys.exit(0)
+  row=[p.get('number',''),str(p.get('state','')).lower(),str(p.get('isDraft')).lower(),
+       str(p.get('isCrossRepository',False)).lower(),p.get('headRefOid',''),p.get('owner',''),p.get('repo','Floorp')]
+  print('1\t'+'\t'.join(map(str,row))); sys.exit(0)
+ die()
 if a[:2]==['pr','create']:
  b=val('--head')
  sha=subprocess.check_output(['git','--git-dir',os.environ['REMOTE'],'rev-parse','refs/heads/'+b],text=True).strip()
  body=open(val('--body-file')).read() if '--body-file' in a else ''
- p={'number':len(S['prs'])+1,'state':'open','isDraft':'--draft' in a,'base':val('--base'),'head':b,
-    'headRefOid':sha,'owner':'Floorp-Projects','mergedAt':None,'body':body,'title':val('--title')}
+ p={'number':len(S['prs'])+1,'state':'open','isDraft':'--draft' in a,'isCrossRepository':False,
+    'base':val('--base'),'head':b,'headRefOid':sha,'owner':'Floorp-Projects','repo':'Floorp',
+    'mergedAt':None,'body':body,'title':val('--title')}
  S['prs'].append(p); save(); print('created'); sys.exit(0)
-if a[:2]==['workflow','run']:
- b=val('--ref')
- sha=subprocess.check_output(['git','--git-dir',os.environ['REMOTE'],'rev-parse','refs/heads/'+b],text=True).strip()
- S['runs'].append({'workflow':a[2],'ref':b,'event':'workflow_dispatch','headSha':sha}); save(); sys.exit(0)
-if a[:2]==['run','list']:
- rows=[r for r in reversed(S['runs']) if r['workflow']==val('--workflow') and r['ref']==val('--branch') and r['event']==val('--event')]
- if val('--commit'): rows=[r for r in rows if r['headSha']==val('--commit')]
- rows=rows[:int(val('--limit') or 20)]
- for r in rows: print(r['headSha'])
- sys.exit(0)
 die()
 '''
         for name, data in (("git", gitstub), ("gh", ghstub)):
@@ -507,8 +520,7 @@ die()
             self.dg(self.repo, "restore", "-q", ".")
         for name in (BRANCH, "scratch"):
             self.dg(self.repo, "branch", "-q", "-D", name, check=False)
-        data = subprocess.check_output([GIT, "-C", str(self.repo), "show",
-                                        "HEAD:.github/daylight/beta.json"])
+        data = self.show_bytes("HEAD:.github/daylight/beta.json")
         (self.repo / ".github/daylight/beta.json").write_bytes(data)
 
     def start_job(self, prove=True):
@@ -519,8 +531,7 @@ die()
             self.assertEqual(fields["display"], "164.0b1")
             self.pin64 = fields["pin"]
             self.assertEqual(beta.base64.b64decode(self.pin64), self.candidate_bytes)
-            data = subprocess.check_output([GIT, "-C", str(self.repo), "show",
-                                            "HEAD:.github/daylight/beta.json"])
+            data = self.show_bytes("HEAD:.github/daylight/beta.json")
             (self.repo / ".github/daylight/beta.json").write_bytes(data)
             self.assert_step(self.run_step("Reproduce and validate the exact handoff"))
         else:
@@ -551,8 +562,7 @@ die()
                          ".github/daylight/beta.json")
         mode = self.dg(self.repo, "ls-tree", head, "--", ".github/daylight/beta.json").split()[0]
         self.assertEqual(mode, "100644")
-        data = subprocess.check_output([GIT, "-C", str(self.repo), "show",
-                                        head + ":.github/daylight/beta.json"])
+        data = self.show_bytes(head + ":.github/daylight/beta.json")
         self.assertEqual(data, self.candidate_bytes)
         identity = self.dg(self.repo, "show", "-s", "--format=%an|%ae|%cn|%ce", head)
         self.assertEqual(identity, "github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com|"
@@ -563,90 +573,147 @@ die()
             head = self.start_job(False)
         self.dg(self.repo, "push", "-q", str(self.remote), head + ":refs/heads/" + BRANCH)
         state = self.state()
-        state["prs"] = [{"number": 1, "state": "open", "isDraft": True, "base": "main", "head": BRANCH,
-                         "headRefOid": head, "owner": "Floorp-Projects", "mergedAt": None,
-                         "body": "", "title": "Daylight: qualify Firefox 164.0b1"}]
+        state["prs"] = [{"number": 1, "state": "open", "isDraft": True, "isCrossRepository": False,
+                         "base": "main", "head": BRANCH, "headRefOid": head, "owner": "Floorp-Projects",
+                         "repo": "Floorp", "mergedAt": None, "body": "",
+                         "title": "Daylight: qualify Firefox 164.0b1"}]
         state["runs"] = list(history)
         self.save_state(state)
         self.reset_job()
         self.clear_records()
         return head
 
+    def no_preview(self):
+        self.assertFalse(any(c[:1] in (["run"], ["workflow"]) for c in self.gh_calls()))
+
     def no_remote_mutation(self, refs):
         self.assertEqual(self.bare("for-each-ref", "--format=%(refname) %(objectname)"), refs)
         self.assertEqual(self.pushes(), [])
         self.assertFalse(any(c[:2] == ["pr", "create"] for c in self.gh_calls()))
-        self.assertFalse(any(c[:2] == ["workflow", "run"] for c in self.gh_calls()))
+        self.no_preview()
 
     def test_first_proposal_end_to_end_offline(self):
         head = self.start_job()
-        self.assert_step(self.run_step("Create draft review PR and start its checks"))
+        self.assert_step(self.run_step(CREATE_STEP))
         self.valid_commit_shape(head)
-        self.assertEqual(self.bare("rev-parse", "refs/heads/" + BRANCH), head)
+        self.assertEqual(self.bare("rev-parse", REF), head)
         state = self.state()
         self.assertEqual(len(state["prs"]), 1)
         pr = state["prs"][0]
         self.assertTrue(pr["isDraft"])
         self.assertEqual(pr["owner"], "Floorp-Projects")
         self.assertEqual(pr["headRefOid"], head)
-        self.assertIn("workflow_dispatch` run is only a supplemental preview", pr["body"])
+        self.assertIn("producer never dispatches checks against this mutable branch", pr["body"])
         self.assertIn("pull_request` workflows require approval by a user with write access", pr["body"])
         self.assertIn("merge_group", pr["body"])
-        self.assertIn("never auto-approves, auto-merges, requests signing, or publishes", pr["body"])
-        self.assertEqual(len(state["runs"]), 1)
-        self.assertEqual(state["runs"][0]["headSha"], head)
+        self.assertIn("Manual `workflow_dispatch` runs are non-qualifying previews only", pr["body"])
+        self.assertIn("auto-approve, auto-merge, request signing, or publish", pr["body"])
+        self.assertEqual(state["runs"], [])
         creates = [c for c in self.gh_calls() if c[:2] == ["pr", "create"]]
         dispatches = [c for c in self.gh_calls() if c[:2] == ["workflow", "run"]]
         self.assertEqual(len(creates), 1)
-        self.assertEqual(len(dispatches), 1)
+        self.assertEqual(dispatches, [])
         self.assertIn("--draft", creates[0])
         pushes = self.pushes()
         self.assertEqual(len(pushes), 1)
         push = pushes[0]
         self.assertIn("--force-with-lease=refs/heads/" + BRANCH + ":", push)
         self.assertIn("HEAD:refs/heads/" + BRANCH, push)
+        self.assertIn("--porcelain", push)
+        self.assertNotIn("-q", push)
+        ls_remote = [c for c in self.git_calls() if "ls-remote" in c]
+        self.assertEqual(len(ls_remote), 2)
+        self.assertTrue(all("--exit-code" in c for c in ls_remote))
 
-    def test_interrupted_matching_draft_dispatches_once_without_push(self):
+    def test_creation_race_never_adopts_existing_branch(self):
+        head = self.start_job()
+        tree = self.dg(self.repo, "rev-parse", self.main + "^{tree}")
+        other = self.commit_tree(tree, self.main)
+        for race in (head, other):
+            with self.subTest(same_sha=race == head):
+                self.bare("update-ref", "-d", REF)
+                self.clear_records()
+                result = self.run_step(CREATE_STEP,
+                                       {"RACE_BRANCH": BRANCH, "RACE_HEAD": race})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.bare("rev-parse", REF), race)
+                if race == head:
+                    self.assertIn("[up to date]", result.stdout)
+                self.assertEqual(len(self.pushes()), 1)
+                self.assertFalse(any(c[:2] == ["pr", "create"] for c in self.gh_calls()))
+                self.no_preview()
+
+    def test_branch_probe_failures_stop_before_mutation(self):
+        self.start_job()
+        refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
+        cases = ({"GIT_FAIL": "ls-remote"}, {"LS_REMOTE_MODE": "empty0"}, {"LS_REMOTE_MODE": "junk2"})
+        for extra in cases:
+            with self.subTest(extra=extra):
+                self.clear_records()
+                result = self.run_step(CREATE_STEP, extra)
+                self.assertNotEqual(result.returncode, 0)
+                self.no_remote_mutation(refs)
+
+    def test_malformed_zero_exit_responses_stop_before_mutation(self):
+        head = self.start_job()
+        refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
+        valid_tail = "\topen\ttrue\tfalse\t" + head + "\tFloorp-Projects\tFloorp"
+        cases = (("open-count", "--state open", "junk"),
+                 ("open-leading-zero", "--state open", "00"),
+                 ("closed-count", "--state closed", "junk"),
+                 ("pr-number", "--state open", "1\tx" + valid_tail))
+        for name, key, output in cases:
+            with self.subTest(name=name):
+                state = self.state()
+                state["out"] = {key: output}
+                self.save_state(state)
+                self.clear_records()
+                result = self.run_step(CREATE_STEP)
+                self.assertNotEqual(result.returncode, 0)
+                self.no_remote_mutation(refs)
+                state["out"] = {}
+                self.save_state(state)
+
+    def test_interrupted_matching_draft_revalidates_without_mutation(self):
         head = self.install_draft()
         self.start_job()
-        self.assert_step(self.run_step("Create draft review PR and start its checks"))
+        self.assert_step(self.run_step(CREATE_STEP))
         state = self.state()
-        self.assertEqual(len(state["runs"]), 1)
-        self.assertEqual(state["runs"][0]["headSha"], head)
-        self.assertEqual(self.bare("rev-parse", "refs/heads/" + BRANCH), head)
+        self.assertEqual(state["runs"], [])
+        self.assertEqual(self.bare("rev-parse", REF), head)
         self.assertEqual(self.pushes(), [])
-        self.assertEqual(len([c for c in self.gh_calls() if c[:2] == ["workflow", "run"]]), 1)
+        self.no_preview()
 
     def test_exact_existing_preview_is_never_duplicated_beyond_first_page(self):
-        other = [{"workflow": "daylight-os-tests.yml", "ref": BRANCH, "event": "workflow_dispatch",
-                  "headSha": format(i + 1, "040x")} for i in range(100)]
-        head = self.install_draft(history=[{"workflow": "daylight-os-tests.yml", "ref": BRANCH,
-                                            "event": "workflow_dispatch", "headSha": "0" * 40}] + other)
+        run = {"workflow": "daylight-os-tests.yml", "ref": BRANCH, "event": "workflow_dispatch"}
+        other = [dict(run, headSha=format(i + 1, "040x")) for i in range(100)]
+        head = self.install_draft(history=[dict(run, headSha="0" * 40)] + other)
         state = self.state()
         state["runs"][0]["headSha"] = head
         self.save_state(state)
         self.start_job()
-        self.assert_step(self.run_step("Create draft review PR and start its checks"))
+        self.assert_step(self.run_step(CREATE_STEP))
         self.assertEqual(len(self.state()["runs"]), 101)
-        self.assertFalse(any(c[:2] == ["workflow", "run"] for c in self.gh_calls()))
+        self.no_preview()
         self.assertEqual(self.pushes(), [])
 
     def test_existing_draft_metadata_mismatch_does_not_mutate(self):
         head = self.install_draft()
         refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
         base = dict(self.state()["prs"][0])
-        variants = [dict(base, isDraft=False), dict(base, owner="fork-owner")]
+        variants = [dict(base, isDraft=False), dict(base, owner="fork-owner"),
+                    dict(base, isCrossRepository=True), dict(base, repo="fork"),
+                    dict(base, _state="open", state="closed"), dict(base, number="1")]
         for pr in variants + [[base, dict(base, number=2)]]:
             with self.subTest(pr=pr if isinstance(pr, dict) else "multiple"):
                 state = self.state()
                 state["prs"] = [pr] if isinstance(pr, dict) else pr
-                state["runs"] = []
                 self.save_state(state)
                 self.start_job(False)
-                result = self.run_step("Create draft review PR and start its checks")
+                result = self.run_step(CREATE_STEP)
                 self.assertNotEqual(result.returncode, 0)
                 self.no_remote_mutation(refs)
-                self.assertEqual(self.bare("rev-parse", "refs/heads/" + BRANCH), head)
+                self.assertEqual(self.bare("rev-parse", REF), head)
 
     def commit_tree(self, tree, parent=None, bad=False):
         name = "bad" if bad else "github-actions[bot]"
@@ -686,41 +753,41 @@ die()
                 self.dg(self.repo, "push", "-q", "-f", str(self.remote), head + ":refs/heads/" + BRANCH)
                 state = self.state()
                 state["prs"][0]["headRefOid"] = head
-                state["runs"] = []
                 self.save_state(state)
                 self.clear_records()
                 refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
                 self.start_job(False)
-                result = self.run_step("Create draft review PR and start its checks")
+                result = self.run_step(CREATE_STEP)
                 self.assertNotEqual(result.returncode, 0, kind)
                 self.no_remote_mutation(refs)
 
-    def test_orphan_branch_and_closed_unmerged_same_major_do_not_mutate(self):
+    def test_same_sha_orphan_branch_and_closed_unmerged_same_major_do_not_mutate(self):
         for mode in ("orphan", "closed"):
             with self.subTest(mode=mode):
-                self.bare("update-ref", "-d", "refs/heads/" + BRANCH)
+                self.bare("update-ref", "-d", REF)
                 state = {"main": self.main, "prs": [], "runs": [], "fail": ""}
                 self.save_state(state)
                 head = self.start_job(False)
                 if mode == "orphan":
                     self.dg(self.repo, "push", "-q", str(self.remote), head + ":refs/heads/" + BRANCH)
                 else:
-                    state["prs"] = [{"number": 1, "state": "closed", "isDraft": True, "base": "main",
-                                     "head": BRANCH, "headRefOid": head, "owner": "Floorp-Projects",
+                    state["prs"] = [{"number": 1, "state": "closed", "isDraft": True,
+                                     "isCrossRepository": False, "base": "main", "head": BRANCH,
+                                     "headRefOid": head, "owner": "Floorp-Projects", "repo": "Floorp",
                                      "mergedAt": None, "body": "", "title": ""}]
                     self.save_state(state)
                 self.reset_job()
                 self.clear_records()
                 refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
                 self.start_job(False)
-                result = self.run_step("Create draft review PR and start its checks")
+                result = self.run_step(CREATE_STEP)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.no_remote_mutation(refs)
 
     def test_first_proposal_stops_when_main_moves_or_evidence_fails(self):
         for mode in ("evidence failure", "main moves"):
             with self.subTest(mode=mode):
-                self.bare("update-ref", "-d", "refs/heads/" + BRANCH)
+                self.bare("update-ref", "-d", REF)
                 self.save_state({"main": self.main, "prs": [], "runs": [],
                                  "fail": "pr list" if mode == "evidence failure" else ""})
                 self.start_job(False)
@@ -733,19 +800,20 @@ die()
                     self.save_state(state)
                 self.clear_records()
                 refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
-                result = self.run_step("Create draft review PR and start its checks")
+                result = self.run_step(CREATE_STEP)
                 self.assertNotEqual(result.returncode, 0)
                 self.no_remote_mutation(refs)
-                self.assertNotIn("refs/heads/" + BRANCH, refs)
+                self.assertNotIn(REF, refs)
 
-    def test_tampered_handoff_fails_before_commit(self):
+    def test_tampered_schema_valid_object_lock_fails_before_commit(self):
         self.reset_job()
         self.assert_step(self.run_step("Observe Mozilla Beta and compose a newer major without executing it"))
-        bad = dict(self.candidate, display="164.0b2")
+        bad = dict(self.candidate, combined=self.fixture["runtime_tree"])
         self.pin64 = beta.base64.b64encode((json.dumps(bad, indent=2) + "\n").encode()).decode()
-        data = subprocess.check_output([GIT, "-C", str(self.repo), "show",
-                                        "HEAD:.github/daylight/beta.json"])
+        data = self.show_bytes("HEAD:.github/daylight/beta.json")
         (self.repo / ".github/daylight/beta.json").write_bytes(data)
+        refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
         result = self.run_step("Reproduce and validate the exact handoff")
         self.assertNotEqual(result.returncode, 0)
+        self.no_remote_mutation(refs)
         self.assertEqual(self.dg(self.repo, "branch", "--list", BRANCH), "")

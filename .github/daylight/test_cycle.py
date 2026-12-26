@@ -571,16 +571,32 @@ class Cycle(unittest.TestCase):
         self.assertIn("contents: read", beta)
         self.assertIn("contents: write", beta)
         self.assertIn("pull-requests: write", beta)
-        self.assertIn("actions: write", beta)
+        self.assertNotIn("actions: write", beta)
         self.assertIn("--draft", beta)
-        self.assertIn("gh workflow run daylight-os-tests.yml", beta)
+        self.assertNotIn("gh workflow run", beta)
+        self.assertNotIn("gh run list", beta)
+        self.assertIn("ls-remote --refs --exit-code", beta)
+        self.assertIn("push --porcelain", beta)
+        self.assertIn("[new branch]", beta)
+        proposed = beta.split('Run read-only checks on the proposed lock', 1)[1].split('uses: actions/upload-artifact', 1)[0]
+        for command in (
+            "python3 -B -m unittest discover -s .github/daylight",
+            "bash -n .github/daylight/mac.sh",
+            "bash -n .github/daylight/build.sh",
+            "bash .github/daylight/test_mac.sh",
+            "bash -n .github/daylight/universal.sh",
+            "bash -n .github/daylight/inject.sh",
+        ):
+            self.assertIn(command, proposed)
+        handoff = beta.split('Reproduce and validate the exact handoff', 1)[1].split('Commit only the Daylight Beta lock', 1)[0]
+        self.assertIn('beta.py verify "$RUNNER_TEMP/previous-beta.json"', handoff)
         resumed = beta.split('validate_proposal_head() {', 1)[1].split('closed_unmerged=', 1)[0]
         self.assertIn("headRefOid", resumed)
         self.assertIn("isDraft", resumed)
         self.assertIn("git diff --name-only --no-renames", resumed)
-        self.assertIn("gh run list", resumed)
-        self.assertIn("gh workflow run daylight-os-tests.yml", resumed)
-        self.assertNotIn("push -q", resumed)
+        self.assertNotIn("gh run list", resumed)
+        self.assertNotIn("gh workflow run", resumed)
+        self.assertNotIn("git push", resumed)
         self.assertNotIn("secrets.", beta)
         for script in ("build.sh", "universal.sh"):
             self.assertIn('beta.py" apply', (folder.parent / "daylight" / script).read_text())

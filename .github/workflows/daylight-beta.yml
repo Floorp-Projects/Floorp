@@ -32,9 +32,16 @@ jobs:
         run: python3 -B .github/daylight/beta.py propose
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Validate the simulated next-major lock
+      - name: Run read-only checks on the proposed lock
         if: steps.beta.outputs.display != ''
-        run: python3 -B -m unittest discover -s .github/daylight
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s .github/daylight
+          bash -n .github/daylight/mac.sh
+          bash -n .github/daylight/build.sh
+          bash .github/daylight/test_mac.sh
+          bash -n .github/daylight/universal.sh
+          bash -n .github/daylight/inject.sh
       - if: steps.beta.outputs.display != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -49,7 +56,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
-      actions: write
       contents: write
       pull-requests: write
     env:
@@ -93,11 +99,12 @@ jobs:
             -m "Exact source lock proposed by .github/workflows/daylight-beta.yml."
           echo "branch=$branch" >> "$GITHUB_ENV"
 
-      - name: Create draft review PR and start its checks
+      - name: Create draft review PR
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
           branch="$branch"
           title="Daylight: qualify Firefox $DISPLAY_VERSION"
           [[ "$(gh api repos/{owner}/{repo}/branches/main --jq .commit.sha)" == "$GITHUB_SHA" ]]
@@ -105,7 +112,8 @@ jobs:
             local head_sha parent status diff mode identity
             head_sha="$1"
             [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]] || return 1
-            git fetch -q --no-tags --depth=2 --filter=blob:none origin "$head_sha" || return 1
+            git -c credential.helper= -c http.https://github.com/.extraheader= \
+              fetch -q --no-tags --depth=2 --filter=blob:none origin "$head_sha" || return 1
             parent="$(git show -s --format=%P "$head_sha")" || return 1
             read -ra parents <<<"$parent"
             [[ "${#parents[@]}" == 1 ]] || return 1
@@ -121,46 +129,70 @@ jobs:
             identity="$(git show -s --format='%an|%ae|%cn|%ce' "$head_sha")"
             [[ "$identity" == 'github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com|github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com' ]]
           }
-          open_prs="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
-            --head "$branch" --json number --jq length)"
-          if [[ "$open_prs" != 0 ]]; then
-            if [[ "$open_prs" != 1 ]]; then
-              echo "Multiple open proposals exist for $branch; manual review is required."
-              exit 1
+          probe_branch() {
+            local status sha ref extra
+            local -a rows
+            set +e
+            git -c credential.helper= -c http.https://github.com/.extraheader= \
+              ls-remote --refs --exit-code origin "refs/heads/$branch" \
+              >"$RUNNER_TEMP/ls-remote.out" 2>"$RUNNER_TEMP/ls-remote.err"
+            status=$?
+            set -e
+            if [[ "$status" != 0 && "$status" != 2 ]] || [[ -s "$RUNNER_TEMP/ls-remote.err" ]]; then
+              cat "$RUNNER_TEMP/ls-remote.err" >&2
+              return 1
             fi
-            read -r pr_number pr_draft head_sha owner <<<"$(gh pr list --repo "$GITHUB_REPOSITORY" \
-              --state open --base main --head "$branch" \
-              --json number,isDraft,headRefOid,headRepositoryOwner \
-              --jq '.[0] | [.number, .isDraft, .headRefOid, .headRepositoryOwner.login] | @tsv')"
-            if [[ -z "$pr_number" || "$pr_draft" != true || "$owner" != Floorp-Projects ]]; then
+            if [[ "$status" == 2 ]]; then
+              [[ ! -s "$RUNNER_TEMP/ls-remote.out" ]] || { echo "Malformed branch response for $branch." >&2; return 1; }
+              echo absent
+              return 0
+            fi
+            mapfile -t rows <"$RUNNER_TEMP/ls-remote.out"
+            [[ "${#rows[@]}" == 1 ]] || { echo "Malformed branch response for $branch." >&2; return 1; }
+            read -r sha ref extra <<<"${rows[0]}"
+            [[ "$sha" =~ ^[0-9a-f]{40}$ && "$ref" == "refs/heads/$branch" && -z "$extra" ]] ||
+              { echo "Malformed branch response for $branch." >&2; return 1; }
+            echo present
+          }
+          open_info="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
+            --head "$branch" --json number,state,isDraft,isCrossRepository,headRefOid,headRepositoryOwner,headRepository \
+            --jq 'length as $n | if $n == 1 and (.[0].number|type) == "number" then "1\t" + (.[0] | [.number, (.state | ascii_downcase), .isDraft, .isCrossRepository, .headRefOid, .headRepositoryOwner.login, .headRepository.name] | @tsv) else ($n | tostring) end')"
+          IFS=$'\t' read -r open_count pr_number pr_state pr_draft pr_cross head_sha owner head_repo extra <<<"$open_info"
+          [[ "$open_count" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "Malformed open proposal count for $branch."; exit 1; }
+          if (( open_count > 1 )); then
+            echo "Multiple open proposals exist for $branch; manual review is required."
+            exit 1
+          fi
+          if [[ "$open_count" == 0 && -n "$pr_number$pr_state$pr_draft$pr_cross$head_sha$owner$head_repo$extra" ]]; then
+            echo "Malformed open proposal metadata for $branch."
+            exit 1
+          fi
+          if [[ "$open_count" == 1 ]]; then
+            if [[ ! "$pr_number" =~ ^[1-9][0-9]*$ || "$pr_state" != open || "$pr_draft" != true ||
+                  "$pr_cross" != false || "$owner" != Floorp-Projects || "$head_repo" != Floorp || -n "$extra" ]]; then
               echo "The open $branch proposal is not a same-repository draft; manual review is required."
               exit 1
             fi
             if ! validate_proposal_head "$head_sha"; then
-              echo "The open $branch draft head does not reproduce the reviewed lock; not pushing or dispatching."
+              echo "The open $branch draft head does not reproduce the reviewed lock; not pushing or rewriting."
               exit 1
             fi
-            check_heads="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow daylight-os-tests.yml \
-              --branch "$branch" --event workflow_dispatch --commit "$head_sha" --limit 1 \
-              --json headSha --jq '.[].headSha')"
-            if ! grep -Fxq "$head_sha" <<<"$check_heads"; then
-              gh workflow run daylight-os-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
-              echo "Resumed Daylight checks for the interrupted draft dispatch."
-            else
-              echo "Daylight checks were already dispatched for the validated draft head."
-            fi
+            echo "Validated existing draft #$pr_number at its exact immutable head; no automatic dispatch or rewrite."
             exit 0
           fi
           closed_unmerged="$(gh pr list --repo "$GITHUB_REPOSITORY" --state closed --base main \
             --head "$branch" --json mergedAt --jq '[.[] | select(.mergedAt == null)] | length')"
+          [[ "$closed_unmerged" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "Malformed closed proposal count for $branch."; exit 1; }
           if [[ "$closed_unmerged" != 0 ]]; then
             echo "A $branch proposal was closed without merging; not repeating the same major automatically."
             exit 0
           fi
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" >/dev/null 2>&1; then
+          branch_state="$(probe_branch)"
+          if [[ "$branch_state" == present ]]; then
             echo "$branch already exists without an open PR; manual review is required."
             exit 0
           fi
+          [[ "$branch_state" == absent ]]
           cat > "$RUNNER_TEMP/daylight-beta-pr.md" <<EOF_PR
           ## Summary
 
@@ -172,19 +204,31 @@ jobs:
 
           - Reproduce the combined tree in CI and inspect upstream updater, signing and packaging changes.
           - Confirm private verifier compatibility before merging. Native qualification is still required.
-          - Opening or updating this same-repository draft creates real \`pull_request\` opened, synchronize and reopened workflow events.
+          - Opening this same-repository draft creates real \`pull_request\` opened, synchronize and reopened workflow events.
             Those \`pull_request\` workflows require approval by a user with write access before they
             start; maintainer approval is required and is never automatic. Qualifying evidence is the
             approved real PR evidence and separate \`merge_group\` evidence.
-          - The \`workflow_dispatch\` run is only a supplemental preview while the draft is interrupted
-            or awaiting that approval. It never auto-approves, auto-merges, requests signing, or publishes.
+          - The producer never dispatches checks against this mutable branch. Before opening the draft,
+            the protected schedule ran read-only Daylight contract and shell checks on this exact immutable
+            handoff. Manual \`workflow_dispatch\` runs are non-qualifying previews only; they never
+            auto-approve, auto-merge, request signing, or publish.
           EOF_PR
+          branch_state="$(probe_branch)"
+          [[ "$branch_state" == absent ]] || { echo "$branch appeared before creation; not adopting it."; exit 1; }
+          [[ "$(gh api repos/{owner}/{repo}/branches/main --jq .commit.sha)" == "$GITHUB_SHA" ]]
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
+          push_out="$RUNNER_TEMP/daylight-beta-push.out"
           git -c core.fsmonitor= -c core.hooksPath=/dev/null \
             -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
-            push -q --no-verify --force-with-lease="refs/heads/$branch:" \
-            origin "HEAD:refs/heads/$branch"
+            push --porcelain --no-verify --force-with-lease="refs/heads/$branch:" \
+            origin "HEAD:refs/heads/$branch" | tee "$push_out"
+          mapfile -t push_lines <"$push_out"
+          expected=$'*\tHEAD:refs/heads/'"$branch"$'\t[new branch]'
+          if [[ "${#push_lines[@]}" != 3 || "${push_lines[0]}" != "To "* ||
+                "${push_lines[1]}" != "$expected" || "${push_lines[2]}" != Done ]]; then
+            echo "Push did not prove creation of a new $branch ref; not opening a PR for an existing ref."
+            exit 1
+          fi
           gh pr create --repo "$GITHUB_REPOSITORY" --draft --base main --head "$branch" \
             --title "$title" --body-file "$RUNNER_TEMP/daylight-beta-pr.md"
-          gh workflow run daylight-os-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"

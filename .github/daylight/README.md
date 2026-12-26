@@ -17,31 +17,45 @@ temporary Git object repository as a three-way merge of the exact Mozilla
 base, the pinned Runtime delta and the exact Beta tree. The job executes no
 upstream code, removes GitHub credentials from Git object reads, refuses
 merge conflicts, and stops if Runtime `.github` controls or `.gitmodules`
-would change. Manual dispatch is read-only apart from a preview artifact.
+would change.
 
-For a valid newer major the scheduled workflow reproduces the exact handoff,
-then creates one draft pull request that changes only `beta.json`. The bot
-branch is unique to that major. It is not force-updated after review, and a
-closed unmerged proposal for the same major is not repeated automatically;
+For a valid newer major the protected schedule reproduces the exact handoff
+and recomputes the pinned Git composition with `beta.py verify` before any
+branch or pull-request creation. Before upload, the observe job runs the Daylight unit,
+shell-syntax and macOS fixture checks on the exact simulated lock in the
+immutable protected checkout. These protected read-only checks are the
+automatic supplemental preview. A dispatch ref is only a mutable branch or tag
+and can move after validation, so automation never uses `workflow_dispatch`
+against the proposal branch or executes selection or verification code from it.
+Manual dispatch of `daylight-beta.yml` remains read-only apart from its preview
+artifact, and manual `workflow_dispatch` check runs are non-qualifying
+previews. Only the scheduled path opens a same-repository draft.
+
+The bot branch is unique to that major. It is not force-updated after review,
+and a closed unmerged proposal for the same major is not repeated automatically;
 reopen it or create a replacement manually after review. If automation stops
-after opening the draft but before starting its checks, a later protected
-schedule validates that the same-repository draft head is still a bot commit
-containing only the reviewed lock change over a trusted main ancestor. It
-resumes only a missing check dispatch for that exact head and never pushes to
-the existing branch. The repository must
-allow GitHub Actions to create pull requests. Token-created pull requests do
-create `pull_request` opened, synchronize and reopened workflow runs, but those
-runs require approval by a user with write access before they execute. That
-maintainer approval is explicit and never automatic. The qualifying evidence is
-the real approved PR evidence and separate `merge_group` evidence. The proposal
-job's `workflow_dispatch` run is only a supplemental preview while the draft is
-interrupted or awaiting that approval; it is not qualifying PR evidence, never
-auto-approves or bypasses review, and adds neither credentials nor signing or
-publication authority. The proposal job has the narrowly scoped `actions`,
-`contents` and `pull-requests` permissions needed to push the branch, open
-the draft and dispatch the preview. The observe job only needs contents read.
-If bot pull requests are disabled, use the uploaded proposal artifact and open
-the draft manually.
+after opening the draft, a later protected schedule only revalidates that the
+same-repository draft head is still a bot commit containing only the reviewed
+lock change over a trusted main ancestor. It never pushes, rewrites or
+dispatches for the existing branch, even when no preview exists. The repository
+must allow GitHub Actions to create pull requests. Token-created pull requests
+do create `pull_request` opened, synchronize and reopened workflow runs, but
+those runs require approval by a user with write access before they execute.
+That approval is explicit and never automatic. Qualifying evidence is the real
+approved PR evidence and separate `merge_group` evidence. The proposal job has
+only the narrow `contents` and `pull-requests` writes needed to create the
+branch and draft; it has no Actions write permission. The observe job only
+needs contents read.
+
+Branch existence uses an exact ref query that distinguishes confirmed absence
+from transport or malformed responses. Creation uses a creation-only lease and
+accepts only `git push --porcelain` proof of a new ref, so an up-to-date
+same-commit race cannot adopt an orphan. GitHub branch, pull-request and
+listing operations are still not atomic: a concurrent writer can create the
+branch or close or move a pull request after validation. Those cases fail
+closed or require manual review; a partial orphan is never overwritten or
+adopted. If bot pull requests are disabled, use the uploaded proposal artifact
+and open the draft manually.
 
 The pull-request check recomputes the proposed combined tree without running
 that source. When the lock file is first introduced, the same check validates
