@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -221,3 +222,530 @@ class Beta(unittest.TestCase):
         self.assertEqual(json.loads(beta.base64.b64decode(fields["pin"])), expected)
         self.assertEqual(fields["display"], expected["display"])
         self.assertEqual(sorted(p.name for p in root.iterdir()), ["beta.json", "output"])
+
+
+WORKFLOW = Path(__file__).resolve().parents[1] / "workflows/daylight-beta.yml"
+GIT = shutil.which("git") or "/usr/bin/git"
+BRANCH = "bot/daylight-beta-164"
+
+
+def workflow_script(name):
+    lines = WORKFLOW.read_text().splitlines()
+    marker = "      - name: " + name
+    at = [n for n, line in enumerate(lines) if line == marker]
+    if len(at) != 1:
+        raise AssertionError("ambiguous workflow step " + name)
+    i = at[0] + 1
+    while i < len(lines) and lines[i] != "        run: |":
+        if lines[i].startswith("        run: "):
+            return lines[i][len("        run: "):] + "\n"
+        if lines[i].startswith("      -") or (lines[i] and not lines[i].startswith("        ")):
+            raise AssertionError("workflow step drifted before run block " + name)
+        i += 1
+    if i == len(lines):
+        raise AssertionError("missing workflow run block " + name)
+    body = []
+    for line in lines[i + 1:]:
+        if line.startswith("          "):
+            body.append(line[10:])
+        elif not line:
+            body.append("")
+        else:
+            break
+    if not any(line.strip() for line in body):
+        raise AssertionError("empty workflow run block " + name)
+    return "\n".join(body).rstrip() + "\n"
+
+
+class WorkflowShell(unittest.TestCase):
+    """Run exact workflow shell offline; only unavailable production object IDs are fixture-local."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("bin", "home", "runner", "tmp"):
+            (self.root / name).mkdir()
+        self.repo = self.root / "repo"
+        self.remote = self.root / "floorp.git"
+        self.mozilla = self.root / "mozilla.git"
+        self.runtime = self.root / "runtime.git"
+        self.log = self.root / "gh-log"
+        self.gitlog = self.root / "git-log"
+        self.state_path = self.root / "gh-state.json"
+        self.envfile = self.root / "github-env"
+        self.output = self.root / "github-output"
+        self.envfile.touch()
+        self.output.touch()
+        self.install_stubs()
+        self.make_objects()
+        self.make_repo()
+
+    def dg(self, repo, *args, check=True, input=None):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+        r = subprocess.run([GIT, "-C", str(repo), *args], input=input, text=True,
+                           capture_output=True, env=env)
+        if check and r.returncode:
+            raise AssertionError("git failed: " + " ".join(args) + "\n" + r.stderr)
+        return r.stdout.strip()
+
+    def bare(self, *args):
+        return subprocess.check_output([GIT, "--git-dir", str(self.remote), *args], text=True).strip()
+
+    def install_stubs(self):
+        gitstub = """#!/usr/bin/env python3
+import json,os,re,sys
+args=sys.argv[1:]
+safe=[re.sub(r'(extraheader=).*',r'\\1<redacted>',x) for x in args]
+with open(os.environ['GIT_LOG'],'a') as f: f.write(json.dumps(safe)+'\\n')
+mp={'https://github.com/mozilla-firefox/firefox.git':os.environ['MOZILLA_REMOTE'],
+ 'https://github.com/Floorp-Projects/Floorp-Runtime.git':os.environ['RUNTIME_REMOTE']}
+args=[mp.get(x,x) for x in args]
+if any(x.startswith(('https://','http://','ssh://','git@')) for x in args):
+ print('network transport forbidden in offline test',file=sys.stderr); sys.exit(7)
+os.execv(REAL_GIT,['git']+args)
+""".replace("REAL_GIT", repr(GIT))
+        ghstub = r'''#!/usr/bin/env python3
+import base64,json,os,subprocess,sys
+P=os.environ['GH_STATE']; S=json.load(open(P))
+with open(os.environ['GH_LOG'],'a') as f: f.write(json.dumps(sys.argv[1:])+'\n')
+a=sys.argv[1:]
+def save(): json.dump(S,open(P,'w'))
+def val(x): return a[a.index(x)+1] if x in a else ''
+def die(): sys.exit(1)
+if S.get('fail') and S['fail'] in ' '.join(a): die()
+def anc(x,y,repo=None):
+ c=['git']+(['--git-dir',repo] if repo else [])+['merge-base','--is-ancestor',x,y]
+ return subprocess.run(c,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+def compare(x,y,repo=None):
+ if x==y: return 'identical'
+ if anc(x,y,repo): return 'ahead'
+ if anc(y,x,repo): return 'behind'
+ return 'diverged'
+def prs():
+ return [p for p in S['prs'] if p.get('state','open')==val('--state') and p['base']==val('--base') and p['head']==val('--head')]
+if a[:1]==['api']:
+ pos=[]; skip=False
+ for x in a[1:]:
+  if skip: skip=False; continue
+  if x in ('--hostname','--jq'): skip=True; continue
+  if not x.startswith('-'): pos.append(x)
+ path=pos[0] if pos else ''; jq=val('--jq')
+ if path.endswith('/branches/main'): print(S['main']); sys.exit(0)
+ if path.startswith('repos/mozilla-firefox/firefox/'):
+  p=path.split('repos/mozilla-firefox/firefox/',1)[1]; R=os.environ['MOZILLA_REMOTE']
+  if p=='git/ref/heads/beta':
+   sha=subprocess.check_output(['git','--git-dir',R,'rev-parse','refs/heads/beta'],text=True).strip()
+   print(json.dumps({'object':{'type':'commit','sha':sha}})); sys.exit(0)
+  if p.startswith('git/commits/'):
+   sha=p.rsplit('/',1)[1]
+   tree=subprocess.check_output(['git','--git-dir',R,'rev-parse',sha+'^{tree}'],text=True).strip()
+   print(json.dumps({'tree':{'sha':tree}})); sys.exit(0)
+  if p.startswith('contents/browser/config/'):
+   name,ref=p[len('contents/browser/config/'):].split('?ref=',1)
+   data=subprocess.check_output(['git','--git-dir',R,'show',ref+':browser/config/'+name])
+   print(json.dumps({'content':base64.b64encode(data).decode(),'encoding':'base64'})); sys.exit(0)
+  if p.startswith('compare/'):
+   x,y=p[len('compare/'):].split('?',1)[0].split('...',1)
+   print(json.dumps({'status':compare(x,y,R)})); sys.exit(0)
+ if '/compare/' in path:
+  x,y=path.split('/compare/',1)[1].split('...',1)
+  status=compare(x,y)
+  print(status if jq else json.dumps({'status':status})); sys.exit(0)
+ if '/git/ref/heads/' in path:
+  b=path.split('/git/ref/heads/',1)[1]
+  r=subprocess.run(['git','--git-dir',os.environ['REMOTE'],'rev-parse','--verify','refs/heads/'+b],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  if r.returncode: die()
+  print(json.dumps({'ref':'refs/heads/'+b})); sys.exit(0)
+ die()
+if a[:2]==['pr','list']:
+ rows=prs(); jq=val('--jq')
+ if jq=='length': print(len(rows)); sys.exit(0)
+ if 'select(.mergedAt == null)' in jq: print(sum(p.get('mergedAt') is None for p in rows)); sys.exit(0)
+ if rows:
+  p=rows[0]; out=[]
+  for f in val('--json').split(','):
+   v=p['owner'] if f=='headRepositoryOwner' else p.get(f)
+   out.append(str(v).lower() if isinstance(v,bool) else str(v))
+  print('\t'.join(out))
+ sys.exit(0)
+if a[:2]==['pr','create']:
+ b=val('--head')
+ sha=subprocess.check_output(['git','--git-dir',os.environ['REMOTE'],'rev-parse','refs/heads/'+b],text=True).strip()
+ body=open(val('--body-file')).read() if '--body-file' in a else ''
+ p={'number':len(S['prs'])+1,'state':'open','isDraft':'--draft' in a,'base':val('--base'),'head':b,
+    'headRefOid':sha,'owner':'Floorp-Projects','mergedAt':None,'body':body,'title':val('--title')}
+ S['prs'].append(p); save(); print('created'); sys.exit(0)
+if a[:2]==['workflow','run']:
+ b=val('--ref')
+ sha=subprocess.check_output(['git','--git-dir',os.environ['REMOTE'],'rev-parse','refs/heads/'+b],text=True).strip()
+ S['runs'].append({'workflow':a[2],'ref':b,'event':'workflow_dispatch','headSha':sha}); save(); sys.exit(0)
+if a[:2]==['run','list']:
+ rows=[r for r in reversed(S['runs']) if r['workflow']==val('--workflow') and r['ref']==val('--branch') and r['event']==val('--event')]
+ if val('--commit'): rows=[r for r in rows if r['headSha']==val('--commit')]
+ rows=rows[:int(val('--limit') or 20)]
+ for r in rows: print(r['headSha'])
+ sys.exit(0)
+die()
+'''
+        for name, data in (("git", gitstub), ("gh", ghstub)):
+            path = self.root / "bin" / name
+            path.write_text(data)
+            path.chmod(0o755)
+
+    def commit_fixture(self, repo, message):
+        self.dg(repo, "add", ".")
+        self.dg(repo, "-c", "user.name=fixture", "-c", "user.email=test@example.invalid",
+                "commit", "-qm", message)
+        return self.dg(repo, "rev-parse", "HEAD"), self.dg(repo, "rev-parse", "HEAD^{tree}")
+
+    def make_objects(self):
+        repo = self.root / "objects"
+        repo.mkdir()
+        self.dg(repo, "init", "-q", "-b", "main")
+        config = repo / "browser/config"
+        config.mkdir(parents=True)
+        def versions(version, display):
+            (config / "version.txt").write_text(version + "\n")
+            (config / "version_display.txt").write_text(display + "\n")
+        versions("163.0", "163.0b5")
+        (repo / "shared").write_text("base\n")
+        base, base_tree = self.commit_fixture(repo, "base")
+        (repo / ".github").mkdir()
+        (repo / ".github/control").write_text("Floorp\n")
+        (repo / "branding").write_text("Daylight\n")
+        (repo / "shared").write_text("runtime\n")
+        rev, runtime_tree = self.commit_fixture(repo, "runtime")
+        self.dg(repo, "checkout", "-q", base)
+        versions("164.0", "164.0b1")
+        new, new_tree = self.commit_fixture(repo, "beta")
+        candidate = dict(version="164.0", display="164.0b1", commit=new, tree=new_tree)
+        with patch.multiple(beta, BASE=base, BASE_TREE=base_tree, REV=rev, TREE=runtime_tree):
+            combined = beta.compose(repo, candidate)
+        self.fixture = dict(base=base, base_tree=base_tree, rev=rev, runtime_tree=runtime_tree)
+        self.baseline = dict(version="163.0", display="163.0b5", commit=base,
+                             tree=base_tree, combined=runtime_tree)
+        self.candidate = dict(candidate, combined=combined)
+        self.candidate_bytes = (json.dumps(self.candidate, indent=2) + "\n").encode()
+        for path in (self.remote, self.mozilla, self.runtime):
+            self.dg(self.root, "init", "-q", "--bare", str(path))
+        self.dg(repo, "push", "-q", str(self.mozilla), base + ":refs/heads/base", new + ":refs/heads/beta")
+        self.dg(repo, "push", "-q", str(self.runtime), rev + ":refs/heads/main")
+
+    def patched(self, name, pairs):
+        data = Path(__file__).with_name(name).read_text()
+        for old, new in pairs:
+            if data.count(old) != 1:
+                raise AssertionError("fixture constant drifted in " + name)
+            data = data.replace(old, new)
+        return data
+
+    def make_repo(self):
+        self.repo.mkdir()
+        self.dg(self.repo, "init", "-q", "-b", "main")
+        daylight = self.repo / ".github/daylight"
+        daylight.mkdir(parents=True)
+        for name in ("beta_pin.py", "check.py"):
+            shutil.copy2(Path(__file__).with_name(name), daylight / name)
+        f = self.fixture
+        (daylight / "beta.py").write_text(self.patched("beta.py", (
+            ('BASE = "' + beta.BASE + '"', 'BASE = "' + f["base"] + '"'),
+            ('BASE_TREE = "' + beta.BASE_TREE + '"', 'BASE_TREE = "' + f["base_tree"] + '"'),
+        )))
+        (daylight / "native.py").write_text(self.patched("native.py", (
+            ('REV = "' + beta.REV + '"', 'REV = "' + f["rev"] + '"'),
+            ('TREE = "' + beta.TREE + '"', 'TREE = "' + f["runtime_tree"] + '"'),
+        )))
+        (daylight / "beta.json").write_text(json.dumps(self.baseline, indent=2) + "\n")
+        self.commit_fixture(self.repo, "main")
+        self.main = self.dg(self.repo, "rev-parse", "HEAD")
+        self.dg(self.repo, "remote", "add", "origin", str(self.remote))
+        self.dg(self.repo, "push", "-q", "origin", "main:refs/heads/main")
+        self.save_state({"main": self.main, "prs": [], "runs": [], "fail": ""})
+
+    def state(self):
+        return json.loads(self.state_path.read_text())
+
+    def save_state(self, state):
+        self.state_path.write_text(json.dumps(state))
+
+    def environment(self, extra=None):
+        env = {
+            "PATH": str(self.root / "bin") + os.pathsep + "/usr/bin" + os.pathsep + "/bin",
+            "HOME": str(self.root / "home"), "RUNNER_TEMP": str(self.root / "runner"),
+            "TMPDIR": str(self.root / "tmp"), "GITHUB_ENV": str(self.envfile),
+            "GITHUB_OUTPUT": str(self.output), "GITHUB_REPOSITORY": "Floorp-Projects/Floorp",
+            "GITHUB_SHA": self.main, "GH_TOKEN": "synthetic-offline-token",
+            "DISPLAY_VERSION": "164.0b1", "GH_STATE": str(self.state_path),
+            "GH_LOG": str(self.log), "GIT_LOG": str(self.gitlog), "REMOTE": str(self.remote),
+            "MOZILLA_REMOTE": str(self.mozilla), "RUNTIME_REMOTE": str(self.runtime),
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
+        }
+        if getattr(self, "pin64", None):
+            env["BETA_PIN"] = self.pin64
+        if self.envfile.exists():
+            for line in self.envfile.read_text().splitlines():
+                if "=" in line:
+                    key, value = line.split("=", 1)
+                    env[key] = value
+        env.update(extra or {})
+        return env
+
+    def run_step(self, name, extra=None):
+        return subprocess.run(["bash", "-c", workflow_script(name)], cwd=self.repo,
+                              env=self.environment(extra), text=True, capture_output=True)
+
+    def assert_step(self, result):
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def reset_job(self):
+        self.envfile.write_text("")
+        self.output.write_text("")
+        if self.dg(self.repo, "rev-parse", "--abbrev-ref", "HEAD") != "main":
+            self.dg(self.repo, "switch", "-q", "-f", "main")
+        else:
+            self.dg(self.repo, "restore", "-q", ".")
+        for name in (BRANCH, "scratch"):
+            self.dg(self.repo, "branch", "-q", "-D", name, check=False)
+        data = subprocess.check_output([GIT, "-C", str(self.repo), "show",
+                                        "HEAD:.github/daylight/beta.json"])
+        (self.repo / ".github/daylight/beta.json").write_bytes(data)
+
+    def start_job(self, prove=True):
+        self.reset_job()
+        if prove:
+            self.assert_step(self.run_step("Observe Mozilla Beta and compose a newer major without executing it"))
+            fields = dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+            self.assertEqual(fields["display"], "164.0b1")
+            self.pin64 = fields["pin"]
+            self.assertEqual(beta.base64.b64decode(self.pin64), self.candidate_bytes)
+            data = subprocess.check_output([GIT, "-C", str(self.repo), "show",
+                                            "HEAD:.github/daylight/beta.json"])
+            (self.repo / ".github/daylight/beta.json").write_bytes(data)
+            self.assert_step(self.run_step("Reproduce and validate the exact handoff"))
+        else:
+            (self.repo / ".github/daylight/beta.json").write_bytes(self.candidate_bytes)
+        self.assert_step(self.run_step("Commit only the Daylight Beta lock"))
+        return self.dg(self.repo, "rev-parse", "HEAD")
+
+    def clear_records(self):
+        self.log.write_text("")
+        self.gitlog.write_text("")
+
+    def gh_calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def git_calls(self):
+        if not self.gitlog.exists():
+            return []
+        return [json.loads(line) for line in self.gitlog.read_text().splitlines()]
+
+    def pushes(self):
+        return [call for call in self.git_calls() if "push" in call]
+
+    def valid_commit_shape(self, head):
+        self.assertEqual(self.dg(self.repo, "show", "-s", "--format=%P", head).split(), [self.main])
+        self.assertEqual(self.dg(self.repo, "diff", "--name-only", "--no-renames", self.main, head),
+                         ".github/daylight/beta.json")
+        mode = self.dg(self.repo, "ls-tree", head, "--", ".github/daylight/beta.json").split()[0]
+        self.assertEqual(mode, "100644")
+        data = subprocess.check_output([GIT, "-C", str(self.repo), "show",
+                                        head + ":.github/daylight/beta.json"])
+        self.assertEqual(data, self.candidate_bytes)
+        identity = self.dg(self.repo, "show", "-s", "--format=%an|%ae|%cn|%ce", head)
+        self.assertEqual(identity, "github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com|"
+                         "github-actions[bot]|41898282+github-actions[bot]@users.noreply.github.com")
+
+    def install_draft(self, head=None, history=()):
+        if head is None:
+            head = self.start_job(False)
+        self.dg(self.repo, "push", "-q", str(self.remote), head + ":refs/heads/" + BRANCH)
+        state = self.state()
+        state["prs"] = [{"number": 1, "state": "open", "isDraft": True, "base": "main", "head": BRANCH,
+                         "headRefOid": head, "owner": "Floorp-Projects", "mergedAt": None,
+                         "body": "", "title": "Daylight: qualify Firefox 164.0b1"}]
+        state["runs"] = list(history)
+        self.save_state(state)
+        self.reset_job()
+        self.clear_records()
+        return head
+
+    def no_remote_mutation(self, refs):
+        self.assertEqual(self.bare("for-each-ref", "--format=%(refname) %(objectname)"), refs)
+        self.assertEqual(self.pushes(), [])
+        self.assertFalse(any(c[:2] == ["pr", "create"] for c in self.gh_calls()))
+        self.assertFalse(any(c[:2] == ["workflow", "run"] for c in self.gh_calls()))
+
+    def test_first_proposal_end_to_end_offline(self):
+        head = self.start_job()
+        self.assert_step(self.run_step("Create draft review PR and start its checks"))
+        self.valid_commit_shape(head)
+        self.assertEqual(self.bare("rev-parse", "refs/heads/" + BRANCH), head)
+        state = self.state()
+        self.assertEqual(len(state["prs"]), 1)
+        pr = state["prs"][0]
+        self.assertTrue(pr["isDraft"])
+        self.assertEqual(pr["owner"], "Floorp-Projects")
+        self.assertEqual(pr["headRefOid"], head)
+        self.assertIn("workflow_dispatch` run is only a supplemental preview", pr["body"])
+        self.assertIn("pull_request` workflows require approval by a user with write access", pr["body"])
+        self.assertIn("merge_group", pr["body"])
+        self.assertIn("never auto-approves, auto-merges, requests signing, or publishes", pr["body"])
+        self.assertEqual(len(state["runs"]), 1)
+        self.assertEqual(state["runs"][0]["headSha"], head)
+        creates = [c for c in self.gh_calls() if c[:2] == ["pr", "create"]]
+        dispatches = [c for c in self.gh_calls() if c[:2] == ["workflow", "run"]]
+        self.assertEqual(len(creates), 1)
+        self.assertEqual(len(dispatches), 1)
+        self.assertIn("--draft", creates[0])
+        pushes = self.pushes()
+        self.assertEqual(len(pushes), 1)
+        push = pushes[0]
+        self.assertIn("--force-with-lease=refs/heads/" + BRANCH + ":", push)
+        self.assertIn("HEAD:refs/heads/" + BRANCH, push)
+
+    def test_interrupted_matching_draft_dispatches_once_without_push(self):
+        head = self.install_draft()
+        self.start_job()
+        self.assert_step(self.run_step("Create draft review PR and start its checks"))
+        state = self.state()
+        self.assertEqual(len(state["runs"]), 1)
+        self.assertEqual(state["runs"][0]["headSha"], head)
+        self.assertEqual(self.bare("rev-parse", "refs/heads/" + BRANCH), head)
+        self.assertEqual(self.pushes(), [])
+        self.assertEqual(len([c for c in self.gh_calls() if c[:2] == ["workflow", "run"]]), 1)
+
+    def test_exact_existing_preview_is_never_duplicated_beyond_first_page(self):
+        other = [{"workflow": "daylight-os-tests.yml", "ref": BRANCH, "event": "workflow_dispatch",
+                  "headSha": format(i + 1, "040x")} for i in range(100)]
+        head = self.install_draft(history=[{"workflow": "daylight-os-tests.yml", "ref": BRANCH,
+                                            "event": "workflow_dispatch", "headSha": "0" * 40}] + other)
+        state = self.state()
+        state["runs"][0]["headSha"] = head
+        self.save_state(state)
+        self.start_job()
+        self.assert_step(self.run_step("Create draft review PR and start its checks"))
+        self.assertEqual(len(self.state()["runs"]), 101)
+        self.assertFalse(any(c[:2] == ["workflow", "run"] for c in self.gh_calls()))
+        self.assertEqual(self.pushes(), [])
+
+    def test_existing_draft_metadata_mismatch_does_not_mutate(self):
+        head = self.install_draft()
+        refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
+        base = dict(self.state()["prs"][0])
+        variants = [dict(base, isDraft=False), dict(base, owner="fork-owner")]
+        for pr in variants + [[base, dict(base, number=2)]]:
+            with self.subTest(pr=pr if isinstance(pr, dict) else "multiple"):
+                state = self.state()
+                state["prs"] = [pr] if isinstance(pr, dict) else pr
+                state["runs"] = []
+                self.save_state(state)
+                self.start_job(False)
+                result = self.run_step("Create draft review PR and start its checks")
+                self.assertNotEqual(result.returncode, 0)
+                self.no_remote_mutation(refs)
+                self.assertEqual(self.bare("rev-parse", "refs/heads/" + BRANCH), head)
+
+    def commit_tree(self, tree, parent=None, bad=False):
+        name = "bad" if bad else "github-actions[bot]"
+        email = "bad@example.invalid" if bad else "41898282+github-actions[bot]@users.noreply.github.com"
+        return self.dg(self.repo, "-c", "user.name=" + name, "-c", "user.email=" + email,
+                       "commit-tree", tree, *( ["-p", parent] if parent else [] ), input="proposal\n")
+
+    def scratch_commit(self, extra=False, drift=False):
+        self.reset_job()
+        self.dg(self.repo, "switch", "-q", "-c", "scratch")
+        data = self.candidate_bytes.replace(b"164.0b1", b"164.0b2") if drift else self.candidate_bytes
+        (self.repo / ".github/daylight/beta.json").write_bytes(data)
+        if extra:
+            (self.repo / "extra.txt").write_text("extra\n")
+        self.dg(self.repo, "add", ".")
+        self.dg(self.repo, "-c", "user.name=github-actions[bot]",
+                "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+                "commit", "-qm", "proposal")
+        head = self.dg(self.repo, "rev-parse", "HEAD")
+        self.dg(self.repo, "switch", "-q", "main")
+        self.dg(self.repo, "branch", "-q", "-D", "scratch")
+        return head
+
+    def test_invalid_existing_heads_do_not_mutate(self):
+        valid = self.install_draft()
+        tree = self.dg(self.repo, "rev-parse", valid + "^{tree}")
+        empty = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+        orphan_parent = self.commit_tree(empty)
+        variants = {
+            "drifted": self.scratch_commit(drift=True),
+            "wrong parent": self.commit_tree(tree, orphan_parent),
+            "wrong files": self.scratch_commit(extra=True),
+            "wrong identity": self.commit_tree(tree, self.main, bad=True),
+        }
+        for kind, head in variants.items():
+            with self.subTest(kind=kind):
+                self.dg(self.repo, "push", "-q", "-f", str(self.remote), head + ":refs/heads/" + BRANCH)
+                state = self.state()
+                state["prs"][0]["headRefOid"] = head
+                state["runs"] = []
+                self.save_state(state)
+                self.clear_records()
+                refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
+                self.start_job(False)
+                result = self.run_step("Create draft review PR and start its checks")
+                self.assertNotEqual(result.returncode, 0, kind)
+                self.no_remote_mutation(refs)
+
+    def test_orphan_branch_and_closed_unmerged_same_major_do_not_mutate(self):
+        for mode in ("orphan", "closed"):
+            with self.subTest(mode=mode):
+                self.bare("update-ref", "-d", "refs/heads/" + BRANCH)
+                state = {"main": self.main, "prs": [], "runs": [], "fail": ""}
+                self.save_state(state)
+                head = self.start_job(False)
+                if mode == "orphan":
+                    self.dg(self.repo, "push", "-q", str(self.remote), head + ":refs/heads/" + BRANCH)
+                else:
+                    state["prs"] = [{"number": 1, "state": "closed", "isDraft": True, "base": "main",
+                                     "head": BRANCH, "headRefOid": head, "owner": "Floorp-Projects",
+                                     "mergedAt": None, "body": "", "title": ""}]
+                    self.save_state(state)
+                self.reset_job()
+                self.clear_records()
+                refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
+                self.start_job(False)
+                result = self.run_step("Create draft review PR and start its checks")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.no_remote_mutation(refs)
+
+    def test_first_proposal_stops_when_main_moves_or_evidence_fails(self):
+        for mode in ("evidence failure", "main moves"):
+            with self.subTest(mode=mode):
+                self.bare("update-ref", "-d", "refs/heads/" + BRANCH)
+                self.save_state({"main": self.main, "prs": [], "runs": [],
+                                 "fail": "pr list" if mode == "evidence failure" else ""})
+                self.start_job(False)
+                if mode == "main moves":
+                    tree = self.dg(self.repo, "rev-parse", self.main + "^{tree}")
+                    moved = self.commit_tree(tree, self.main)
+                    self.dg(self.repo, "push", "-q", str(self.remote), moved + ":refs/heads/main")
+                    state = self.state()
+                    state["main"] = moved
+                    self.save_state(state)
+                self.clear_records()
+                refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
+                result = self.run_step("Create draft review PR and start its checks")
+                self.assertNotEqual(result.returncode, 0)
+                self.no_remote_mutation(refs)
+                self.assertNotIn("refs/heads/" + BRANCH, refs)
+
+    def test_tampered_handoff_fails_before_commit(self):
+        self.reset_job()
+        self.assert_step(self.run_step("Observe Mozilla Beta and compose a newer major without executing it"))
+        bad = dict(self.candidate, display="164.0b2")
+        self.pin64 = beta.base64.b64encode((json.dumps(bad, indent=2) + "\n").encode()).decode()
+        data = subprocess.check_output([GIT, "-C", str(self.repo), "show",
+                                        "HEAD:.github/daylight/beta.json"])
+        (self.repo / ".github/daylight/beta.json").write_bytes(data)
+        result = self.run_step("Reproduce and validate the exact handoff")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.dg(self.repo, "branch", "--list", BRANCH), "")

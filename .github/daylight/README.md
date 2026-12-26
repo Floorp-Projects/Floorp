@@ -30,11 +30,18 @@ containing only the reviewed lock change over a trusted main ancestor. It
 resumes only a missing check dispatch for that exact head and never pushes to
 the existing branch. The repository must
 allow GitHub Actions to create pull requests. Token-created pull requests do
-not start workflows, so the proposal job has the narrowly scoped `actions`,
+create `pull_request` opened, synchronize and reopened workflow runs, but those
+runs require approval by a user with write access before they execute. That
+maintainer approval is explicit and never automatic. The qualifying evidence is
+the real approved PR evidence and separate `merge_group` evidence. The proposal
+job's `workflow_dispatch` run is only a supplemental preview while the draft is
+interrupted or awaiting that approval; it is not qualifying PR evidence, never
+auto-approves or bypasses review, and adds neither credentials nor signing or
+publication authority. The proposal job has the narrowly scoped `actions`,
 `contents` and `pull-requests` permissions needed to push the branch, open
-the draft and dispatch `daylight-os-tests.yml` on it. The observe job only
-needs contents read. If bot pull requests are disabled, use the uploaded
-proposal artifact and open the draft manually.
+the draft and dispatch the preview. The observe job only needs contents read.
+If bot pull requests are disabled, use the uploaded proposal artifact and open
+the draft manually.
 
 The pull-request check recomputes the proposed combined tree without running
 that source. When the lock file is first introduced, the same check validates

@@ -141,7 +141,8 @@ jobs:
               exit 1
             fi
             check_heads="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow daylight-os-tests.yml \
-              --branch "$branch" --event workflow_dispatch --limit 100 --json headSha --jq '.[].headSha')"
+              --branch "$branch" --event workflow_dispatch --commit "$head_sha" --limit 1 \
+              --json headSha --jq '.[].headSha')"
             if ! grep -Fxq "$head_sha" <<<"$check_heads"; then
               gh workflow run daylight-os-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
               echo "Resumed Daylight checks for the interrupted draft dispatch."
@@ -171,7 +172,12 @@ jobs:
 
           - Reproduce the combined tree in CI and inspect upstream updater, signing and packaging changes.
           - Confirm private verifier compatibility before merging. Native qualification is still required.
-          - This draft never requests signing or publication.
+          - Opening or updating this same-repository draft creates real \`pull_request\` opened, synchronize and reopened workflow events.
+            Those \`pull_request\` workflows require approval by a user with write access before they
+            start; maintainer approval is required and is never automatic. Qualifying evidence is the
+            approved real PR evidence and separate \`merge_group\` evidence.
+          - The \`workflow_dispatch\` run is only a supplemental preview while the draft is interrupted
+            or awaiting that approval. It never auto-approves, auto-merges, requests signing, or publishes.
           EOF_PR
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
