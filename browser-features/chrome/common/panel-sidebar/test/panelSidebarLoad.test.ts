@@ -5,7 +5,9 @@ import {
   applyPanelStartupChoice,
   approvedPanelLoad,
   panelLoadIdentity,
+  updatePanelLoadIntent,
 } from "../utils/panel-load.ts";
+import { observePanelData } from "../utils/panel-zoom-observer.ts";
 import type { Panel } from "../utils/type.ts";
 
 export async function runAllTests(): Promise<void> {
@@ -103,6 +105,64 @@ export async function runAllTests(): Promise<void> {
         true,
         "fresh menu can explicitly authorize unchanged identity",
       );
+    },
+  }, {
+    name: "a preview removes old explicit-open authority until clicked again",
+    fn: () => {
+      const load = { startupOnly: false, explicitlyOpened: true };
+      updatePanelLoadIntent(load, true);
+      assertEquals(
+        load.startupOnly,
+        false,
+        "preview does not change startup-only state",
+      );
+      assertEquals(
+        load.explicitlyOpened,
+        false,
+        "preview revokes prior open authority",
+      );
+      updatePanelLoadIntent(load, false);
+      assertEquals(
+        load.startupOnly,
+        false,
+        "click does not mark a startup load",
+      );
+      assertEquals(
+        load.explicitlyOpened,
+        true,
+        "click restores explicit-open authority",
+      );
+    },
+  }, {
+    name: "panel data preference observer is removed once on teardown",
+    fn: () => {
+      let registered: nsIObserver | null = null;
+      let added = 0;
+      let removed = 0;
+      let called = 0;
+      const prefs = {
+        addObserver: (name: string, observer: nsIObserver) => {
+          assertEquals(name, "floorp.panelSidebar.data");
+          registered = observer;
+          added++;
+        },
+        removeObserver: (name: string, observer: nsIObserver) => {
+          assertEquals(name, "floorp.panelSidebar.data");
+          assertEquals(observer, registered);
+          removed++;
+        },
+      };
+      const cleanup = observePanelData(
+        prefs,
+        "floorp.panelSidebar.data",
+        () => called++,
+      );
+      assertEquals(added, 1);
+      registered!.observe(null, "floorp.panelSidebar.data", null);
+      assertEquals(called, 1);
+      cleanup();
+      cleanup();
+      assertEquals(removed, 1);
     },
   }]);
 }

@@ -21,7 +21,10 @@ import {
   setSelectedPanelId,
 } from "../data/data.ts";
 import type { Panel } from "../utils/type.ts";
-import { panelLoadIdentity } from "../utils/panel-load.ts";
+import {
+  panelLoadIdentity,
+  updatePanelLoadIntent,
+} from "../utils/panel-load.ts";
 import { createEffect, createSignal } from "solid-js";
 import { getExtensionSidebarAction } from "../extension-panels.ts";
 import { supportsUnreadBadge } from "../utils/unread-badge.ts";
@@ -298,11 +301,8 @@ export class CPanelSidebar {
     const browser = this.getBrowserElement(panel.id);
     if (browser) {
       const load = this.panelLoads.get(panel.id);
+      if (load) updatePanelLoadIntent(load, preview);
       if (!preview) {
-        if (load) {
-          load.startupOnly = false;
-          load.explicitlyOpened = true;
-        }
         browser.setAttribute("data-panel-background-only", "false");
       }
       browser.removeAttribute("hidden");

@@ -16,6 +16,7 @@ import type {
 } from "./types.ts";
 import type { Panel } from "../utils/type.ts";
 import type { WebPanelBrowserElement } from "../utils/web-panel-browser.ts";
+import { runAllTests as runPanelSidebarLoadTests } from "./panelSidebarLoad.test.ts";
 
 function requestObservers(): Set<nsISupports> {
   const result = new Set<nsISupports>();
@@ -345,6 +346,11 @@ async function testStalePanelCommands(owner: PopupWindow): Promise<void> {
         await waitFor(
           () => inner()?.audioMuted === !oldMute,
           "fresh mute succeeds",
+        );
+        (await command(name)).dispatchEvent(new Event("command"));
+        await waitFor(
+          () => inner()?.audioMuted === oldMute,
+          "second native mute command restores the original state",
         );
       } else if (name === "zoom-in") {
         await waitFor(
@@ -1482,6 +1488,7 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
 }
 
 export async function runAllTests(): Promise<void> {
+  await runPanelSidebarLoadTests();
   await runTests("panelSidebarPopupLifecycle.test.ts", [{
     name: "hover consent from default, enabled and disabled initial states",
     fn: async () => {

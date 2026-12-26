@@ -130,6 +130,12 @@ with (run/'browser.log').open('w') as log:
         client.context('chrome')
         h.wait_for('unchanged live count repairs shared storage',lambda:client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected,15)
         assert badge()=='3'
+        client.switch(other)
+        client.context('chrome')
+        assert badge()=='3', 'shared cache repair must preserve the other window badge'
+        client.switch(original)
+        client.context('chrome')
+        assert badge()=='3', 'shared cache repair must retain the original live badge before dismissal'
         # A private panel must neither restore nor overwrite the normal count.
         signal['count'] = None
         before_private = set(client.handles())
@@ -167,7 +173,12 @@ with (run/'browser.log').open('w') as log:
         client.script('document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\').dispatchEvent(new Event("command")); document.getElementById("webpanel-context").hidePopup();')
         h.wait_for('dismissed mounted badge',lambda:badge()=='',10)
         h.wait_for('other owning window may repopulate the shared live cache',lambda:client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected,15)
-        assert badge()=='','shared cache repair must not cancel this window’s dismissal'
+        client.switch(other)
+        client.context('chrome')
+        assert badge()=='3', 'dismissal in one window must not clear the other window badge'
+        client.switch(original)
+        client.context('chrome')
+        assert badge()=='', 'shared cache repair must not cancel this window’s dismissal'
         report['dismissal_contract_is_window_local']=True
         client.script('window.__oldBadgeButton=document.getElementById("live-fixture");window.__oldBadgeHost=document.getElementById("sidebar-panel-live-fixture");window.__oldBadgeContent=ChromeUtils.waiveXrays(window.__oldBadgeHost.contentWindow).floorpWebPanelContentBrowser;const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));p.data[0].width=420;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));')
         h.wait_for('observable button remount',lambda:client.script('return !window.__oldBadgeButton.isConnected && !!document.getElementById("live-fixture") && document.getElementById("live-fixture") !== window.__oldBadgeButton'),15)

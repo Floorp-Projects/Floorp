@@ -55,3 +55,16 @@ export function samePanelTarget(left: Panel, right: Panel): boolean {
   return panelLoadIdentity(left) === panelLoadIdentity(right) &&
     (left.extensionId ?? "") === (right.extensionId ?? "");
 }
+
+/** Previewing a retained host revokes authority to navigate a replacement. */
+export function updatePanelLoadIntent(
+  load: { startupOnly: boolean; explicitlyOpened: boolean },
+  preview: boolean,
+): void {
+  if (preview) {
+    load.explicitlyOpened = false;
+    return;
+  }
+  load.startupOnly = false;
+  load.explicitlyOpened = true;
+}

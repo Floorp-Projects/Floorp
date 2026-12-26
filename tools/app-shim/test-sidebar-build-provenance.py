@@ -24,10 +24,22 @@ class ProvenanceTests(unittest.TestCase):
 
     def test_missing_receipt_cannot_pass_revision_qa(self):
         with tempfile.TemporaryDirectory() as folder:
+            app=self.fixture(folder)
+            result=verify_build(app,'reviewed')
+            functional_success(result)
+            self.assertEqual(result['status'],'unverified')
+            self.assertEqual(result['functional_status'],'passed')
+            self.assertEqual(result['build_provenance'],'unverified')
+            self.assertIn('missing build receipt',result['provenance_reason'].lower())
+
+    def test_missing_app_is_rejected_separately(self):
+        with tempfile.TemporaryDirectory() as folder:
             result=verify_build(Path(folder)/'Missing.app','reviewed')
             functional_success(result)
             self.assertEqual(result['status'],'unverified')
             self.assertEqual(result['functional_status'],'passed')
+            self.assertNotIn('bundle_sha256',result)
+            self.assertIn('missing.app',result['provenance_reason'].lower())
 
     def test_source_archive_native_and_candidate_kind_are_all_required(self):
         with tempfile.TemporaryDirectory() as folder:

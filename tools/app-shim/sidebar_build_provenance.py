@@ -62,7 +62,10 @@ def verify_build(app, expected_revision, expected_kind='pr-chrome-overlay'):
         actual = hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest()
         result['bundle_sha256'] = actual
         result['native_runtime'] = native_identity(app)
-        manifest = json.loads(receipt_path(app).read_text())
+        receipt = receipt_path(app)
+        if not receipt.is_file():
+            raise ValueError(f'missing build receipt: {receipt}')
+        manifest = json.loads(receipt.read_text())
         if not isinstance(manifest, dict):
             raise ValueError('invalid build receipt shape')
         result['app_source_revision'] = manifest.get('source_revision', 'unknown')

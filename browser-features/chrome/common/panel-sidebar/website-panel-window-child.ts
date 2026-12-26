@@ -14,6 +14,7 @@ import {
   loadUriInWebPanelBrowser,
   type WebPanelBrowserElement,
 } from "./utils/web-panel-browser.ts";
+import { observePanelData } from "./utils/panel-zoom-observer.ts";
 
 const PANEL_SIDEBAR_DATA_PREF_NAME = "floorp.panelSidebar.data";
 
@@ -58,6 +59,7 @@ export function prepareWebPanelTab(
 
 export class WebsitePanelWindowChild {
   private static instance: WebsitePanelWindowChild;
+  private removeZoomPreferenceObserver: (() => void) | null = null;
   static getInstance() {
     if (!WebsitePanelWindowChild.instance) {
       WebsitePanelWindowChild.instance = new WebsitePanelWindowChild();
@@ -137,6 +139,13 @@ export class WebsitePanelWindowChild {
     }
 
     globalThis.floorpWebPanelWindow = true;
+    globalThis.addEventListener(
+      "unload",
+      () => this.removeZoomPreferenceObserver?.(),
+      {
+        once: true,
+      },
+    );
     document?.documentElement?.setAttribute("taskbartab", this.webpanelId);
 
     const initialization = this.initWhenReady();
@@ -283,9 +292,12 @@ export class WebsitePanelWindowChild {
       this.setZoomLevel(browser);
     }, 0);
 
-    Services.prefs.addObserver(PANEL_SIDEBAR_DATA_PREF_NAME, () => {
-      this.setZoomLevel(browser);
-    });
+    this.removeZoomPreferenceObserver?.();
+    this.removeZoomPreferenceObserver = observePanelData(
+      Services.prefs,
+      PANEL_SIDEBAR_DATA_PREF_NAME,
+      () => this.setZoomLevel(browser),
+    );
     return true;
   }
 }
