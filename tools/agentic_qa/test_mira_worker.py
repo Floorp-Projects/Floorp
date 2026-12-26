@@ -595,7 +595,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(audit.receipt_verdict(row, 9, BASE, HEAD, self.files), "Failed")
         self.assertIn("Sidebar broken &lt;test&gt; &#64;user QA_DESIGN_V1:", row["body"])
 
-    def test_queue_listener_scope_excludes_measurement_producers(self):
+    def test_queue_listener_scope_scopes_measurement_vocabulary(self):
         import design_schema
         def change(path):
             return dict(filename=path, status="modified", additions=1, deletions=1,
@@ -603,13 +603,20 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         files = [change(".github/workflows/agentic_qa_queue.yml"),
                  change("tools/agentic_qa/test_infra_checks.py"),
                  change("tools/agentic_qa/test_queue_status.py")]
-        self.assertEqual(design_schema.offline_plan(files),
-                         dict(scope="offline-qa", infrastructure=list(design_schema.INFRASTRUCTURE)))
+        plan = dict(scope="offline-qa", infrastructure=list(design_schema.INFRASTRUCTURE))
+        self.assertEqual(design_schema.offline_plan(files), plan)
+        measurement = [change("tools/agentic_qa/dynamic_browser.py"),
+                       change("tools/agentic_qa/dynamic_schema.py"),
+                       change("tools/agentic_qa/test_dynamic_browser.py")]
+        self.assertEqual(design_schema.offline_plan(files + measurement), plan)
+        for rows in (measurement[:2], measurement[:1], measurement[1:2]):
+            with self.subTest(rows=[row["filename"] for row in rows]):
+                self.assertIsNone(design_schema.offline_plan(files + rows))
         for path in (".github/workflows/colocated_runner_test.yml",
                      ".github/workflows/qa_infrastructure.yml",
                      ".github/workflows/agentic_qa_queue_copy.yml", "ui.ts"):
             with self.subTest(path=path):
-                self.assertIsNone(design_schema.offline_plan(files + [change(path)]))
+                self.assertIsNone(design_schema.offline_plan(files + measurement + [change(path)]))
         self.assertIsNone(design_schema.offline_plan([dict(files[0], status="added")]))
 
     def test_fixture_protocol_requires_all_six_exact_patches(self):
@@ -669,10 +676,14 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         import design_schema
         row = dict(filename="tools/agentic_qa/controller.py", status="modified",
                    additions=1, deletions=1, patch="@@ -1 +1 @@\n-old\n+new")
-        self.files = [row]
+        measurement = [dict(row, filename="tools/agentic_qa/" + path) for path in (
+            "dynamic_browser.py", "dynamic_schema.py", "test_dynamic_browser.py")]
+        self.files = [row, *measurement]
+        self.pr.update(changed_files=len(self.files), additions=len(self.files), deletions=len(self.files))
         for changes in ([row, dict(row, filename="ui.ts")], [dict(row, previous_filename="ui.ts")],
                         [dict(row, additions=2)], [dict(row, filename="tools/agentic_qa/other.py")],
-                        [dict(row, status="removed")], [row, row]):
+                        [dict(row, status="removed")], [row, row],
+                        [row, *measurement[:2]], [row, *measurement[:1]], [row, *measurement[1:2]]):
             self.assertIsNone(design_schema.offline_plan(changes))
         with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
                 patch("design.generate", side_effect=AssertionError("unexpected generation")), \
