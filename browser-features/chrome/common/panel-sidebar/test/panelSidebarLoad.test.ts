@@ -142,13 +142,13 @@ export async function runAllTests(): Promise<void> {
       let called = 0;
       const prefs = {
         addObserver: (name: string, observer: nsIObserver) => {
-          assertEquals(name, "floorp.panelSidebar.data");
+          assertEquals(name, "floorp.panelSidebar.data", "observe pref name");
           registered = observer;
           added++;
         },
         removeObserver: (name: string, observer: nsIObserver) => {
-          assertEquals(name, "floorp.panelSidebar.data");
-          assertEquals(observer, registered);
+          assertEquals(name, "floorp.panelSidebar.data", "remove pref name");
+          assertEquals(observer, registered, "remove the registered observer");
           removed++;
         },
       };
@@ -157,12 +157,12 @@ export async function runAllTests(): Promise<void> {
         "floorp.panelSidebar.data",
         () => called++,
       );
-      assertEquals(added, 1);
+      assertEquals(added, 1, "observer is registered once");
       registered!.observe(null, "floorp.panelSidebar.data", null);
-      assertEquals(called, 1);
+      assertEquals(called, 1, "observer receives preference changes");
       cleanup();
       cleanup();
-      assertEquals(removed, 1);
+      assertEquals(removed, 1, "observer is removed only once");
     },
   }]);
 }

@@ -8,6 +8,7 @@ import {
   createUnreadBadgeState,
   getUnreadBadge as readBadgeSignal,
   getUnreadFavicon,
+  shouldPersistUnreadBadgeSignal,
   supportsUnreadBadge,
 } from "../utils/unread-badge.ts";
 import { assertEquals, runTests } from "../../../test/utils/test_harness.ts";
@@ -145,6 +146,26 @@ export async function runAllTests(): Promise<void> {
           update("(2) WhatsApp"),
           "",
           "same count remains dismissed",
+        );
+        assertEquals(
+          state.current(),
+          "2",
+          "dismissal retains the underlying live count",
+        );
+        assertEquals(
+          shouldPersistUnreadBadgeSignal("2", ""),
+          false,
+          "suppressed display does not erase another window's saved count",
+        );
+        assertEquals(
+          shouldPersistUnreadBadgeSignal("", ""),
+          true,
+          "explicit zero remains persistable",
+        );
+        assertEquals(
+          shouldPersistUnreadBadgeSignal(undefined, ""),
+          false,
+          "unknown title is not a clear signal",
         );
         assertEquals(update("(3) WhatsApp"), "3", "changed count reappears");
         assertEquals(update("(0) WhatsApp"), "", "explicit zero clears");

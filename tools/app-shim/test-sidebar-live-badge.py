@@ -173,6 +173,8 @@ with (run/'browser.log').open('w') as log:
         client.script('document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\').dispatchEvent(new Event("command")); document.getElementById("webpanel-context").hidePopup();')
         h.wait_for('dismissed mounted badge',lambda:badge()=='',10)
         h.wait_for('other owning window may repopulate the shared live cache',lambda:client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected,15)
+        time.sleep(2.2)
+        assert client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected, 'dismissed window must not erase the other window’s republished last-seen snapshot'
         client.switch(other)
         client.context('chrome')
         assert badge()=='3', 'dismissal in one window must not clear the other window badge'

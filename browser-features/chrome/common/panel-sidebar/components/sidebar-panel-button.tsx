@@ -20,6 +20,7 @@ import {
   createUnreadBadgeState,
   getUnreadBadge,
   getUnreadFavicon,
+  shouldPersistUnreadBadgeSignal,
   supportsUnreadBadge,
 } from "../utils/unread-badge.ts";
 import { getFaviconURLForPanel } from "../utils/favicon-getter";
@@ -134,9 +135,14 @@ export function PanelSidebarButton(props: {
       const viewing = selectedPanelId() === id && isPanelSidebarVisible();
       if (eligible) {
         sawEligiblePage = true;
-        if (signal !== undefined || viewing) {
+        if (signal !== undefined) {
           awaitingLiveCount = false;
-          saveCount(signal === undefined ? "" : liveCount);
+          if (shouldPersistUnreadBadgeSignal(signal, liveCount)) {
+            saveCount(liveCount);
+          }
+        } else if (viewing) {
+          awaitingLiveCount = false;
+          saveCount("");
         }
       } else if (sawEligiblePage && uri && uri.spec !== "about:blank") {
         awaitingLiveCount = false;

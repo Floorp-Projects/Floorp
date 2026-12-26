@@ -17,6 +17,7 @@ import type {
 import type { Panel } from "../utils/type.ts";
 import type { WebPanelBrowserElement } from "../utils/web-panel-browser.ts";
 import { runAllTests as runPanelSidebarLoadTests } from "./panelSidebarLoad.test.ts";
+import { runAllTests as runUnreadBadgeTests } from "./panelSidebarUnreadBadge.test.ts";
 
 function requestObservers(): Set<nsISupports> {
   const result = new Set<nsISupports>();
@@ -1370,6 +1371,7 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
         ...JSON.parse(config),
         overlay: true,
         openOnHover: true,
+        autoUnload: false,
       }),
     );
     const panel = {
@@ -1406,7 +1408,12 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
     const button = owner.document.querySelector(
       '[data-panel-id="hover-consent"]',
     )!;
-    button.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    const currentButton = owner.document.querySelector(
+      '[data-panel-id="hover-consent"]',
+    )!;
+    currentButton.dispatchEvent(
+      new MouseEvent("mouseover", { bubbles: true }),
+    );
     await waitFor(
       () => host.getAttribute("flex") === "1",
       "hover preview reveals host",
@@ -1423,6 +1430,56 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
       }),
     );
     await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 450));
+    currentButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await waitFor(
+      () => owner.gFloorpPanelSidebarCurrentPanel === "hover-consent",
+      "click promotes the initial preview to an explicit open",
+    );
+    owner.document.getElementById("panel-sidebar-close")?.dispatchEvent(
+      new Event("command"),
+    );
+    await waitFor(
+      () => owner.gFloorpPanelSidebarCurrentPanel === null,
+      "closing the panel retains the host with Auto Unload disabled",
+    );
+    assert(host.isConnected, "retained host remains mounted after close");
+    const clickPinButton = owner.document.querySelector(
+      '[data-panel-id="hover-consent"]',
+    )!;
+    clickPinButton.dispatchEvent(
+      new MouseEvent("mouseover", { bubbles: true }),
+    );
+    await waitFor(
+      () => host.getAttribute("flex") === "1",
+      "later hover previews the retained host",
+    );
+    button.dispatchEvent(
+      new MouseEvent("mouseout", {
+        bubbles: true,
+        relatedTarget: owner.document.documentElement,
+      }),
+    );
+    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 450));
+    Services.prefs.setStringPref(
+      dataKey,
+      JSON.stringify({
+        data: [{ ...panel, url: "https://chat.google.com/" }],
+      }),
+    );
+    await waitFor(
+      () => !host.isConnected,
+      "identity edit retires the host after a later preview",
+    );
+    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 300));
+    assert(
+      !owner.document.getElementById("sidebar-panel-hover-consent"),
+      "a retained explicit open cannot authorize navigation after preview",
+    );
+    assertEquals(
+      owner.gFloorpPanelSidebarCurrentPanel,
+      null,
+      "replacement destination remains unopened after preview retraction",
+    );
     Services.prefs.setStringPref(
       dataKey,
       JSON.stringify({ data: [{ ...panel, loadAtStartupForBadges: false }] }),
@@ -1489,6 +1546,7 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
 
 export async function runAllTests(): Promise<void> {
   await runPanelSidebarLoadTests();
+  await runUnreadBadgeTests();
   await runTests("panelSidebarPopupLifecycle.test.ts", [{
     name: "hover consent from default, enabled and disabled initial states",
     fn: async () => {

@@ -118,9 +118,20 @@ export function createUnreadBadgeState() {
       }
       return lastCount === dismissedCount ? "" : lastCount;
     },
+    current(): string {
+      return lastCount;
+    },
     clear(count = lastCount): void {
       lastCount = count;
       dismissedCount = count;
     },
   };
+}
+
+/** Do not persist a locally dismissed display value as a profile-wide clear. */
+export function shouldPersistUnreadBadgeSignal(
+  signal: string | undefined,
+  visibleCount: string,
+): boolean {
+  return signal !== undefined && (signal === "" || visibleCount !== "");
 }
