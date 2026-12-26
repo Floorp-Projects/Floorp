@@ -29,10 +29,10 @@ def generated_constants(machine=MACHINE, buildid2=BUILDID2):
     ).encode()
 
 
-def application_ini():
+def application_ini(build=BUILD):
     return (
         "[App]\nProfile=Floorp-Daylight\nRemotingName=floorp-daylight\n"
-        f"Version={full_mar.PIN['version']}\nBuildID={BUILD}\n"
+        f"Version={full_mar.PIN['version']}\nBuildID={build}\n"
     ).encode()
 
 
@@ -185,6 +185,26 @@ class FullUpdate(unittest.TestCase):
             (root / "application.ini").write_bytes(application_ini().replace(b"Floorp-Daylight", b"Floorp"))
             version.write_text(json.dumps(meta))
             self.assertRaises(ValueError, full_mar.version, root)
+
+    def test_identity_requires_a_valid_utc_buildid(self):
+        impossible = "20260230100000"
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            write_product(root)
+            (root / "application.ini").write_bytes(application_ini(impossible))
+            self.assertRaises(ValueError, full_mar.version, root)
+            (root / "application.ini").write_bytes(application_ini())
+            self.assertEqual(full_mar.version(root)[1], BUILD)
+
+            mar = root / "invalid-build.mar"
+            mar.write_bytes(product_mar(
+                "linux",
+                replacements={"application.ini": xz(application_ini(impossible))},
+            ))
+            self.assertRaises(ValueError, full_mar.mar_version, mar, "linux")
+            valid = root / "valid-build.mar"
+            valid.write_bytes(product_mar("linux"))
+            self.assertEqual(full_mar.mar_version(valid, "linux")[1], BUILD)
 
     def test_tree_identity_requires_the_generated_constants_module(self):
         with tempfile.TemporaryDirectory() as d:

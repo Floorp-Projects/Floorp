@@ -250,7 +250,7 @@ def version_data(config, meta, buildid2):
         config["Profile"] == "Floorp-Daylight"
         and config["RemotingName"] == "floorp-daylight"
         and config["Version"] == PIN["version"]
-        and re.fullmatch("[0-9]{14}", config["BuildID"]),
+        and update_feed.valid_build_id(config["BuildID"]),
         "Wrong Daylight identity",
     )
     require(
