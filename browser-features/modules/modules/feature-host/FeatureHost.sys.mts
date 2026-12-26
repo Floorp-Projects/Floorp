@@ -1564,6 +1564,7 @@ export class M0FeatureHost {
   #testOnlyWindowForTests: Window | null = null;
   #cleanupUnproven = false;
   readonly #signedExecution: boolean;
+  #productionSignedStarlightHub = false;
   readonly #activationAllowed?: () => boolean;
   readonly #onActiveQuarantine?: () => void;
   readonly #isolatedPolicy?:
@@ -1978,6 +1979,7 @@ export class M0FeatureHost {
       testOptions,
       signedOptions,
     );
+    if (productionSigned) host.#productionSignedStarlightHub = true;
     if (initialWriteFaultForTests) {
       if (!testRoot) throw new Error("test write fault disabled");
       host.setNextWriteFaultForTests(
@@ -3461,7 +3463,7 @@ export class M0FeatureHost {
     target: string | null,
     stillOffered?: () => boolean,
   ): Promise<Outcome> {
-    if (!FEATURE_HOST_TEST_BUILD) {
+    if (!FEATURE_HOST_TEST_BUILD && !this.#productionSignedStarlightHub) {
       return Promise.reject(new Error("invalid-policy"));
     }
     if (!isTxId(txId)) {
