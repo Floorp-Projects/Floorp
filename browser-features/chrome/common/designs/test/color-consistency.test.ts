@@ -695,7 +695,7 @@ function testSignedSrgbChannels(): void {
   );
 }
 
-function testRgbAlphaOpacity(): void {
+function testColorAlphaOpacity(): void {
   const cases: Array<[string, boolean]> = [
     ["rgb(0, 0, 0)", true],
     ["rgba(0, 0, 0, 1)", true],
@@ -706,6 +706,9 @@ function testRgbAlphaOpacity(): void {
     ["rgba(0, 0, 0, 0.5)", false],
     ["rgba(0, 0, 0, 50%)", false],
     ["rgba(0 0 0 / 25%)", false],
+    ["color(srgb 0 0 0)", true],
+    ["color(srgb 0 0 0 / 1)", true],
+    ["color(srgb 0 0 0 / 50%)", false],
   ];
   for (const [input, expected] of cases) {
     assert(
@@ -816,7 +819,7 @@ async function testCurrentStateSharesOneSurface(): Promise<void> {
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     { name: "signed sRGB channels are clamped", fn: testSignedSrgbChannels },
-    { name: "rgb alpha controls opacity", fn: testRgbAlphaOpacity },
+    { name: "color alpha controls opacity", fn: testColorAlphaOpacity },
     {
       name: "translucent colors blend against their backdrop",
       fn: testTranslucentColorsUseBackdrop,
