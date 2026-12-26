@@ -727,6 +727,46 @@ export async function runManagementTests() {
           );
           checkApprovals([a, b, c]);
         }
+        const { rpc } = await import("../../src/lib/rpc/rpc.ts");
+        const compare = rpc.compareAndSetStringPref;
+        const held = Promise.withResolvers<void>();
+        let delayed = false;
+        rpc.compareAndSetStringPref = async (...args) => {
+          const result = await compare(...args);
+          if (result.updated && !delayed) {
+            delayed = true;
+            await held.promise;
+          }
+          return result;
+        };
+        try {
+          await gesture("keyboard", () => {});
+          await until(
+            () => delayed && panels()[0].id === "B",
+            "reorder committed before reply",
+          );
+          document.querySelectorAll<HTMLButtonElement>(
+            'button[aria-label="Delete"]',
+          )[2].click();
+          await until(
+            () =>
+              [...document.querySelectorAll("button")].some((b) =>
+                b.textContent?.trim() === "Delete"
+              ),
+            "delete dialog opens",
+          );
+          await button("Delete");
+          const correct = () =>
+            JSON.stringify(order()) === JSON.stringify(expectedOrder([b, a])) &&
+            JSON.stringify(panels()) === JSON.stringify([b, a]);
+          await until(correct, "deleted C while reorder reply was held");
+          held.resolve();
+          await pause(400);
+          assert(correct(), "late reorder reply must not restore C");
+        } finally {
+          held.resolve();
+          rpc.compareAndSetStringPref = compare;
+        }
       } finally {
         faults.write = "";
         expose("alert", originalAlert);

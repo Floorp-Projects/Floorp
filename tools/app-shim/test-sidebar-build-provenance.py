@@ -102,6 +102,7 @@ class ProvenanceTests(unittest.TestCase):
                         require_same_build(app, attempt, completed=completed)
                     self.assertEqual(exit_info.exception.code, 2)
                     self.assertEqual(attempt['status'], 'unverified')
+                    self.assertEqual(attempt['build_provenance'], 'unverified')
                     self.assertEqual(attempt['functional_status'], 'passed' if completed else 'not_run')
 
     def test_untracked_unicode_and_newline_names_change_source_snapshot(self):

@@ -203,6 +203,15 @@ export const PanelList: React.FC = () => {
     fetchPanels();
   }, []);
 
+  // Writes can finish in a different order than their replies. Read after
+  // each reply and never let an older read overwrite a newer refresh.
+  const refreshVersion = useRef(0);
+  const refreshPanels = async () => {
+    const version = ++refreshVersion.current;
+    const latest = await getPanelsList();
+    if (latest && version === refreshVersion.current) setPanels(latest);
+  };
+
   const handleAddPanel = () => {
     const newPanel: Panel = {
       id: `panel-${crypto.randomUUID()}`,
@@ -237,8 +246,7 @@ export const PanelList: React.FC = () => {
     } catch (error) {
       if (error instanceof Error && error.name === "PanelTargetChangedError") {
         try {
-          const latest = await getPanelsList();
-          if (latest) setPanels(latest);
+          await refreshPanels();
         } catch (refreshError) {
           console.error(
             "[PanelSidebar] Could not refresh changed panel",
@@ -249,10 +257,7 @@ export const PanelList: React.FC = () => {
       throw error;
     }
 
-    const updatedPanels = await getPanelsList();
-    if (updatedPanels) {
-      setPanels(updatedPanels);
-    }
+    await refreshPanels();
     setIsModalOpen(false);
   };
 
@@ -270,17 +275,13 @@ export const PanelList: React.FC = () => {
       if (
         !(error instanceof Error) || error.name !== "PanelTargetChangedError"
       ) throw error;
-      const latest = await getPanelsList();
-      if (latest) setPanels(latest);
+      await refreshPanels();
       setIsDeleteModalOpen(false);
       setPanelToDelete(null);
       globalThis.alert(t("panelSidebar.targetChanged"));
       return;
     }
-    const updatedPanels = await getPanelsList();
-    if (updatedPanels) {
-      setPanels(updatedPanels);
-    }
+    await refreshPanels();
 
     setIsDeleteModalOpen(false);
     setPanelToDelete(null);
@@ -305,13 +306,14 @@ export const PanelList: React.FC = () => {
 
     savingOrder.current = true;
     try {
-      setPanels(await reorderPanel(String(active.id), String(over.id)));
+      await reorderPanel(String(active.id), String(over.id));
     } catch (error) {
       console.error("[PanelSidebar] Failed to save panel order", error);
-      const saved = await getPanelsList().catch(() => null);
-      if (saved) setPanels(saved);
       globalThis.alert(t("panelSidebar.reorderSaveFailed"));
     } finally {
+      await refreshPanels().catch((error) =>
+        console.error("[PanelSidebar] Could not refresh panel order", error)
+      );
       savingOrder.current = false;
     }
   };

@@ -84,6 +84,7 @@ host = None
 client = None
 expected_revision = args.expected_revision or subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
 report = {**verify_build(app,expected_revision,args.expected_build_kind), 'status': 'failed', 'functional_status':'not_run', 'native_started':False, 'profile': str(profile), 'test_pages': 'loopback fixtures only', 'expected_popup_panels': expected_panel_count, 'platform': platform.platform(),
+          'coverage_scope': 'macOS loopback popup fixture only',
           'test_checkout_revision': subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()}
 try:
     if 'bundle_sha256' not in report:

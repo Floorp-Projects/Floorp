@@ -403,6 +403,20 @@ with (run/'browser.log').open('w') as log:
         h.wait_for('same count becomes live again',lambda:presentation()==dict(count='8',restored='false',label=panel['url']+'?replacement=1, unread: 8'),10)
         signal['count']=None
         h.wait_for('neutral view again retires saved count',lambda:not mounted()[2] and presentation().get('restored')=='true',15)
+        client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true}));')
+        h.wait_for('retained clear menu',lambda:client.script('return !!document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\')'),10)
+        client.script('document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\').dispatchEvent(new Event("command"));document.getElementById("webpanel-context").hidePopup();')
+        h.wait_for('retained badge clear',lambda:badge()=='',10)
+        assert client.script('return !Services.prefs.prefHasUserValue(arguments[0])',saved)
+        signal['count']=8
+        h.wait_for('dismissed 8 delivered again',lambda:client.script('return document.getElementById("sidebar-panel-live-fixture").browsingContext.associatedWindow.floorpWebPanelContentBrowser.browsingContext.currentWindowGlobal.documentTitle.startsWith("(8)")'),15)
+        time.sleep(1)
+        assert not badge() and not mounted()[2], 'dismissed retained count returned'
+        signal['count']=6
+        h.wait_for('new live count after retained dismissal',lambda:presentation().get('count')=='6' and presentation().get('restored')=='false' and mounted()[2].endswith(',2]:6'),15)
+        signal['count']=None
+        h.wait_for('retire count before session restart',lambda:not mounted()[2] and presentation().get('restored')=='true',15)
+        report['retained_dismissal_verified']=True
         client.script("""
           document.getElementById("panel-sidebar-close").dispatchEvent(new Event("command"));
           Services.prefs.setBoolPref("sidebar.verticalTabs",true);
