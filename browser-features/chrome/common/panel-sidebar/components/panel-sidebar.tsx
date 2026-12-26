@@ -290,6 +290,14 @@ export class CPanelSidebar {
       throw new Error(`Panel not found: ${panelId}`);
     }
 
+    // A timed-out background child cannot recover by being made visible.
+    // Retry only on an explicit open, never during polling or hover.
+    if (
+      !preview &&
+      this.getBrowserElement(panelId)?.hasAttribute("data-panel-init-failed")
+    ) {
+      this.unloadPanel(panelId);
+    }
     setSelectedPanelId(panelId);
     this.setSidebarWidth(panel);
     this.resetBrowsersFlex();

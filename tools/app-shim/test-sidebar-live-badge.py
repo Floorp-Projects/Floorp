@@ -395,11 +395,16 @@ with (run/'browser.log').open('w') as log:
           const old=[...gBrowser.tabs];
           const tabs=["about:robots","about:mozilla","about:license"].map(url=>gBrowser.addTrustedTab(url));
           gBrowser.selectedTab=tabs[1];
-          for(const tab of [...old,tabs[2]]) gBrowser.removeTab(tab,{animate:false});
+          for(const tab of old) gBrowser.removeTab(tab,{animate:false});
         """)
         def session_state():
             return client.script("""return [Array.from(gBrowser.tabs,t=>t.linkedBrowser.currentURI.spec),
                 gBrowser.selectedTab.linkedBrowser.currentURI.spec,gBrowser.tabContainer.verticalMode]""")
+        h.wait_for('third tab loaded',lambda:session_state()[0]==['about:robots','about:mozilla','about:license'],15)
+        client.script('gBrowser.removeTab(gBrowser.tabs[2],{animate:false})')
+        def closed_index():
+            return client.script('return SessionStore.getClosedTabDataForWindow(window).findIndex(t=>t.state.entries.some(e=>e.url==="about:license"))')
+        h.wait_for('closed history seeded',lambda:closed_index()>=0,15)
         wanted=[['about:robots','about:mozilla'],'about:mozilla',True]
         h.wait_for('seeded vertical session',lambda:session_state()==wanted,15)
         with (profile/'user.js').open('a') as settings:
@@ -421,7 +426,11 @@ with (run/'browser.log').open('w') as log:
         assert client.script('return JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data")).data[0].loadAtStartupForBadges')
         signal['count']=9
         h.wait_for('live count after session restore',lambda:badge()=='9',15)
-        report.update(vertical_session_restored=True,explicit_view_clear_survives_restart=True)
+        index=closed_index()
+        assert index>=0
+        client.script('SessionStore.undoCloseTab(window,arguments[0])',index)
+        h.wait_for('recovered tab selected at original position',lambda:session_state()==[['about:robots','about:mozilla','about:license'],'about:license',True],20)
+        report.update(closed_tab_recovered=True,vertical_session_restored=True,explicit_view_clear_survives_restart=True)
         functional_success(report)
         report.update(unsupported_route_is_window_local=True,mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=5,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
     finally:

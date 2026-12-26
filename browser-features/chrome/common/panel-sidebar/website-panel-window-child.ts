@@ -157,6 +157,13 @@ export class WebsitePanelWindowChild {
     const initialization = this.initWhenReady();
     globalThis.floorpWebPanelInitialization = initialization;
     void initialization.catch((error: unknown) => {
+      if (
+        !window.closed &&
+        (window.frameElement as XULBrowserElement | null)?.contentWindow ===
+          window
+      ) {
+        window.frameElement?.setAttribute("data-panel-init-failed", "true");
+      }
       console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
     });
   }

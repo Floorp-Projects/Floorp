@@ -692,6 +692,28 @@ export async function runManagementTests() {
         await click('button[aria-label="Edit Panel"]');
         await until(
           () => document.querySelector("#panel-width"),
+          "width editor opens",
+        );
+        await input("#panel-width", "410");
+        const concurrent = {
+          ...original,
+          loadAtStartupForBadges: false,
+          zoomLevel: 1.5,
+        };
+        prefs.set(key, JSON.stringify({ data: [concurrent] }));
+        await button("Save");
+        await until(
+          () => !document.querySelector("#panel-width"),
+          "width edit accepted",
+        );
+        assertEquals(
+          JSON.stringify(panels()),
+          JSON.stringify([{ ...concurrent, width: 410 }]),
+          "mounted editor preserves concurrent consent and zoom",
+        );
+        await click('button[aria-label="Edit Panel"]');
+        await until(
+          () => document.querySelector("#panel-width"),
           "stale editor opens",
         );
         await input("#panel-width", "500");

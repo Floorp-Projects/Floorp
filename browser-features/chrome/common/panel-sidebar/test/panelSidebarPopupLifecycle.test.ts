@@ -653,6 +653,20 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
     );
     const retainedContent: XULBrowserElement[] = [];
     const retainedContexts: number[] = [];
+    const documents: { id: number; marker: string }[] = [];
+    const checkDocument = (index: number) => {
+      const page = retainedContent[index].browsingContext?.currentWindowGlobal;
+      assertEquals(
+        page?.innerWindowId,
+        documents[index].id,
+        "same retained document",
+      );
+      assertEquals(
+        page?.documentTitle,
+        documents[index].marker,
+        "same retained page state",
+      );
+    };
     for (const host of retainedHosts) {
       await waitFor(
         () =>
@@ -670,6 +684,26 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
         "retained content has a browsing context",
       );
       retainedContexts.push(browser.browsingContext.id);
+      browser.loadURI(
+        Services.io.newURI(
+          "data:text/html," +
+            encodeURIComponent(
+              "<script>document.title='retained-'+Math.random()</script>",
+            ),
+        ),
+        {
+          triggeringPrincipal: Services.scriptSecurityManager
+            .getSystemPrincipal(),
+        },
+      );
+      await waitFor(
+        () =>
+          !!browser.browsingContext?.currentWindowGlobal?.documentTitle
+            .startsWith("retained-"),
+        "per-load marker",
+      );
+      const page = browser.browsingContext!.currentWindowGlobal!;
+      documents.push({ id: page.innerWindowId, marker: page.documentTitle });
     }
     for (const w of [normal, second]) {
       const button = w.document.querySelector(
@@ -693,6 +727,7 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
         "deleted background panel unloads",
       );
     }
+    retainedContent.forEach((_, index) => checkDocument(index));
     // Reorder and resize the retained panel while revoking the unopened host.
     Services.prefs.setStringPref(
       prefs[1],
@@ -713,6 +748,7 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
         retainedHosts[index],
         "retained browser identity survives reconciliation",
       );
+      checkDocument(index);
       const inner = ChromeUtils.waiveXrays(
         (retainedHosts[index] as unknown as XULBrowserElement).contentWindow,
       ).floorpWebPanelContentBrowser as XULBrowserElement;
@@ -1346,6 +1382,22 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
           null,
           "enablement leaves panel hidden",
         );
+        const failed = owner.document.getElementById(
+          "sidebar-panel-privacy-fixture",
+        )!;
+        failed.setAttribute("data-panel-init-failed", "true");
+        owner.document.getElementById("privacy-fixture")!.dispatchEvent(
+          new MouseEvent("click", { bubbles: true }),
+        );
+        await waitFor(
+          () => !failed.isConnected,
+          "manual open retries failed preload",
+        );
+        const retry = await initializedPanelContent(
+          owner,
+          "sidebar-panel-privacy-fixture",
+        );
+        assert(retry.browser !== browser, "fresh content after failed preload");
       }
       child.close();
       child = null;
