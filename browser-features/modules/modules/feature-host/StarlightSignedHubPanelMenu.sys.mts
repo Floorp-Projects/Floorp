@@ -10,6 +10,7 @@ import { M3cSignedJournalStore } from "./M3cSignedJournalStore.sys.mts";
 import { openStarlightProfileFeaturePackageCache } from "./package/FeaturePackageCache.sys.mts";
 import {
   launchStarlightSignedHubPanelMenu,
+  type StarlightSignedFallbackReason,
 } from "./StarlightSignedHubPanelMenuStartup.ts";
 
 // The signed product build carries a fixed package envelope here. It is not
@@ -39,12 +40,13 @@ function embeddedPackageBytes(): Uint8Array {
 const fallbackOwner = Symbol("starlight-signed-hub-panel-menu");
 const fallback = createHubPanelMenuSignedFallback(fallbackOwner);
 let startup: Promise<M0FeatureHost> | null = null;
+let shutdownDrain: Promise<void> = Promise.resolve();
 
-function syncFailure(reason: "verification-failed" | "recovery-unavailable") {
+function syncFailure(reason: StarlightSignedFallbackReason) {
   fallback.sync({
     healthy: false,
     keepStopped: false,
-    recoveryUnavailable: reason === "recovery-unavailable",
+    recoveryUnavailable: reason !== "verification-failed",
     candidateFailure: reason === "verification-failed" ? "rejected" : null,
   });
 }
@@ -83,14 +85,19 @@ export function startStarlightSignedHubPanelMenu():
     decision.signedBundle.policy,
   );
   const activationAllowed = activationAllowedFor(activationFingerprint);
-  return startup ??= (async () => {
+  if (startup !== null) return startup;
+  const previousShutdownDrain = shutdownDrain;
+  let openingSettled = false;
+  const opening = (async () => {
     let bytes: Uint8Array;
     try {
       bytes = embeddedPackageBytes();
     } catch {
       syncFailure("verification-failed");
-      throw new Error("signed-startup-unavailable");
+      throw new Error("verification-failed");
     }
+    await previousShutdownDrain;
+    let failureReason: StarlightSignedFallbackReason | null = null;
     const result = await launchStarlightSignedHubPanelMenu({
       decision,
       bundleBytes: bytes,
@@ -123,10 +130,37 @@ export function startStarlightSignedHubPanelMenu():
           });
         },
         activationAllowed,
-        fallback: syncFailure,
+        fallback(reason) {
+          failureReason = reason;
+          syncFailure(reason);
+        },
+        onShutdown(shutdown) {
+          if (startup === opening && openingSettled) startup = null;
+          const drain = shutdown.then(
+            (report: unknown) => {
+              const cleanup = typeof report === "object" && report !== null
+                ? report as {
+                  readonly errors?: unknown;
+                  readonly timedOut?: unknown;
+                }
+                : null;
+              if (
+                cleanup === null || !Array.isArray(cleanup.errors) ||
+                cleanup.errors.length !== 0 || cleanup.timedOut !== false
+              ) throw new Error("signed-cleanup-unproven");
+            },
+            (error: unknown) => {
+              throw error;
+            },
+          );
+          shutdownDrain = drain;
+          void drain.catch(() => {});
+        },
       },
     });
-    if (result === null) throw new Error("signed-startup-unavailable");
+    if (result === null) {
+      throw new Error(failureReason ?? "signed-startup-unavailable");
+    }
     const diagnostics = result.host().diagnostics;
     if (
       diagnostics.selectedVersion === result.packageSha256 &&
@@ -134,4 +168,15 @@ export function startStarlightSignedHubPanelMenu():
     ) syncHealthy();
     return result.host();
   })();
+  startup = opening;
+  void opening.then(
+    () => {
+      openingSettled = true;
+    },
+    () => {
+      openingSettled = true;
+      if (startup === opening) startup = null;
+    },
+  );
+  return opening;
 }

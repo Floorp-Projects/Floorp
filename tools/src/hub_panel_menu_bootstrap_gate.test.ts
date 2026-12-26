@@ -36,6 +36,7 @@ interface BootOptions {
   readonly privateWindow?: boolean;
   readonly omitAppConstants?: boolean;
   readonly trustPoliciesJson?: string;
+  readonly signedResults?: unknown[];
 }
 
 interface BootContext {
@@ -151,7 +152,10 @@ async function boot(options: BootOptions): Promise<BootContext> {
           return {
             startStarlightSignedHubPanelMenu() {
               events.push("startStarlightSignedHubPanelMenu");
-              return Promise.resolve({ signedHost: true });
+              const next = options.signedResults?.length
+                ? options.signedResults.shift()
+                : { signedHost: true };
+              return Promise.resolve(next);
             },
           };
         }
@@ -472,6 +476,38 @@ Deno.test("Starlight negative control prevents even the lazy signed startup impo
     assertEquals(
       context.module.usesExperimentalHubPanelMenu(browserWindow()),
       false,
+    );
+  } finally {
+    context.restore();
+  }
+});
+
+Deno.test("bootstrap does not pin a stale signed startup promise", async () => {
+  const first = { signedHost: "first" };
+  const second = { signedHost: "second" };
+  const context = await boot({
+    buildMode: "production",
+    compileTarget: "true",
+    updateChannel: "starlight",
+    trustPoliciesJson: starlightTrustPoliciesJson(),
+    signedResults: [first, second],
+    prefs: {
+      "nora.startup.mode": "test",
+      "nora.dev.hub_menu_feature": true,
+    },
+  });
+  try {
+    const firstOpen = context.module.initializeHubPanelMenuFeature();
+    const secondOpen = context.module.initializeHubPanelMenuFeature();
+    assert(firstOpen instanceof Promise);
+    assert(secondOpen instanceof Promise);
+    assertEquals(await firstOpen, first);
+    assertEquals(await secondOpen, second);
+    assertEquals(
+      context.events.filter((event) =>
+        event === "startStarlightSignedHubPanelMenu"
+      ).length,
+      2,
     );
   } finally {
     context.restore();

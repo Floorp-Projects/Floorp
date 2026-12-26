@@ -409,10 +409,10 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     } finally {
       entries.close();
     }
-    if (
-      requireRecord &&
-      (!recordSeen || !isRegularFile(child(this.#root, RECORD_NAME)))
-    ) {
+    if (requireRecord && !recordSeen) {
+      throw new M3cJournalError("repair-required");
+    }
+    if (requireRecord && !isRegularFile(child(this.#root, RECORD_NAME))) {
       throw new M3cJournalError("invalid-journal");
     }
     if (tempSeen && !isRegularFile(child(this.#root, TEMP_NAME))) {

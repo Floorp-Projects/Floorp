@@ -2291,9 +2291,32 @@ async function testMissingAndCorruptJournalReopenDoesNotRewrite(): Promise<
         fixture.authorization,
         { excludeWindowsForTests: true },
       ),
-      "invalid-journal",
+      "repair-required",
     );
     assert(!recordFile.exists(), "missing journal was recreated");
+
+    const tempFile = featureRoot(
+      "floorp-hotfix-signed-tests-v1",
+      id,
+      featureId,
+    );
+    tempFile.append("state.json.tmp");
+    await IOUtils.write(tempFile.path, original.slice(0, 8), {
+      mode: "create",
+    });
+    await assertFacadeRejects(
+      signedModule.reopenSignedFeatureHostForTests(
+        id,
+        featureId,
+        true,
+        fixture.authorization,
+        { excludeWindowsForTests: true },
+      ),
+      "repair-required",
+    );
+    assert(tempFile.exists(), "partial journal temp evidence is preserved");
+    assert(!recordFile.exists(), "partial journal was not initialized");
+    await IOUtils.remove(tempFile.path);
 
     await IOUtils.write(recordFile.path, original);
     const corrupt = encoder.encode("{");

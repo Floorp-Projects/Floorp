@@ -45,8 +45,30 @@ export interface StarlightSignedHostDiagnostics {
   } | null;
 }
 
+export type StarlightSignedFallbackReason =
+  | "verification-failed"
+  | "recovery-unavailable"
+  | "repair-required";
+
+export interface StarlightSignedDisposeReport {
+  readonly errors: readonly string[];
+  readonly timedOut: boolean;
+}
+
 export interface StarlightSignedHost {
   readonly diagnostics: StarlightSignedHostDiagnostics;
+  readonly recoveryStatus?: string;
+  readonly recoveryGeneration?: number;
+  readonly localExecution?: {
+    readonly generation?: unknown;
+    readonly digest?: unknown;
+    readonly version?: unknown;
+  };
+  shutdown(): Promise<StarlightSignedDisposeReport>;
+  quiescenceForSignedTests?(): {
+    readonly proven: boolean;
+    readonly evidence?: readonly string[];
+  };
   install(
     txId: string,
     expectedRevision: number,
@@ -85,7 +107,8 @@ export interface StarlightSignedStartupDependencies<
   ): StarlightSignedJournalStoreLike;
   openHost(input: StarlightSignedHostOpenInput): Promise<Host>;
   activationAllowed(): boolean;
-  fallback(reason: "verification-failed" | "recovery-unavailable"): void;
+  fallback(reason: StarlightSignedFallbackReason): void;
+  onShutdown?(shutdown: Promise<unknown>): void;
 }
 
 export interface StarlightSignedStartupResult<
@@ -139,6 +162,22 @@ function healthySelection(host: StarlightSignedHost): boolean {
     state.blockedReason === null;
 }
 
+function provenRestoredSelection(
+  host: StarlightSignedHost,
+  version: string,
+): boolean {
+  const state = host.diagnostics;
+  const execution = host.localExecution;
+  return state.selectedVersion === version &&
+    state.selectedDigest === version && state.desiredEnabled &&
+    state.selectedHealth === "verified" && state.pending === null &&
+    state.attempt === null && state.blockedReason === null &&
+    host.recoveryStatus === "active" &&
+    typeof host.recoveryGeneration === "number" &&
+    execution?.version === version && execution.digest === version &&
+    execution.generation === host.recoveryGeneration;
+}
+
 async function reconcileBaseline(
   host: StarlightSignedHost,
   packageSha256: string,
@@ -171,12 +210,19 @@ async function reconcileBaseline(
       bundled.releaseSequence > selected.releaseSequence &&
       activationAllowed()
     ) {
+      const restoredVersion = state.selectedVersion;
       const update = await host.update(
         `starlight-update:${packageSha256}`,
         state.stateRevision,
         packageSha256,
       );
-      if (update.status !== "succeeded") return "failed";
+      if (
+        update.status !== "succeeded" &&
+        !(
+          update.status === "failed_restored" &&
+          provenRestoredSelection(host, restoredVersion)
+        )
+      ) return "failed";
     }
     // Lower or equal-sequence bytes are never installed over the journal's
     // admitted generation. That preserves the high-water rollback rule even
@@ -250,7 +296,101 @@ export async function launchStarlightSignedHubPanelMenu<
   }
 
   let cache: FeaturePackageCache | null = null;
+  let cacheClosePromise: Promise<void> | null = null;
+  const closeCacheOnce = (): Promise<void> => {
+    if (cache === null) return Promise.resolve();
+    if (cacheClosePromise === null) {
+      try {
+        cacheClosePromise = Promise.resolve(cache.close());
+      } catch (error) {
+        cacheClosePromise = Promise.reject(error);
+      }
+    }
+    return cacheClosePromise;
+  };
+
   let host: Host | null = null;
+  let managedHost: Host | null = null;
+  let ownershipClosePromise:
+    | Promise<StarlightSignedDisposeReport | null>
+    | null = null;
+  let shutdownNotified = false;
+  const closeOwnership = (): Promise<StarlightSignedDisposeReport | null> => {
+    if (ownershipClosePromise !== null) return ownershipClosePromise;
+    ownershipClosePromise = (async () => {
+      let report: StarlightSignedDisposeReport | null = null;
+      const failures: unknown[] = [];
+      if (host !== null) {
+        try {
+          report = await host.shutdown();
+          const quiescence = host.quiescenceForSignedTests?.();
+          if (report !== null && quiescence?.proven !== true) {
+            const errors = Array.isArray(report.errors)
+              ? [...report.errors]
+              : [];
+            if (!errors.includes("host cleanup unconfirmed")) {
+              errors.push("host cleanup unconfirmed");
+            }
+            report = { ...report, errors };
+          }
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      try {
+        await closeCacheOnce();
+      } catch (error) {
+        failures.push(error);
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) {
+        throw new AggregateError(failures, "signed-startup-cleanup-failed");
+      }
+      return report;
+    })();
+    return ownershipClosePromise;
+  };
+
+  const notifyShutdown = (closing: Promise<unknown>): void => {
+    if (!shutdownNotified) {
+      shutdownNotified = true;
+      dependencies.onShutdown?.(closing);
+    }
+  };
+
+  const manageHost = (opened: Host): Host => {
+    const shutdown = (): Promise<StarlightSignedDisposeReport> => {
+      const closing = closeOwnership();
+      notifyShutdown(closing);
+      return closing.then((report) => {
+        if (report === null) throw new Error("signed host unavailable");
+        return report;
+      });
+    };
+    return new Proxy(opened, {
+      get(target, property) {
+        if (property === "shutdown") return shutdown;
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+      set(target, property, value) {
+        return Reflect.set(target, property, value, target);
+      },
+    }) as Host;
+  };
+
+  const assertOwnershipClean = (
+    ownedHost: Host,
+    report: StarlightSignedDisposeReport,
+  ): void => {
+    const quiescence = ownedHost.quiescenceForSignedTests?.();
+    if (
+      !Array.isArray(report.errors) || report.errors.length !== 0 ||
+      report.timedOut || quiescence?.proven !== true
+    ) throw new Error("signed-cleanup-unproven");
+  };
+
+  let retiringFailedHost = false;
   try {
     cache = await dependencies.openCache(HUB_PANEL_MENU_FEATURE_ID);
     const catalog = new M3cIdentityCatalog(HUB_PANEL_MENU_FEATURE_ID);
@@ -301,40 +441,67 @@ export async function launchStarlightSignedHubPanelMenu<
       activationAllowed: dependencies.activationAllowed,
       onActiveQuarantine: () => dependencies.fallback("recovery-unavailable"),
     });
+    managedHost = manageHost(host);
     const reconciliation = await reconcileBaseline(
-      host,
+      managedHost,
       cached.packageSha256,
       catalog,
       dependencies.activationAllowed,
     );
-    const state = host.diagnostics;
+    const state = managedHost.diagnostics;
     if (
       reconciliation === "failed" || state.blockedReason !== null ||
       state.selectedVersion === cached.packageSha256 &&
         state.desiredEnabled && state.selectedHealth !== "verified"
     ) {
+      retiringFailedHost = true;
+      const report = await managedHost.shutdown();
+      assertOwnershipClean(managedHost, report);
       dependencies.fallback("recovery-unavailable");
+      return null;
     }
     return {
       packageSha256: cached.packageSha256,
-      host: () => host!,
+      host: () => managedHost!,
     };
-  } catch {
-    if (host !== null) {
-      dependencies.fallback("recovery-unavailable");
-      return {
-        packageSha256: preflight.packageSha256,
-        host: () => host!,
-      };
-    }
-    if (cache !== null) {
+  } catch (error) {
+    if (retiringFailedHost) throw error;
+    let cleanupFailure: unknown = null;
+    if (managedHost !== null) {
       try {
-        await cache.close();
-      } catch {
-        // Startup failure already selected legacy fallback.
+        const report = await managedHost.shutdown();
+        assertOwnershipClean(managedHost, report);
+      } catch (cleanupError) {
+        cleanupFailure = cleanupError;
+      }
+    } else if (cache !== null) {
+      try {
+        const closing = closeCacheOnce().then(() => ({
+          errors: [],
+          timedOut: false,
+        }));
+        notifyShutdown(closing);
+        await closing;
+      } catch (cleanupError) {
+        cleanupFailure = cleanupError;
       }
     }
-    dependencies.fallback("recovery-unavailable");
+    if (cleanupFailure !== null) {
+      throw new AggregateError(
+        [error, cleanupFailure],
+        "signed-startup-cleanup-failed",
+      );
+    }
+    dependencies.fallback(
+      isRepairRequiredJournalError(error)
+        ? "repair-required"
+        : "recovery-unavailable",
+    );
     return null;
   }
+}
+
+function isRepairRequiredJournalError(error: unknown): boolean {
+  return typeof error === "object" && error !== null &&
+    (error as { readonly code?: unknown }).code === "repair-required";
 }

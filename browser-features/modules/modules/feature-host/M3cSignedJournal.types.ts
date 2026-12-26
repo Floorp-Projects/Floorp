@@ -22,6 +22,7 @@ export interface M3cSignedJournal {
 
 export type M3cJournalErrorCode =
   | "invalid-journal"
+  | "repair-required"
   | "journal-too-large"
   | "catalog-full"
   | "package-conflict"

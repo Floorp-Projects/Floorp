@@ -34,8 +34,7 @@ export function initializeHubPanelMenuFeature() {
   const signedStartup = ChromeUtils.importESModule(
     "resource://noraneko/modules/feature-host/StarlightSignedHubPanelMenu.sys.mjs",
   ) as typeof import("./StarlightSignedHubPanelMenu.sys.mts");
-  const opened = signedStartup.startStarlightSignedHubPanelMenu();
-  return opened === null ? null : hostStartup ??= opened;
+  return signedStartup.startStarlightSignedHubPanelMenu();
 }
 
 export function usesExperimentalHubPanelMenu(window: Window): boolean {

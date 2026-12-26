@@ -117,6 +117,7 @@ const safeFacadeCodes = new Set([
   "cleanup-unproven",
   "stale-owner",
   "invalid-journal",
+  "repair-required",
   "journal-too-large",
   "catalog-full",
   "package-conflict",
