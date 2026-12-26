@@ -25,6 +25,9 @@ import {
   isChromeWebStoreUrl,
 } from "../modules/chrome-web-store/Constants.sys.mts";
 import {
+  captureExtensionHeaderSnapshot,
+  type ExtensionHeaderSnapshot,
+  hasExtensionHeaderChanged,
   placeFloorpControlInExtensionHeader,
   removeFloorpControls,
 } from "../modules/chrome-web-store/DOMUtils.sys.mts";
@@ -136,6 +139,8 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
   private destroyed = false;
   private pageVisitRevision = 0;
   private installAttemptRevision = 0;
+  private lastHeaderSnapshot: ExtensionHeaderSnapshot | null = null;
+  private lastHeaderSnapshotExtensionId: string | null = null;
 
   /**
    * Get a translation for a key, using cache or default values
@@ -301,6 +306,46 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
       token.installAttemptRevision === this.installAttemptRevision &&
       token.url === (this.document?.location?.href ?? null) &&
       token.extensionId === this.currentExtensionId;
+  }
+
+  private captureVisibleHeaderSnapshot(): ExtensionHeaderSnapshot | null {
+    const doc = this.document;
+    if (!doc) return null;
+
+    return captureExtensionHeaderSnapshot(
+      doc,
+      (element) => this.isElementVisible(element),
+    );
+  }
+
+  private hasStaleHeaderForUrl(url: string): boolean {
+    const doc = this.document;
+    if (
+      !doc || !this.lastHeaderSnapshot || !this.lastHeaderSnapshotExtensionId ||
+      this.lastHeaderSnapshotExtensionId === extractExtensionId(url)
+    ) {
+      return false;
+    }
+
+    return !hasExtensionHeaderChanged(
+      doc,
+      this.lastHeaderSnapshot,
+      (element) => this.isElementVisible(element),
+    );
+  }
+
+  private isCurrentExtensionPageReady(extensionId: string): boolean {
+    const doc = this.document;
+    const url = doc?.location?.href;
+    if (!doc || !url || extractExtensionId(url) !== extensionId) {
+      return false;
+    }
+
+    if (!this.captureVisibleHeaderSnapshot()) {
+      return false;
+    }
+
+    return !this.hasStaleHeaderForUrl(url);
   }
 
   /**
@@ -630,6 +675,13 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
       return false;
     }
 
+    const headerSnapshot = this.captureVisibleHeaderSnapshot();
+    if (!headerSnapshot || this.hasStaleHeaderForUrl(url)) {
+      removeFloorpControls(doc);
+      this.buttonInjected = false;
+      return false;
+    }
+
     // Header discovery, delayed rendering and redraw reconciliation share the
     // same production helper. Null means there is no valid header target.
     const placement = placeFloorpControlInExtensionHeader(
@@ -643,6 +695,9 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
       this.buttonInjected = false;
       return false;
     }
+
+    this.lastHeaderSnapshot = headerSnapshot;
+    this.lastHeaderSnapshotExtensionId = extensionId;
 
     // Check installation status if needed
     if (this.currentExtensionId !== extensionId) {
@@ -713,7 +768,10 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
    */
   private async handleInstallClick(): Promise<void> {
     const extensionId = this.currentExtensionId;
-    if (this.destroyed || this.installInProgress || !extensionId) return;
+    if (
+      this.destroyed || this.installInProgress || !extensionId ||
+      !this.isCurrentExtensionPageReady(extensionId)
+    ) return;
 
     this.installAttemptRevision += 1;
     const pageVisit = this.capturePageVisitToken(extensionId);
@@ -869,24 +927,17 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
     if (!main) return metadata;
 
     // Extract extension name from VISIBLE h1
-    // Chrome Web Store SPA keeps old page elements, so we need to find the visible one
-    const allH1s = doc.querySelectorAll("h1");
-    let visibleH1: HTMLHeadingElement | null = null;
-    for (const h1 of allH1s) {
-      if (this.isElementVisible(h1)) {
-        visibleH1 = h1 as HTMLHeadingElement;
-        break;
-      }
+    // Chrome Web Store SPA keeps old page elements, so use the structural extension header
+    const headerSnapshot = this.captureVisibleHeaderSnapshot();
+    if (headerSnapshot?.headingText) {
+      metadata.name = headerSnapshot.headingText;
     }
 
-    if (visibleH1?.textContent) {
-      metadata.name = visibleH1.textContent.trim();
-    }
-
-    // Extract icon URL from img in the same section as visible h1
-    if (visibleH1) {
-      const section = visibleH1.closest("section");
-      const logoImg = section?.querySelector("img") as HTMLImageElement | null;
+    // Extract icon URL from img in the same structural header as the visible h1.
+    if (headerSnapshot) {
+      const logoImg = headerSnapshot.header.querySelector(
+        "img",
+      ) as HTMLImageElement | null;
       if (logoImg?.src) {
         metadata.iconUrl = logoImg.src;
       }

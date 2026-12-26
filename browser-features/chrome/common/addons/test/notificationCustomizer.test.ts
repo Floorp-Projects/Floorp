@@ -503,6 +503,29 @@ function testCustomizeNotificationContentWithNullName(): void {
   cleanupDOM();
 }
 
+function testCustomizeNotificationContentWithBlankNameUsesDefault(): void {
+  cleanupDOM();
+  createMockInstallConfirmationDOM();
+  const customizer = createCustomizer();
+
+  customizer.customizeNotificationContent({
+    name: "   ",
+    id: "test-id",
+  });
+
+  const message = document!.querySelector(".chrome-web-store-message");
+  assert(
+    message !== null,
+    "should create message even with a blank package name",
+  );
+  assert(
+    (message as HTMLElement).textContent.trim().length > 0,
+    "blank package names should fall back to the default extension label",
+  );
+
+  cleanupDOM();
+}
+
 function testCustomizeNotificationContentWithUndefinedName(): void {
   cleanupDOM();
   createMockInstallConfirmationDOM();
@@ -611,6 +634,29 @@ function testCustomizeWebExtPermissionPromptWithNullName(): void {
   assert(
     (message as HTMLElement).textContent !== "",
     "should use default name when null",
+  );
+
+  cleanupDOM();
+}
+
+function testCustomizeWebExtPermissionPromptWithBlankNameUsesDefault(): void {
+  cleanupDOM();
+  createMockWebExtPermissionDOM();
+  const customizer = createCustomizer();
+
+  customizer.customizeWebExtPermissionPrompt({
+    name: "   ",
+    id: "test-id",
+  });
+
+  const message = document!.querySelector(".chrome-web-store-message");
+  assert(
+    message !== null,
+    "should create message even with a blank package name",
+  );
+  assert(
+    (message as HTMLElement).textContent.trim().length > 0,
+    "blank package names should fall back to the default extension label",
   );
 
   cleanupDOM();
@@ -941,6 +987,10 @@ export async function runAllTests(): Promise<void> {
       fn: testCustomizeNotificationContentWithNullName,
     },
     {
+      name: "customizeNotificationContent - blank name uses default",
+      fn: testCustomizeNotificationContentWithBlankNameUsesDefault,
+    },
+    {
       name: "customizeNotificationContent - undefined name",
       fn: testCustomizeNotificationContentWithUndefinedName,
     },
@@ -983,6 +1033,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "customizeWebExtPermissionPrompt - null name",
       fn: testCustomizeWebExtPermissionPromptWithNullName,
+    },
+    {
+      name: "customizeWebExtPermissionPrompt - blank name uses default",
+      fn: testCustomizeWebExtPermissionPromptWithBlankNameUsesDefault,
     },
     {
       name: "customizeWebExtPermissionPrompt - undefined name",

@@ -2,7 +2,9 @@
 // @colocated-env browser
 
 import {
+  captureExtensionHeaderSnapshot,
   findExtensionHeader,
+  hasExtensionHeaderChanged,
   placeFloorpControlInExtensionHeader,
   removeFloorpControls,
 } from "../DOMUtils.sys.mts";
@@ -466,7 +468,10 @@ function testNestedAndHiddenControlsAreReconciled(): void {
 
   const movedPlacement = placeControl(root);
 
-  assert(movedPlacement !== null, "a nested current control should be retained");
+  assert(
+    movedPlacement !== null,
+    "a nested current control should be retained",
+  );
   assert(
     movedPlacement.control === nestedControl,
     "the nested current control should be reused",
@@ -515,6 +520,83 @@ function testNestedAndHiddenControlsAreReconciled(): void {
   );
 }
 
+function testUnchangedStaleHeadingIsNotFreshAfterActionRemoval(): void {
+  const { root, main } = createStoreRoot();
+  const { h1 } = createHeader(main, {
+    nativeControls: [{ label: "Add to Chrome" }],
+  });
+  h1.textContent = "Extension A";
+
+  const snapshot = captureExtensionHeaderSnapshot(root, fixtureVisible);
+
+  assert(snapshot !== null, "the initial visible header should be captured");
+  assertEquals(
+    hasExtensionHeaderChanged(root, snapshot, fixtureVisible),
+    false,
+    "the unchanged header should not be treated as fresh",
+  );
+
+  h1.closest("section")?.querySelector("button")?.remove();
+
+  assertEquals(
+    hasExtensionHeaderChanged(root, snapshot, fixtureVisible),
+    false,
+    "removing the stale header action alone must not mark the heading fresh",
+  );
+}
+
+function testHeaderReplacementAndSameHeadingTextUpdateAreDetected(): void {
+  const replacementFixture = createStoreRoot();
+  const original = createHeader(replacementFixture.main);
+  original.h1.textContent = "Extension A";
+  const replacementSnapshot = captureExtensionHeaderSnapshot(
+    replacementFixture.root,
+    fixtureVisible,
+  );
+  assert(
+    replacementSnapshot !== null,
+    "the replacement fixture should be captured",
+  );
+
+  original.header.remove();
+  const replacement = createHeader(replacementFixture.main);
+  replacement.h1.textContent = "Extension B";
+
+  assertEquals(
+    hasExtensionHeaderChanged(
+      replacementFixture.root,
+      replacementSnapshot,
+      fixtureVisible,
+    ),
+    true,
+    "a replacement heading should mark the extension header fresh",
+  );
+
+  const reusedFixture = createStoreRoot();
+  const reused = createHeader(reusedFixture.main);
+  reused.h1.textContent = "Extension A";
+  const reusedSnapshot = captureExtensionHeaderSnapshot(
+    reusedFixture.root,
+    fixtureVisible,
+  );
+  assert(
+    reusedSnapshot !== null,
+    "the reused-heading fixture should be captured",
+  );
+
+  reused.h1.textContent = "Extension B";
+
+  assertEquals(
+    hasExtensionHeaderChanged(
+      reusedFixture.root,
+      reusedSnapshot,
+      fixtureVisible,
+    ),
+    true,
+    "reusing the same h1 with updated text should mark the header fresh",
+  );
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
@@ -552,6 +634,14 @@ export async function runAllTests(): Promise<void> {
     {
       name: "nested and hidden controls are reconciled",
       fn: testNestedAndHiddenControlsAreReconciled,
+    },
+    {
+      name: "unchanged stale heading is not fresh after action removal",
+      fn: testUnchangedStaleHeadingIsNotFreshAfterActionRemoval,
+    },
+    {
+      name: "header replacement and same-heading text update are detected",
+      fn: testHeaderReplacementAndSameHeadingTextUpdateAreDetected,
     },
   ];
 

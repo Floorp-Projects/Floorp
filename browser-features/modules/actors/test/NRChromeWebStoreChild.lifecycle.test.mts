@@ -40,7 +40,10 @@ type ChildTestHandle = {
   destroyed: boolean;
   pageVisitRevision: number;
   installAttemptRevision: number;
+  lastHeaderSnapshot: unknown;
+  lastHeaderSnapshotExtensionId: string | null;
   createFloorpButton(): HTMLButtonElement;
+  attemptButtonInjection(): boolean;
   handleInstallClick(): Promise<void>;
   checkInstallationStatus(extensionId: string): Promise<void>;
   onUrlChange(): void;
@@ -125,8 +128,89 @@ function createMutableStoreDocument(initialUrl: string): StoreDocumentFixture {
   };
 }
 
+type ExtensionHeaderFixture = {
+  main: HTMLElement;
+  header: HTMLElement;
+  h1: HTMLHeadingElement;
+  storeAction: HTMLButtonElement;
+};
+
+function createExtensionHeader(
+  store: StoreDocumentFixture,
+  name: string,
+): ExtensionHeaderFixture {
+  const doc = store.body.ownerDocument;
+  let main = store.body.querySelector("main") as HTMLElement | null;
+  if (!main) {
+    main = doc.createElement("main");
+    store.body.appendChild(main);
+  }
+
+  const header = doc.createElement("section");
+  const h1 = doc.createElement("h1");
+  h1.textContent = name;
+  const storeAction = doc.createElement("button");
+  storeAction.dataset.storeAction = "true";
+  storeAction.textContent = "Add to Chrome";
+  header.append(h1, storeAction);
+  main.appendChild(header);
+  return { main, header, h1, storeAction };
+}
+
+function floorpControls(store: StoreDocumentFixture): HTMLButtonElement[] {
+  return Array.from(
+    store.body.querySelectorAll("#floorp-add-extension-btn"),
+  ) as HTMLButtonElement[];
+}
+
+function assertSingleFloorpControl(
+  store: StoreDocumentFixture,
+  extensionId: string,
+  label: string,
+): HTMLButtonElement {
+  const controls = floorpControls(store);
+  assertEquals(
+    controls.length,
+    1,
+    `${label}: exactly one Floorp control should be present`,
+  );
+  assertEquals(
+    controls[0].getAttribute("data-floorp-cws-extension-id"),
+    extensionId,
+    `${label}: the visible control should belong to the current extension`,
+  );
+  assertEquals(
+    controls[0].isConnected,
+    true,
+    `${label}: the visible control should be connected to the store document`,
+  );
+  return controls[0];
+}
+
+function assertStoreActionPreserved(
+  header: ExtensionHeaderFixture,
+  label: string,
+): void {
+  assertEquals(
+    header.storeAction.isConnected,
+    true,
+    `${label}: the native store action should remain connected`,
+  );
+  assertEquals(
+    header.header.contains(header.storeAction),
+    true,
+    `${label}: the native store action should remain in the extension header`,
+  );
+  assertEquals(
+    header.storeAction.disabled,
+    false,
+    `${label}: the native store action should remain enabled`,
+  );
+}
+
 function createChildFixture(): ChildFixture {
   const store = createMutableStoreDocument(EXTENSION_A_URL);
+  createExtensionHeader(store, "Extension A");
   const resetCallbacks: Array<() => void> = [];
   const child = Object.create(
     NRChromeWebStoreChild.prototype,
@@ -143,6 +227,8 @@ function createChildFixture(): ChildFixture {
   child.destroyed = false;
   child.pageVisitRevision = 0;
   child.installAttemptRevision = 0;
+  child.lastHeaderSnapshot = null;
+  child.lastHeaderSnapshotExtensionId = null;
   Object.defineProperty(child, "document", {
     value: store.document,
     configurable: true,
@@ -151,6 +237,10 @@ function createChildFixture(): ChildFixture {
     value: (reset: () => void): void => {
       resetCallbacks.push(reset);
     },
+    configurable: true,
+  });
+  Object.defineProperty(child, "isElementVisible", {
+    value: (): boolean => true,
     configurable: true,
   });
 
@@ -825,6 +915,233 @@ async function testSamePageRedrawRejectedInstallIsRetryable(): Promise<void> {
   });
 }
 
+function navigateWithoutInjecting(
+  fixture: ChildFixture,
+  url: string,
+): void {
+  fixture.store.setUrl(url);
+  fixture.child.onUrlChange();
+}
+
+function assertNoFloorpControl(
+  fixture: ChildFixture,
+  label: string,
+): void {
+  assertEquals(
+    floorpControls(fixture.store).length,
+    0,
+    `${label}: no Floorp control should be attached to a stale header`,
+  );
+}
+
+function testProductionInjectionNavigationLifecycle(): void {
+  const fixture = createChildFixture();
+  Object.defineProperty(fixture.child, "sendQuery", {
+    value: (name: string): Promise<InstallStatusResult> => {
+      if (name !== "CWS:CheckAddonInstalled") {
+        return Promise.reject(new Error(`unexpected query: ${name}`));
+      }
+      return Promise.resolve({ installed: false });
+    },
+    configurable: true,
+  });
+
+  const initialMain = fixture.store.body.querySelector("main");
+  initialMain?.remove();
+  fixture.child.currentExtensionId = null;
+  fixture.child.buttonInjected = false;
+
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    false,
+    "delayed initial rendering should not use a fallback target",
+  );
+  assertNoFloorpControl(fixture, "before the initial header renders");
+
+  const extensionA = createExtensionHeader(fixture.store, "Extension A");
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "the production injector should place the initial A control",
+  );
+  assertSingleFloorpControl(fixture.store, EXTENSION_A, "initial A render");
+  assertStoreActionPreserved(extensionA, "initial A render");
+
+  navigateWithoutInjecting(fixture, EXTENSION_B_URL);
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    false,
+    "a B URL must not place a B control in the unchanged A header",
+  );
+  assertNoFloorpControl(fixture, "A header stale after navigating to B");
+  assertStoreActionPreserved(
+    extensionA,
+    "A header stale after navigating to B",
+  );
+
+  navigateWithoutInjecting(fixture, EXTENSION_A_URL);
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "returning to A before B renders may reuse the still-current A header",
+  );
+  assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_A,
+    "quick return to unchanged A",
+  );
+  assertStoreActionPreserved(extensionA, "quick return to unchanged A");
+
+  navigateWithoutInjecting(fixture, EXTENSION_B_URL);
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    false,
+    "navigating forward to B must suppress the unchanged A header again",
+  );
+  assertNoFloorpControl(fixture, "A header stale after forward B navigation");
+  assertStoreActionPreserved(
+    extensionA,
+    "A header stale after forward B navigation",
+  );
+
+  extensionA.header.remove();
+  const extensionB = createExtensionHeader(fixture.store, "Extension B");
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "replacing the header should unblock the B control",
+  );
+  assertSingleFloorpControl(fixture.store, EXTENSION_B, "B header replacement");
+  assertStoreActionPreserved(extensionB, "B header replacement");
+
+  navigateWithoutInjecting(fixture, EXTENSION_A_URL);
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    false,
+    "returning to A must not reuse the stale B header",
+  );
+  assertNoFloorpControl(fixture, "B header stale after returning to A");
+  assertStoreActionPreserved(extensionB, "B header stale after returning to A");
+
+  extensionB.h1.textContent = "Extension A";
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "reusing the same h1 with updated text should unblock the A control",
+  );
+  assertSingleFloorpControl(fixture.store, EXTENSION_A, "A same-h1 update");
+  assertStoreActionPreserved(extensionB, "A same-h1 update");
+
+  navigateWithoutInjecting(fixture, EXTENSION_B_URL);
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    false,
+    "navigating forward to B must suppress the unchanged A header again",
+  );
+  assertNoFloorpControl(fixture, "A header stale after returning to B");
+  assertStoreActionPreserved(extensionB, "A header stale after returning to B");
+
+  extensionB.header.remove();
+  const replacementB = createExtensionHeader(fixture.store, "Extension B");
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "a later header replacement should render exactly one current B control",
+  );
+  assertSingleFloorpControl(fixture.store, EXTENSION_B, "second B replacement");
+  assertStoreActionPreserved(replacementB, "second B replacement");
+
+  fixture.child.attemptButtonInjection();
+  assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_B,
+    "repeated production reconciliation",
+  );
+  assertStoreActionPreserved(
+    replacementB,
+    "repeated production reconciliation",
+  );
+}
+
+function testProductionInjectionRecreatesControlAfterSamePageRedraw(): void {
+  const fixture = createChildFixture();
+  Object.defineProperty(fixture.child, "sendQuery", {
+    value: (name: string): Promise<InstallStatusResult> => {
+      if (name !== "CWS:CheckAddonInstalled") {
+        return Promise.reject(new Error(`unexpected query: ${name}`));
+      }
+      return Promise.resolve({ installed: false });
+    },
+    configurable: true,
+  });
+  fixture.child.currentExtensionId = null;
+  fixture.child.buttonInjected = false;
+
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "the initial same-page render should inject the A control",
+  );
+  const initial = assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_A,
+    "initial same-page render",
+  );
+  initial.remove();
+
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "a same-page redraw should recreate a missing control",
+  );
+  const recreated = assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_A,
+    "same-page redraw",
+  );
+  assert(
+    recreated !== initial,
+    "the redraw pass should create a replacement rather than resurrecting the removed node",
+  );
+}
+
+async function testClickAfterUrlChangesBeforeDomDoesNotInstall(): Promise<
+  void
+> {
+  const fixture = createChildFixture();
+  let installQueryCount = 0;
+  Object.defineProperty(fixture.child, "sendQuery", {
+    value: (name: string): Promise<InstallResult> => {
+      if (name !== "CWS:InstallExtension") {
+        return Promise.reject(new Error(`unexpected query: ${name}`));
+      }
+      installQueryCount++;
+      return Promise.resolve({ success: true });
+    },
+    configurable: true,
+  });
+
+  fixture.replaceButton();
+  fixture.store.setUrl(EXTENSION_B_URL);
+  await fixture.child.handleInstallClick();
+
+  assertEquals(
+    installQueryCount,
+    0,
+    "a click after the URL advances but before the DOM catches up must not install",
+  );
+  assertEquals(
+    fixture.child.installInProgress,
+    false,
+    "the blocked click must not take the install lock",
+  );
+  assertEquals(
+    fixture.resetCallbacks.length,
+    0,
+    "the blocked click must not schedule a state reset",
+  );
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
@@ -851,6 +1168,19 @@ export async function runAllTests(): Promise<void> {
       name:
         "shared install already-installed reply marks the duplicate installed",
       fn: testSharedInstallAlreadyInstalledReplyMarksDuplicateInstalled,
+    },
+    {
+      name:
+        "production injection handles delayed headers replacements and A/B returns",
+      fn: testProductionInjectionNavigationLifecycle,
+    },
+    {
+      name: "production injection recreates a control after same-page redraw",
+      fn: testProductionInjectionRecreatesControlAfterSamePageRedraw,
+    },
+    {
+      name: "click after the URL changes before the DOM does not install",
+      fn: testClickAfterUrlChangesBeforeDomDoesNotInstall,
     },
     {
       name: "destroyed actor does not start status or install queries",

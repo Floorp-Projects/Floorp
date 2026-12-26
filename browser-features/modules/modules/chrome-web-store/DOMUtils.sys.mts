@@ -13,6 +13,12 @@ export type FloorpControlPlacement = {
   created: boolean;
 };
 
+export type ExtensionHeaderSnapshot = {
+  header: Element;
+  heading: Element;
+  headingText: string;
+};
+
 /**
  * Find the visible extension header in a Chrome Web Store detail page.
  *
@@ -20,10 +26,10 @@ export type FloorpControlPlacement = {
  * actions are deliberately ignored because their presence, order and visibility
  * have changed independently of the header.
  */
-export function findExtensionHeader(
+export function captureExtensionHeaderSnapshot(
   root: ParentNode,
   isVisible: ElementVisibilityCheck,
-): Element | null {
+): ExtensionHeaderSnapshot | null {
   const headings = root.querySelectorAll("main h1");
   for (const heading of headings) {
     if (!isVisible(heading)) continue;
@@ -33,10 +39,36 @@ export function findExtensionHeader(
       continue;
     }
 
-    return header;
+    return {
+      header,
+      heading,
+      headingText: heading.textContent?.trim() ?? "",
+    };
   }
 
   return null;
+}
+
+export function findExtensionHeader(
+  root: ParentNode,
+  isVisible: ElementVisibilityCheck,
+): Element | null {
+  return captureExtensionHeaderSnapshot(root, isVisible)?.header ?? null;
+}
+
+export function hasExtensionHeaderChanged(
+  root: ParentNode,
+  snapshot: ExtensionHeaderSnapshot,
+  isVisible: ElementVisibilityCheck,
+): boolean {
+  const current = captureExtensionHeaderSnapshot(root, isVisible);
+  if (!current) {
+    return false;
+  }
+
+  return current.header !== snapshot.header ||
+    current.heading !== snapshot.heading ||
+    current.headingText !== snapshot.headingText;
 }
 
 function getFloorpControls(root: ParentNode): HTMLElement[] {

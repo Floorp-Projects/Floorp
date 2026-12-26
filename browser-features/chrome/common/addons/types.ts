@@ -7,7 +7,7 @@ import type { NotificationCustomizer } from "./notification-customizer.ts";
 
 export interface InstallInfo {
   installs: Array<{
-    addon?: { name?: string };
+    addon?: { id?: string; name?: string };
   }>;
 }
 
@@ -28,6 +28,7 @@ export interface ChromeWebStoreWindow extends Window {
 export interface ChromeWebStoreInstallInfo {
   name: string;
   id: string;
+  addonId?: string;
 }
 
 export interface CWSObserver {

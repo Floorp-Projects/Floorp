@@ -20,6 +20,7 @@ import type {
 import {
   assert,
   assertEquals,
+  assertNotEquals,
   type TestCase,
 } from "../../../test/utils/test_harness.ts";
 
@@ -755,6 +756,193 @@ async function testObserverWebExtPermissionPromptWithoutCWSInfo(): Promise<
   cleanupDOM();
 }
 
+function permissionPromptSubject(addon: {
+  id: string;
+  name: string;
+}): unknown {
+  return {
+    wrappedJSObject: {
+      target: { documentGlobal: window },
+      info: { addon },
+    },
+  };
+}
+
+async function testPermissionPromptUsesPackageNameRatherThanPageName(): Promise<
+  void
+> {
+  cleanupDOM();
+  cleanupGlobalContext();
+  const state = createMockState();
+  const customizer = createCustomizer();
+  const logger = createMockLogger();
+  const packageAddon = {
+    id: "real-package@floorp",
+    name: "Real Package Name",
+  };
+  state.pendingChromeWebStoreInstall = {
+    ...SAMPLE_CWS_INFO,
+    name: "Stale Page Name",
+    addonId: packageAddon.id,
+  };
+  let customizedInfo: ChromeWebStoreInstallInfo | undefined;
+  const originalCustomize = customizer.customizeWebExtPermissionPrompt.bind(
+    customizer,
+  );
+  customizer.customizeWebExtPermissionPrompt = (info) => {
+    customizedInfo = info;
+    originalCustomize(info);
+  };
+
+  createMockWebExtPermissionDOM();
+  const observer = createCWSObserver(state, customizer, logger);
+  observer.observe(
+    permissionPromptSubject(packageAddon),
+    "webextension-permission-prompt",
+    null,
+  );
+  await waitForAsync(100);
+
+  assertEquals(
+    customizedInfo?.name,
+    packageAddon.name,
+    "the permission customizer should receive the package-provided addon name",
+  );
+  assertNotEquals(
+    customizedInfo?.name,
+    "Stale Page Name",
+    "the permission customizer must not receive the page-derived name",
+  );
+  const message = document!.querySelector(
+    "#addon-webext-permissions-notification .chrome-web-store-message",
+  );
+  assert(
+    message !== null,
+    "the permission prompt should retain its CWS customization",
+  );
+  assertEquals(
+    state.pendingChromeWebStoreInstall,
+    null,
+    "a correlated package prompt should consume the pending CWS install",
+  );
+
+  removeCWSObserver(observer);
+  cleanupDOM();
+}
+
+async function testPermissionPromptWithMismatchedPackageIsNotCustomized(): Promise<
+  void
+> {
+  cleanupDOM();
+  cleanupGlobalContext();
+  const state = createMockState();
+  const customizer = createCustomizer();
+  const logger = createMockLogger();
+  state.pendingChromeWebStoreInstall = {
+    ...SAMPLE_CWS_INFO,
+    name: "Stale Page Name",
+    addonId: "expected-package@floorp",
+  };
+  let customizeCount = 0;
+  const originalCustomize = customizer.customizeWebExtPermissionPrompt.bind(
+    customizer,
+  );
+  customizer.customizeWebExtPermissionPrompt = (info) => {
+    customizeCount++;
+    originalCustomize(info);
+  };
+
+  createMockWebExtPermissionDOM();
+  const observer = createCWSObserver(state, customizer, logger);
+  observer.observe(
+    permissionPromptSubject({
+      id: "other-package@floorp",
+      name: "Other Package Name",
+    }),
+    "webextension-permission-prompt",
+    null,
+  );
+  await waitForAsync(100);
+
+  assertEquals(
+    customizeCount,
+    0,
+    "a permission prompt for another package must not be customized as CWS",
+  );
+  assertEquals(
+    state.pendingChromeWebStoreInstall?.addonId,
+    "expected-package@floorp",
+    "a mismatched prompt must not consume the pending CWS install",
+  );
+  assertEquals(
+    document!.querySelector(
+      "#addon-webext-permissions-notification .chrome-web-store-message",
+    ),
+    null,
+    "a mismatched prompt should keep the native permission content",
+  );
+
+  removeCWSObserver(observer);
+  cleanupDOM();
+}
+
+async function testInstallConfirmationUsesPackageNameRatherThanPageName(): Promise<
+  void
+> {
+  cleanupDOM();
+  cleanupWindowGlobals();
+  cleanupGlobalContext();
+  const state = createMockState();
+  const customizer = createCustomizer();
+  const logger = createMockLogger();
+  const packageAddon = {
+    id: "real-package@floorp",
+    name: "Real Package Name",
+  };
+  state.pendingChromeWebStoreInstall = {
+    ...SAMPLE_CWS_INFO,
+    name: "Stale Page Name",
+    addonId: packageAddon.id,
+  };
+  let customizedInfo: ChromeWebStoreInstallInfo | undefined;
+  const originalCustomize = customizer.customizeNotificationContent.bind(
+    customizer,
+  );
+  customizer.customizeNotificationContent = (info) => {
+    customizedInfo = info;
+    originalCustomize(info);
+  };
+
+  createMockInstallConfirmationDOM();
+  const mockXPInstallObserver: XPInstallObserver = {
+    showInstallConfirmation: () => {},
+  };
+  (window as Record<string, unknown>).gXPInstallObserver =
+    mockXPInstallObserver;
+  const cleanup = overrideInstallConfirmation(state, customizer, logger);
+  assert(cleanup !== null, "the install confirmation override should install");
+
+  mockXPInstallObserver.showInstallConfirmation({ documentGlobal: window }, {
+    installs: [{ addon: packageAddon }],
+  });
+  await waitForAsync(100);
+
+  assertEquals(
+    customizedInfo?.name,
+    packageAddon.name,
+    "the install confirmation customizer should receive the package-provided addon name",
+  );
+  assertNotEquals(
+    customizedInfo?.name,
+    "Stale Page Name",
+    "the install confirmation customizer must not receive the page-derived name",
+  );
+
+  cleanup?.();
+  cleanupWindowGlobals();
+  cleanupDOM();
+}
+
 // ---------------------------------------------------------------------------
 // Tests: Edge cases and state management
 // ---------------------------------------------------------------------------
@@ -1347,6 +1535,19 @@ export async function runAllTests(): Promise<void> {
       {
         name: "observer webext-permission-prompt without CWS info",
         fn: testObserverWebExtPermissionPromptWithoutCWSInfo,
+      },
+
+      {
+        name: "permission prompt uses package name rather than page name",
+        fn: testPermissionPromptUsesPackageNameRatherThanPageName,
+      },
+      {
+        name: "permission prompt with mismatched package is not customized",
+        fn: testPermissionPromptWithMismatchedPackageIsNotCustomized,
+      },
+      {
+        name: "install confirmation uses package name rather than page name",
+        fn: testInstallConfirmationUsesPackageNameRatherThanPageName,
       },
 
       // Integration lifecycle

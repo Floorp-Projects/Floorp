@@ -60,6 +60,7 @@ export interface InstallTimeoutScheduler {
 export interface InstallAttemptLifecycleOptions<TResult> {
   timeoutMs: number;
   cancelTimeoutMs: number;
+  cleanupTimeoutMs: number;
   timeoutResult: TResult;
   scheduler: InstallTimeoutScheduler;
   cancel(): Promise<void> | void;
@@ -70,6 +71,56 @@ export interface InstallAttemptLifecycleOptions<TResult> {
 export interface InstallPreparationOptions {
   timeoutMs: number;
   scheduler: InstallTimeoutScheduler;
+}
+
+/**
+ * Run cleanup while respecting a short upper bound.
+ *
+ * Cleanup normally completes before the caller continues, but a removal that
+ * never settles must not hold the keyed install operation forever. The cleanup
+ * promise is catch-wrapped before the race so a late rejection cannot become
+ * unhandled or replace the result owned by the caller.
+ */
+export async function runBestEffortCleanupWithTimeout(
+  cleanup: () => Promise<void>,
+  timeoutMs: number,
+  scheduler: InstallTimeoutScheduler,
+): Promise<void> {
+  const cleanupPromise = (async () => {
+    try {
+      await cleanup();
+    } catch {
+      // Cleanup is best-effort.
+    }
+  })();
+
+  let resolveTimeout!: () => void;
+  const timeout = new Promise<void>((resolve) => {
+    resolveTimeout = resolve;
+  });
+
+  let timeoutHandle: unknown;
+  try {
+    timeoutHandle = scheduler.setTimeout(() => {
+      resolveTimeout();
+    }, timeoutMs);
+  } catch {
+    // If no deadline can be scheduled, do not risk waiting forever.
+    return;
+  }
+  if (timeoutHandle == null) {
+    return;
+  }
+
+  try {
+    await Promise.race([cleanupPromise, timeout]);
+  } finally {
+    try {
+      scheduler.clearTimeout(timeoutHandle);
+    } catch {
+      // Timer cleanup is best-effort.
+    }
+  }
 }
 
 /**
@@ -179,9 +230,9 @@ export class BoundedInstallPreparation {
  * Owns the terminal state of one install attempt.
  *
  * The first terminal result wins. Timeout cancellation and file cleanup are
- * completed before the promise settles, while a hung cancellation is bounded
- * so per-extension coordination cannot deadlock. Cleanup is always scoped to the
- * attempt represented by this object.
+ * normally completed before the promise settles, while hung cancellation or
+ * cleanup is bounded so per-extension coordination cannot deadlock. Cleanup is
+ * always scoped to the attempt represented by this object.
  */
 export class InstallAttemptLifecycle<TResult> {
   private finalized = false;
@@ -223,11 +274,11 @@ export class InstallAttemptLifecycle<TResult> {
       // Listener cleanup is best-effort.
     }
 
-    try {
-      await this.options.cleanup();
-    } catch {
-      // Temporary file cleanup is best-effort.
-    }
+    await runBestEffortCleanupWithTimeout(
+      this.options.cleanup,
+      this.options.cleanupTimeoutMs,
+      this.options.scheduler,
+    );
 
     this.resolvePromise(result);
   }

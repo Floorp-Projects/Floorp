@@ -40,6 +40,7 @@ import {
   chromeWebStoreInstallCoordinator,
   InstallAttemptLifecycle,
   type InstallTimeoutScheduler,
+  runBestEffortCleanupWithTimeout,
 } from "../modules/chrome-web-store/InstallCoordinator.sys.mts";
 
 // Lazy-loaded modules
@@ -82,6 +83,9 @@ export function isChromeWebStoreInstall(install: object): boolean {
 
 /** Maximum time allowed for install preparation before installation starts */
 const INSTALL_PREPARATION_TIMEOUT_MS = 60000;
+
+/** Maximum time to wait for temporary-file cleanup before releasing the key */
+const TEMP_FILE_CLEANUP_TIMEOUT_MS = 5000;
 
 /** Maximum retry attempts for waiting i18n initialization */
 const I18N_INIT_MAX_RETRIES = 10;
@@ -555,7 +559,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       preparation?.complete();
 
       if (!install) {
-        await this.removeTempXPIFile(tempFile);
+        await this.removeTempXPIFileWithTimeout(tempFile);
         tempFile = null;
         return {
           success: false,
@@ -578,6 +582,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       const lifecycle = new InstallAttemptLifecycle<InstallResult>({
         timeoutMs: INSTALL_TIMEOUT_MS,
         cancelTimeoutMs: INSTALL_CANCEL_TIMEOUT_MS,
+        cleanupTimeoutMs: TEMP_FILE_CLEANUP_TIMEOUT_MS,
         timeoutResult: {
           success: false,
           error: t(CWS_I18N_KEYS.error.timeout),
@@ -640,9 +645,26 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       // Get the browser element for the installation prompt
       const win = browserWindow as Window & {
         gBrowser?: { selectedBrowser?: unknown };
-        __chromeWebStoreInstallInfo?: { name: string; id: string };
+        __chromeWebStoreInstallInfo?: {
+          name: string;
+          id: string;
+          addonId?: string;
+        };
       };
       const browser = win.gBrowser?.selectedBrowser;
+      const packageName = typeof install.addon?.name === "string" &&
+          install.addon.name.trim().length > 0
+        ? install.addon.name
+        : "";
+      const packageAddonId = typeof install.addon?.id === "string" &&
+          install.addon.id.trim().length > 0
+        ? install.addon.id
+        : undefined;
+      const installInfo = {
+        name: packageName,
+        id: metadata.id,
+        ...(packageAddonId ? { addonId: packageAddonId } : {}),
+      };
 
       try {
         install.addListener(listener);
@@ -650,14 +672,11 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
         if (browser) {
           // Set a flag on the window to indicate this is a Chrome Web Store install
           // This allows the UI customization script to detect and modify the dialog
-          win.__chromeWebStoreInstallInfo = {
-            name: metadata.name,
-            id: metadata.id,
-          };
+          win.__chromeWebStoreInstallInfo = installInfo;
 
           // Also notify via observer for cross-context communication
           Services.obs.notifyObservers(
-            { wrappedJSObject: { name: metadata.name, id: metadata.id } },
+            { wrappedJSObject: { ...installInfo } },
             "floorp-chrome-web-store-install-started",
           );
 
@@ -701,7 +720,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
         if (preparation?.isExpired) {
           this.cleanupExpiredPreparationTempFile(tempFile);
         } else {
-          await this.removeTempXPIFile(tempFile);
+          await this.removeTempXPIFileWithTimeout(tempFile);
         }
       }
       if (preparation?.isExpired) {
@@ -751,7 +770,6 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
         await startWrite();
       }
     } catch (error) {
-      const cleanup = () => this.removeTempXPIFile(tempFile);
       if (preparation?.isExpired) {
         // IOUtils write cannot always be cancelled. If it resumes after this
         // attempt was abandoned, remove only this attempt's unique file.
@@ -760,7 +778,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
           writeOperation.promise,
         );
       } else {
-        await cleanup();
+        await this.removeTempXPIFileWithTimeout(tempFile);
       }
       throw error;
     }
@@ -777,6 +795,14 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       ? writePromise.then(cleanup, cleanup)
       : cleanup();
     void cleanupPromise.catch(() => {});
+  }
+
+  private async removeTempXPIFileWithTimeout(file: nsIFile): Promise<void> {
+    await runBestEffortCleanupWithTimeout(
+      () => this.removeTempXPIFile(file),
+      TEMP_FILE_CLEANUP_TIMEOUT_MS,
+      this.createTimerScheduler(),
+    );
   }
 
   private async removeTempXPIFile(file: nsIFile): Promise<void> {

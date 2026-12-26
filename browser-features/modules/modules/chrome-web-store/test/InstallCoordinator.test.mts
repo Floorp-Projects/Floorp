@@ -85,6 +85,7 @@ function createLifecycle(options: {
   return new InstallAttemptLifecycle<LifecycleResult>({
     timeoutMs: 60,
     cancelTimeoutMs: 5,
+    cleanupTimeoutMs: 5,
     timeoutResult: { success: false, error: "timeout" },
     scheduler: options.scheduler,
     cancel: options.cancel ?? (() => {}),
@@ -223,6 +224,91 @@ async function testStuckCancellationIsBoundedBeforeCleanup(): Promise<void> {
     cleanupCount,
     1,
     "cleanup should proceed after the bounded cancellation wait",
+  );
+}
+
+async function testStuckCleanupIsBoundedAndPreservesTerminalResult(): Promise<
+  void
+> {
+  const scheduler = new FakeTimerScheduler();
+  const neverCleaned = deferred<void>();
+  let cleanupCount = 0;
+  const lifecycle = createLifecycle({
+    scheduler,
+    cleanup: () => {
+      cleanupCount++;
+      return neverCleaned.promise;
+    },
+  });
+  let settled: LifecycleResult | undefined;
+  void lifecycle.promise.then((result) => {
+    settled = result;
+  });
+
+  lifecycle.finish({ success: true }, false);
+  await flushMicrotasks();
+
+  assertEquals(cleanupCount, 1, "cleanup should start once");
+  assertEquals(
+    settled,
+    undefined,
+    "the attempt should normally wait for cleanup to complete",
+  );
+  assertEquals(
+    scheduler.tasks.length,
+    2,
+    "a bounded cleanup wait should add a controlled timer",
+  );
+  assertEquals(
+    scheduler.tasks[0].cancelled,
+    true,
+    "the install deadline should still be cleared",
+  );
+
+  scheduler.runNext();
+  const result = await lifecycle.promise;
+  assertEquals(
+    result.success,
+    true,
+    "a stuck cleanup should not deadlock or replace the terminal result",
+  );
+
+  neverCleaned.resolve();
+  await flushMicrotasks();
+  assertEquals(
+    settled?.success,
+    true,
+    "late cleanup completion must not change the settled result",
+  );
+}
+
+async function testCleanupRejectionPreservesTerminalResult(): Promise<void> {
+  const scheduler = new FakeTimerScheduler();
+  const lifecycle = createLifecycle({
+    scheduler,
+    cleanup: async () => {
+      await Promise.resolve();
+      throw new Error("controlled cleanup failure");
+    },
+  });
+
+  lifecycle.finish({ success: true }, false);
+  const result = await lifecycle.promise;
+
+  assertEquals(
+    result.success,
+    true,
+    "cleanup rejection must not replace the terminal result",
+  );
+  assertEquals(
+    scheduler.tasks.length,
+    2,
+    "cleanup rejection should still use a bounded cleanup timer",
+  );
+  assertEquals(
+    scheduler.tasks[1].cancelled,
+    true,
+    "cleanup rejection should not leave an active cleanup timer",
   );
 }
 
@@ -508,6 +594,14 @@ const tests: TestCase[] = [
   {
     name: "stuck cancellation is bounded before cleanup",
     fn: testStuckCancellationIsBoundedBeforeCleanup,
+  },
+  {
+    name: "stuck cleanup is bounded and preserves the terminal result",
+    fn: testStuckCleanupIsBoundedAndPreservesTerminalResult,
+  },
+  {
+    name: "cleanup rejection preserves the terminal result",
+    fn: testCleanupRejectionPreservesTerminalResult,
   },
   {
     name: "preparation deadline aborts a pending step",

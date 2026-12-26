@@ -93,6 +93,28 @@ function getPermissionWindow(target: unknown): ChromeWebStoreWindow | null {
   return owner as ChromeWebStoreWindow;
 }
 
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+function permissionPromptAddon(subject: unknown): {
+  id?: unknown;
+  name?: unknown;
+} | null {
+  const addon = (subject as {
+    wrappedJSObject?: { info?: { addon?: { id?: unknown; name?: unknown } } };
+  } | null)?.wrappedJSObject?.info?.addon;
+  return addon && typeof addon === "object" ? addon : null;
+}
+
+function firstInstallPackageName(info: InstallInfo): string | null {
+  for (const install of info.installs) {
+    const name = nonEmptyString(install.addon?.name);
+    if (name) return name;
+  }
+  return null;
+}
+
 export function getChromeWebStoreInstallInfo(
   win: ChromeWebStoreWindow = window,
 ): ChromeWebStoreInstallInfo | null {
@@ -169,24 +191,46 @@ export function createCWSObserver(
             ?.wrappedJSObject;
         // The actor sets the target-window marker before its shared notification.
         const local = win.__chromeWebStoreInstallInfo;
-        if (info && local && local.id === info.id && local.name === info.name) {
+        if (
+          info && local && local.id === info.id && local.name === info.name &&
+          local.addonId === info.addonId
+        ) {
           ctx.state.pendingChromeWebStoreInstall = {
             name: info.name,
             id: info.id,
+            ...(info.addonId ? { addonId: info.addonId } : {}),
           };
         }
       } else if (topic === PERMISSION_TOPIC) {
-        const target =
-          (subject as { wrappedJSObject?: { target?: unknown } } | null)
-            ?.wrappedJSObject?.target;
-        if (getPermissionWindow(target) !== win) return;
+        const wrapped = (subject as {
+          wrappedJSObject?: {
+            target?: unknown;
+            info?: { addon?: { id?: unknown; name?: unknown } };
+          };
+        } | null)?.wrappedJSObject;
+        if (getPermissionWindow(wrapped?.target) !== win) return;
         const info = getChromeWebStoreInstallInfo(win);
+        const addon = permissionPromptAddon(subject);
+        const packageName = nonEmptyString(addon?.name);
+        const packageId = nonEmptyString(addon?.id);
         afterFrames(win, ctx, () => {
-          if (info) {
+          if (!info) {
+            cleanupCWSCustomization(win, ctx);
+            return;
+          }
+
+          const packageMatches = packageName !== null &&
+            (!info.addonId || packageId === info.addonId);
+          if (packageMatches) {
             saveOriginalDescriptionChildren(win);
-            ctx.customizer?.customizeWebExtPermissionPrompt(info);
-          } else cleanupCWSCustomization(win, ctx);
-          clearChromeWebStoreInstallInfo(win);
+            ctx.customizer?.customizeWebExtPermissionPrompt({
+              ...info,
+              name: packageName,
+            });
+            clearChromeWebStoreInstallInfo(win);
+          } else {
+            cleanupCWSCustomization(win, ctx);
+          }
         });
       }
     },
@@ -263,7 +307,10 @@ export function overrideInstallConfirmation(
       if (
         !active || native.showInstallConfirmation !== showInstallConfirmation
       ) return;
-      ctx.customizer?.customizeNotificationContent(cwsInfo);
+      ctx.customizer?.customizeNotificationContent({
+        ...cwsInfo,
+        name: firstInstallPackageName(info) ?? "",
+      });
       clearChromeWebStoreInstallInfo(win);
     }, 1);
   };
