@@ -78,8 +78,21 @@ tab-strip window-control container exists and is not hidden by CSS.
 panel_web_fixture appends one deterministic about:blank web panel with a fixed
 local SVG data icon, then clicks its rail button. inspect_panel_chrome measures
 that fixture selection, matching nonempty tooltip and accessible names on its
-header controls, use of that exact custom icon, and computed transparency of
-the rail and docked panel surfaces. Use the inspection only after the fixture.
+header controls, use of that exact custom icon, panel mode, and computed
+transparency or opaque backing of the rail and panel surfaces. Use the inspection
+only after the fixture. panel_overlay_on and panel_overlay_off preserve
+floorp.panelSidebar.config while changing only its overlay boolean. panel_float_on
+and panel_float_off click the fixed float control once from the opposite state;
+they measure the resulting mode and require a changed nonempty label rather than
+hardcoding a locale.
+rounded_page_on and rounded_page_off preserve floorp.design.configs while changing
+only uiCustomization.display.deleteBrowserBorder. split_view_fixture uses the fixed
+browser API to split the first two existing tabs after tab creation. Use it before
+inspect_rounded_page when testing the split-view exclusion. inspect_rounded_page measures the
+stored state, application of the fixed floorp-DB sheet, normal versus split-view
+container scope, the 15px outer radius, overflow clip, zero top and 5px other frame,
+suppressed shadow, 10px inner radius, 1px inner separator, and transparent legacy
+content ancestors. Use it for the opt-in normal-page card, not split-view panels.
 lepton_fully_dark preserves floorp.design.configs, selects lepton, forces the
 system dark scheme and enables userChrome.theme.fully_dark. content_pendingpaint
 explicitly applies the native pendingpaint state as a probe. inspect_content_surface
