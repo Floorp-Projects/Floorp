@@ -32,6 +32,22 @@ EXTRA = {
     "mac": ("daylight-macos-tree", {"daylight-macos-tree.tar"}),
 }
 
+GENERATED_CONSTANTS = "noraneko-candidate/resource/modules/NoranekoConstants.sys.mjs"
+GENERATED_CONSTANTS_LIMIT = 1024
+MAR_METADATA_COMPRESSED_LIMIT = 4096
+MAR_METADATA_PLAINTEXT_LIMIT = 4096
+MAR_LZMA_MEMORY_LIMIT = 16 * 1024 * 1024
+GENERATED_IDENTITY = re.compile(
+    r"//#region \.\./\.\./browser-features/modules/modules/NoranekoConstants\.sys\.mts\n"
+    r"const NoranekoConstants = Object\.freeze\(\{\n"
+    r"\tversion2: \"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    r"-daylight\.(?:[1-9][0-9]{0,4}))\",\n"
+    r"\tbuildID2: \"([0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\"\n"
+    r"\}\);\n"
+    r"//#endregion\n"
+    r"export \{ NoranekoConstants \};\n"
+)
+
 
 def api(path):
     return json.loads(
@@ -197,6 +213,38 @@ def unpack(file, root):
         tar.extractall(root, members=members, filter="data")
 
 
+def generated_identity(raw):
+    require(
+        type(raw) is bytes and len(raw) <= GENERATED_CONSTANTS_LIMIT,
+        "Invalid generated Daylight identity",
+    )
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise ValueError("Invalid generated Daylight identity") from error
+    match = GENERATED_IDENTITY.fullmatch(text)
+    require(match, "Invalid generated Daylight identity")
+    try:
+        update_feed.machine_parts(match[1])
+    except ValueError as error:
+        raise ValueError("Invalid generated Daylight identity") from error
+    return match.groups()
+
+
+def require_generated_identity(raw, machine, buildid2):
+    require(
+        generated_identity(raw) == (machine, buildid2),
+        "Generated Daylight identity mismatch",
+    )
+
+
+def generated_file_bytes(path):
+    require(path.is_file(), "Missing generated Daylight identity")
+    require(path.stat().st_size <= GENERATED_CONSTANTS_LIMIT, "Invalid generated Daylight identity")
+    with path.open("rb") as file:
+        return file.read(GENERATED_CONSTANTS_LIMIT + 1)
+
+
 def version_data(config, meta, buildid2):
     require(
         config["Profile"] == "Floorp-Daylight"
@@ -226,12 +274,14 @@ def version_data(config, meta, buildid2):
 def version(app):
     config = ini(app / "application.ini")["App"]
     path = app / "daylight-version.json"
-    if path.is_file():
-        meta = json.loads(path.read_bytes())
-    else:
-        with zipfile.ZipFile(app / "omni.ja") as omni:
-            meta = json.loads(omni.read(path.name))
-    return version_data(config, meta, (app / "browser/buildid2").read_text())
+    buildid2 = app / "browser/buildid2"
+    require(path.is_file() and buildid2.is_file(), "Missing Daylight snapshot metadata")
+    meta = json.loads(path.read_bytes())
+    result = version_data(config, meta, buildid2.read_text())
+    require_generated_identity(
+        generated_file_bytes(app / GENERATED_CONSTANTS), result[0], result[4]
+    )
+    return result
 
 
 def metadata_version(row):
@@ -279,12 +329,12 @@ def mar_index(path):
 
 
 def inflate_member(raw):
-    decompress = lzma.LZMADecompressor()
+    decompress = lzma.LZMADecompressor(memlimit=MAR_LZMA_MEMORY_LIMIT)
     try:
-        data = decompress.decompress(raw, 1_000_001)
+        data = decompress.decompress(raw, MAR_METADATA_PLAINTEXT_LIMIT + 1)
     except lzma.LZMAError as error:
         raise ValueError("Invalid MAR member") from error
-    require(len(data) <= 1_000_000 and decompress.eof and not decompress.unused_data,
+    require(len(data) <= MAR_METADATA_PLAINTEXT_LIMIT and decompress.eof and not decompress.unused_data,
             "Invalid MAR member")
     return data
 
@@ -306,6 +356,10 @@ def mar_version(path, target):
         def member(name):
             require(name in entries, "Missing MAR metadata member")
             start, content_size = entries[name]
+            require(
+                0 < content_size <= MAR_METADATA_COMPRESSED_LIMIT,
+                "Invalid MAR metadata member size",
+            )
             file.seek(start)
             raw = file.read(content_size)
             require(len(raw) == content_size, "Invalid MAR member")
@@ -315,12 +369,15 @@ def mar_version(path, target):
             config = ini_bytes(member(prefix + "application.ini"))["App"]
             meta = json.loads(member(prefix + "daylight-version.json"))
             buildid2 = member(prefix + "browser/buildid2").decode()
+            constants = member(prefix + GENERATED_CONSTANTS)
         except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ValueError("Invalid MAR snapshot metadata") from error
     try:
-        return version_data(config, meta, buildid2)
+        result = version_data(config, meta, buildid2)
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError("Invalid MAR snapshot metadata") from error
+    require_generated_identity(constants, result[0], result[4])
+    return result
 
 
 def require_mar_version(path, target, expected):

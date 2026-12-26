@@ -47,8 +47,24 @@ def mar_archive(entries, signed=False):
     return header + b"".join(content) + struct.pack(">I", len(index_data)) + index_data
 
 
-def product_mar(target, machine, build, buildid2, signed=False):
+CONSTANTS_PATH = "noraneko-candidate/resource/modules/NoranekoConstants.sys.mjs"
+
+
+def generated_constants(machine, buildid2):
+    return (
+        "//#region ../../browser-features/modules/modules/NoranekoConstants.sys.mts\n"
+        "const NoranekoConstants = Object.freeze({\n"
+        f"\tversion2: \"{machine}\",\n"
+        f"\tbuildID2: \"{buildid2}\"\n"
+        "});\n"
+        "//#endregion\n"
+        "export { NoranekoConstants };\n"
+    ).encode()
+
+
+def product_mar(target, machine, build, buildid2, signed=False, constants=None):
     prefix = "Contents/Resources/" if target == "mac" else ""
+    constant_machine, constant_buildid2 = constants or (machine, buildid2)
     ini = (
         "[App]\nProfile=Floorp-Daylight\nRemotingName=floorp-daylight\n"
         f"Version={d.full_mar.PIN['version']}\nBuildID={build}\n"
@@ -64,6 +80,7 @@ def product_mar(target, machine, build, buildid2, signed=False):
         (prefix + "application.ini", ini),
         (prefix + "daylight-version.json", metadata),
         (prefix + "browser/buildid2", buildid2.encode()),
+        (prefix + CONSTANTS_PATH, generated_constants(constant_machine, constant_buildid2)),
     ], signed)
 
 
@@ -346,6 +363,53 @@ class Cycle(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "MAR metadata"):
                 d.prepare_draft(self.root)
         stage.assert_not_called()
+
+    def assert_signed_generated_identity_drift(self, constants):
+        key = d.sha(d.request(self.root, self.version, 1, self.run, self.artifact))
+        signatures = {target: "signature" for target in d.full_mar.FILES}
+        (self.root / "receipt.json").write_text(json.dumps(dict(request=key, signatures=signatures)))
+        output = self.root / "github-output"
+        output.write_text("")
+
+        def extract(_artifact, _run, names, root):
+            root.mkdir(parents=True, exist_ok=True)
+            for name in names:
+                shutil.copy2(self.root / name, root / name)
+
+        targets = iter(signatures)
+        row = json.loads((self.root / d.METADATA).read_bytes())["sources"]["linux"]
+
+        def assemble_wrong(data, _signature):
+            target = next(targets)
+            if target == "linux":
+                return product_mar(
+                    "linux",
+                    row["machineVersion"],
+                    row["buildID"],
+                    row["buildID2"],
+                    signed=True,
+                    constants=constants,
+                )
+            return insert_signature(data)
+
+        env = dict(REQUEST_ID=key, GITHUB_SHA="f" * 40, GITHUB_OUTPUT=str(output))
+        with patch.dict(os.environ, env), \
+                patch.object(d, "lookup", return_value=(self.last, self.run, self.artifact, key)), \
+                patch.object(d.full_mar, "extract", side_effect=extract), \
+                patch.object(d, "assemble", side_effect=assemble_wrong), \
+                patch.object(release, "preflight"), \
+                patch.object(d, "stage", return_value={"release": 11, "previous": 1, "tag": "v" + self.version}) as stage:
+            with self.assertRaisesRegex(ValueError, "Generated Daylight identity mismatch"):
+                d.prepare_draft(self.root)
+        stage.assert_not_called()
+
+    def test_prepare_draft_rejects_signed_mar_generated_identity_drift(self):
+        row = json.loads((self.root / d.METADATA).read_bytes())["sources"]["linux"]
+        self.assert_signed_generated_identity_drift(("12.21.6-daylight.3", row["buildID2"]))
+
+    def test_prepare_draft_rejects_signed_mar_generated_buildid2_drift(self):
+        row = json.loads((self.root / d.METADATA).read_bytes())["sources"]["linux"]
+        self.assert_signed_generated_identity_drift((row["machineVersion"], "019afa12-3456-7123-8123-0123456789ac"))
 
     def test_release_notes_do_not_claim_manual_only_distribution(self):
         notes = d.release_notes("a" * 64, "b" * 40, {})

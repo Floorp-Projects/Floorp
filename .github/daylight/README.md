@@ -333,6 +333,18 @@ Use the same protected Floorp commit and Daylight sequence for all three
 builds. Keep the public artifact hold in mind for every retained build.
 Windows and macOS must finish the separate signing workflow successfully.
 The macOS companion tree is taken from the verified mounted, stapled DMG.
+After universal macOS repacking, `Contents/Resources` keeps the update identity
+as loose files, not as entries in either omnijar: `application.ini`,
+`daylight-version.json`, `browser/buildid2`, and
+`noraneko-candidate/resource/modules/NoranekoConstants.sys.mjs`. The producer
+requires the same loose-file contract in the pre-MAR product trees and in all
+three MARs. It recognizes only the exact bounded generated constants module as
+data, never by executing or importing artifact JavaScript; `version2` must equal
+`machineVersion` and `buildID2` must equal the per-platform UUIDv7. MAR metadata
+members are selectively decompressed with fixed compressed-size, plaintext-size
+and LZMA-memory limits: at most 4096 compressed or plaintext bytes per metadata
+member, at most 1024 bytes for the generated constants module, and a 16 MiB
+LZMA decoder-memory cap.
 The Linux build supplies the matching host mar tool and packaging scripts.
 Rebuild precomplete after injecting Floorp so future updates remove old files.
 
