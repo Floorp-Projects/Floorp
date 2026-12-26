@@ -169,10 +169,10 @@ class QueueContract(unittest.TestCase):
         self.receipt.update(verdict="daylight-tests", plan_sha=digest(self.offline))
         with patch("queue_status.current_review") as review, \
                 patch("infra_evidence.collect", return_value=proof) as infra, \
-                patch("controller.collect_daylight_tests", side_effect=[automation, queued]) as tests:
+                patch("controller.collect_daylight_tests", side_effect=[automation, queued, automation]) as tests:
             self.run_event()
             self.assertIn("state=success", self.posts[-1])
-            self.assertEqual(tests.call_count, 2)
+            self.assertEqual(tests.call_count, 3)
             self.assertEqual(tests.call_args_list[0].args[:3], (123, BASE, HEAD))
             self.assertEqual(tests.call_args_list[0].args[4], proof)
             self.assertEqual(tests.call_args_list[0].kwargs, {})
@@ -181,6 +181,7 @@ class QueueContract(unittest.TestCase):
             self.assertEqual(tests.call_args_list[1].kwargs,
                              dict(event="merge_group", queue_sha=QUEUE, wait=True,
                                   queue_branch="gh-readonly-queue/main/pr-123-" + BASE))
+            self.assertEqual(tests.call_args_list[2].kwargs, {})
             infra.assert_called_with(123, BASE, HEAD)
             tests.side_effect = [dict(automation, run=457), queued]
             self.blocked()
@@ -188,7 +189,21 @@ class QueueContract(unittest.TestCase):
             self.blocked()
             tests.side_effect = [automation, dict(queued, event="pull_request")]
             self.blocked()
-            tests.side_effect = [automation, queued]
+            for replacement in (dict(automation, attempt=2), dict(automation, run=457), ValueError("missing proof")):
+                tests.side_effect = [automation, queued, replacement]
+                self.blocked()
+            tests.side_effect = [automation, queued, automation]
+            review.side_effect = [None, ValueError("superseded")]
+            self.blocked()
+            review.side_effect = None
+            tests.side_effect = [automation, queued, automation]
+            infra.side_effect = [proof, dict(proof, attempt=2)]
+            self.blocked()
+            infra.side_effect = None
+            self.offline["design"]["protocol"] = "beta-update"
+            self.receipt["plan_sha"] = digest(self.offline)
+            tests.side_effect = [automation, queued, automation]
+            self.run_event()
             review.side_effect = ValueError("superseded")
             self.blocked()
             review.side_effect = None

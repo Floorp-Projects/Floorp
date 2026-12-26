@@ -163,10 +163,8 @@ def evidence(identity, mode, status_id, run, attempt, root, queue_source):
                 and record["design"] == design
                 and all(record[k] == expected[k] for k in ("base", "head", "pr", "description_sha", "run", "attempt")),
                 "Unbound machine QA result")
-        pr = current_review(record)
+        args = identity["pr"], identity["base"], identity["head"]
         from infra_evidence import collect
-        require(canonical(collect(identity["pr"], identity["base"], identity["head"])) == canonical(proof),
-                "Superseded offline measurements")
         if machine == "daylight-tests":
             import controller
             automation = record.get("automation")
@@ -176,13 +174,20 @@ def evidence(identity, mode, status_id, run, attempt, root, queue_source):
                     and automation.get("tree") == identity["tree"]
                     and positive(automation.get("run")) and positive(automation.get("attempt")),
                     "Unbound Daylight test evidence")
-            require(canonical(controller.collect_daylight_tests(
-                identity["pr"], identity["base"], identity["head"], pr, proof)) == canonical(automation),
-                "Superseded Daylight test evidence")
+
+            def live():
+                current = current_review(record)
+                require(canonical(collect(*args)) == canonical(proof),
+                        "Superseded offline measurements")
+                require(canonical(controller.collect_daylight_tests(*args, current, proof)) == canonical(automation),
+                    "Superseded Daylight test evidence")
+                return current
+
+            pr = live()
             queue_integration = dict(run=queue_source["id"], attempt=queue_source["run_attempt"],
                                      tree=identity["tree"])
             queued = controller.collect_daylight_tests(
-                identity["pr"], identity["base"], identity["head"], pr, queue_integration,
+                *args, pr, queue_integration,
                 event="merge_group", queue_sha=queue_source["head_sha"],
                 queue_branch=queue_source["head_branch"], wait=True)
             require(queued.get("schema") == 1 and queued.get("event") == "merge_group"
@@ -190,6 +195,11 @@ def evidence(identity, mode, status_id, run, attempt, root, queue_source):
                     and queued.get("tree") == identity["tree"]
                     and positive(queued.get("run")) and positive(queued.get("attempt")),
                     "Missing merge-group Daylight test evidence")
+            live()
+        else:
+            current_review(record)
+            require(canonical(collect(*args)) == canonical(proof),
+                    "Superseded offline measurements")
         expected.update(verdict=machine, plan_sha=digest(record), verdict_id=identifier)
     elif receipt["verdict"] == "exempt":
         expected.update(verdict="exempt", plan_sha="", verdict_id=0)
