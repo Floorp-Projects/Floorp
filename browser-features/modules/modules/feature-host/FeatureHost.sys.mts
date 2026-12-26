@@ -2542,10 +2542,12 @@ export class M0FeatureHost {
   // A prepared or newly committed selection is not evidence of publication.
   get localExecution() {
     const running = this.#running;
-    if (!running || this.recoveryStatus !== "active") return;
+    if (!running || this.recoveryStatus !== "active") return undefined;
     const digest = running.executionDigest;
     const version = this.#record.selectedVersion;
-    if (!digest || !version || this.#record.selectedDigest !== digest) return;
+    if (!digest || !version || this.#record.selectedDigest !== digest) {
+      return undefined;
+    }
     return {
       epoch: running.epoch,
       generation: running.generation,
