@@ -122,7 +122,10 @@ export class NotificationCustomizer {
     }
 
     const texts = this.texts();
-    const addonName = cwsInfo.name ?? texts.defaultExtensionName;
+    const addonName = typeof cwsInfo.name === "string" &&
+        cwsInfo.name.trim().length > 0
+      ? cwsInfo.name
+      : texts.defaultExtensionName;
 
     const popupNotificationBody = notification.querySelector(
       "popupnotificationcontent",
@@ -164,7 +167,10 @@ export class NotificationCustomizer {
     }
 
     const texts = this.texts();
-    const addonName = cwsInfo.name ?? texts.defaultExtensionName;
+    const addonName = typeof cwsInfo.name === "string" &&
+        cwsInfo.name.trim().length > 0
+      ? cwsInfo.name
+      : texts.defaultExtensionName;
 
     const popupNotificationBody = notification.querySelector(
       "popupnotificationcontent",

@@ -387,6 +387,10 @@ def history_checkpoints(data, key):
 # The values are observed before each transition, not reconstructed from
 # the final state. The independent observer also checks the PNGs.
 CHECKPOINTS = {
+    "chrome-web-store.header-control": dict(
+        initial=[1, 1, 0, 0, "initial"],
+        redraw=[1, 1, 0, 0, "redraw"],
+    ),
     "pwa.readonly-address": {
         phase + "_" + observation: True
         for phase in ("initial", "restarted")
@@ -427,6 +431,7 @@ CHECKPOINTS = {
 
 # Keep the main build/contact sheet and the named transition images separate.
 CHECKPOINT_VIEWS = {
+    "chrome-web-store.header-control": "initial redraw",
     "pwa.readonly-address": "initial_selection initial_paste restarted_selection restarted_paste",
     "workspaces.archive-history": "before archived restored back forward activated second_back second_forward removed other",
     "workspaces.container-history": "last back_first blank forward_first forward_last",

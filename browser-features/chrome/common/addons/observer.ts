@@ -17,7 +17,9 @@ import type { NotificationCustomizer } from "./notification-customizer.ts";
 export type { InstallInfoState } from "./types.ts";
 
 const CWS_TOPIC = "floorp-chrome-web-store-install-started";
+const CWS_FINISHED_TOPIC = "floorp-chrome-web-store-install-finished";
 const PERMISSION_TOPIC = "webextension-permission-prompt";
+const OBSERVER_TOPICS = [CWS_TOPIC, CWS_FINISHED_TOPIC, PERMISSION_TOPIC];
 
 function getWindowContext(win: ChromeWebStoreWindow): AddonsContext {
   return win.__floorpAddonsContext ??= {
@@ -93,6 +95,53 @@ function getPermissionWindow(target: unknown): ChromeWebStoreWindow | null {
   return owner as ChromeWebStoreWindow;
 }
 
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+function permissionPromptAddon(subject: unknown): {
+  id?: unknown;
+  name?: unknown;
+} | null {
+  const addon = (subject as {
+    wrappedJSObject?: { info?: { addon?: { id?: unknown; name?: unknown } } };
+  } | null)?.wrappedJSObject?.info?.addon;
+  return addon && typeof addon === "object" ? addon : null;
+}
+
+function sameInstallAttempt(
+  first: ChromeWebStoreInstallInfo,
+  second: ChromeWebStoreInstallInfo,
+): boolean {
+  if (first.attemptId || second.attemptId) {
+    return first.attemptId === second.attemptId;
+  }
+  return first.id === second.id && first.name === second.name &&
+    first.addonId === second.addonId;
+}
+
+function sameInstallAttemptOrNull(
+  first: ChromeWebStoreInstallInfo | null,
+  second: ChromeWebStoreInstallInfo | null,
+): boolean {
+  if (!first || !second) return first === second;
+  return sameInstallAttempt(first, second);
+}
+
+function correlatedInstallPackage(
+  info: InstallInfo,
+  cwsInfo: ChromeWebStoreInstallInfo,
+): { name: string } | null {
+  const expectedAddonId = nonEmptyString(cwsInfo.addonId);
+  if (!expectedAddonId) return null;
+  for (const install of info.installs) {
+    if (nonEmptyString(install.addon?.id) === expectedAddonId) {
+      return { name: nonEmptyString(install.addon?.name) ?? "" };
+    }
+  }
+  return null;
+}
+
 export function getChromeWebStoreInstallInfo(
   win: ChromeWebStoreWindow = window,
 ): ChromeWebStoreInstallInfo | null {
@@ -102,10 +151,23 @@ export function getChromeWebStoreInstallInfo(
 
 export function clearChromeWebStoreInstallInfo(
   win: ChromeWebStoreWindow = window,
+  expected?: ChromeWebStoreInstallInfo,
 ): void {
   const ctx = win.__floorpAddonsContext;
-  if (ctx) ctx.state.pendingChromeWebStoreInstall = null;
-  delete win.__chromeWebStoreInstallInfo;
+  if (!expected) {
+    if (ctx) ctx.state.pendingChromeWebStoreInstall = null;
+    delete win.__chromeWebStoreInstallInfo;
+    return;
+  }
+
+  const pending = ctx?.state.pendingChromeWebStoreInstall;
+  if (pending && sameInstallAttempt(pending, expected)) {
+    ctx.state.pendingChromeWebStoreInstall = null;
+  }
+  const marker = win.__chromeWebStoreInstallInfo;
+  if (marker && sameInstallAttempt(marker, expected)) {
+    delete win.__chromeWebStoreInstallInfo;
+  }
 }
 
 export function saveOriginalDescriptionChildren(
@@ -160,6 +222,7 @@ export function createCWSObserver(
   }
   const ctx = updateWindowContext(win, state, customizer, logger);
   if (ctx.observer) return ctx.observer;
+  let permissionPromptVersion = 0;
   const observer: CWSObserver = {
     observe(subject, topic) {
       if (!isActive(win, ctx)) return;
@@ -169,24 +232,58 @@ export function createCWSObserver(
             ?.wrappedJSObject;
         // The actor sets the target-window marker before its shared notification.
         const local = win.__chromeWebStoreInstallInfo;
-        if (info && local && local.id === info.id && local.name === info.name) {
+        if (
+          info && local && local.id === info.id && local.name === info.name &&
+          local.addonId === info.addonId &&
+          local.attemptId === info.attemptId
+        ) {
           ctx.state.pendingChromeWebStoreInstall = {
             name: info.name,
             id: info.id,
+            ...(info.addonId ? { addonId: info.addonId } : {}),
+            ...(info.attemptId ? { attemptId: info.attemptId } : {}),
           };
         }
+      } else if (topic === CWS_FINISHED_TOPIC) {
+        const info =
+          (subject as { wrappedJSObject?: ChromeWebStoreInstallInfo } | null)
+            ?.wrappedJSObject;
+        if (info) clearChromeWebStoreInstallInfo(win, info);
       } else if (topic === PERMISSION_TOPIC) {
-        const target =
-          (subject as { wrappedJSObject?: { target?: unknown } } | null)
-            ?.wrappedJSObject?.target;
-        if (getPermissionWindow(target) !== win) return;
-        const info = getChromeWebStoreInstallInfo(win);
+        const wrapped = (subject as {
+          wrappedJSObject?: {
+            target?: unknown;
+            info?: { addon?: { id?: unknown; name?: unknown } };
+          };
+        } | null)?.wrappedJSObject;
+        if (getPermissionWindow(wrapped?.target) !== win) return;
+        const observedInfo = getChromeWebStoreInstallInfo(win);
+        const addon = permissionPromptAddon(subject);
+        const packageName = nonEmptyString(addon?.name);
+        const packageId = nonEmptyString(addon?.id);
+        const promptVersion = ++permissionPromptVersion;
         afterFrames(win, ctx, () => {
-          if (info) {
+          if (promptVersion !== permissionPromptVersion) return;
+          const info = getChromeWebStoreInstallInfo(win);
+          if (!sameInstallAttemptOrNull(observedInfo, info)) return;
+          if (!info) {
+            cleanupCWSCustomization(win, ctx);
+            return;
+          }
+
+          const expectedAddonId = nonEmptyString(info.addonId);
+          const packageMatches = packageName !== null &&
+            expectedAddonId !== null && packageId === expectedAddonId;
+          if (packageMatches) {
             saveOriginalDescriptionChildren(win);
-            ctx.customizer?.customizeWebExtPermissionPrompt(info);
-          } else cleanupCWSCustomization(win, ctx);
-          clearChromeWebStoreInstallInfo(win);
+            ctx.customizer?.customizeWebExtPermissionPrompt({
+              ...info,
+              name: packageName,
+            });
+            clearChromeWebStoreInstallInfo(win, info);
+          } else {
+            cleanupCWSCustomization(win, ctx);
+          }
         });
       }
     },
@@ -194,7 +291,7 @@ export function createCWSObserver(
       if (ctx.disposed) return;
       ctx.disposed = true;
       cancelFrames(win, ctx);
-      for (const topic of [CWS_TOPIC, PERMISSION_TOPIC]) {
+      for (const topic of OBSERVER_TOPICS) {
         try {
           Services.obs.removeObserver(observer, topic);
         } catch { /* already removed */ }
@@ -212,8 +309,9 @@ export function createCWSObserver(
   };
   ctx.observer = observer;
   try {
-    Services.obs.addObserver(observer, CWS_TOPIC);
-    Services.obs.addObserver(observer, PERMISSION_TOPIC);
+    for (const topic of OBSERVER_TOPICS) {
+      Services.obs.addObserver(observer, topic);
+    }
   } catch (error) {
     observer.dispose?.();
     throw error;
@@ -227,7 +325,7 @@ export function removeCWSObserver(observer: CWSObserver | null): void {
     observer.dispose();
     return;
   }
-  for (const topic of [CWS_TOPIC, PERMISSION_TOPIC]) {
+  for (const topic of OBSERVER_TOPICS) {
     try {
       Services.obs.removeObserver(observer, topic);
     } catch { /* not registered */ }
@@ -248,6 +346,7 @@ export function overrideInstallConfirmation(
   }
   const original = native.showInstallConfirmation;
   let active = true;
+  let confirmationVersion = 0;
   const showInstallConfirmation = (
     browser: unknown,
     info: InstallInfo,
@@ -257,14 +356,23 @@ export function overrideInstallConfirmation(
     if (
       !active || !isActive(win, ctx) || getPermissionWindow(browser) !== win
     ) return;
+    const version = ++confirmationVersion;
     const cwsInfo = getChromeWebStoreInstallInfo(win);
     if (!cwsInfo) return;
+    const installPackage = correlatedInstallPackage(info, cwsInfo);
+    if (!installPackage) return;
     afterFrames(win, ctx, () => {
       if (
-        !active || native.showInstallConfirmation !== showInstallConfirmation
+        !active || native.showInstallConfirmation !== showInstallConfirmation ||
+        version !== confirmationVersion
       ) return;
-      ctx.customizer?.customizeNotificationContent(cwsInfo);
-      clearChromeWebStoreInstallInfo(win);
+      const currentInfo = getChromeWebStoreInstallInfo(win);
+      if (!currentInfo || !sameInstallAttempt(currentInfo, cwsInfo)) return;
+      ctx.customizer?.customizeNotificationContent({
+        ...cwsInfo,
+        name: installPackage.name,
+      });
+      clearChromeWebStoreInstallInfo(win, cwsInfo);
     }, 1);
   };
   native.showInstallConfirmation = showInstallConfirmation;

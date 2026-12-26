@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MPL-2.0
+
+area: chrome-web-store
+items:
+  - id: header-control
+    spec: browser-features/modules/modules/chrome-web-store/test/DOMUtils.test.mts
+    purpose: The product DOM placement helper keeps exactly one visible Floorp control as a direct child of the visible extension-title header and restores that placement after the header is redrawn, without contacting a store or installing an extension.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: browser
+    fixture: fresh
+    steps:
+      - Start the packaged candidate with a disposable profile. Do not use the public Chrome Web Store, a case-specific or TLS intercepting proxy, certificate or trust override, external network access, sign-in, personal data or an extension install.
+      - In the running product create a visible local synthetic extension header containing one main h1. Import the product DOMUtils module from the packaged resource and call its placement helper with a 32-letter fixture extension ID and a visible fixture control.
+      - Measure every fixture control and capture the initial stage. Replace the header with equivalent markup that does not contain the control, confirm that the redraw removed it, invoke the same product placement helper again, measure and capture the redraw stage. Remove the synthetic fixture before quitting.
+    expect:
+      criterion: At the initial stage and after the redraw, exactly one Floorp control exists in the fixture. It is visible, is a direct child of the section containing the visible main h1 and carries the fixture extension ID in data-floorp-cws-extension-id. There is no duplicate, hidden stale, off-header or wrong-extension control. The first measurement uses the initial header and the second uses the replacement header.
+    observation: Independently inspect the DOM and capture distinct labeled screenshots for contact, initial and redraw. Record the header generation, control counts, direct parentage, visibility and extension ID attributes. Treat an inability to create or render the local fixture as an environment failure distinct from a Floorp placement failure.
+    cleanup: Remove the synthetic fixture, quit the candidate and delete the disposable profile and temporary evidence directory after the evidence is archived. Do not retain cookies, trust settings, install an extension, use a personal profile or leave a browser process running.

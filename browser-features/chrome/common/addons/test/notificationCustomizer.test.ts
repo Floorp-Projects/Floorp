@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 
+import i18next from "i18next";
 import { NotificationCustomizer } from "../notification-customizer.ts";
 import type { ChromeWebStoreInstallInfo } from "../types.ts";
 import {
@@ -33,6 +34,12 @@ const ALT_CWS_INFO: ChromeWebStoreInstallInfo = {
   name: "Alt Extension",
   id: "alt-ext-id-789",
 };
+
+function expectedBlankNameTranslation(key: string): string {
+  const t = i18next.t as (key: string, options?: object) => string;
+  const defaultName = t("addons.notification.defaultExtensionName");
+  return t(key, { name: defaultName });
+}
 
 /**
  * Create a mock install-confirmation notification DOM that mirrors
@@ -503,6 +510,30 @@ function testCustomizeNotificationContentWithNullName(): void {
   cleanupDOM();
 }
 
+function testCustomizeNotificationContentWithBlankNameUsesDefault(): void {
+  cleanupDOM();
+  createMockInstallConfirmationDOM();
+  const customizer = createCustomizer();
+
+  customizer.customizeNotificationContent({
+    name: "   ",
+    id: "test-id",
+  });
+
+  const message = document!.querySelector(".chrome-web-store-message");
+  assert(
+    message !== null,
+    "should create message even with a blank package name",
+  );
+  assertEquals(
+    (message as HTMLElement).textContent,
+    expectedBlankNameTranslation("addons.notification.chromeExtensionMessage"),
+    "blank install-confirmation names should use the complete default-label translation",
+  );
+
+  cleanupDOM();
+}
+
 function testCustomizeNotificationContentWithUndefinedName(): void {
   cleanupDOM();
   createMockInstallConfirmationDOM();
@@ -611,6 +642,30 @@ function testCustomizeWebExtPermissionPromptWithNullName(): void {
   assert(
     (message as HTMLElement).textContent !== "",
     "should use default name when null",
+  );
+
+  cleanupDOM();
+}
+
+function testCustomizeWebExtPermissionPromptWithBlankNameUsesDefault(): void {
+  cleanupDOM();
+  createMockWebExtPermissionDOM();
+  const customizer = createCustomizer();
+
+  customizer.customizeWebExtPermissionPrompt({
+    name: "   ",
+    id: "test-id",
+  });
+
+  const message = document!.querySelector(".chrome-web-store-message");
+  assert(
+    message !== null,
+    "should create message even with a blank package name",
+  );
+  assertEquals(
+    (message as HTMLElement).textContent,
+    expectedBlankNameTranslation("addons.notification.chromeExtensionPrompt"),
+    "blank permission-prompt names should use the complete default-label translation",
   );
 
   cleanupDOM();
@@ -941,6 +996,10 @@ export async function runAllTests(): Promise<void> {
       fn: testCustomizeNotificationContentWithNullName,
     },
     {
+      name: "customizeNotificationContent - blank name uses default",
+      fn: testCustomizeNotificationContentWithBlankNameUsesDefault,
+    },
+    {
       name: "customizeNotificationContent - undefined name",
       fn: testCustomizeNotificationContentWithUndefinedName,
     },
@@ -983,6 +1042,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "customizeWebExtPermissionPrompt - null name",
       fn: testCustomizeWebExtPermissionPromptWithNullName,
+    },
+    {
+      name: "customizeWebExtPermissionPrompt - blank name uses default",
+      fn: testCustomizeWebExtPermissionPromptWithBlankNameUsesDefault,
     },
     {
       name: "customizeWebExtPermissionPrompt - undefined name",
