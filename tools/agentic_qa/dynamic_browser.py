@@ -425,7 +425,7 @@ if (arguments[2] === "inspect_scrollbar_nodrag") {
     inspection.sheetRegistered = sheets.length > 0;
     inspection.sheetUnique = sheets.length === 1;
     let rule = null;
-    try { rule = sheets[0]?.cssRules?.[0] || null; } catch { rule = null; }
+    try { rule = sheets[0]?.cssRules?.[0] || null; } catch { return {unsupported:true}; }
     inspection.ruleBare = rule?.selectorText === "scrollbar";
     inspection.ruleNoDrag = rule?.style?.getPropertyValue("-moz-window-dragging") === "no-drag" &&
         rule?.style?.getPropertyPriority("-moz-window-dragging") === "important";
@@ -686,8 +686,13 @@ def state(ctx, client, op=None):
             raise Mismatch("unsupported-" + op)
         if op in INSPECTIONS:
             for key, choices in SCHEMA[op].items():
-                if (key not in result or type(result[key]) is not type(choices[0])
-                        or (type(result[key]) is str and result[key] not in choices)):
+                if key not in result:
+                    raise Mismatch("unsupported-" + op + "-" + key)
+                value = result[key]
+                if value is None and None in choices:
+                    continue
+                if (type(value) is not type(choices[0])
+                        or (type(value) is str and value not in choices)):
                     raise Mismatch("unsupported-" + op + "-" + key)
     return result
 
