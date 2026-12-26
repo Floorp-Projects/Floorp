@@ -3,6 +3,7 @@ import React from "react";
 import { FormProvider, useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { BasicSettings } from "./components/BasicSettings.tsx";
+import { BuiltInItemsSettings } from "./components/BuiltInItemsSettings.tsx";
 import { PanelList } from "./components/PanelList.tsx";
 import { FirefoxSidebarSettings } from "./components/FirefoxSidebarSettings.tsx";
 import {
@@ -67,6 +68,7 @@ export default function Page() {
           <form onSubmit={(event) => event.preventDefault()}>
             <fieldset disabled={!ready} aria-busy={!ready} className="min-w-0">
               <BasicSettings />
+              <BuiltInItemsSettings />
             </fieldset>
           </form>
         </FormProvider>
