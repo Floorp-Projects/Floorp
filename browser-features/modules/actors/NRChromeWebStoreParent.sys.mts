@@ -95,6 +95,20 @@ const I18N_INIT_MAX_RETRIES = 10;
 /** Delay between retries in milliseconds */
 const I18N_INIT_RETRY_DELAY = 100;
 
+type InstallPromptBrowser = Element & {
+  ownerGlobal?: Window | null;
+  disabled?: boolean;
+};
+
+type ChromeWebStoreInstallWindow = Window & {
+  __chromeWebStoreInstallInfo?: {
+    name: string;
+    id: string;
+    addonId?: string;
+    attemptId?: string;
+  };
+};
+
 /**
  * Get translation function from I18nUtils
  * @returns Translation function or null if not available
@@ -255,10 +269,50 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
     };
   }
 
+  private createNoBrowserWindowResult(): InstallResult {
+    return {
+      success: false,
+      error: t(CWS_I18N_KEYS.error.noBrowserWindow),
+    };
+  }
+
+  private getInstallPromptWindow(
+    browser: InstallPromptBrowser,
+  ): ChromeWebStoreInstallWindow | null {
+    if (browser.isConnected !== true) {
+      return null;
+    }
+    if (browser.disabled === true || browser.hasAttribute("disabled")) {
+      return null;
+    }
+
+    const win = (browser.ownerDocument?.defaultView ?? browser.ownerGlobal ??
+      null) as ChromeWebStoreInstallWindow | null;
+    if (!win || win.closed) {
+      return null;
+    }
+    return win;
+  }
+
+  private getRequestingInstallPromptBrowser(): InstallPromptBrowser | null {
+    const browser = this.browsingContext?.top?.embedderElement as
+      | InstallPromptBrowser
+      | null
+      | undefined;
+    if (!browser || !this.getInstallPromptWindow(browser)) {
+      return null;
+    }
+    return browser;
+  }
+
   private async installExtensionExclusive(
     request: InstallRequest,
   ): Promise<InstallResult> {
     const { extensionId, metadata } = request;
+    const promptBrowser = this.getRequestingInstallPromptBrowser();
+    if (!promptBrowser) {
+      return this.createNoBrowserWindowResult();
+    }
     const preparation = this.createInstallPreparation();
 
     try {
@@ -319,7 +373,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
 
       // Step 4: Install the XPI. The preparation deadline is handed off to
       // the install lifecycle after AddonManager produces an install object.
-      return await this.installXPI(xpiData, metadata, preparation);
+      return await this.installXPI(xpiData, metadata, preparation, promptBrowser);
     } catch (error) {
       if (preparation.isExpired) {
         return this.createPreparationTimeoutResult();
@@ -515,7 +569,8 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
   private async installXPI(
     xpiData: ArrayBuffer,
     metadata: ExtensionMetadata,
-    preparation?: BoundedInstallPreparation,
+    preparation: BoundedInstallPreparation | undefined,
+    promptBrowser: InstallPromptBrowser,
   ): Promise<InstallResult> {
     const addonManager = this.getAddonManager();
     if (!addonManager) {
@@ -528,15 +583,8 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
     let tempFile: nsIFile | null = null;
 
     try {
-      // Get the browser window for the installation prompt
-      const browserWindow = this.browsingContext
-        ?.topChromeWindow as Window | null;
-
-      if (!browserWindow) {
-        return {
-          success: false,
-          error: t(CWS_I18N_KEYS.error.noBrowserWindow),
-        };
+      if (!this.getInstallPromptWindow(promptBrowser)) {
+        return this.createNoBrowserWindowResult();
       }
 
       tempFile = await this.createTempXPIFileAsync(
@@ -574,17 +622,12 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       // This allows the UI to customize the installation dialog
       chromeWebStoreInstalls.add(install);
 
-      // Get the browser element for the installation prompt
-      const win = browserWindow as Window & {
-        gBrowser?: { selectedBrowser?: unknown };
-        __chromeWebStoreInstallInfo?: {
-          name: string;
-          id: string;
-          addonId?: string;
-          attemptId?: string;
-        };
-      };
-      const browser = win.gBrowser?.selectedBrowser;
+      const win = this.getInstallPromptWindow(promptBrowser);
+      if (!win) {
+        await this.removeTempXPIFileWithTimeout(tempFile);
+        tempFile = null;
+        return this.createNoBrowserWindowResult();
+      }
       const packageName = typeof install.addon?.name === "string" &&
           install.addon.name.trim().length > 0
         ? install.addon.name
@@ -695,39 +738,24 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       try {
         install.addListener(listener);
 
-        if (browser) {
-          // Set a flag on the window to indicate this is a Chrome Web Store install
-          // This allows the UI customization script to detect and modify the dialog
-          win.__chromeWebStoreInstallInfo = installInfo;
+        // Set a flag on the window to indicate this is a Chrome Web Store install
+        // This allows the UI customization script to detect and modify the dialog
+        win.__chromeWebStoreInstallInfo = installInfo;
 
-          // Also notify via observer for cross-context communication
-          Services.obs.notifyObservers(
-            { wrappedJSObject: { ...installInfo } },
-            "floorp-chrome-web-store-install-started",
-          );
-          installInfoAnnounced = true;
+        // Also notify via observer for cross-context communication
+        Services.obs.notifyObservers(
+          { wrappedJSObject: { ...installInfo } },
+          "floorp-chrome-web-store-install-started",
+        );
+        installInfoAnnounced = true;
 
-          // Use installAddonFromAOM to show the standard addon installation popup
-          // This triggers the doorhanger UI that Firefox uses for addon installations
-          addonManager.installAddonFromAOM(
-            browser,
-            null, // uri - not needed for file-based installs
-            install,
-          );
-        } else {
-          // Fallback to silent installation if browser element is not available
-          void Promise.resolve(install.install()).catch((installError) => {
-            const errorMessage = installError instanceof Error
-              ? installError.message
-              : String(installError);
-            lifecycle.finish({
-              success: false,
-              error: t(CWS_I18N_KEYS.error.xpiInstallError, {
-                error: errorMessage,
-              }),
-            }, false);
-          });
-        }
+        // Use installAddonFromAOM to show the standard addon installation popup
+        // This triggers the doorhanger UI that Firefox uses for addon installations
+        addonManager.installAddonFromAOM(
+          promptBrowser,
+          null, // uri - not needed for file-based installs
+          install,
+        );
       } catch (startError) {
         const errorMessage = startError instanceof Error
           ? startError.message

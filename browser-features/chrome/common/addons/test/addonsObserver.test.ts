@@ -768,6 +768,11 @@ function permissionPromptSubject(addon: {
   };
 }
 
+function flushPermissionPromptFrames(): void {
+  fixture.flushFrames();
+  fixture.flushFrames();
+}
+
 async function testPermissionPromptUsesPackageNameRatherThanPageName(): Promise<
   void
 > {
@@ -891,6 +896,145 @@ async function testPermissionPromptWithMismatchedPackageIsNotCustomized(): Promi
       .style.display,
     "",
     "a mismatched prompt should keep the native intro visible",
+  );
+
+  removeCWSObserver(observer);
+  cleanupDOM();
+}
+
+function testQueuedMatchingPermissionPromptInvalidatedByMismatch(): void {
+  cleanupDOM();
+  cleanupGlobalContext();
+  const state = createMockState();
+  const customizer = createCustomizer();
+  const logger = createMockLogger();
+  const cwsInfo: ChromeWebStoreInstallInfo = {
+    ...SAMPLE_CWS_INFO,
+    addonId: "expected-package@floorp",
+    attemptId: "permission-version-attempt",
+  };
+  state.pendingChromeWebStoreInstall = cwsInfo;
+  (window as ChromeWebStoreWindow).__chromeWebStoreInstallInfo = cwsInfo;
+  let customizeCount = 0;
+  const originalCustomize = customizer.customizeWebExtPermissionPrompt.bind(
+    customizer,
+  );
+  customizer.customizeWebExtPermissionPrompt = (info) => {
+    customizeCount++;
+    originalCustomize(info);
+  };
+
+  const notification = createMockWebExtPermissionDOM();
+  const observer = createCWSObserver(state, customizer, logger);
+  observer.observe(
+    permissionPromptSubject({
+      id: "expected-package@floorp",
+      name: "Expected Package",
+    }),
+    "webextension-permission-prompt",
+    null,
+  );
+  observer.observe(
+    permissionPromptSubject({
+      id: "other-package@floorp",
+      name: "Other Package",
+    }),
+    "webextension-permission-prompt",
+    null,
+  );
+  flushPermissionPromptFrames();
+
+  assertEquals(
+    customizeCount,
+    0,
+    "the superseded matching permission frame must not customize the prompt",
+  );
+  assertEquals(
+    notification.querySelector(".popup-notification-description")?.textContent,
+    "Original permission text",
+    "the mismatched replacement prompt should retain the native text",
+  );
+  assertEquals(
+    notification.querySelector(".chrome-extension-warning"),
+    null,
+    "the mismatched replacement prompt should have no CWS warning",
+  );
+  assertEquals(
+    state.pendingChromeWebStoreInstall?.attemptId,
+    cwsInfo.attemptId,
+    "the mismatched replacement prompt should retain the pending CWS install",
+  );
+
+  removeCWSObserver(observer);
+  cleanupDOM();
+}
+
+function testStalePermissionPromptDoesNotClearReplacedAttemptMarkers(): void {
+  cleanupDOM();
+  cleanupGlobalContext();
+  const state = createMockState();
+  const customizer = createCustomizer();
+  const logger = createMockLogger();
+  const packageAddon = {
+    id: "same-package@floorp",
+    name: "Same Package",
+  };
+  const firstInfo: ChromeWebStoreInstallInfo = {
+    ...SAMPLE_CWS_INFO,
+    addonId: packageAddon.id,
+    attemptId: "permission-attempt-a",
+  };
+  const replacementInfo: ChromeWebStoreInstallInfo = {
+    ...firstInfo,
+    attemptId: "permission-attempt-b",
+  };
+  state.pendingChromeWebStoreInstall = firstInfo;
+  (window as ChromeWebStoreWindow).__chromeWebStoreInstallInfo = firstInfo;
+  let customizeCount = 0;
+  const originalCustomize = customizer.customizeWebExtPermissionPrompt.bind(
+    customizer,
+  );
+  customizer.customizeWebExtPermissionPrompt = (info) => {
+    customizeCount++;
+    originalCustomize(info);
+  };
+
+  const notification = createMockWebExtPermissionDOM();
+  const observer = createCWSObserver(state, customizer, logger);
+  observer.observe(
+    permissionPromptSubject(packageAddon),
+    "webextension-permission-prompt",
+    null,
+  );
+  state.pendingChromeWebStoreInstall = replacementInfo;
+  (window as ChromeWebStoreWindow).__chromeWebStoreInstallInfo =
+    replacementInfo;
+  flushPermissionPromptFrames();
+
+  assertEquals(
+    customizeCount,
+    0,
+    "attempt A's permission frame must not customize using attempt B",
+  );
+  assertEquals(
+    notification.querySelector(".popup-notification-description")?.textContent,
+    "Original permission text",
+    "attempt A's stale frame should leave the native text unchanged",
+  );
+  assertEquals(
+    notification.querySelector(".chrome-extension-warning"),
+    null,
+    "attempt A's stale frame should not add a CWS warning",
+  );
+  assertEquals(
+    state.pendingChromeWebStoreInstall?.attemptId,
+    replacementInfo.attemptId,
+    "attempt A's stale frame must not clear attempt B pending state",
+  );
+  assertEquals(
+    (window as ChromeWebStoreWindow).__chromeWebStoreInstallInfo?.attemptId,
+    replacementInfo.attemptId,
+    "attempt A's stale frame must not clear attempt B's window marker",
   );
 
   removeCWSObserver(observer);
@@ -1845,6 +1989,14 @@ export async function runAllTests(): Promise<void> {
       {
         name: "permission prompt with mismatched package is not customized",
         fn: testPermissionPromptWithMismatchedPackageIsNotCustomized,
+      },
+      {
+        name: "queued matching permission prompt is invalidated by a mismatch",
+        fn: testQueuedMatchingPermissionPromptInvalidatedByMismatch,
+      },
+      {
+        name: "stale permission prompt does not clear replaced attempt markers",
+        fn: testStalePermissionPromptDoesNotClearReplacedAttemptMarkers,
       },
       {
         name: "mismatch after CWS customization preserves fresh native content",

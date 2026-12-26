@@ -239,6 +239,7 @@ type InstallForFileHandler = (
 class ControlledAddonManager {
   readonly filePaths: string[] = [];
   readonly installs: ControlledAddonInstall[] = [];
+  readonly aomBrowsers: unknown[] = [];
   installAddonFromAOMCalls = 0;
   private readonly requestWaiters: Array<(path: string) => void> = [];
 
@@ -279,22 +280,60 @@ class ControlledAddonManager {
   }
 
   installAddonFromAOM(
-    _browser: unknown,
+    browser: unknown,
     _uri: unknown,
     _install: AddonInstall,
     _options?: { preferUpdateOverInstall?: boolean },
   ): void {
     this.installAddonFromAOMCalls++;
+    this.aomBrowsers.push(browser);
   }
 }
 
+type FakePromptBrowser = {
+  isConnected: boolean;
+  disabled: boolean;
+  ownerDocument: { defaultView: Record<string, unknown> | null };
+  hasAttribute(name: string): boolean;
+};
+
+function createPromptBrowser(
+  win: Record<string, unknown>,
+): FakePromptBrowser {
+  const browser: FakePromptBrowser = {
+    isConnected: true,
+    disabled: false,
+    ownerDocument: { defaultView: win },
+    hasAttribute: (name) => name === "disabled" && browser.disabled,
+  };
+  return browser;
+}
+
 function createActorWithWindow(
-  win: Record<string, unknown> = { gBrowser: { selectedBrowser: {} } },
+  win?: Record<string, unknown>,
+  browser?: unknown,
 ): ParentTestHandle {
+  const targetWindow = win ?? {};
+  const promptBrowser = browser === undefined
+    ? createPromptBrowser(targetWindow)
+    : browser;
+  const gBrowser = targetWindow.gBrowser as
+    | Record<string, unknown>
+    | undefined;
+  if (!gBrowser) {
+    targetWindow.gBrowser = { selectedBrowser: promptBrowser };
+  } else if (!("selectedBrowser" in gBrowser)) {
+    gBrowser.selectedBrowser = promptBrowser;
+  }
+
   const actor = createActor();
   Object.defineProperty(actor, "browsingContext", {
     configurable: true,
-    value: { topChromeWindow: win },
+    value: {
+      topChromeWindow: targetWindow,
+      top: { embedderElement: promptBrowser },
+      embedderElement: promptBrowser,
+    },
   });
   return actor;
 }
@@ -405,8 +444,8 @@ async function testSameExtensionAcrossActorsIsDeduplicated(): Promise<void> {
   });
 
   try {
-    const firstActor = createActor();
-    const secondActor = createActor();
+    const firstActor = createActorWithWindow();
+    const secondActor = createActorWithWindow();
     const first = firstActor.receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
@@ -474,7 +513,7 @@ async function testExistingInstallResultIsMachineReadable(): Promise<void> {
   });
 
   try {
-    const result = await createActor().receiveMessage(
+    const result = await createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
 
@@ -524,11 +563,11 @@ async function testDifferentExtensionsMayRunConcurrently(): Promise<void> {
   });
 
   try {
-    const first = createActor().receiveMessage(
+    const first = createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     await flushMicrotasks();
-    const second = createActor().receiveMessage(
+    const second = createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_B, METADATA_B),
     );
     await flushMicrotasks();
@@ -584,11 +623,11 @@ async function runTerminalOutcomeReleaseScenario(
   });
 
   try {
-    const first = createActor().receiveMessage(
+    const first = createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     await flushMicrotasks();
-    const duplicate = createActor().receiveMessage(
+    const duplicate = createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     await flushMicrotasks();
@@ -615,7 +654,7 @@ async function runTerminalOutcomeReleaseScenario(
       `${label}: the concurrent duplicate must not create a second install`,
     );
 
-    const retry = createActor().receiveMessage(
+    const retry = createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     const retryResult = await retry;
@@ -693,11 +732,11 @@ async function testLockReleasedAfterException(): Promise<void> {
   });
 
   try {
-    const first = createActor().receiveMessage(
+    const first = createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     await flushMicrotasks();
-    const duplicate = createActor().receiveMessage(
+    const duplicate = createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     await flushMicrotasks();
@@ -736,7 +775,7 @@ async function testLockReleasedAfterException(): Promise<void> {
       "the conversion exception should prevent installation",
     );
 
-    const retryResult = await createActor().receiveMessage(
+    const retryResult = await createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     assertEquals(
@@ -797,7 +836,7 @@ async function testPreparationTimeoutAbortsDownloadAllowsRetryAndIgnoresLateResu
   });
 
   try {
-    const first = createActor().receiveMessage(
+    const first = createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     let firstSettled = false;
@@ -807,7 +846,7 @@ async function testPreparationTimeoutAbortsDownloadAllowsRetryAndIgnoresLateResu
     void first.then(markFirstSettled, markFirstSettled);
     await flushMicrotasks();
 
-    const duplicate = createActor().receiveMessage(
+    const duplicate = createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     let duplicateSettled = false;
@@ -866,7 +905,7 @@ async function testPreparationTimeoutAbortsDownloadAllowsRetryAndIgnoresLateResu
       "a timed-out download must not reach installation",
     );
 
-    const retryResult = await createActor().receiveMessage(
+    const retryResult = await createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     assertEquals(
@@ -929,7 +968,7 @@ async function testPreparationTimeoutAbandonsLateConversion(): Promise<void> {
   });
 
   try {
-    const first = createActor().receiveMessage(
+    const first = createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     await flushMicrotasks();
@@ -956,7 +995,7 @@ async function testPreparationTimeoutAbandonsLateConversion(): Promise<void> {
       "a timed-out conversion must not reach installation",
     );
 
-    const retryResult = await createActor().receiveMessage(
+    const retryResult = await createActorWithWindow().receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     assertEquals(
@@ -1637,11 +1676,7 @@ async function testInstallStartedUsesPackageNameRatherThanPageName(): Promise<
   const win: Record<string, unknown> = {
     gBrowser: { selectedBrowser: {} },
   };
-  const actor = createActor();
-  Object.defineProperty(actor, "browsingContext", {
-    configurable: true,
-    value: { topChromeWindow: win },
-  });
+  const actor = createActorWithWindow(win);
   const restorers = overrideParentMethods({
     getAddonManager: () => addonManager,
     downloadCRX: async (): Promise<ArrayBuffer> => {
@@ -1743,6 +1778,367 @@ async function testInstallStartedUsesPackageNameRatherThanPageName(): Promise<
     );
   } finally {
     Services.obs.removeObserver(observer, topic);
+    restoreAll(restorers);
+    for (const filePath of addonManager.filePaths) {
+      await IOUtils.remove(filePath, { ignoreAbsent: true }).catch(() => {});
+    }
+  }
+}
+
+async function testInstallPromptUsesRequestingActorBrowserAfterTabSelectionChanges(): Promise<
+  void
+> {
+  const downloadGate = deferred<ArrayBuffer>();
+  const addonManager = new ControlledAddonManager();
+  const win: Record<string, unknown> = { gBrowser: {} };
+  const requestingBrowser = createPromptBrowser(win);
+  const otherBrowser = createPromptBrowser(win);
+  const actor = createActorWithWindow(win, requestingBrowser);
+  const gBrowser = win.gBrowser as { selectedBrowser?: unknown };
+  gBrowser.selectedBrowser = requestingBrowser;
+  const restorers = overrideParentMethods({
+    getAddonManager: () => addonManager,
+    downloadCRX: async (): Promise<ArrayBuffer> => {
+      return await downloadGate.promise;
+    },
+    convertCRXtoXPI: async (): Promise<ArrayBuffer> => {
+      await Promise.resolve();
+      return new ArrayBuffer(8);
+    },
+  });
+
+  try {
+    const installObjectRequested = addonManager.waitForInstallRequest();
+    const installPromise = actor.receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    await flushMicrotasks();
+    gBrowser.selectedBrowser = otherBrowser;
+    downloadGate.resolve(new ArrayBuffer(8));
+
+    await awaitWithTimeout(
+      installObjectRequested,
+      "pinned prompt browser: install object request",
+    );
+    await flushMicrotasks(20);
+
+    assertEquals(
+      addonManager.installAddonFromAOMCalls,
+      1,
+      "the prepared install should reach the Add-on Manager prompt once",
+    );
+    assertEquals(
+      addonManager.aomBrowsers[0],
+      requestingBrowser,
+      "tab selection changes during preparation must not retarget the prompt",
+    );
+    assertNotEquals(
+      addonManager.aomBrowsers[0],
+      otherBrowser,
+      "the newly selected tab's browser must not receive the confirmation",
+    );
+
+    const install = addonManager.installs[0];
+    assert(install !== undefined, "the controlled install should exist");
+    install.emitInstallEnded("requesting-browser@floorp");
+    const result = await awaitWithTimeout(
+      installPromise,
+      "pinned prompt browser: install result",
+    );
+    assertEquals(result?.success, true, "the controlled install should finish");
+  } finally {
+    restoreAll(restorers);
+    for (const filePath of addonManager.filePaths) {
+      await IOUtils.remove(filePath, { ignoreAbsent: true }).catch(() => {});
+    }
+  }
+}
+
+async function testClosedRequestingBrowserFailsWithoutPromptOrSilentInstall(): Promise<
+  void
+> {
+  const downloadGate = deferred<ArrayBuffer>();
+  const addonManager = new ControlledAddonManager();
+  const win: Record<string, unknown> = { gBrowser: {} };
+  const requestingBrowser = createPromptBrowser(win);
+  const actor = createActorWithWindow(win, requestingBrowser);
+  const restorers = overrideParentMethods({
+    getAddonManager: () => addonManager,
+    downloadCRX: async (): Promise<ArrayBuffer> => {
+      return await downloadGate.promise;
+    },
+    convertCRXtoXPI: async (): Promise<ArrayBuffer> => {
+      await Promise.resolve();
+      return new ArrayBuffer(8);
+    },
+  });
+
+  try {
+    const installObjectRequested = addonManager.waitForInstallRequest();
+    const installPromise = actor.receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    await flushMicrotasks();
+    downloadGate.resolve(new ArrayBuffer(8));
+
+    const filePath = await awaitWithTimeout(
+      installObjectRequested,
+      "closed prompt browser: install object request",
+    );
+    requestingBrowser.isConnected = false;
+    const result = await awaitWithTimeout(
+      installPromise,
+      "closed prompt browser: install result",
+    );
+    const expectedError = await translationFor(
+      CWS_I18N_KEYS.error.noBrowserWindow,
+    );
+    assertTerminalFailureResult(
+      result,
+      expectedError,
+      "closed prompt browser result",
+    );
+    assertEquals(
+      addonManager.installAddonFromAOMCalls,
+      0,
+      "a closed requesting browser must not receive the Add-on Manager prompt",
+    );
+
+    const install = addonManager.installs[0];
+    assert(install !== undefined, "the controlled install should exist");
+    assertEquals(
+      install.installStartCount,
+      0,
+      "a closed requesting browser must not fall back to silent installation",
+    );
+    assertEquals(
+      install.listeners.size,
+      0,
+      "the failed attempt should detach its install listener",
+    );
+    assertEquals(
+      await IOUtils.exists(filePath),
+      false,
+      "the failed attempt should remove its temporary XPI file",
+    );
+  } finally {
+    restoreAll(restorers);
+    for (const filePath of addonManager.filePaths) {
+      await IOUtils.remove(filePath, { ignoreAbsent: true }).catch(() => {});
+    }
+  }
+}
+
+async function testMissingRequestingBrowserFailsBeforePreparation(): Promise<
+  void
+> {
+  const addonManager = new ControlledAddonManager();
+  let downloadCount = 0;
+  const actor = createActorWithWindow({}, null);
+  const restorers = overrideParentMethods({
+    getAddonManager: () => addonManager,
+    downloadCRX: async (): Promise<ArrayBuffer> => {
+      downloadCount++;
+      await Promise.resolve();
+      return new ArrayBuffer(8);
+    },
+  });
+
+  try {
+    const result = await actor.receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    const expectedError = await translationFor(
+      CWS_I18N_KEYS.error.noBrowserWindow,
+    );
+    assertTerminalFailureResult(
+      result,
+      expectedError,
+      "missing prompt browser result",
+    );
+    assertEquals(
+      downloadCount,
+      0,
+      "an unavailable requesting browser should fail before preparation download",
+    );
+    assertEquals(
+      addonManager.filePaths.length,
+      0,
+      "an unavailable requesting browser should not create a temporary XPI",
+    );
+    assertEquals(
+      addonManager.installAddonFromAOMCalls,
+      0,
+      "an unavailable requesting browser must not prompt through another browser",
+    );
+  } finally {
+    restoreAll(restorers);
+  }
+}
+
+async function testConcurrentSameWindowInstallsKeepActiveMarkerAndFileWhenPeerFinishes(): Promise<
+  void
+> {
+  const downloadGateA = deferred<ArrayBuffer>();
+  const downloadGateB = deferred<ArrayBuffer>();
+  const addonManager = new ControlledAddonManager();
+  const win: Record<string, unknown> = { gBrowser: {} };
+  const browserA = createPromptBrowser(win);
+  const browserB = createPromptBrowser(win);
+  const actorA = createActorWithWindow(win, browserA);
+  const actorB = createActorWithWindow(win, browserB);
+  const finishedTopic = "floorp-chrome-web-store-install-finished";
+  const finishedNotifications: Array<Record<string, unknown>> = [];
+  const finishedObserver = {
+    observe(subject: unknown, topic: string): void {
+      if (topic !== finishedTopic) return;
+      const wrapped = (subject as {
+        wrappedJSObject?: Record<string, unknown>;
+      } | null)?.wrappedJSObject;
+      if (wrapped) finishedNotifications.push({ ...wrapped });
+    },
+  };
+  Services.obs.addObserver(finishedObserver, finishedTopic);
+  const restorers = overrideParentMethods({
+    getAddonManager: () => addonManager,
+    downloadCRX: async (extensionId: string): Promise<ArrayBuffer> => {
+      return await (extensionId === EXTENSION_A
+        ? downloadGateA.promise
+        : downloadGateB.promise);
+    },
+    convertCRXtoXPI: async (): Promise<ArrayBuffer> => {
+      await Promise.resolve();
+      return new ArrayBuffer(8);
+    },
+  });
+
+  try {
+    const firstInstallRequested = addonManager.waitForInstallRequest();
+    const installAPromise = actorA.receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    await flushMicrotasks();
+    const installBPromise = actorB.receiveMessage(
+      installRequest(EXTENSION_B, METADATA_B),
+    );
+    await flushMicrotasks();
+
+    downloadGateA.resolve(new ArrayBuffer(8));
+    const filePathA = await awaitWithTimeout(
+      firstInstallRequested,
+      "same-window A/B: A install object request",
+    );
+    await flushMicrotasks(20);
+    const markerA = win.__chromeWebStoreInstallInfo as
+      | Record<string, unknown>
+      | undefined;
+    assert(
+      typeof markerA?.attemptId === "string" && markerA.attemptId.length > 0,
+      "A should expose its install marker before B starts",
+    );
+    const markerAAttemptId = markerA.attemptId;
+
+    const secondInstallRequested = addonManager.waitForInstallRequest();
+    downloadGateB.resolve(new ArrayBuffer(8));
+    const filePathB = await awaitWithTimeout(
+      secondInstallRequested,
+      "same-window A/B: B install object request",
+    );
+    await flushMicrotasks(20);
+    const markerB = win.__chromeWebStoreInstallInfo as
+      | Record<string, unknown>
+      | undefined;
+    assert(
+      typeof markerB?.attemptId === "string" && markerB.attemptId.length > 0,
+      "B should own the window marker after its prompt starts",
+    );
+    assertNotEquals(
+      markerB.attemptId,
+      markerAAttemptId,
+      "A and B should have distinguishable install markers",
+    );
+    assertEquals(
+      addonManager.installAddonFromAOMCalls,
+      2,
+      "both same-window installs should reach the Add-on Manager prompt",
+    );
+
+    let installBSettled = false;
+    const markInstallBSettled = () => {
+      installBSettled = true;
+    };
+    void installBPromise.then(markInstallBSettled, markInstallBSettled);
+
+    const installA = addonManager.installs[0];
+    assert(installA !== undefined, "A should have a controlled install");
+    installA.emitInstallEnded("same-window-a@floorp");
+    const resultA = await awaitWithTimeout(
+      installAPromise,
+      "same-window A/B: A result",
+    );
+    assertEquals(resultA?.success, true, "A should finish successfully");
+    assertEquals(
+      installBSettled,
+      false,
+      "finishing A must not settle the independent B install",
+    );
+    assertEquals(
+      await IOUtils.exists(filePathA),
+      false,
+      "A terminal cleanup should remove only A's temporary file",
+    );
+    assertEquals(
+      await IOUtils.exists(filePathB),
+      true,
+      "finishing A must preserve B's temporary file",
+    );
+    assertEquals(
+      (win.__chromeWebStoreInstallInfo as Record<string, unknown> | undefined)
+        ?.attemptId,
+      markerB.attemptId,
+      "finishing A must preserve B's window marker",
+    );
+    assertEquals(
+      finishedNotifications.length,
+      1,
+      "finishing A should emit exactly one completion notification",
+    );
+    assertEquals(
+      finishedNotifications[0]?.attemptId,
+      markerAAttemptId,
+      "the completion notification should belong to A",
+    );
+
+    const installB = addonManager.installs[1];
+    assert(installB !== undefined, "B should have a controlled install");
+    installB.emitInstallEnded("same-window-b@floorp");
+    const resultB = await awaitWithTimeout(
+      installBPromise,
+      "same-window A/B: B result",
+    );
+    assertEquals(resultB?.success, true, "B should finish independently");
+    assertEquals(
+      await IOUtils.exists(filePathB),
+      false,
+      "B terminal cleanup should remove its own temporary file",
+    );
+    assertEquals(
+      win.__chromeWebStoreInstallInfo,
+      undefined,
+      "B terminal cleanup should retire its own window marker",
+    );
+    assertEquals(
+      finishedNotifications.length,
+      2,
+      "B should emit its own completion notification after A",
+    );
+    assertEquals(
+      finishedNotifications[1]?.attemptId,
+      markerB.attemptId,
+      "the second completion notification should belong to B",
+    );
+  } finally {
+    Services.obs.removeObserver(finishedObserver, finishedTopic);
     restoreAll(restorers);
     for (const filePath of addonManager.filePaths) {
       await IOUtils.remove(filePath, { ignoreAbsent: true }).catch(() => {});
@@ -2216,6 +2612,23 @@ const tests: TestCase[] = [
   {
     name: "install-started marker and observer use the package name",
     fn: testInstallStartedUsesPackageNameRatherThanPageName,
+  },
+  {
+    name: "install prompt stays on the requesting browser when tabs change",
+    fn: testInstallPromptUsesRequestingActorBrowserAfterTabSelectionChanges,
+  },
+  {
+    name: "closed requesting browser fails without prompt or silent install",
+    fn: testClosedRequestingBrowserFailsWithoutPromptOrSilentInstall,
+  },
+  {
+    name: "missing requesting browser fails before preparation",
+    fn: testMissingRequestingBrowserFailsBeforePreparation,
+  },
+  {
+    name:
+      "same-window concurrent installs keep the active marker and file when a peer finishes",
+    fn: testConcurrentSameWindowInstallsKeepActiveMarkerAndFileWhenPeerFinishes,
   },
   {
     name:

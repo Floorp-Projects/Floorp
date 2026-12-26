@@ -96,10 +96,12 @@ function detailDataParameter(extensionId: string): string {
   return `%.@."${extensionId}",null,null,null,null,true]`;
 }
 
-function createMutableStoreDocument(initialUrl: string): StoreDocumentFixture {
-  const realDocument = document.implementation.createHTMLDocument(
+function createMutableStoreDocument(
+  initialUrl: string,
+  realDocument = document.implementation.createHTMLDocument(
     "Chrome Web Store fixture",
-  );
+  ),
+): StoreDocumentFixture {
   const detailRoot = realDocument.createElement("c-wiz");
   detailRoot.setAttribute("data-p", detailDataParameter(EXTENSION_A));
   realDocument.body.appendChild(detailRoot);
@@ -228,8 +230,8 @@ function assertStoreActionPreserved(
   );
 }
 
-function createChildFixture(): ChildFixture {
-  const store = createMutableStoreDocument(EXTENSION_A_URL);
+function createChildFixture(realDocument?: Document): ChildFixture {
+  const store = createMutableStoreDocument(EXTENSION_A_URL, realDocument);
   createExtensionHeader(store, "Extension A");
   const resetCallbacks: Array<() => void> = [];
   const child = Object.create(
@@ -965,27 +967,52 @@ function singleHeaderParts(store: StoreDocumentFixture): VisibleHeaderParts {
   return { header, h1 };
 }
 
-function forceNonZeroRect(element: Element): void {
-  Object.defineProperty(element, "getBoundingClientRect", {
-    configurable: true,
-    value: () => ({ width: 120, height: 32 }) as DOMRect,
-  });
+type RenderedDocumentFixture = {
+  document: Document;
+  contentWindow: Window;
+  remove(): void;
+};
+
+async function createRenderedDocumentFixture(): Promise<
+  RenderedDocumentFixture
+> {
+  const frame = document.createXULElement("browser") as XULBrowserElement;
+  frame.setAttribute("src", "about:blank");
+  frame.style.width = "320px";
+  frame.style.height = "200px";
+  frame.style.position = "fixed";
+  frame.style.left = "-10000px";
+  frame.style.top = "0";
+  (document.body ?? document.documentElement).appendChild(frame);
+
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const renderedDocument = frame.contentDocument;
+    const contentWindow = frame.contentWindow;
+    if (renderedDocument?.body && contentWindow) {
+      return {
+        document: renderedDocument,
+        contentWindow,
+        remove(): void {
+          frame.remove();
+        },
+      };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  frame.remove();
+  throw new Error("rendered isolated document did not become available");
 }
 
-function useRealElementVisibility(fixture: ChildFixture): void {
+function useRealElementVisibility(
+  fixture: ChildFixture,
+  contentWindow: Window,
+): void {
   delete (fixture.child as unknown as { isElementVisible?: unknown })
     .isElementVisible;
   Object.defineProperty(fixture.child, "contentWindow", {
     configurable: true,
-    value: {
-      getComputedStyle: (element: Element): CSSStyleDeclaration => {
-        const style = globalThis.getComputedStyle(element);
-        if (!style) {
-          throw new Error("test window did not return a computed style");
-        }
-        return style;
-      },
-    },
+    value: contentWindow,
   });
 }
 
@@ -1382,60 +1409,85 @@ function testProductionInjectionRejectsMissingDetailSignal(): void {
   assertNoFloorpControl(fixture, "missing detail extension signal");
 }
 
-function testProductionInjectionUsesRealVisibilityForHiddenHeader(): void {
-  const fixture = createChildFixture();
-  const extensionA = singleHeaderParts(fixture.store);
-  useRealElementVisibility(fixture);
-  forceNonZeroRect(extensionA.header);
-  forceNonZeroRect(extensionA.h1);
+async function testProductionInjectionUsesRealVisibilityForHiddenHeader(): Promise<
+  void
+> {
+  const rendered = await createRenderedDocumentFixture();
+  try {
+    const fixture = createChildFixture(rendered.document);
+    const extensionA = singleHeaderParts(fixture.store);
+    useRealElementVisibility(fixture, rendered.contentWindow);
 
-  const realIsElementVisible = (
-    fixture.child as unknown as {
-      isElementVisible(element: Element): boolean;
-    }
-  ).isElementVisible.bind(fixture.child);
-  assertEquals(
-    realIsElementVisible(extensionA.header),
-    true,
-    "the real visibility check should accept the visible fixture header",
-  );
-  assertEquals(
-    fixture.child.attemptButtonInjection(),
-    true,
-    "the real visibility check should allow a visible header",
-  );
-  assertSingleFloorpControl(
-    fixture.store,
-    EXTENSION_A,
-    "visible real-visibility header",
-    extensionA.header,
-  );
+    const realIsElementVisible = (
+      fixture.child as unknown as {
+        isElementVisible(element: Element): boolean;
+      }
+    ).isElementVisible.bind(fixture.child);
+    const computedDisplay = () => {
+      const style = rendered.contentWindow.getComputedStyle(extensionA.header);
+      assert(style !== null, "the rendered window should compute header style");
+      return style.display;
+    };
+    assertEquals(
+      computedDisplay(),
+      "block",
+      "the attached fixture header should start with rendered block display",
+    );
+    assertEquals(
+      realIsElementVisible(extensionA.header),
+      true,
+      "the real visibility check should accept the visible fixture header",
+    );
+    assertEquals(
+      fixture.child.attemptButtonInjection(),
+      true,
+      "the real visibility check should allow a visible header",
+    );
+    assertSingleFloorpControl(
+      fixture.store,
+      EXTENSION_A,
+      "visible real-visibility header",
+      extensionA.header,
+    );
 
-  extensionA.header.style.setProperty("display", "none");
-  assertEquals(
-    realIsElementVisible(extensionA.header),
-    false,
-    "the real visibility check should reject a display-none header",
-  );
-  assertEquals(
-    fixture.child.attemptButtonInjection(),
-    false,
-    "a display-none header must not receive or retain a control",
-  );
-  assertNoFloorpControl(fixture, "display-none real-visibility header");
+    extensionA.header.style.setProperty("display", "none");
+    assertEquals(
+      computedDisplay(),
+      "none",
+      "the rendered document should compute the fixture header as display none",
+    );
+    assertEquals(
+      realIsElementVisible(extensionA.header),
+      false,
+      "the real visibility check should reject a display-none header",
+    );
+    assertEquals(
+      fixture.child.attemptButtonInjection(),
+      false,
+      "a display-none header must not receive or retain a control",
+    );
+    assertNoFloorpControl(fixture, "display-none real-visibility header");
 
-  extensionA.header.style.removeProperty("display");
-  assertEquals(
-    fixture.child.attemptButtonInjection(),
-    true,
-    "a header that becomes visible again should recover one control",
-  );
-  assertSingleFloorpControl(
-    fixture.store,
-    EXTENSION_A,
-    "real-visibility header recovery",
-    extensionA.header,
-  );
+    extensionA.header.style.removeProperty("display");
+    assertEquals(
+      computedDisplay(),
+      "block",
+      "the rendered document should restore the fixture header display",
+    );
+    assertEquals(
+      fixture.child.attemptButtonInjection(),
+      true,
+      "a header that becomes visible again should recover one control",
+    );
+    assertSingleFloorpControl(
+      fixture.store,
+      EXTENSION_A,
+      "real-visibility header recovery",
+      extensionA.header,
+    );
+  } finally {
+    rendered.remove();
+  }
 }
 
 export async function runAllTests(): Promise<void> {
