@@ -88,6 +88,37 @@ class MatrixTest(unittest.TestCase):
         }, PATHS)
         self.assertEqual(moved[-1], dict(original, source="moved/_qa/layout.yaml"))
 
+    def test_chrome_web_store_header_control_is_a_fixed_browser_vocabulary_case(self):
+        path = "browser-features/modules/modules/chrome-web-store/_qa/cases.yaml"
+        spec = "browser-features/modules/modules/chrome-web-store/test/DOMUtils.test.mts"
+        raw = f"""
+area: chrome-web-store
+items:
+  - id: header-control
+    spec: {spec}
+    purpose: Keep exactly one visible Floorp control in the visible extension-title header across a redraw.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {{}}
+    required: true
+    automation: browser
+    fixture: fresh
+    steps:
+      - Create a local synthetic extension header in the running product and invoke the packaged placement helper.
+      - Replace the header with equivalent markup, invoke the helper again, measure both stages and remove the fixture.
+    expect:
+      criterion: Exactly one visible control is a direct child of the current visible header and carries the fixture extension ID at both stages.
+    observation: Record control counts, direct parentage, visibility, extension IDs and distinct contact, initial and redraw images.
+    cleanup: Remove the fixture, quit the candidate and delete the disposable profile.
+"""
+        cases = discover({COMMON_FILE: FILES[COMMON_FILE], path: raw}, PATHS | {spec})
+        item = next(row for row in cases if row["key"] == "chrome-web-store.header-control")
+        self.assertEqual((item["automation"], item["fixture"], item["required"]), ("browser", "fresh", True))
+        self.assertEqual(set(item["targets"]), PR)
+        with self.assertRaisesRegex(ValueError, "Unknown browser case"):
+            discover({COMMON_FILE: FILES[COMMON_FILE], path: raw.replace("id: header-control", "id: arbitrary")},
+                     PATHS | {spec})
+
     def test_bad_paths_and_duplicate_ids_across_files(self):
         for path in ("../_qa/file.yaml", "a/_qa/x.yml", "a/_qa/x.yaml.txt", "a/_qa/a/b.yaml",
                      "a/_qa/_qa/b.yaml", "_qa/x.yaml", "a\\b/_qa/x.yaml"):

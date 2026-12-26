@@ -202,25 +202,36 @@ def await_design(number, base, head, changes, pr):
             require_current_main(base)
 
 
-def existing_build(event):
-    """Metadata-only runs have no package. Never search backwards for green."""
+def latest_package(event):
+    """Return the latest matching package for a completed metadata-only run."""
     head = event["head_sha"]
     require(event["path"] == pr_build.WORKFLOW and event["event"] == "pull_request"
             and event["repository"]["full_name"] == pr_build.REPOSITORY
             and re.fullmatch("[a-f0-9]{40}", head) and positive(event["workflow_id"])
+            and positive(event["id"])
             and event["status"] == "completed" and event["conclusion"] == "success",
             "Invalid description update")
     page = github_api(f"actions/workflows/{event['workflow_id']}/runs?head_sha={head}&event=pull_request&per_page=100")
     builds = [row for row in page["workflow_runs"] if row["display_title"] not in {"Metadata only", "Unrelated edit"}
+              and row["workflow_id"] == event["workflow_id"]
               and row["head_repository"]["id"] == event["head_repository"]["id"]
               and row["head_branch"] == event["head_branch"] and row["head_sha"] == head]
     require(builds, "No matching package run")
     latest = max(builds, key=lambda row: row["id"])
-    require(positive(latest["id"]) and latest["id"] < event["id"]
-            and latest["status"] == "completed" and latest["conclusion"] == "success",
+    require(positive(latest["id"]) and latest["id"] < event["id"],
             "Latest package run is incomplete, failed or superseded")
-    # resolve_for_base revalidates the package workflow, merge parents and artifacts.
-    return latest["id"]
+    return latest
+
+
+def same_package_association(event, row):
+    return (event["workflow_id"] == row["workflow_id"]
+            and event["head_branch"] == row["head_branch"]
+            and event["head_sha"] == row["head_sha"]
+            and event["head_repository"]["id"] == row["head_repository"]["id"]
+            and event["pull_requests"] == row["pull_requests"])
+
+
+ACTIVE_PACKAGE_STATUSES = {"queued", "in_progress", "waiting", "requested", "pending"}
 
 
 def pending_integration(number, base, head):
@@ -240,13 +251,20 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
         source = github_api(f"actions/runs/{source_run}")
         if source.get("display_title") == "Metadata only":
             event = source
-            source_run = existing_build(event)
+            package = latest_package(event)
+            require(same_package_association(event, package), "Different metadata association")
+            if package["status"] in ACTIVE_PACKAGE_STATUSES:
+                number = pr_build.associated_pr(event)
+                require_current_main(sha)
+                return dict(mode="waiting", waiting_kind="package", pr=number,
+                            waiting=package["id"], head=event["head_sha"], base=sha,
+                            source_run=event["id"])
+            require(package["status"] == "completed" and package["conclusion"] == "success",
+                    "Latest package run is incomplete, failed or superseded")
+            source_run = package["id"]
             source = github_api(f"actions/runs/{source_run}")
-            require(source["id"] == source_run and event["workflow_id"] == source["workflow_id"]
-                    and event["head_branch"] == source["head_branch"]
-                    and event["head_sha"] == source["head_sha"] and
-                    event["head_repository"]["id"] == source["head_repository"]["id"]
-                    and event["pull_requests"] == source["pull_requests"], "Different metadata association")
+            require(source["id"] == source_run and same_package_association(event, source),
+                    "Different metadata association")
         number = pr_build.associated_pr(source)
         require_current_main(sha)
         candidates, pr, merge = pr_build.resolve_for_base(number, source_run, sha)
@@ -291,7 +309,7 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
             if defer and not fresh:
                 waiting = pending_integration(number, base, head)
                 if waiting:
-                    return dict(mode="waiting", pr=number, integration=waiting)
+                    return dict(mode="waiting", waiting_kind="integration", pr=number, waiting=waiting)
             context["infrastructure"] = infra_evidence.collect(number, base, head, wait=not (fresh or defer))
         if context["design"].get("scope") == "offline-qa":
             runner = "tools/agentic_qa/infra_checks.py"
@@ -748,8 +766,8 @@ def main():
                        json.loads(os.environ["BUNDLE"] or "null"), defer=True)
         if data["mode"] == "waiting":
             (ARTIFACT / "waiting.json").write_bytes(canonical(data))
-            emit(mode="waiting", pr=data["pr"], waiting=data["integration"])
-            print("Deferring QA until integration run", data["integration"], "completes")
+            emit(mode="waiting", pr=data["pr"], waiting=data["waiting"], waiting_kind=data["waiting_kind"])
+            print("Deferring QA until", data["waiting_kind"], "run", data["waiting"], "completes")
             return
         if data["mode"] == "offline-qa":
             (ARTIFACT / "offline.json").write_bytes(canonical(data))

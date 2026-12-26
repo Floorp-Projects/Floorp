@@ -13,7 +13,7 @@ import time
 
 from cases import require
 from contract import canonical, check_plan, digest, positive, read_json
-from pr_build import REPOSITORY, current_main, github_api
+from pr_build import REPOSITORY, WORKFLOW as PR_CANDIDATE, current_main, github_api
 import transport
 
 
@@ -23,6 +23,10 @@ CI = ".github/workflows/colocated_runner_test.yml"
 PR_QA = ".github/workflows/agentic_qa_pr.yml"
 SHA = r"[a-f0-9]{40}"
 REPORT_LIMIT = 24 * 1024**2
+
+
+class StaleRecovery(ValueError):
+    """The evidence is bound to an old protected base and needs a fresh PR update."""
 
 
 def gh(*args):
@@ -96,8 +100,10 @@ def writer(run_id, base):
     run = github_api(f"actions/runs/{run_id}")
     require(run["id"] == run_id and run["event"] == "workflow_run" and run["path"] == PR_QA
             and run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPOSITORY
-            and run["head_branch"] == "main" and run["head_sha"] == base
-            and positive(run["run_attempt"]), "Not a protected PR QA run on this base")
+            and run["head_branch"] == "main" and positive(run["run_attempt"]),
+            "Not a protected PR QA run on this base")
+    if run["head_sha"] != base:
+        raise StaleRecovery("stale backing QA binding")
     if run["status"] == "in_progress":
         return None  # The status post can precede the immutable receipt upload.
     require(run["status"] == "completed" and run["conclusion"] == "success", "Unsuccessful status writer")
@@ -236,7 +242,10 @@ def recovery_target(run, mode, base):
         return
     pr_build.verify_pr_identity(run, pr, number)
     # GitHub may report the common ancestor. Verify the real merge parents.
-    pr_build._merge_binding(pr, run, base, ref)
+    try:
+        pr_build._merge_binding(pr, run, base, ref)
+    except ValueError as error:
+        raise StaleRecovery("stale integration merge binding") from error
     rows = evidence.inventory(f"actions/workflows/colocated_runner_test.yml/runs?event=pull_request&head_sha={head}&per_page=100")
     latest_run = max((r for r in rows["workflow_runs"] if evidence.possibly_current(r, number)), key=lambda r: r["id"])
     if (latest_run["id"], latest_run["run_attempt"], latest_run["status"]) != (rid, attempt, "completed"):
@@ -268,20 +277,91 @@ def recovery_target(run, mode, base):
 
     statuses = github_api(f"commits/{head}/statuses?per_page=100")
     status = next((s for s in statuses if s["context"] == CONTEXT[mode]), None)
+    waiting_id = None
+    if status:
+        match = re.fullmatch(r"Waiting for integration ([1-9][0-9]*)", status["description"] or "")
+        if match:
+            waiting_id = int(match[1])
     if not (status and status["state"] == "pending" and status["creator"]["id"] == 41898282
             and status["creator"]["login"] == "github-actions[bot]"
-            and status["description"] == f"Waiting for integration {rid}"):
+            and waiting_id is not None and waiting_id <= rid):
         return
     target = re.fullmatch(re.escape(RUNS) + r"([1-9][0-9]*)", status["target_url"] or "")
     if target:
         qa = int(target[1])
         if writer(qa, base) == 1:
             # A pending status alone is not authority to rerun arbitrary workflows.
-            name = f"qa-waiting-{qa}-{number}-{rid}"
+            name = f"qa-waiting-{qa}-{number}-{waiting_id}"
             items = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
             if any(a["name"] == name and not a["expired"] and a["workflow_run"]["id"] == qa
                    and a["workflow_run"]["head_sha"] == base for a in items["artifacts"]):
                 return f"runs/{qa}/rerun"
+
+
+def package_recovery_target(run, mode, base):
+    """Recover a package wait only from its exact completed current package."""
+    import pr_build
+    if not (run["event"] == "pull_request" and run["path"] == PR_CANDIDATE
+            and run["status"] == "completed" and run["conclusion"] == "success"
+            and run["repository"]["full_name"] == REPOSITORY
+            and positive(run["id"]) and positive(run["run_attempt"]) and positive(run.get("workflow_id"))
+            and re.fullmatch(SHA, run["head_sha"])):
+        return
+    if run.get("display_title") in {"Metadata only", "Unrelated edit"}:
+        return
+    refs = run.get("pull_requests")
+    number = None
+    if isinstance(refs, list) and len(refs) == 1 and positive(refs[0].get("number")):
+        number = refs[0]["number"]
+    elif refs == []:
+        try:
+            package = pr_build._packaging(run)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            return
+        match = re.fullmatch(r"refs/pull/([1-9][0-9]*)/merge", package.get("ref") or "")
+        if match:
+            number = int(match[1])
+    if number is None:
+        return
+    rid, head = run["id"], run["head_sha"]
+    pr = github_api(f"pulls/{number}")
+    if pr["state"] != "open" or pr["head"]["sha"] != head or pr["base"]["ref"] != "main":
+        return
+    pr_build.verify_pr_identity(run, pr, number)
+
+    endpoint = ("actions/workflows/pr_qa_candidate.yml/runs?event=pull_request"
+                f"&head_sha={head}&per_page=100")
+    rows = github_api(endpoint)["workflow_runs"]
+    packages = [row for row in rows if row.get("display_title") not in {"Metadata only", "Unrelated edit"}
+                and row.get("workflow_id") == run.get("workflow_id")
+                and row.get("head_repository", {}).get("id") == run["head_repository"]["id"]
+                and row.get("head_branch") == run["head_branch"] and row.get("head_sha") == head
+                and row.get("pull_requests") == refs]
+    if not packages or max(row["id"] for row in packages) != rid:
+        return
+
+    statuses = github_api(f"commits/{head}/statuses?per_page=100")
+    status = next((s for s in statuses if s["context"] == CONTEXT[mode]), None)
+    waiting_id = None
+    if status:
+        match = re.fullmatch(r"Waiting for package ([1-9][0-9]*)", status["description"] or "")
+        if match:
+            waiting_id = int(match[1])
+    if not (status and status["state"] == "pending" and status["creator"]["id"] == 41898282
+            and status["creator"]["login"] == "github-actions[bot]"
+            and waiting_id is not None and waiting_id <= rid):
+        return
+    target = re.fullmatch(re.escape(RUNS) + r"([1-9][0-9]*)", status["target_url"] or "")
+    if not target:
+        return
+    qa = int(target[1])
+    if writer(qa, base) != 1:
+        return
+    name = f"qa-package-waiting-{qa}-{number}-{waiting_id}"
+    items = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
+    if any(a["name"] == name and not a["expired"] and a["workflow_run"]["id"] == qa
+           and a["workflow_run"]["head_sha"] == base for a in items["artifacts"]):
+        return f"runs/{qa}/rerun"
 
 
 def recover():
@@ -295,6 +375,7 @@ def recover():
     require(event["action"] == "completed", "Expected completed CI")
     source = event["workflow_run"]
     require(positive(source["id"]), "Invalid event ID")
+    package_ids = []
     if source["path"] == PR_QA:
         # Both completion orders are possible, including CI finishing just
         # before the pending status is posted. Read metadata only.
@@ -304,26 +385,34 @@ def recover():
                if (m := re.fullmatch(f"qa-waiting-{qa}-[1-9][0-9]*-([1-9][0-9]*)", item["name"]))]
     elif source["path"] == CI and source["event"] == "pull_request":
         ids = [source["id"]]
+    elif source["path"] == PR_CANDIDATE and source["event"] == "pull_request":
+        ids = []
+        package_ids = [source["id"]]
     else:
         require(source["path"] == CI and source["event"] == "schedule", "Unexpected recovery event")
         since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=36)
-        recent = github_api("actions/workflows/colocated_runner_test.yml/runs?event=pull_request"
-                            f"&created=%3E%3D{since:%Y-%m-%dT%H:%M:%SZ}&per_page=100")
+        created = f"created=%3E%3D{since:%Y-%m-%dT%H:%M:%SZ}&per_page=100"
+        recent = github_api("actions/workflows/colocated_runner_test.yml/runs?event=pull_request&" + created)
         ids = [r["id"] for r in recent["workflow_runs"] if r["status"] == "completed"]
+        packages = github_api("actions/workflows/pr_qa_candidate.yml/runs?event=pull_request&" + created)
+        package_ids = [r["id"] for r in packages["workflow_runs"] if r["status"] == "completed"]
     failed = []
-    for rid in ids:
+    for rid, resolve in [(rid, recovery_target) for rid in ids] + [(rid, package_recovery_target) for rid in package_ids]:
         try:
-            require(positive(rid), "Invalid integration run")
+            require(positive(rid), "Invalid recovery run")
             run = github_api(f"actions/runs/{rid}")
             require(run["id"] == rid, "Unexpected run")
-            target = recovery_target(run, mode, base)
+            target = resolve(run, mode, base)
             if target and current_main() == base:
                 # Recheck after pagination and annotation reads. Concurrent events
                 # must not consume another attempt on a changed workflow.
-                if recovery_target(github_api(f"actions/runs/{rid}"), mode, base) != target:
+                if resolve(github_api(f"actions/runs/{rid}"), mode, base) != target:
                     continue
                 print(f"CI {rid}, attempt {run['run_attempt']}: {target}")
                 gh("-X", "POST", f"repos/{REPOSITORY}/actions/{target}")
+        except StaleRecovery as error:
+            print(f"Skipped CI {rid}: {error}; update the PR onto current protected main "
+                  "and wait for fresh package and integration evidence")
         except (ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             print(f"Skipped CI {rid}: {type(error).__name__}")
             failed.append(rid)

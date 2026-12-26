@@ -15,6 +15,8 @@ on:
     outputs:
       waiting:
         value: ${{ jobs.plan.outputs.waiting }}
+      waiting_kind:
+        value: ${{ jobs.plan.outputs.waiting_kind }}
       pr:
         value: ${{ jobs.plan.outputs.pr }}
       description_sha:
@@ -47,6 +49,7 @@ jobs:
     environment: agentic-qa-controller
     outputs:
       waiting: ${{ steps.intake.outputs.waiting }}
+      waiting_kind: ${{ steps.intake.outputs.waiting_kind }}
       mode: ${{ steps.intake.outputs.mode }}
       pr: ${{ steps.intake.outputs.pr }}
       description_sha: ${{ steps.intake.outputs.description_sha }}
@@ -95,7 +98,9 @@ jobs:
         with:
           name: >-
             ${{ steps.intake.outputs.waiting != '' &&
-                format('qa-waiting-{0}-{1}-{2}', github.run_id, steps.intake.outputs.pr, steps.intake.outputs.waiting) ||
+                (steps.intake.outputs.waiting_kind == 'package' &&
+                 format('qa-package-waiting-{0}-{1}-{2}', github.run_id, steps.intake.outputs.pr, steps.intake.outputs.waiting) ||
+                 format('qa-waiting-{0}-{1}-{2}', github.run_id, steps.intake.outputs.pr, steps.intake.outputs.waiting)) ||
                 format('qa-plan-{0}-{1}', github.run_id, github.run_attempt) }}
           path: _dist/agentic-qa/report
           retention-days: 7

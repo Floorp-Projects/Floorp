@@ -351,7 +351,7 @@ class Controller(unittest.TestCase):
               patch("infra_evidence.select", return_value=((45, 1, HEAD), "queued")) as select,
               patch("infra_evidence.collect") as collect):
             result = ci.prepare(RUN, ATTEMPT, MAIN, 42, None, defer=True)
-            self.assertEqual(result, dict(mode="waiting", pr=9, integration=45))
+            self.assertEqual(result, dict(mode="waiting", waiting_kind="integration", pr=9, waiting=45))
             select.assert_called_once_with({}, 9, MAIN, HEAD, pending=True)
             collect.assert_not_called()
             with patch.dict(os.environ, GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT=str(ATTEMPT),
@@ -360,6 +360,7 @@ class Controller(unittest.TestCase):
             self.assertEqual(read_json(ci.ARTIFACT / "waiting.json", 1024), result)
             emitted = Path(os.environ["GITHUB_OUTPUT"]).read_text(encoding="utf8").splitlines()
             self.assertIn("waiting=45", emitted)
+            self.assertIn("waiting_kind=integration", emitted)
             self.assertIn("pr=9", emitted)
             self.assertFalse((ci.ARTIFACT / "offline.json").exists())
             select.return_value = ((45, 1, HEAD), "completed")
@@ -873,6 +874,79 @@ class Controller(unittest.TestCase):
                 resolve.assert_not_called()
         self.matches.assert_called_once()
 
+    def metadata_fixture(self, package_status="in_progress", package_conclusion=None):
+        package = dict(self.pr.run, id=51956711561, workflow_id=123,
+                       display_title="QA candidate for PR 9", status=package_status,
+                       conclusion=package_conclusion)
+        event = dict(package, id=51956933801, display_title="Metadata only",
+                     status="completed", conclusion="success", referenced_workflows=[])
+        endpoint = f"actions/workflows/123/runs?head_sha={HEAD}&event=pull_request&per_page=100"
+
+        def get(path):
+            if path == "actions/runs/51956933801":
+                return event
+            if path == "actions/runs/51956711561":
+                return package
+            if path == endpoint:
+                return dict(workflow_runs=[event, package])
+            return self.get(path)
+
+        return event, package, get
+
+    def test_metadata_only_waits_for_active_same_head_package(self):
+        event, package, get = self.metadata_fixture()
+        self.github.side_effect = get
+        result = ci.prepare(RUN, ATTEMPT, MAIN, event["id"], None)
+        self.assertEqual(result, dict(mode="waiting", waiting_kind="package", pr=9,
+                                      waiting=package["id"], head=HEAD, base=MAIN,
+                                      source_run=event["id"]))
+        with patch.dict(os.environ, GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT=str(ATTEMPT),
+                        GITHUB_SHA=MAIN, SOURCE_RUN=str(event["id"]), BUNDLE=""), \
+                patch("sys.argv", ["ci", "prepare"]):
+            ci.main()
+        self.assertEqual(read_json(ci.ARTIFACT / "waiting.json", 1024), result)
+        emitted = Path(os.environ["GITHUB_OUTPUT"]).read_text(encoding="utf8").splitlines()
+        self.assertIn("waiting_kind=package", emitted)
+        self.assertIn(f"waiting={package['id']}", emitted)
+        self.assertIn("pr=9", emitted)
+        self.review.assert_not_called()
+        self.ask.assert_not_called()
+
+    def test_metadata_only_never_reuses_older_green_or_waits_for_bad_package_state(self):
+        event, package, get = self.metadata_fixture()
+        older_green = dict(package, id=51952778558, status="completed", conclusion="success")
+        endpoint = f"actions/workflows/123/runs?head_sha={HEAD}&event=pull_request&per_page=100"
+
+        def mixed(rows):
+            def lookup(path):
+                if path == endpoint:
+                    return dict(workflow_runs=rows)
+                return get(path)
+            return lookup
+
+        for status in ("in_progress", "queued", "waiting"):
+            active = dict(package, status=status, conclusion=None)
+            with self.subTest(status=status):
+                self.github.side_effect = mixed([event, active, older_green])
+                result = ci.prepare(RUN, ATTEMPT, MAIN, event["id"], None)
+                self.assertEqual((result["mode"], result["waiting"]), ("waiting", active["id"]))
+
+        for rows in (
+            [event, dict(package, status="completed", conclusion="failure"), older_green],
+            [event, dict(package, id=51956933802, status="in_progress", conclusion=None), older_green],
+            [event, dict(package, status="completed", conclusion="cancelled"), older_green],
+            [event, dict(package, status="stale", conclusion=None), older_green],
+        ):
+            with self.subTest(status=rows[1]["status"], conclusion=rows[1]["conclusion"]):
+                self.github.side_effect = mixed(rows)
+                with self.assertRaisesRegex(ValueError, "Latest package"):
+                    ci.prepare(RUN, ATTEMPT, MAIN, event["id"], None)
+
+        self.github.side_effect = get
+        with patch.dict(self.pr.pr["head"], sha="d" * 40), \
+                self.assertRaisesRegex(ValueError, "Candidate run differs"):
+            ci.prepare(RUN, ATTEMPT, MAIN, event["id"], None)
+
     def test_description_update_never_selects_an_older_green_package(self):
         build = dict(id=42, path=ci.pr_build.WORKFLOW, head_sha=HEAD, head_repository=dict(id=1),
                      head_branch="topic", repository=dict(full_name=ci.pr_build.REPOSITORY),
@@ -881,10 +955,10 @@ class Controller(unittest.TestCase):
         edit = dict(build, id=45, display_title="Metadata only")
         rows = [edit, dict(edit, id=44, display_title="Unrelated edit"), build]
         self.github.side_effect = lambda _: dict(workflow_runs=rows)
-        self.assertEqual(ci.existing_build(edit), 42)
+        self.assertEqual(ci.latest_package(edit)["id"], 42)
         rows.append(dict(build, id=43, conclusion="failure"))
-        with self.assertRaisesRegex(ValueError, "Latest package"):
-            ci.existing_build(edit)
+        latest = ci.latest_package(edit)
+        self.assertEqual((latest["id"], latest["conclusion"]), (43, "failure"))
 
     def test_description_update_requires_fresh_design(self):
         self.matches.side_effect = [False, True]

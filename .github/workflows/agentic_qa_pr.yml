@@ -58,6 +58,7 @@ jobs:
                         github.event.workflow_run.head_sha))) }}
           DESCRIPTION_SHA: ${{ needs.qa.outputs.description_sha }}
           WAITING: ${{ needs.qa.result == 'success' && needs.qa.outputs.waiting || '' }}
+          WAITING_KIND: ${{ needs.qa.outputs.waiting_kind }}
           PR_NUMBER: ${{ needs.qa.outputs.pr }}
           MERGE_BINDING: ${{ needs.qa.outputs.merge_binding }}
           ROLLOUT: ${{ vars.AGENTIC_QA_PR }}
@@ -86,7 +87,9 @@ jobs:
               return;
             }
             // A reported common ancestor needs the exact merge proven by intake.
+            const waitingKind = process.env.WAITING_KIND;
             const waiting = context.payload.action === "completed" && source.conclusion === "success" &&
+              ["integration", "package"].includes(waitingKind) &&
               /^[1-9][0-9]*$/.test(process.env.WAITING || "") && Number.isSafeInteger(Number(process.env.WAITING));
             const pending = context.payload.action === "requested" || waiting;
             const description = (pr.title || "") + "\n" + (pr.body || "");
@@ -104,12 +107,21 @@ jobs:
               ? verified && !process.env.MERGE_BINDING
               : verified && /^[0-9a-f]{40}$/.test(pr.merge_commit_sha) &&
                 process.env.MERGE_BINDING === [context.sha, pr.base.sha, pr.merge_commit_sha].join(":");
+            const contextName = process.env.ROLLOUT === "shadow" ? "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA";
+            const {data: existing} = await github.rest.repos.listCommitStatusesForRef({
+              ...context.repo, ref: source.head_sha, per_page: 100
+            });
+            const sameContext = existing.filter(row => row.context === contextName)
+              .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+            const latest = sameContext[0];
+            const target = latest && typeof latest.target_url === "string" ?
+              /\/actions\/runs\/([1-9][0-9]*)(?:[/?#]|$)/.exec(latest.target_url) : null;
+            if (latest && (!target || Number(target[1]) > context.runId)) return;
             const {data: status} = await github.rest.repos.createCommitStatus({
-              ...context.repo, sha: source.head_sha, context: process.env.ROLLOUT === "shadow" ?
-                "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA",
+              ...context.repo, sha: source.head_sha, context: contextName,
               state: pending ? "pending" : ok ? "success" : "failure",
               target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-              description: waiting ? "Waiting for integration " + process.env.WAITING :
+              description: waiting ? `Waiting for ${waitingKind} ${process.env.WAITING}` :
                 pending ? "Evaluating current PR and test design" : ok ? (process.env.VERDICT === "exempt" ? "Verified prose-only change" :
                 process.env.ADVISORY === "true" ? "WARN: verified with limitations. See audit and observations." :
                 VERDICT === "offline-qa" ? "Signed offline QA and probes verified" : "All required observations verified") : "Blocked or failed. Inspect the QA run."
