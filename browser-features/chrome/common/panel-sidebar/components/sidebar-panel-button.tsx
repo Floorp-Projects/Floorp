@@ -137,12 +137,11 @@ export function PanelSidebarButton(props: {
       const viewing = selectedPanelId() === id && isPanelSidebarVisible();
       if (eligible) {
         if (signal !== undefined) {
-          awaitingLiveCount = false;
-          if (
-            supportedDocument &&
-            shouldPersistUnreadBadgeSignal(signal, liveCount)
-          ) {
-            saveCount(liveCount);
+          if (supportedDocument) {
+            awaitingLiveCount = false;
+            if (shouldPersistUnreadBadgeSignal(signal, liveCount)) {
+              saveCount(liveCount);
+            }
           }
         } else if (supportedDocument && viewing) {
           awaitingLiveCount = false;

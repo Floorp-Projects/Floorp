@@ -142,6 +142,10 @@ with (run/'browser.log').open('w') as log:
         # display, but must not erase the other window's saved last-seen count.
         client.switch(other)
         client.context('chrome')
+        signal['count'] = None
+        h.wait_for('Messages title loses its live count',lambda:client.script('return document.getElementById("sidebar-panel-live-fixture").browsingContext.associatedWindow.floorpWebPanelContentBrowser.browsingContext.currentWindowGlobal.documentTitle==="Google Messages for web: Conversations"'),10)
+        client.script('const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));p.data[0].width+=1;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));')
+        h.wait_for('saved count awaits a supported live signal',lambda:badge()=='3' and client.script('return document.getElementById("live-fixture").querySelector(".panel-sidebar-unread-badge")?.getAttribute("data-restored")==="true"'),15)
         client.script('const outer=document.getElementById("sidebar-panel-live-fixture");const inner=outer.browsingContext.associatedWindow.floorpWebPanelContentBrowser;inner.loadURI(Services.io.newURI("https://messages.google.com/settings"),{triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});')
         h.wait_for('unsupported same-origin Messages page',lambda:client.script('return document.getElementById("sidebar-panel-live-fixture").browsingContext.associatedWindow.floorpWebPanelContentBrowser.currentURI.spec==="https://messages.google.com/settings"'),20)
         h.wait_for('off-route window clears its local badge',lambda:badge()=='',15)
@@ -153,7 +157,9 @@ with (run/'browser.log').open('w') as log:
         client.switch(other)
         client.context('chrome')
         client.script('const inner=document.getElementById("sidebar-panel-live-fixture").browsingContext.associatedWindow.floorpWebPanelContentBrowser;inner.loadURI(Services.io.newURI("https://messages.google.com/web/"),{triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});')
-        h.wait_for('supported Messages route restored',lambda:badge()=='3',20)
+        h.wait_for('supported Messages route restores saved count without a live signal',lambda:badge()=='3' and client.script('return document.getElementById("live-fixture").querySelector(".panel-sidebar-unread-badge")?.getAttribute("data-restored")==="true"'),20)
+        signal['count'] = 3
+        h.wait_for('live signal replaces restored count',lambda:badge()=='3' and client.script('return document.getElementById("live-fixture").querySelector(".panel-sidebar-unread-badge")?.getAttribute("data-restored")==="false"'),15)
         client.switch(original)
         client.context('chrome')
         # A private panel must neither restore nor overwrite the normal count.
