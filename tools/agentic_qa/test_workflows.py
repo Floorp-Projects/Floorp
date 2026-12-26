@@ -250,6 +250,19 @@ class Workflows(unittest.TestCase):
         self.assertIn("needs.gate.outputs.verdict_sha", verify["steps"][-1]["env"]["QA_VERDICT_SHA"])
         self.assertEqual(outputs["verdict_id"]["value"], "${{ jobs.offline.outputs.verdict_id || jobs.gate.outputs.verdict_id }}")
 
+    def test_pr_entrypoint_grants_controller_only_commit_status_read(self):
+        trigger = workflow("agentic_qa_pr")
+        self.assertEqual(trigger["permissions"], {})
+        qa = trigger["jobs"]["qa"]
+        self.assertEqual(qa["uses"], "./.github/workflows/agentic_qa.yml")
+        self.assertEqual(qa["permissions"], {
+            "contents": "read",
+            "actions": "read",
+            "pull-requests": "read",
+            "statuses": "read",
+        })
+        self.assertNotIn("write", qa["permissions"].values())
+
     def test_status_writer_never_runs_product_or_accepts_shadow_for_enforcement(self):
         trigger = workflow("agentic_qa_pr")
         self.assertEqual(trigger["on"]["workflow_run"]["workflows"], ["PR QA candidate"])

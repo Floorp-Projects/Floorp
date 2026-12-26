@@ -24,6 +24,7 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
+      statuses: read
     uses: ./.github/workflows/agentic_qa.yml
     # Name only this key so the called jobs can resolve the controller
     # environment secret. Never inherit signing or publication credentials.
