@@ -1,7 +1,8 @@
 # Sidebar candidate QA and build receipts
 
-Use a disposable macOS app and profile, never an installed browser or a signed-in
-profile. The fixture scripts do not use accounts or complete purchases.
+Use a disposable macOS app and profile, never an installed browser or a
+signed-in profile. The fixture scripts do not use accounts or complete
+purchases.
 
 The producer must:
 
@@ -57,15 +58,15 @@ snapshot does not stop another non-private owning window from saving its live
 count again, even without a new unread event. That snapshot may appear as
 last-seen on a subsequent restart. The menu tooltip states this scope. Turning
 off startup loading is the separate profile-wide choice that stops saved-count
-persistence and removes the snapshot; manually opened panels can still show
-live metadata. The fixture asserts both local dismissal with another live
-writer and saved-count removal on startup opt-out.
+persistence and removes the snapshot; manually opened panels can still show live
+metadata. The fixture asserts both local dismissal with another live writer and
+saved-count removal on startup opt-out.
 
 The native menu matrix uses two temporary, permission-free fixture extensions
-with local HTML/JS, and removes both add-ons and their temporary directories.
-It covers 22 captured stale commands and seven successful fresh-menu controls,
-including real extension-ID changes. A queued container may finish starting
-when its native popup is dismissed: that case checks the retained host, then
-the committed container principal and command state. Initialized pages also
-retain their content browser, document and per-load fixture state. None of
-these fixture scripts is injected into a messaging service by the feature.
+with local HTML/JS, and removes both add-ons and their temporary directories. It
+covers 22 captured stale commands and seven successful fresh-menu controls,
+including real extension-ID changes. A queued container may finish starting when
+its native popup is dismissed: that case checks the retained host, then the
+committed container principal and command state. Initialized pages also retain
+their content browser, document and per-load fixture state. None of these
+fixture scripts is injected into a messaging service by the feature.

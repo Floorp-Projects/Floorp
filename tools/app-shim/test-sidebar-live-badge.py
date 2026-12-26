@@ -398,6 +398,11 @@ with (run/'browser.log').open('w') as log:
         assert mounted()[2].endswith(',2]:8')
         client.script('document.getElementById("live-fixture").click()')
         h.wait_for('explicit neutral view retires saved count',lambda:not mounted()[2],10)
+        h.wait_for('retained count is last seen even without saved storage',lambda:presentation()==dict(count='8',restored='true',label=panel['url']+'?replacement=1, last seen unread: 8'),10)
+        signal['count']=8
+        h.wait_for('same count becomes live again',lambda:presentation()==dict(count='8',restored='false',label=panel['url']+'?replacement=1, unread: 8'),10)
+        signal['count']=None
+        h.wait_for('neutral view again retires saved count',lambda:not mounted()[2] and presentation().get('restored')=='true',15)
         client.script("""
           document.getElementById("panel-sidebar-close").dispatchEvent(new Event("command"));
           Services.prefs.setBoolPref("sidebar.verticalTabs",true);

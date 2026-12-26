@@ -59,7 +59,7 @@ export function PanelSidebarButton(props: {
   const [locale, setLocale] = createSignal(i18next.language);
   addI18nObserver(setLocale);
   const [unreadBadge, setUnreadBadge] = createSignal("");
-  const [restored, setRestored] = createSignal(false);
+  const [lastSeen, setLastSeen] = createSignal(false);
   const [liveFavicon, setLiveFavicon] = createSignal<string>();
   const panelLabel = () =>
     props.panel.url || props.panel.extensionId || props.panel.id;
@@ -67,7 +67,7 @@ export function PanelSidebarButton(props: {
   createEffect(() => {
     const { id, type, url, userContextId } = props.panel;
     setUnreadBadge("");
-    setRestored(false);
+    setLastSeen(false);
     setLiveFavicon(undefined);
     if (type !== "web" || !url || !supportsUnreadBadge(url)) return;
 
@@ -84,10 +84,10 @@ export function PanelSidebarButton(props: {
     const controls = {
       visible: () => unreadBadge() !== "",
       clear: () => {
-        badgeState.clear(restored() ? savedCount : undefined);
+        badgeState.clear(unreadBadge());
         awaitingLiveCount = false;
         saveCount("");
-        setRestored(false);
+        setLastSeen(false);
         setUnreadBadge("");
       },
     };
@@ -152,7 +152,9 @@ export function PanelSidebarButton(props: {
         }
       }
       const showSaved = !!eligible && signal === undefined && awaitingLiveCount;
-      setRestored(showSaved);
+      // A missing signal can leave an in-memory count even after explicit
+      // viewing retires the disk snapshot. Neither source is a live count.
+      setLastSeen(showSaved || (signal === undefined && liveCount !== ""));
       setUnreadBadge(showSaved ? savedCount : liveCount);
       setLiveFavicon(
         eligible
@@ -262,7 +264,7 @@ export function PanelSidebarButton(props: {
         tabindex={0}
         aria-label={unreadBadge()
           ? i18next.t(
-            restored()
+            lastSeen()
               ? "panelSidebar.savedUnreadBadge"
               : "panelSidebar.unreadBadge",
             {
@@ -301,7 +303,7 @@ export function PanelSidebarButton(props: {
         <Show when={unreadBadge()}>
           <span
             class="panel-sidebar-unread-badge"
-            data-restored={restored()}
+            data-restored={lastSeen()}
             aria-hidden="true"
           >
             {unreadBadge()}

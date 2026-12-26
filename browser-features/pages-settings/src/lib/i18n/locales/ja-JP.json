@@ -505,6 +505,7 @@
         "searchResultsDescription": "[{{query}}] の検索結果です。 {{productName}} の設定のみ表示されます。 Firefox の設定は含まれません。"
     },
     "panelSidebar": {
+    "reorderSaveFailed": "パネルの順序を保存できませんでした。もう一度お試しください。",
     "targetChanged": "このパネルは別のウィンドウで変更されました。編集画面または確認画面を閉じて開き直してから、もう一度お試しください。",
         "overlay": "ページの上に重ねて表示",
         "overlayDescription": "ウェブサイトのサイズを変更せず、サイドバーをウェブサイトの上に重ねて表示します。",
