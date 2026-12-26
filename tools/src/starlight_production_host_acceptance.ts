@@ -6,7 +6,7 @@
 // (omit xvfb-run only when a graphical DISPLAY is already available)
 
 import { assert, assertEquals } from "@std/assert";
-import { encodeBase64Url, encodeHex } from "@std/encoding";
+import { encodeBase64, encodeBase64Url, encodeHex } from "@std/encoding";
 import { basename, join } from "@std/path";
 import {
   signFeaturePackage,
@@ -40,14 +40,15 @@ export interface SignedPackageFixture {
   readonly bytes: Uint8Array;
 }
 
-interface RuntimeFixture {
+export interface RuntimeFixture {
   readonly binary: string;
   readonly runtimeRoot: string;
   readonly modulesRoot: string;
+  readonly setEmbeddedPackage: (pkg: SignedPackageFixture) => Promise<void>;
   readonly cleanup: () => Promise<void>;
 }
 
-interface LockedRuntime {
+export interface LockedRuntime {
   readonly ref: string;
   readonly buildId: string;
 }
@@ -75,6 +76,20 @@ export function starlightTrustPoliciesReplacement(
     JSON.stringify([policy]) + ");";
 }
 
+export function starlightEmbeddedPackageReplacement(
+  packageBytes: Uint8Array,
+): string {
+  const encoded = encodeBase64(packageBytes);
+  return "function embeddedPackageBytes() {\n" +
+    `\tconst binary = atob(${JSON.stringify(encoded)});\n` +
+    "\tconst bytes = new Uint8Array(binary.length);\n" +
+    "\tfor (let index = 0; index < binary.length; index++) {\n" +
+    "\t\tbytes[index] = binary.charCodeAt(index);\n" +
+    "\t}\n" +
+    "\treturn bytes;\n" +
+    "}";
+}
+
 export function featurePackagePolicyFingerprint(
   policy: FeaturePackagePolicy,
 ): string {
@@ -95,18 +110,18 @@ async function sha256(bytes: Uint8Array): Promise<string> {
   return encodeHex(await crypto.subtle.digest("SHA-256", bytes.slice()));
 }
 
-function newKey(): Promise<CryptoKeyPair> {
+export function newKey(): Promise<CryptoKeyPair> {
   return crypto.subtle.generateKey("Ed25519", false, [
     "sign",
     "verify",
   ]) as Promise<CryptoKeyPair>;
 }
 
-async function publicKey(key: CryptoKeyPair): Promise<string> {
+export async function publicKey(key: CryptoKeyPair): Promise<string> {
   return encodeBase64Url(await crypto.subtle.exportKey("raw", key.publicKey));
 }
 
-async function readLockedLinuxRuntime(): Promise<LockedRuntime> {
+export async function readLockedLinuxRuntime(): Promise<LockedRuntime> {
   const lock = JSON.parse(
     await Deno.readTextFile(join(PROJECT_ROOT, "floorp-runtime.lock.json")),
   ) as {
@@ -217,9 +232,13 @@ async function exposeCompiledM3cIdentityCatalog(
     "export { M3cIdentityCatalog };\n");
 }
 
-async function prepareRuntimeFixture(options: {
+export const EMPTY_EMBEDDED_PACKAGE_SOURCE =
+  "function embeddedPackageBytes() {\n\treturn new Uint8Array(0);\n}";
+
+export async function prepareRuntimeFixture(options: {
   policy?: FeaturePackagePolicy;
   starlightChannel: boolean;
+  embeddedPackage?: SignedPackageFixture;
 }): Promise<RuntimeFixture> {
   await assertProductionStarlightModules(SOURCE_MODULES);
   const id = crypto.randomUUID();
@@ -273,6 +292,25 @@ async function prepareRuntimeFixture(options: {
           ),
       );
     }
+    const embeddedEntry = join(
+      modulesRoot,
+      "modules",
+      "feature-host",
+      "StarlightSignedHubPanelMenu.sys.mjs",
+    );
+    const pristineEmbeddedSource = await Deno.readTextFile(embeddedEntry);
+    const setEmbeddedPackage = async (pkg: SignedPackageFixture) => {
+      await rewriteCopiedFile(embeddedEntry, () =>
+        replaceOnce(
+          pristineEmbeddedSource,
+          EMPTY_EMBEDDED_PACKAGE_SOURCE,
+          starlightEmbeddedPackageReplacement(pkg.bytes),
+          "compiled empty embedded Starlight package bytes",
+        ));
+    };
+    if (options.embeddedPackage) {
+      await setEmbeddedPackage(options.embeddedPackage);
+    }
     // The fixture-only export exposes the real compiled class to the harness.
     // No product source or behavior is changed by this module re-export.
     await exposeCompiledM3cIdentityCatalog(modulesRoot);
@@ -283,6 +321,7 @@ async function prepareRuntimeFixture(options: {
       binary: join(runtimeRoot, "floorp"),
       runtimeRoot,
       modulesRoot,
+      setEmbeddedPackage,
       cleanup,
     };
   } catch (error) {
@@ -291,11 +330,12 @@ async function prepareRuntimeFixture(options: {
   }
 }
 
-async function signHubPackage(
-  fixture: "hub-menu-v1" | "hub-menu-v2",
+export async function signHubPackage(
+  fixture: "hub-menu-v1" | "hub-menu-v2" | "hub-menu-broken",
   releaseSequence: number,
   runtimeBuildId: string,
   key: CryptoKeyPair,
+  keyId = KEY_ID,
 ): Promise<SignedPackageFixture> {
   const definition = hub.fixtures[fixture];
   const bytes = await signFeaturePackage(
@@ -311,7 +351,7 @@ async function signHubPackage(
       },
     },
     definition.source,
-    KEY_ID,
+    keyId,
     key.privateKey,
   );
   return {
@@ -323,7 +363,7 @@ async function signHubPackage(
   };
 }
 
-async function verifyGoodPackage(
+export async function verifyGoodPackage(
   pkg: SignedPackageFixture,
   policy: FeaturePackagePolicy,
 ): Promise<void> {
@@ -344,7 +384,9 @@ function browserPackage(pkg: SignedPackageFixture) {
   };
 }
 
-async function qaDrive(args: string[]): Promise<Record<string, unknown>> {
+export async function qaDrive(
+  args: string[],
+): Promise<Record<string, unknown>> {
   const command = new Deno.Command("deno", {
     args: [
       "run",
@@ -362,7 +404,7 @@ async function qaDrive(args: string[]): Promise<Record<string, unknown>> {
   return JSON.parse(stdout) as Record<string, unknown>;
 }
 
-async function stopBrowser(profile: string): Promise<void> {
+export async function stopBrowser(profile: string): Promise<void> {
   try {
     await qaDrive(["stop", "--profile", profile]);
   } catch {
@@ -370,7 +412,7 @@ async function stopBrowser(profile: string): Promise<void> {
   }
 }
 
-async function browser<T>(
+export async function browser<T>(
   client: MarionetteClient,
   script: string,
   ...args: unknown[]
@@ -391,7 +433,7 @@ async function browser<T>(
   return response.value.value as T;
 }
 
-async function waitForOwnedProductionBrowser(
+export async function waitForOwnedProductionBrowser(
   client: MarionetteClient,
   profile: string,
 ): Promise<string> {
