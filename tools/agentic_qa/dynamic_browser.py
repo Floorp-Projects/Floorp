@@ -8,7 +8,8 @@ from settings_ui import Mismatch
 
 
 INSPECTIONS = ("inspect_tab_style", "inspect_active", "inspect_sidebar", "inspect_accessibility", "inspect_workspace",
-               "inspect_window_controls", "inspect_panel_chrome", "inspect_content_surface", "inspect_rounded_page")
+               "inspect_window_controls", "inspect_panel_chrome", "inspect_content_surface", "inspect_rounded_page",
+               "inspect_close_hover", "inspect_scrollbar_nodrag", "inspect_oneliner_layout")
 
 
 def matches(value, choices):
@@ -46,6 +47,7 @@ def wait(probe, label):
 
 CHROME = """
 const w = window.wrappedJSObject, g = w.gBrowser, d = w.document;
+const inspector = typeof InspectorUtils !== "undefined" ? InspectorUtils : w.InspectorUtils;
 const windows = Array.from(Services.wm.getEnumerator("navigator:browser"));
 const id = win => String(win.browsingContext.id);
 const visible = el => !!el?.checkVisibility({visibilityProperty:true,opacityProperty:true}) &&
@@ -228,6 +230,7 @@ const panelBox = item("panel-sidebar-box");
 const panelOps = ["inspect_panel_chrome", "panel_web_fixture", "panel_overlay_on", "panel_overlay_off",
     "panel_float_on", "panel_float_off"];
 if (panelOps.includes(arguments[2])) {
+    if (!panelBox) return {unsupported:true};
     inspection.panelFixture = !!panelFixture;
     inspection.panelSelected = panelFixture?.getAttribute("data-checked") === "true" &&
         panelFixture?.getAttribute("aria-expanded") === "true";
@@ -333,6 +336,99 @@ if (arguments[2] === "inspect_rounded_page") {
     inspection.innerSeparated = !!innerStyle && borderWidthIs(innerStyle, 1, 1, 1, 1);
     inspection.legacyTransparent = transparentColor(tabboxStyle.backgroundColor) &&
         transparentColor(panelStyle.backgroundColor);
+}
+if (["inspect_oneliner_layout", "oneliner_on", "oneliner_off"].includes(arguments[2])) {
+    const design = readDesign();
+    const enabled = design?.uiCustomization?.chromeExtras?.tabbarOneLiner;
+    if (typeof enabled !== "boolean") return {unsupported:true};
+    inspection.oneLinerEnabled = enabled;
+    const extras = item("floorp-chrome-extras");
+    if (!extras?.sheet) return {unsupported:true};
+    let oneLinerRules;
+    try { oneLinerRules = Array.from(extras.sheet.cssRules || []); } catch { return {unsupported:true}; }
+    const oneLinerText = oneLinerRules.map(rule => rule?.cssText || "").join(" ");
+    inspection.oneLinerRule = oneLinerText.includes("--uc-oneliner-toolbar-reserve:") &&
+        oneLinerText.includes("var(--uc-oneliner-toolbar-reserve)");
+    const nav = item("nav-bar"), tabsElement = item("TabsToolbar"), urlbar = item("urlbar-container");
+    if (!nav || !tabsElement || !urlbar) return {unsupported:true};
+    const navRect = nav.getBoundingClientRect(), tabsRect = tabsElement.getBoundingClientRect(),
+        urlbarRect = urlbar.getBoundingClientRect();
+    const horizontal = Math.min(navRect.right, tabsRect.right) - Math.max(navRect.left, tabsRect.left);
+    const verticalOverlap = Math.min(navRect.bottom, tabsRect.bottom) - Math.max(navRect.top, tabsRect.top);
+    inspection.oneLinerSameRow = verticalOverlap > 1;
+    inspection.oneLinerOverlap = horizontal > 1 && verticalOverlap > 1;
+    const urlbarStyle = w.getComputedStyle(urlbar);
+    const urlbarOpacity = parseFloat(cssValue(urlbarStyle, "opacity"));
+    inspection.urlbarVisible = urlbarRect.width > 0 && urlbarRect.height > 0 &&
+        cssValue(urlbarStyle, "display") !== "none" &&
+        !["hidden", "collapse"].includes(cssValue(urlbarStyle, "visibility")) &&
+        (!Number.isFinite(urlbarOpacity) || urlbarOpacity > 0);
+    inspection.urlbarUsable = inspection.urlbarVisible && urlbarRect.width >= 200;
+}
+if (["inspect_close_hover", "close_hover_on", "close_hover_off", "close_hover_probe",
+        "close_hover_clear"].includes(arguments[2])) {
+    const design = readDesign();
+    const enabled = design?.uiCustomization?.chromeExtras?.clippedTabCloseButtonOnHover;
+    if (typeof enabled !== "boolean") return {unsupported:true};
+    inspection.closeEnabled = enabled;
+    const extras = item("floorp-chrome-extras");
+    if (!extras?.sheet) return {unsupported:true};
+    let closeRules;
+    try { closeRules = Array.from(extras.sheet.cssRules || []); } catch { return {unsupported:true}; }
+    inspection.closeRule = closeRules.some(rule => {
+        const selector = rule?.selectorText || "";
+        return selector.includes("#TabsToolbar") && selector.includes("closebuttons") &&
+            selector.includes(".tab-close-button");
+    });
+    const tabsElement = item("tabbrowser-tabs"), toolbar = item("TabsToolbar");
+    inspection.closeEligible = tabsElement?.getAttribute("closebuttons") === "activetab" &&
+        tabsElement?.getAttribute("orient") !== "vertical" && !tabsElement?.hasAttribute("movingtab") &&
+        !tabsElement?.hasAttribute("floorp-icon-only-tabs") && !toolbar?.hasAttribute("multibar");
+    const allTabs = Array.from(g.tabs), probe = w.__floorpQACloseProbe;
+    const probeTab = probe?.panel ? allTabs.find(tab => tab.linkedPanel === probe.panel) || null : null;
+    const target = probeTab || allTabs.find(tab => tab !== g.selectedTab &&
+        !tab.pinned && !tab.hasAttribute("pinned"));
+    const button = target?.querySelector(".tab-close-button");
+    inspection.closeTarget = !!button;
+    const closeStyle = button ? w.getComputedStyle(button) : null;
+    inspection.closeDisplay = !!closeStyle && cssValue(closeStyle, "display") !== "none";
+    const visibility = cssValue(closeStyle, "visibility"), opacity = parseFloat(cssValue(closeStyle, "opacity"));
+    inspection.closeHidden = visibility === "collapse" && Number.isFinite(opacity) && opacity <= 0.05;
+    inspection.closeShown = visibility === "visible" && Number.isFinite(opacity) && opacity >= 0.95;
+    if (!button || !target) {
+        inspection.closeWithin = false;
+    } else {
+        const targetRect = target.getBoundingClientRect(), buttonRect = button.getBoundingClientRect();
+        inspection.closeWithin = buttonRect.left >= targetRect.left - 1 &&
+            buttonRect.right <= targetRect.right + 1 && buttonRect.top >= targetRect.top - 1 &&
+            buttonRect.bottom <= targetRect.bottom + 1;
+    }
+    if (!probeTab || !probe || !Number.isFinite(probe.left) || !Number.isFinite(probe.width) ||
+            !Number.isFinite(probe.top) || !Number.isFinite(probe.height)) {
+        inspection.closeStable = null;
+    } else {
+        const rect = probeTab.getBoundingClientRect();
+        inspection.closeStable = Math.abs(rect.left - probe.left) <= 1 &&
+            Math.abs(rect.width - probe.width) <= 1 && Math.abs(rect.top - probe.top) <= 1 &&
+            Math.abs(rect.height - probe.height) <= 1;
+    }
+}
+if (arguments[2] === "inspect_scrollbar_nodrag") {
+    if (!inspector || typeof inspector.getAllStyleSheets !== "function") return {unsupported:true};
+    const newline = String.fromCharCode(10);
+    const source = newline + "scrollbar {" + newline +
+        "  -moz-window-dragging: no-drag !important;" + newline + "}" + newline;
+    const uri = "data:text/css;charset=utf-8," + encodeURIComponent(source);
+    let sheets = [];
+    try { sheets = Array.from(inspector.getAllStyleSheets(d, false)).filter(sheet => sheet.href === uri); }
+    catch { return {unsupported:true}; }
+    inspection.sheetRegistered = sheets.length > 0;
+    inspection.sheetUnique = sheets.length === 1;
+    let rule = null;
+    try { rule = sheets[0]?.cssRules?.[0] || null; } catch { return {unsupported:true}; }
+    inspection.ruleBare = rule?.selectorText === "scrollbar";
+    inspection.ruleNoDrag = rule?.style?.getPropertyValue("-moz-window-dragging") === "no-drag" &&
+        rule?.style?.getPropertyPriority("-moz-window-dragging") === "important";
 }
 if (vertical !== Services.prefs.getBoolPref("sidebar.verticalTabs", false) ||
     (vertical && !item("vertical-tabs")?.contains(strip)) ||
@@ -461,6 +557,55 @@ switch (op) {
     control.click();
     break;
   }
+  case "oneliner_on":
+  case "oneliner_off": {
+    const desired = op === "oneliner_on";
+    if (!updateDesign(design => {
+        design.uiCustomization = objectCopy(design.uiCustomization);
+        design.uiCustomization.chromeExtras = objectCopy(design.uiCustomization.chromeExtras);
+        design.uiCustomization.chromeExtras.tabbarOneLiner = desired;
+    })) return false;
+    break;
+  }
+  case "close_hover_on":
+  case "close_hover_off": {
+    const desired = op === "close_hover_on";
+    if (!updateDesign(design => {
+        design.uiCustomization = objectCopy(design.uiCustomization);
+        design.uiCustomization.chromeExtras = objectCopy(design.uiCustomization.chromeExtras);
+        design.uiCustomization.chromeExtras.clippedTabCloseButtonOnHover = desired;
+    })) return false;
+    break;
+  }
+  case "close_hover_probe": {
+    const tabsElement = d.getElementById("tabbrowser-tabs"), toolbar = d.getElementById("TabsToolbar");
+    const eligible = tabsElement?.getAttribute("closebuttons") === "activetab" &&
+        tabsElement?.getAttribute("orient") !== "vertical" && !tabsElement?.hasAttribute("movingtab") &&
+        !tabsElement?.hasAttribute("floorp-icon-only-tabs") && !toolbar?.hasAttribute("multibar");
+    if (!eligible) return false;
+    const target = tabs.find(tab => tab !== g.selectedTab && !tab.pinned && !tab.hasAttribute("pinned"));
+    if (!target?.querySelector(".tab-close-button")) return false;
+    if (!inspector || typeof inspector.addPseudoClassLock !== "function") return false;
+    const previous = w.__floorpQACloseProbe;
+    if (previous?.locked && previous.panel !== target.linkedPanel &&
+            typeof inspector.removePseudoClassLock === "function") {
+        const old = Array.from(g.tabs).find(tab => tab.linkedPanel === previous.panel);
+        if (old && old !== target) inspector.removePseudoClassLock(old, ":hover");
+    }
+    const rect = target.getBoundingClientRect();
+    w.__floorpQACloseProbe = {panel:target.linkedPanel, left:rect.left, width:rect.width,
+        top:rect.top, height:rect.height, locked:true};
+    inspector.addPseudoClassLock(target, ":hover");
+    break;
+  }
+  case "close_hover_clear": {
+    const probe = w.__floorpQACloseProbe;
+    const target = probe?.panel ? Array.from(g.tabs).find(tab => tab.linkedPanel === probe.panel) : null;
+    if (!target || !inspector || typeof inspector.removePseudoClassLock !== "function") return false;
+    inspector.removePseudoClassLock(target, ":hover");
+    probe.locked = false;
+    break;
+  }
   case "split_view_fixture": {
     if (tabs.length < 2 || typeof g.addTabSplitView !== "function") return false;
     if (!g.activeSplitView) g.addTabSplitView(tabs.slice(0, 2), {insertBefore:tabs[0]});
@@ -541,8 +686,13 @@ def state(ctx, client, op=None):
             raise Mismatch("unsupported-" + op)
         if op in INSPECTIONS:
             for key, choices in SCHEMA[op].items():
-                if (key not in result or type(result[key]) is not type(choices[0])
-                        or (type(result[key]) is str and result[key] not in choices)):
+                if key not in result:
+                    raise Mismatch("unsupported-" + op + "-" + key)
+                value = result[key]
+                if value is None and None in choices:
+                    continue
+                if (type(value) is not type(choices[0])
+                        or (type(value) is str and value not in choices)):
                     raise Mismatch("unsupported-" + op + "-" + key)
     return result
 
@@ -693,6 +843,22 @@ def settled(ctx, client, op, prior):
             floating = op == "panel_float_on"
             if now.get("panelFloating") != floating or now.get("floatLabelDynamic") is not True:
                 return None
+        if op in ("oneliner_on", "oneliner_off"):
+            enabled = op == "oneliner_on"
+            if (now.get("oneLinerEnabled") != enabled or now.get("oneLinerRule") != enabled or
+                    now.get("oneLinerSameRow") != enabled):
+                return None
+        if op in ("close_hover_on", "close_hover_off"):
+            enabled = op == "close_hover_on"
+            if now.get("closeEnabled") != enabled or now.get("closeRule") != enabled:
+                return None
+        if op == "close_hover_probe" and not (now.get("closeEligible") and now.get("closeTarget") and
+                now.get("closeDisplay") and now.get("closeShown") and now.get("closeWithin") and
+                now.get("closeStable")):
+            return None
+        if op == "close_hover_clear" and not (now.get("closeTarget") and now.get("closeHidden") and
+                now.get("closeStable") and not now.get("closeShown")):
+            return None
         if op == "split_view_fixture" and now.get("splitView") is not True:
             return None
         if op in ("rounded_page_on", "rounded_page_off"):

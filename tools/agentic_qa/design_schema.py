@@ -163,6 +163,9 @@ _HISTORY = "Check restored tab labels are legible and agree with the selected co
 _WINDOW_CONTROLS = "Check the menu bar and window controls for duplication, clipping or overlap."
 _PANEL_CHROME = "Check panel header labels, the selected custom icon, mode separation and chrome surfaces."
 _ROUNDED_PAGE = "Check the rounded normal-page card, frame, clipping, shadow suppression and split-view boundary."
+_ONELINER = "Check one-liner toolbar overlap, overflow behavior and urlbar usability."
+_CLOSE_HOVER = "Check narrow-tab close-button reveal, clipping, collapse, exclusions and stable tab geometry."
+_SCROLLBAR_NODRAG = "Check scrollbar window-drag exclusion sheet registration."
 _CONTENT_SURFACE = "Check the dark content backdrop, clipped corners and pendingpaint indicator."
 _FIXED = {
     "common.two-window-restart": {},
@@ -193,6 +196,10 @@ _VISUAL_OPS = {
     "panel_web_fixture": _PANEL_CHROME, "inspect_panel_chrome": _PANEL_CHROME,
     "panel_overlay_on": _PANEL_CHROME, "panel_overlay_off": _PANEL_CHROME,
     "panel_float_on": _PANEL_CHROME, "panel_float_off": _PANEL_CHROME,
+    "oneliner_on": _ONELINER, "oneliner_off": _ONELINER, "inspect_oneliner_layout": _ONELINER,
+    "close_hover_on": _CLOSE_HOVER, "close_hover_off": _CLOSE_HOVER,
+    "close_hover_probe": _CLOSE_HOVER, "close_hover_clear": _CLOSE_HOVER,
+    "inspect_close_hover": _CLOSE_HOVER, "inspect_scrollbar_nodrag": _SCROLLBAR_NODRAG,
     "split_view_fixture": _ROUNDED_PAGE,
     "rounded_page_on": _ROUNDED_PAGE, "rounded_page_off": _ROUNDED_PAGE,
     "inspect_rounded_page": _ROUNDED_PAGE,
@@ -244,6 +251,9 @@ def verification(item):
                 "inspect_workspace": "Window startup state, DOM and workspace membership",
                 "inspect_window_controls": "Chrome DOM state and computed menu-bar layout",
                 "inspect_panel_chrome": "Fixed panel DOM, accessibility names, icon URL, mode and computed surfaces",
+                "inspect_oneliner_layout": "Fixed nav/tab/urlbar geometry and computed visibility",
+                "inspect_close_hover": "Fixed hover lock, computed close-button visibility and tab geometry",
+                "inspect_scrollbar_nodrag": "Registered fixed agent sheet and its bare no-drag rule",
                 "inspect_rounded_page": "Persisted design config and fixed rounded-page computed geometry",
                 "inspect_content_surface": "Persisted design prefs and fixed content-surface computed style",
                 "restart": "Clean exit, new launch and restored browser state",
