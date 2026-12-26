@@ -126,6 +126,35 @@ function restoreAll(restorers: Array<() => void>): void {
   }
 }
 
+function assertGenuineFailureResult(
+  result: InstallResult | null,
+  label: string,
+): void {
+  assertEquals(
+    result?.success,
+    false,
+    `${label}: result should be a failure`,
+  );
+  assertNotEquals(
+    result?.alreadyInstalled,
+    true,
+    `${label}: genuine failure must not be machine-readable as already installed`,
+  );
+}
+
+function assertTerminalFailureResult(
+  result: InstallResult | null,
+  expectedError: string | undefined,
+  label: string,
+): void {
+  assertGenuineFailureResult(result, label);
+  assertEquals(
+    result?.error,
+    expectedError,
+    `${label}: expected error should be preserved`,
+  );
+}
+
 async function testSameExtensionAcrossActorsIsDeduplicated(): Promise<void> {
   const firstDownload = deferred<ArrayBuffer>();
   let checkCount = 0;
@@ -355,15 +384,15 @@ async function runTerminalOutcomeReleaseScenario(
       duplicate,
     ]);
 
-    assertEquals(
-      firstResult?.success,
-      false,
-      `${label}: first result should settle`,
+    assertTerminalFailureResult(
+      firstResult,
+      result.error,
+      `${label}: first result`,
     );
-    assertEquals(
-      duplicateResult?.success,
-      false,
-      `${label}: duplicate result should settle without its own prompt`,
+    assertTerminalFailureResult(
+      duplicateResult,
+      result.error,
+      `${label}: duplicate result`,
     );
     assertEquals(
       installCount,
@@ -375,10 +404,10 @@ async function runTerminalOutcomeReleaseScenario(
       installRequest(EXTENSION_A, METADATA_A),
     );
     const retryResult = await retry;
-    assertEquals(
-      retryResult?.success,
-      false,
-      `${label}: a new request after release should settle`,
+    assertTerminalFailureResult(
+      retryResult,
+      result.error,
+      `${label}: retry result`,
     );
     assertEquals(
       installCount,
@@ -464,15 +493,22 @@ async function testLockReleasedAfterException(): Promise<void> {
       duplicate,
     ]);
 
-    assertEquals(
-      firstResult?.success,
-      false,
-      "the conversion exception should become an install failure",
+    assertGenuineFailureResult(
+      firstResult,
+      "conversion exception first result",
+    );
+    assert(
+      firstResult?.error?.includes("controlled conversion failure") === true,
+      "the conversion exception should preserve the controlled cause",
+    );
+    assertGenuineFailureResult(
+      duplicateResult,
+      "conversion exception duplicate result",
     );
     assertEquals(
-      duplicateResult?.success,
-      false,
-      "the concurrent duplicate should observe the failure without independent work",
+      duplicateResult?.error,
+      firstResult?.error,
+      "the concurrent duplicate should preserve the conversion error",
     );
     assertEquals(
       conversionCount,
