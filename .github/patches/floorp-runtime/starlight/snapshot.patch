@@ -1,0 +1,170 @@
+diff --git a/build/moz.configure/update-programs.configure b/build/moz.configure/update-programs.configure
+index 6351d36..64cf3c2 100644
+--- a/build/moz.configure/update-programs.configure
++++ b/build/moz.configure/update-programs.configure
+@@ -159,6 +159,47 @@ set_config(
+     depends_if("ACCEPTED_MAR_CHANNEL_IDS")(lambda channels: ",".join(channels)),
+ )
+ 
++option(
++    env="FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR",
++    nargs=1,
++    choices=("floorp-starlight",),
++    help="Require the private Starlight snapshot MAR validation policy",
++)
++
++
++@depends(
++    "FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR",
++    update_channel,
++    target,
++    "MAR_CHANNEL_ID",
++    "ACCEPTED_MAR_CHANNEL_IDS",
++    "--enable-updater",
++    "--enable-unverified-updates",
++    "--enable-compile-environment",
++    "--enable-artifact-builds",
++)
++def floorp_starlight_private_snapshot_mar(
++    snapshot, channel, target, mar_id, accepted_ids, updater, unverified, compile_env, artifact
++):
++    if not snapshot:
++        return None
++    expected = "floorp-starlight"
++    if (
++        channel != "starlight"
++        or tuple(snapshot) != (expected,)
++        or tuple(mar_id) != (expected,)
++        or tuple(accepted_ids) != (expected,)
++    ):
++        die("The private Starlight snapshot MAR policy requires the product's exact MAR ID")
++    if target.kernel != "Linux" or target.cpu != "x86_64":
++        die("The private Starlight snapshot MAR policy is Linux x86_64 only")
++    if not updater or unverified or not compile_env or artifact:
++        die("The private Starlight snapshot MAR policy requires a native updater with signature verification")
++    return expected
++
++
++set_config("FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR", floorp_starlight_private_snapshot_mar)
++
+ # Use NSS for MAR signatures even on platforms where system libraries are
+ # supported (currently Windows and macOS).
+ # ==============================================================
+diff --git a/toolkit/mozapps/update/updater/moz.build b/toolkit/mozapps/update/updater/moz.build
+index ddffad4..7400e5b 100644
+--- a/toolkit/mozapps/update/updater/moz.build
++++ b/toolkit/mozapps/update/updater/moz.build
+@@ -107,7 +107,11 @@ xpcshell_cert.script = "gen_cert_header.py:create_header"
+ dep1_cert.script = "gen_cert_header.py:create_header"
+ dep2_cert.script = "gen_cert_header.py:create_header"
+ 
+-if CONFIG["MOZ_UPDATE_CHANNEL"] in ("beta", "release", "esr"):
++if CONFIG["FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR"]:
++    DEFINES["FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR"] = '"%s"' % CONFIG["FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR"]
++    primary_cert.inputs += ["floorp-starlight-private-mar.der"]
++    secondary_cert.inputs += ["floorp-starlight-private-mar.der"]
++elif CONFIG["MOZ_UPDATE_CHANNEL"] in ("beta", "release", "esr"):
+     primary_cert.inputs += ["release_primary.der"]
+     secondary_cert.inputs += ["release_secondary.der"]
+ elif CONFIG["MOZ_UPDATE_CHANNEL"] in (
+diff --git a/toolkit/mozapps/update/updater/updater.cpp b/toolkit/mozapps/update/updater/updater.cpp
+index e8b9052..0a741bb 100644
+--- a/toolkit/mozapps/update/updater/updater.cpp
++++ b/toolkit/mozapps/update/updater/updater.cpp
+@@ -139,6 +139,10 @@ struct UpdateServerThreadArgs {
+ #  include "prerror.h"
+ #endif
+ 
++#if defined(FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR) && !defined(MOZ_VERIFY_MAR_SIGNATURE)
++#  error The private Starlight snapshot MAR policy requires signature verification
++#endif
++
+ #ifdef XP_WIN
+ #  ifdef MOZ_MAINTENANCE_SERVICE
+ #    include "registrycertificates.h"
+@@ -3376,8 +3380,17 @@ static int ReadMARChannelIDsFromBuffer(char* aChannels,
+  *        `OK` on success, `UPDATE_SETTINGS_FILE_CHANNEL` on failure.
+  */
+ static int PopulategMARStrings() {
+-  if (gMARStrings.MARChannelID && gMARStrings.MARChannelID[0] != '\0') {
++  auto validate = [] {
++#  ifdef FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR
++    if (!gMARStrings.MARChannelID ||
++        strcmp(gMARStrings.MARChannelID.get(), FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR) != 0) {
++      return UPDATE_SETTINGS_FILE_CHANNEL;
++    }
++#  endif
+     return OK;
++  };
++  if (gMARStrings.MARChannelID && gMARStrings.MARChannelID[0] != '\0') {
++    return validate();
+   }
+ 
+   int rv = UPDATE_SETTINGS_FILE_CHANNEL;
+@@ -3395,10 +3408,44 @@ static int PopulategMARStrings() {
+                NS_T("%s/update-settings.ini"), gInstallDirPath);
+   rv = ReadMARChannelIDsFromPath(updateSettingsPath, &gMARStrings);
+ #  endif
+-  return rv == OK ? OK : UPDATE_SETTINGS_FILE_CHANNEL;
++  return rv == OK ? validate() : UPDATE_SETTINGS_FILE_CHANNEL;
+ }
+ #endif  // MOZ_VERIFY_MAR_SIGNATURE
+ 
++#ifdef FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR
++static int PopulateStarlightSnapshotMARStringsFromExecutableDir() {
++#  if defined(XP_UNIX) && !defined(XP_MACOSX)
++  char executablePath[MAXPATHLEN];
++  ssize_t length =
++      readlink("/proc/self/exe", executablePath, sizeof(executablePath));
++  if (length <= 0 || length >= static_cast<ssize_t>(sizeof(executablePath))) {
++    return UPDATE_SETTINGS_FILE_CHANNEL;
++  }
++  executablePath[length] = '\0';
++  char* slash = strrchr(executablePath, '/');
++  if (!slash) {
++    return UPDATE_SETTINGS_FILE_CHANNEL;
++  }
++  *slash = '\0';
++  NS_tstrncpy(gInstallDirPath, executablePath, MAXPATHLEN);
++  gInstallDirPath[MAXPATHLEN - 1] = NS_T('\0');
++  return PopulategMARStrings();
++#  else
++  return UPDATE_SETTINGS_FILE_CHANNEL;
++#  endif
++}
++
++static int ProbeStarlightSnapshotMARChannel() {
++  int rv = PopulateStarlightSnapshotMARStringsFromExecutableDir();
++  if (rv != OK) {
++    printf("Error: %d\n", rv);
++    return 1;
++  }
++  printf("Floorp snapshot MAR: '%s'\n", FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR);
++  return 0;
++}
++#endif  // FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR
++
+ static int GetUpdateFileName(NS_tchar* fileName, int maxChars) {
+   NS_tsnprintf(fileName, maxChars, NS_T("%s/update.mar"), gPatchDirPath);
+   return OK;
+@@ -3682,9 +3729,20 @@ int NS_main(int argc, NS_tchar** argv) {
+     return 1;
+   }
+ 
++#ifdef FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR
++  if (argc == 2 &&
++      NS_tstrcmp(argv[1], NS_T("--floorp-snapshot-mar-channel")) == 0) {
++    return ProbeStarlightSnapshotMARChannel();
++  }
++#endif
++
+   if (argc == 2 && NS_tstrcmp(argv[1], NS_T("--channels-allowed")) == 0) {
+ #ifdef MOZ_VERIFY_MAR_SIGNATURE
++#  ifdef FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR
++    int rv = PopulateStarlightSnapshotMARStringsFromExecutableDir();
++#  else
+     int rv = PopulategMARStrings();
++#  endif
+     if (rv == OK) {
+       printf("Channels Allowed: '%s'\n", gMARStrings.MARChannelID.get());
+       return 0;

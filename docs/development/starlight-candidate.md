@@ -85,6 +85,49 @@ is the hashed copy, and a mismatch stops before the updater probe or Floorp
 proof. `verify-static` still parses, copies, and safely extracts local files
 with the system archiver; "static" means no candidate machine code is executed.
 
+## Runtime updater validation patch
+
+`.github/patches/floorp-runtime/starlight/snapshot.patch` is the Runtime-source
+patch for the private Linux x86_64 Starlight updater validation build. It is
+opt-in and has no effect on Stable, Daylight, or ordinary Runtime builds unless
+the validation build explicitly sets
+`FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR=floorp-starlight`.
+
+Apply the patch to a clean Runtime source checkout before configure, checking
+application first in the same way as the Daylight native preparation path:
+
+```sh
+git apply --check --whitespace=error-all /path/to/snapshot.patch
+git apply --whitespace=error-all /path/to/snapshot.patch
+```
+
+The validation build must use the `starlight` update channel, a native
+non-artifact compile, an enabled updater, disabled unverified updates, and
+exactly:
+
+```sh
+export MAR_CHANNEL_ID=floorp-starlight
+export ACCEPTED_MAR_CHANNEL_IDS=floorp-starlight
+export FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR=floorp-starlight
+```
+
+The patch deliberately does not include or choose production trust anchors.
+Before building, an independent validation process must copy its externally
+byte-pinned validation certificate to
+`toolkit/mozapps/update/updater/floorp-starlight-private-mar.der`. The same
+validation certificate is compiled as the primary and secondary MAR anchor for
+this private proof. Missing input fails the build; these bytes are not a Stable,
+Daylight, or production Starlight trust decision.
+
+In the resulting product, `updater --floorp-snapshot-mar-channel` resolves the
+executable's own installation directory, reads `update-settings.ini`, and
+prints exactly `Floorp snapshot MAR: 'floorp-starlight'` only when the accepted
+ID is exactly `floorp-starlight`. Missing settings, a foreign ID, a list, or a
+build without MAR signature verification fail instead of reporting the expected
+channel. `--channels-allowed` uses the same validated installation directory in
+this configuration. A successful probe still does not prove that any MAR bytes
+are signed or approved.
+
 ## Limits
 
 - Linux x86_64 only. The checkout must be clean and exactly at the approved
