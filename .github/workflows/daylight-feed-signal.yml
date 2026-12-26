@@ -131,6 +131,9 @@ jobs:
                       not 0 < artifact["size_in_bytes"] <= 64 * 1024 or
                       not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or
                       workflow_run.get("id") != run_id or
+                      workflow_run.get("repository_id") != 437505831 or
+                      workflow_run.get("head_repository_id") != 437505831 or
+                      workflow_run.get("head_branch") != "main" or
                       workflow_run.get("head_sha") != os.environ["SOURCE_HEAD_SHA"]):
                   raise SystemExit("Missing exact non-expired Daylight feed proof")
               print("proof=true", file=output)

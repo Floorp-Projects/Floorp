@@ -354,7 +354,13 @@ class AutomaticReleaseFeed(unittest.TestCase):
             "expired": False,
             "size_in_bytes": len(raw),
             "digest": "sha256:" + digest,
-            "workflow_run": {"id": 4242, "head_sha": "f" * 40},
+            "workflow_run": {
+                "id": 4242,
+                "repository_id": 437505831,
+                "head_repository_id": 437505831,
+                "head_branch": "main",
+                "head_sha": "f" * 40,
+            },
         }
         payload = json.dumps({"total_count": 1, "artifacts": [artifact]}).encode()
         output = Path(self.enterContext(tempfile.TemporaryDirectory())) / "out"
@@ -375,8 +381,11 @@ class AutomaticReleaseFeed(unittest.TestCase):
         for name, artifact_changes in (
             ("expired", {"expired": True}),
             ("bad-digest-format", {"digest": "sha256:not-a-sha256"}),
-            ("wrong-run", {"workflow_run": {"id": 4243, "head_sha": "f" * 40}}),
-            ("wrong-head", {"workflow_run": {"id": 4242, "head_sha": "e" * 40}}),
+            ("wrong-run", {"workflow_run": artifact["workflow_run"] | {"id": 4243}}),
+            ("wrong-artifact-repository", {"workflow_run": artifact["workflow_run"] | {"repository_id": 1}}),
+            ("wrong-artifact-head-repository", {"workflow_run": artifact["workflow_run"] | {"head_repository_id": 1}}),
+            ("wrong-artifact-branch", {"workflow_run": artifact["workflow_run"] | {"head_branch": "topic"}}),
+            ("wrong-head", {"workflow_run": artifact["workflow_run"] | {"head_sha": "e" * 40}}),
             ("empty", {"size_in_bytes": 0}),
             ("bad-id", {"id": 0}),
             ("oversized", {"size_in_bytes": 64 * 1024 + 1}),
