@@ -284,7 +284,7 @@ class Recovery(unittest.TestCase):
             "pulls/9": self.pr, f"commits/{HEAD}/statuses?per_page=100": self.statuses,
             "actions/runs/23/artifacts?per_page=100": dict(total_count=1, artifacts=[self.marker]),
             (f"actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run&head_sha={BASE}&per_page=100"):
-                dict(workflow_runs=[]),
+                dict(total_count=0, workflow_runs=[]),
             "check-runs/80/annotations?per_page=100": [
                 dict(message="The job was not acquired by Runner of type hosted even after multiple attempts")],
         }
@@ -544,7 +544,7 @@ class Recovery(unittest.TestCase):
                      repository=dict(full_name=q.REPOSITORY), head_repository=dict(full_name=q.REPOSITORY),
                      status="in_progress", conclusion=None,
                      display_title=f"PR Agentic QA for candidate {package}")
-        self.api[active_endpoint] = dict(workflow_runs=[fresh])
+        self.api[active_endpoint] = dict(total_count=1, workflow_runs=[fresh])
         send.reset_mock()
         q.recover()
         send.assert_not_called()
@@ -574,7 +574,7 @@ class Recovery(unittest.TestCase):
         source = dict(id=99, path=q.CI, event="schedule")
         path.write_bytes(canonical(dict(action="completed", workflow_run=source)))
         active_endpoint = f"actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run&head_sha={BASE}&per_page=100"
-        self.api[active_endpoint] = dict(workflow_runs=[])
+        self.api[active_endpoint] = dict(total_count=0, workflow_runs=[])
         q.recover()
         send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
 
@@ -583,27 +583,38 @@ class Recovery(unittest.TestCase):
                      status="in_progress", conclusion=None,
                      display_title=f"PR Agentic QA for candidate {package}")
         unrelated = dict(fresh, id=25, display_title="PR Agentic QA for candidate 999")
-        self.api[active_endpoint] = dict(workflow_runs=[unrelated])
+        self.api[active_endpoint] = dict(total_count=1, workflow_runs=[unrelated])
         send.reset_mock()
         q.recover()
         send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
-        self.api[active_endpoint] = dict(workflow_runs=[unrelated, fresh])
+        self.api[active_endpoint] = dict(total_count=2, workflow_runs=[unrelated, fresh])
         send.reset_mock()
         q.recover()
         send.assert_not_called()
         other_package = dict(fresh, id=26, display_title=f"PR Agentic QA for candidate {self.metadata['id']}")
-        self.api[active_endpoint] = dict(workflow_runs=[other_package])
+        self.api[active_endpoint] = dict(total_count=1, workflow_runs=[other_package])
         q.recover()
         send.assert_not_called()
         legacy = dict(fresh, id=27, display_title="PR Agentic QA")
-        self.api[active_endpoint] = dict(workflow_runs=[legacy])
+        self.api[active_endpoint] = dict(total_count=1, workflow_runs=[legacy])
         q.recover()
         send.assert_not_called()
         fresh["status"] = "completed"
         fresh["conclusion"] = "cancelled"
-        self.api[active_endpoint] = dict(workflow_runs=[fresh])
+        self.api[active_endpoint] = dict(total_count=1, workflow_runs=[fresh])
         q.recover()
         send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+
+        # Read every inventory page: an older active requested-action
+        # evaluation can be hidden behind 100 newer completed rows.
+        completed_page = [dict(fresh, id=100 + index, status="completed", conclusion="success")
+                          for index in range(100)]
+        paged_active = dict(fresh, id=300, status="in_progress", conclusion=None)
+        self.api[active_endpoint] = dict(total_count=101, workflow_runs=completed_page)
+        self.api[active_endpoint + "&page=2"] = dict(total_count=101, workflow_runs=[paged_active])
+        send.reset_mock()
+        q.recover()
+        send.assert_not_called()
 
     def test_stale_pr3448_integration_binding_is_not_retried(self):
         head = "e2cf4a297bdb99d586a3cccada56aaf3deb5e9c9"

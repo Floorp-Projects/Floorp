@@ -310,7 +310,18 @@ def active_pr_qa(base, candidates):
     """Whether a same-head candidate evaluation is still active."""
     endpoint = ("actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run"
                 f"&head_sha={base}&per_page=100")
-    rows = github_api(endpoint)["workflow_runs"]
+    first = github_api(endpoint)
+    total = first["total_count"]
+    require(type(total) is int and 0 <= total <= 1000, "Invalid fresh QA inventory")
+    rows = []
+    for offset in range(0, total, 100):
+        page = first if not offset else github_api(f"{endpoint}&page={offset // 100 + 1}")
+        batch = page["workflow_runs"]
+        require(page["total_count"] == total and len(batch) == min(100, total - offset),
+                "Changed fresh QA inventory")
+        rows.extend(batch)
+    require(all(positive(row.get("id")) for row in rows)
+            and len({row["id"] for row in rows}) == len(rows), "Duplicate fresh QA inventory")
     prefix = "PR Agentic QA for candidate "
     for row in rows:
         if not (row.get("status") != "completed" and row.get("event") == "workflow_run"

@@ -33,12 +33,13 @@ trigger: that completion already starts a fresh PR QA evaluation, and
 rerunning the old backing QA at the same time can cancel it through the
 shared concurrency group. Each daily scheduled integration completion also
 checks up to 100 runs created in the last 36 hours for missed events. The
-package fallback first verifies that no evaluation for a candidate with the
-same head is active. Recovery validates the unexpired artifact for the exact
-backing run and attempt, its ZIP digest and size, its run and base provenance,
-and the canonical payload binding to the kind, run, attempt, base, head, PR
-and waited run. It also validates the protected status sequence before a
-rerun, then repeats intake and validation before issuing a receipt. If a
+package fallback first verifies through the complete paginated inventory that
+no evaluation for a candidate with the same head is active. Recovery validates
+the unexpired artifact for the exact backing run and attempt, its ZIP digest
+and size, its run and base provenance, and the canonical payload binding to
+the kind, run, attempt, base, head, PR and waited run. It also validates the
+protected status sequence before a rerun, then repeats intake and validation
+before issuing a receipt. If a
 newer completed integration or package has superseded the run named by the
 pending status, the fallback may use that newer completion only to rerun the
 backing QA after the fresh evaluation path is quiescent; the older success
