@@ -114,6 +114,20 @@ finalization; it requires only a reviewed pin regeneration when the
 implementation head moves, not a redesign. Update the pin-table fingerprint
 assertion in `test_mira_worker.py` in the same reviewed edit.
 
+One patch-syntax exception is pinned exactly: the added migration fixture
+`.github/daylight/fixtures/daylight-update-feed.json` is a single 4808-byte
+canonical JSON line without a trailing newline, so its GitHub patch ends with
+the literal `\ No newline at end of file` sentinel. Strict completeness
+rejects that sentinel everywhere else. Only for this exact path, with status
+`added`, exactly one addition and zero deletions, the exact hunk
+`@@ -0,0 +1 @@`, and the sentinel as the sole final line with no duplicate or
+trailing content, the controller accepts the patch after verifying that the
+single added line hashes — as a Git blob object — to the pinned blob
+`0beb8f60c034dab42a83f35c722eafd129810ebe`. No marker stripping is performed
+and no partial patch is accepted: a missing sentinel, moved or duplicated
+sentinel, altered byte, wrong hunk, or any trailing content fails closed,
+and a missing patch for this added file can never be reconstructed.
+
 CI evidence is bounded and event-exact. The PR stage requires a successful
 `.github/workflows/daylight-os-tests.yml` run whose event is genuinely
 `pull_request`, whose repository, head SHA, branch, PR association and attempt

@@ -489,7 +489,11 @@ class Controller(unittest.TestCase):
     def daylight_migration_rows(self):
         rows = []
         for path, (status, _base_mode, _base, _head_mode, _head) in ci.daylight_scope._DAYLIGHT_AUTOMATION.items():
-            if status == "added":
+            if path == ".github/daylight/fixtures/daylight-update-feed.json":
+                from test_mira_worker import actual_no_newline_fixture_patch
+                rows.append(dict(filename=path, status="added", additions=1, deletions=0, changes=1,
+                                 patch=actual_no_newline_fixture_patch()))
+            elif status == "added":
                 rows.append(dict(filename=path, status="added", additions=1, deletions=0,
                                  patch="@@ -0,0 +1 @@\n+new"))
             else:

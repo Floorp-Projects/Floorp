@@ -20,6 +20,33 @@ CHANGE = dict(filename="ui.ts", status="modified", additions=1, deletions=1,
 CHANGES = [CHANGE]
 
 
+def actual_no_newline_fixture_patch():
+    """Return the exact GitHub patch for the pinned single-line fixture."""
+    import zlib
+    encoded = (
+        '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'
+    )
+    return zlib.decompress(base64.b64decode(encoded)).decode()
+
+
 class DesignFailureTest(unittest.TestCase):
     def test_only_known_design_failures_are_disclosed(self):
         for reason in ("design-unexpressible", "design-invalid-diff-anchor", "design-coverage",
@@ -676,7 +703,9 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         import daylight_scope as day
         rows = []
         for path, (status, _base_mode, _base, _head_mode, _head) in day._DAYLIGHT_AUTOMATION.items():
-            if status == "added":
+            if path == ".github/daylight/fixtures/daylight-update-feed.json":
+                rows.append(self.real_no_newline_fixture_row())
+            elif status == "added":
                 rows.append(dict(filename=path, status="added", additions=1, deletions=0,
                                  patch="@@ -0,0 +1 @@\n+new"))
             else:
@@ -745,6 +774,69 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(schema.offline_plan(altered), (row["filename"], edit))
         self.assertIsNone(schema.offline_plan(rows + [dict(rows[0], filename="browser-features/ui.ts")]))
         self.assertIsNone(schema.offline_plan(rows + [rows[0]]))
+
+
+    def real_no_newline_fixture_row(self):
+        return dict(filename=".github/daylight/fixtures/daylight-update-feed.json",
+                    status="added", additions=1, deletions=0, changes=1,
+                    sha="0beb8f60c034dab42a83f35c722eafd129810ebe",
+                    patch=actual_no_newline_fixture_patch())
+
+    def test_real_no_newline_fixture_patch_is_bound_to_the_exact_pinned_blob(self):
+        import daylight_scope as day
+        import design_schema as schema
+        fixture = self.real_no_newline_fixture_row()
+        rows = [fixture if row["filename"] == fixture["filename"] else row
+                for row in self.automation_rows()]
+        self.assertEqual(len(fixture["patch"]), 4851)
+        self.assertTrue(fixture["patch"].endswith("\n\\ No newline at end of file"))
+        self.assertFalse(day._complete(fixture, scan=False, product=True))
+        self.assertTrue(day._complete_pinned_no_newline_fixture(fixture))
+        self.assertEqual(day.automation_protocol(rows), "migration")
+        plan = schema.offline_plan(rows[::-1])
+        self.assertEqual(plan["protocol"], "migration")
+        schema.validate_design(plan, rows)
+        base, head = self.automation_trees()
+        self.assertTrue(day.automation_tree_valid("migration", rows, base, head))
+
+        sentinel = "\n\\ No newline at end of file"
+        original = fixture["patch"]
+
+        def with_fixture(patch=None, **edit):
+            replacement = dict(fixture, **edit)
+            if patch is not None:
+                replacement["patch"] = patch
+            return schema.offline_plan([replacement if row["filename"] == fixture["filename"] else row
+                                        for row in rows])
+        for label, patch in (
+            ("missing-sentinel", original.replace(sentinel, "", 1)),
+            ("duplicate-sentinel", original + sentinel),
+            ("trailing-content", original + "\n+extra"),
+            ("trailing-newline", original + "\n"),
+            ("extra-added-line", original.replace(sentinel, "\n+extra" + sentinel, 1)),
+            ("wrong-hunk", original.replace("@@ -0,0 +1 @@", "@@ -0,0 +1,2 @@", 1)),
+            ("altered-content", original.replace('"commit":"aaaaaaaa', '"commit":"baaaaaaa', 1)),
+        ):
+            with self.subTest(label=label):
+                self.assertIsNone(with_fixture(patch=patch))
+        for edit in (dict(status="modified"), dict(additions=2), dict(deletions=1),
+                     dict(changes=2), dict(previous_filename="fixture.old")):
+            with self.subTest(edit=edit):
+                self.assertIsNone(with_fixture(**edit))
+        other = ".github/daylight/beta.json"
+        self.assertIsNone(schema.offline_plan([
+            dict(row, patch=original) if row["filename"] == other else row for row in rows]))
+
+    async def test_missing_no_newline_fixture_patch_cannot_be_recovered(self):
+        row = self.real_no_newline_fixture_row()
+        path = row.pop("filename")
+        row["filename"] = path
+        blob = row.pop("sha")
+        row.pop("patch")
+        get = AsyncMock()
+        with self.assertRaisesRegex(worker.AuditError, "unsupported-gap"):
+            await worker.restore_patch(get, [row], BASE, HEAD, {path: blob})
+        get.assert_not_called()
 
     def test_daylight_automation_tree_pins_reject_substitution_and_bad_modes(self):
         import daylight_scope as day

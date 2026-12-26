@@ -315,10 +315,43 @@ _DAYLIGHT_AUTOMATION = {
 
 DAYLIGHT_TEST_WORKFLOW = ".github/workflows/daylight-os-tests.yml"
 _DAYLIGHT_BETA = ".github/daylight/beta.json"
+_DAYLIGHT_NO_NEWLINE_FIXTURE = ".github/daylight/fixtures/daylight-update-feed.json"
+_NO_NEWLINE_SENTINEL = "\n\\ No newline at end of file"
 _AUTOMATION_PATCH_LIMIT = 256 * 1024
 _BETA_PATCH_LIMIT = 8192
 _BETA_LINE_LIMIT = 80
 GIT_BLOB = r"[0-9a-f]{40}"
+
+
+def _blob_sha(data):
+    return hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+
+
+def _complete_pinned_no_newline_fixture(row):
+    """Accept only the exact pinned one-line added fixture sentinel form."""
+    path = row.get("filename")
+    pin = _DAYLIGHT_AUTOMATION.get(_DAYLIGHT_NO_NEWLINE_FIXTURE)
+    if (path != _DAYLIGHT_NO_NEWLINE_FIXTURE or pin is None
+            or row.get("status") != "added" or row.get("previous_filename") is not None
+            or row.get("additions") != 1 or row.get("deletions") != 0
+            or row.get("changes", 1) != 1):
+        return False
+    patch = row.get("patch")
+    if (not isinstance(patch, str) or patch.count(_NO_NEWLINE_SENTINEL) != 1
+            or not patch.endswith(_NO_NEWLINE_SENTINEL)
+            or any(c in patch for c in "\x00\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")):
+        return False
+    lines = patch[:-len(_NO_NEWLINE_SENTINEL)].split("\n")
+    if len(lines) != 2 or lines[0] != "@@ -0,0 +1 @@" or not lines[1].startswith("+"):
+        return False
+    data = lines[1][1:].encode()
+    return _blob_sha(data) == pin[4]
+
+
+def _complete_automation_row(row):
+    if type(row) is dict and row.get("filename") == _DAYLIGHT_NO_NEWLINE_FIXTURE:
+        return _complete_pinned_no_newline_fixture(row)
+    return _complete(row, scan=False, product=True)
 
 
 def _complete_change_rows(changes):
@@ -329,7 +362,7 @@ def _complete_change_rows(changes):
         path = type(row) is dict and row.get("filename")
         if (type(path) is not str or path in seen or row.get("previous_filename") is not None
                 or row.get("status") not in ("modified", "added")
-                or not _complete(row, scan=False, product=True)):
+                or not _complete_automation_row(row)):
             return None
         seen.add(path)
     return seen
