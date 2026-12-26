@@ -2,7 +2,7 @@
 """Account-free mounted badge regression using an isolated HTTPS fixture."""
 from sidebar_build_provenance import verify_build, functional_success
 from pathlib import Path
-import argparse, hashlib, http.server, importlib.util, json, platform
+import argparse, http.server, importlib.util, json, platform
 import shutil, socket, ssl, subprocess, tempfile, threading, time
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -87,14 +87,19 @@ app = args.app.resolve()
 client = None
 expected_revision = args.expected_revision or subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
 report = {**verify_build(app,expected_revision,args.expected_build_kind),'status':'failed','platform':platform.platform(),
+          'functional_status':'not_run','native_started':False,'profile':str(profile),
           'test_checkout_revision':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),
-          'bundle_sha256':hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest(),
           'network':'local rejecting proxy; only own Messages fixture served'}
 saved = 'floorp.panelSidebar.savedUnread.live-fixture'
 expected = json.dumps([panel['url'],0],separators=(',',':'))+':3'
 with (run/'browser.log').open('w') as log:
-    host = h.HostProcess(app, app/'Contents/MacOS/floorp', profile, run, log)
+    host = None
     try:
+        if 'bundle_sha256' not in report:
+            report['status']='unverified'
+            raise SystemExit(2)
+        host = h.HostProcess(app, app/'Contents/MacOS/floorp', profile, run, log)
+        report['native_started']=True
         def connect():
             try: return Marionette(port)
             except OSError: return None
@@ -158,8 +163,12 @@ with (run/'browser.log').open('w') as log:
         # Exercise the actual registered component control through its menu.
         client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true}));')
         h.wait_for('clear menu',lambda:client.script('return !!document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\')'),10)
+        assert client.script('const item=document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\');return item.getAttribute("label").includes("this window")&&item.getAttribute("tooltiptext").includes("Other windows");'),'dismissal scope must be visible in the native menu'
         client.script('document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\').dispatchEvent(new Event("command")); document.getElementById("webpanel-context").hidePopup();')
         h.wait_for('dismissed mounted badge',lambda:badge()=='',10)
+        h.wait_for('other owning window may repopulate the shared live cache',lambda:client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected,15)
+        assert badge()=='','shared cache repair must not cancel this window’s dismissal'
+        report['dismissal_contract_is_window_local']=True
         client.script('window.__oldBadgeButton=document.getElementById("live-fixture");window.__oldBadgeHost=document.getElementById("sidebar-panel-live-fixture");window.__oldBadgeContent=ChromeUtils.waiveXrays(window.__oldBadgeHost.contentWindow).floorpWebPanelContentBrowser;const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));p.data[0].width=420;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));')
         h.wait_for('observable button remount',lambda:client.script('return !window.__oldBadgeButton.isConnected && !!document.getElementById("live-fixture") && document.getElementById("live-fixture") !== window.__oldBadgeButton'),15)
         assert client.script('return document.getElementById("sidebar-panel-live-fixture") === window.__oldBadgeHost && ChromeUtils.waiveXrays(window.__oldBadgeHost.contentWindow).floorpWebPanelContentBrowser === window.__oldBadgeContent'), 'content browser changed during button remount'
@@ -237,22 +246,46 @@ with (run/'browser.log').open('w') as log:
         assert badge()=='' and client.script('return !Services.prefs.prefHasUserValue(arguments[0])',saved), 'restored count returned after clear and restart'
         signal['count']=4
         h.wait_for('live count for stale clear test',lambda:badge()=='4',20)
+        client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("click",{bubbles:true}));')
         client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true}));')
         h.wait_for('capture stale clear command',lambda:client.script('return !!document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\')'),10)
-        client.script('window.__staleClear=document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\');window.__staleButton=document.getElementById("live-fixture");const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));p.data[0].url+="?replacement=1";Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));')
+        client.script('window.__staleClear=document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\');window.__staleButton=document.getElementById("live-fixture");const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));p.data[0].url+="?replacement=1";p.data[0].loadAtStartupForBadges=false;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));')
         h.wait_for('replacement button mounts',lambda:client.script('return !!document.getElementById("live-fixture") && document.getElementById("live-fixture")!==window.__staleButton'),15)
-        # Reconfigured hidden hosts are invalidated; open the replacement explicitly.
-        client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("click",{bubbles:true}));')
         h.wait_for('replacement identity has its own live badge',lambda:badge()=='4',20)
+        assert client.script('return document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.load-at-startup-for-badges"]\')?.getAttribute("checked")==="true" && JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data")).data[0].loadAtStartupForBadges===false'),'stale menu must still show the captured target’s consent'
         client.script('window.__staleClear.dispatchEvent(new Event("command"));document.getElementById("webpanel-context").hidePopup();')
         time.sleep(0.6)
         assert badge()=='4','stale clear command dismissed replacement panel badge'
         report['stale_clear_preserves_replacement']=True
+        # Paired initialized startup hover -> click-to-pin -> consent withdrawal.
+        current=client.command('WebDriver:GetWindowHandle')
+        current=current.get('value') if isinstance(current,dict) else current
+        old_handles=set(client.handles())
+        client.script('window.__pinOldConfig={owned:Services.prefs.prefHasUserValue("floorp.panelSidebar.config"),value:Services.prefs.getStringPref("floorp.panelSidebar.config","{}")};window.__pinOldData=Services.prefs.getStringPref("floorp.panelSidebar.data");const p=JSON.parse(window.__pinOldData);p.data[0].loadAtStartupForBadges=true;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));Services.prefs.setStringPref("floorp.panelSidebar.config",JSON.stringify({...JSON.parse(window.__pinOldConfig.value),overlay:true,openOnHover:true,autoUnload:false}));window.__pinWindow=Services.ww.openWindow(window,"chrome://browser/content/browser.xhtml","_blank","chrome,dialog=no,all=yes,toolbar=yes,menubar=yes,location=yes,width=700,height=600",null);')
+        def pin_owner():
+            for handle in client.handles():
+                if handle in old_handles:continue
+                client.switch(handle);client.context('chrome')
+                if client.script('return !!document.getElementById("live-fixture")'):return handle
+            return None
+        pinned=h.wait_for('pin owning window',pin_owner,30)
+        h.wait_for('initialized eligible startup page',lambda:badge()=='4',30)
+        assert client.script('return document.getElementById("sidebar-panel-live-fixture").getAttribute("data-panel-background-only")==="true"'),'pin control must start as startup-only'
+        client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("mouseover",{bubbles:true}));')
+        h.wait_for('eligible hover preview',lambda:client.script('return document.getElementById("sidebar-panel-live-fixture").getAttribute("flex")==="1"'),10)
+        client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("click",{bubbles:true}));const h=document.getElementById("sidebar-panel-live-fixture"),b=ChromeUtils.waiveXrays(h.contentWindow).floorpWebPanelContentBrowser;window.__pinState={host:h,browser:b,context:b.browsingContext.id,inner:b.browsingContext.currentWindowGlobal.innerWindowId,title:b.browsingContext.currentWindowGlobal.documentTitle};document.getElementById("live-fixture").dispatchEvent(new MouseEvent("mouseout",{bubbles:true,relatedTarget:document.documentElement}));const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));p.data[0].loadAtStartupForBadges=false;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));')
+        time.sleep(0.6)
+        assert client.script('const s=window.__pinState,h=document.getElementById("sidebar-panel-live-fixture"),b=ChromeUtils.waiveXrays(h?.contentWindow)?.floorpWebPanelContentBrowser;return h===s.host&&h.getAttribute("data-panel-background-only")==="false"&&b===s.browser&&b.browsingContext.id===s.context&&b.browsingContext.currentWindowGlobal.innerWindowId===s.inner&&b.browsingContext.currentWindowGlobal.documentTitle===s.title&&window.gFloorpPanelSidebarCurrentPanel==="live-fixture"&&getComputedStyle(document.getElementById("panel-sidebar-box")).display!=="none";'),'clicked eligible preview must retain visible initialized page after consent withdrawal'
+        assert client.script('return !Services.prefs.prefHasUserValue(arguments[0])',saved),'startup opt-out must stop profile-wide last-seen persistence'
+        client.switch(current);client.context('chrome')
+        client.script('window.__pinWindow.close();Services.prefs.setStringPref("floorp.panelSidebar.data",window.__pinOldData);if(window.__pinOldConfig.owned)Services.prefs.setStringPref("floorp.panelSidebar.config",window.__pinOldConfig.value);else Services.prefs.clearUserPref("floorp.panelSidebar.config");')
+        h.wait_for('pin window closes',lambda:pinned not in client.handles(),15)
+        report['click_to_pin_retains_initialized_session_after_revocation']=True
         functional_success(report)
         report.update(mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=4,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
     finally:
         if client: client.close()
-        host.close()
+        if host: host.close()
         proxy.shutdown()
         proxy.server_close()
         (run/'report.json').write_text(json.dumps(report,indent=2))

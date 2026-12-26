@@ -48,3 +48,24 @@ Hub management fixtures are under
 Source checks, fixture behavior and the broader platform/scale acceptance matrix
 are separate evidence. Do not infer Windows/Linux or 500-tab performance from a
 macOS fixture pass.
+
+## Dismissal scope
+
+“Dismiss badge in this window” suppresses that browser's current display. It is
+not a service-side read action or a profile-wide mute. Removing the local saved
+snapshot does not stop another non-private owning window from saving its live
+count again, even without a new unread event. That snapshot may appear as
+last-seen on a subsequent restart. The menu tooltip states this scope. Turning
+off startup loading is the separate profile-wide choice that stops saved-count
+persistence and removes the snapshot; manually opened panels can still show
+live metadata. The fixture asserts both local dismissal with another live
+writer and saved-count removal on startup opt-out.
+
+The native menu matrix uses two temporary, permission-free fixture extensions
+with local HTML/JS, and removes both add-ons and their temporary directories.
+It covers 22 captured stale commands and seven successful fresh-menu controls,
+including real extension-ID changes. A queued container may finish starting
+when its native popup is dismissed: that case checks the retained host, then
+the committed container principal and command state. Initialized pages also
+retain their content browser, document and per-load fixture state. None of
+these fixture scripts is injected into a messaging service by the feature.

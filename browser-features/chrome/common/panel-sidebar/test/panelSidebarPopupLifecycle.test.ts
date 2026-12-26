@@ -7,7 +7,15 @@ import {
   runTests,
 } from "../../../test/utils/test_harness.ts";
 
-import type { PopupWindow } from "./types.ts";
+import type {
+  PopupWindow,
+  SidebarAddonFixtures,
+  SidebarFixturePolicyLookup,
+  TemporarySidebarAddon,
+  TemporarySidebarAddonManager,
+} from "./types.ts";
+import type { Panel } from "../utils/type.ts";
+import type { WebPanelBrowserElement } from "../utils/web-panel-browser.ts";
 
 function requestObservers(): Set<nsISupports> {
   const result = new Set<nsISupports>();
@@ -22,6 +30,440 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
     await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 50));
   }
   throw new Error(`Timed out waiting for ${label}`);
+}
+
+async function installSidebarFixtureAddons(): Promise<SidebarAddonFixtures> {
+  const root = Services.dirsvc.get("TmpD", Ci.nsIFile);
+  root.append("floorp-sidebar-menu-qa");
+  root.createUnique(Ci.nsIFile.DIRECTORY_TYPE!, 0o700);
+  const manager = ChromeUtils.importESModule(
+    "resource://gre/modules/AddonManager.sys.mjs",
+  ).AddonManager as TemporarySidebarAddonManager;
+  const installed: TemporarySidebarAddon[] = [];
+  const cleanup = async () => {
+    for (const addon of installed.reverse()) await addon.uninstall();
+    if (root.exists()) root.remove(true);
+  };
+  try {
+    const ids: [string, string] = [
+      "sidebar-menu-a@example.invalid",
+      "sidebar-menu-b@example.invalid",
+    ];
+    for (const [index, id] of ids.entries()) {
+      const directory = root.clone();
+      directory.append(String(index));
+      directory.create(Ci.nsIFile.DIRECTORY_TYPE!, 0o700);
+      const write = (name: string, text: string) => {
+        const file = directory.clone();
+        file.append(name);
+        const output = Cc["@mozilla.org/network/file-output-stream;1"]
+          .createInstance(Ci.nsIFileOutputStream);
+        try {
+          output.init(file, 0x02 | 0x08 | 0x20, 0o600, 0);
+          output.write(text, text.length);
+        } finally {
+          output.close();
+        }
+      };
+      write(
+        "manifest.json",
+        JSON.stringify({
+          manifest_version: 2,
+          name: `Sidebar QA ${index}`,
+          version: "1.0",
+          browser_specific_settings: { gecko: { id } },
+          sidebar_action: {
+            default_title: `Sidebar QA ${index}`,
+            default_panel: "panel.html",
+          },
+        }),
+      );
+      write(
+        "panel.html",
+        '<title>Extension fixture</title><script src="panel.js"></script>',
+      );
+      // This script belongs solely to the account-free extension fixture.
+      write("panel.js", "document.title='extension-session-'+Math.random();");
+      installed.push(await manager.installTemporaryAddon(directory));
+    }
+    const { WebExtensionPolicy } = Cu.getGlobalForObject(
+      Services,
+    ) as unknown as SidebarFixturePolicyLookup;
+    const urlFor = (id: string) => {
+      const policy = WebExtensionPolicy.getByID(id);
+      assert(policy, "temporary extension has an active native policy");
+      return policy.getURL("panel.html");
+    };
+    return { ids, urls: [urlFor(ids[0]), urlFor(ids[1])], cleanup };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
+
+/** Exercise native commands against initialized and still-queued replacements. */
+async function testStalePanelCommands(owner: PopupWindow): Promise<void> {
+  const key = "floorp.panelSidebar.data", doc = owner.document;
+  let fixtureId = "command-fixture", caseNumber = 0;
+  const pause = () =>
+    new Promise<void>((resolve) => globalThis.setTimeout(resolve, 160));
+  const host = () =>
+    doc.getElementById(`sidebar-panel-${fixtureId}`) as unknown as
+      | XULBrowserElement
+      | null;
+  const inner = (): WebPanelBrowserElement | undefined => {
+    if (!host()) return undefined;
+    const child = ChromeUtils.waiveXrays(host()!.contentWindow);
+    return child?.floorpWebPanelContentBrowser ??
+      child?.document.getElementById("webext-panels-browser");
+  };
+  const content = (): WebPanelBrowserElement | null => inner() ?? host();
+  const ready = () =>
+    !!inner()?.browsingContext?.currentWindowGlobal?.documentTitle.startsWith(
+      "command-session-",
+    );
+  const write = (panel: Panel) =>
+    Services.prefs.setStringPref(
+      key,
+      JSON.stringify({ data: [{ ...panel, id: fixtureId }] }),
+    );
+  const click = () =>
+    doc.querySelector(`[data-panel-id="${fixtureId}"]`)?.dispatchEvent(
+      new MouseEvent("click", { bubbles: true }),
+    );
+  const command = async (name: string) => {
+    (doc.getElementById("webpanel-context") as unknown as XULPopupElement)
+      .hidePopup();
+    await pause();
+    owner.focus();
+    doc.querySelector(`[data-panel-id="${fixtureId}"]`)?.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true }),
+    );
+    const item = doc.querySelector(
+      `[data-floorp-context-menu-key="floorp.webpanel.${name}"]`,
+    );
+    assert(item, `native ${name} command exists`);
+    return item;
+  };
+  const base: Panel = {
+    id: "command-fixture",
+    type: "web",
+    url: "data:text/html," +
+      encodeURIComponent(
+        "<script>document.title='command-session-'+Math.random()</script>",
+      ),
+    width: 300,
+    userContextId: 0,
+    icon: null,
+    zoomLevel: null,
+    userAgent: false,
+    extensionId: null,
+    loadAtStartupForBadges: false,
+  };
+  const fixtures = await installSidebarFixtureAddons();
+  const extensionReady = () =>
+    !!inner()?.browsingContext?.currentWindowGlobal?.documentTitle.startsWith(
+      "extension-session-",
+    );
+  const variants: Partial<Panel>[] = [
+    { url: base.url + "%20" },
+    { userContextId: 1 },
+    { type: "static", url: "floorp//bookmarks" },
+    { type: "extension", url: null, extensionId: fixtures.ids[1] },
+  ];
+  try {
+    for (
+      const name of ["unload", "delete", "mute", "zoom-in", "change-user-agent"]
+    ) {
+      for (const variant of variants) {
+        fixtureId = `command-${name}-${caseNumber++}`;
+        Services.prefs.setStringPref(key, '{"data":[]}');
+        await pause();
+        write(base);
+        await pause();
+        click();
+        await waitFor(ready, `original ${fixtureId} page initializes`);
+        const captured = await command(name),
+          oldHost = host(),
+          replacement = { ...base, ...variant };
+        write(replacement);
+        if (variant.extensionId && !variant.type) await pause();
+        else {await waitFor(() =>
+            !!host() && host() !== oldHost, "replacement host mounts");}
+        // A native popup may hold a new container's chrome initialization. Reject
+        // the captured action first, then verify its queued content after hiding.
+        if (replacement.type === "web" && !replacement.userContextId) {
+          await waitFor(ready, "replacement page initializes");
+        }
+        if (replacement.type === "static") {
+          await waitFor(
+            () =>
+              content()?.currentURI?.spec ===
+                "chrome://browser/content/places/bookmarksSidebar.xhtml",
+            "static replacement commits",
+          );
+        }
+        if (replacement.type === "extension") {
+          await waitFor(
+            extensionReady,
+            "registered replacement extension page initializes",
+          );
+        }
+        if (replacement.type === "extension") {
+          assertEquals(
+            inner()?.currentURI?.spec,
+            fixtures.urls[1],
+            "replacement loads the intended registered extension",
+          );
+        }
+        const before = {
+          prefs: Services.prefs.getStringPref(key),
+          host: host(),
+          hostContext: host()?.browsingContext?.id,
+          inner: inner(),
+          browser: content(),
+          ready: ready() || extensionReady(),
+          selection: owner.gFloorpPanelSidebarCurrentPanel,
+          muted: content()?.audioMuted,
+          zoom: content()?.fullZoom,
+          context: content()?.browsingContext?.id,
+          window: content()?.browsingContext?.currentWindowGlobal
+            ?.innerWindowId,
+          title: content()?.browsingContext?.currentWindowGlobal?.documentTitle,
+        };
+        captured.dispatchEvent(new Event("command"));
+        await pause();
+        assertEquals(
+          Services.prefs.getStringPref(key),
+          before.prefs,
+          `stale ${name} preserves full preferences`,
+        );
+        assertEquals(host(), before.host, `stale ${name} preserves host`);
+        assertEquals(
+          host()?.browsingContext?.id,
+          before.hostContext,
+          `stale ${name} preserves host context`,
+        );
+        assertEquals(
+          owner.gFloorpPanelSidebarCurrentPanel,
+          before.selection,
+          `stale ${name} preserves selection`,
+        );
+        if (before.ready || replacement.type !== "web") {
+          assertEquals(
+            content(),
+            before.browser,
+            `stale ${name} preserves content browser`,
+          );
+          assertEquals(
+            content()?.audioMuted,
+            before.muted,
+            `stale ${name} preserves mute`,
+          );
+          assertEquals(
+            content()?.fullZoom,
+            before.zoom,
+            `stale ${name} preserves zoom`,
+          );
+          assertEquals(
+            content()?.browsingContext?.id,
+            before.context,
+            `stale ${name} preserves context`,
+          );
+          assertEquals(
+            content()?.browsingContext?.currentWindowGlobal?.innerWindowId,
+            before.window,
+            `stale ${name} preserves document`,
+          );
+          if (before.ready) {
+            assertEquals(
+              content()?.browsingContext?.currentWindowGlobal?.documentTitle,
+              before.title,
+              `stale ${name} preserves fixture state`,
+            );
+          }
+        } else {
+          await waitFor(
+            ready,
+            `queued ${fixtureId} replacement initializes after menu dismissal`,
+          );
+          if (before.inner) {
+            assertEquals(
+              inner(),
+              before.inner,
+              "queued content browser is retained",
+            );
+          }
+          assertEquals(
+            inner()?.audioMuted,
+            false,
+            "queued replacement is not muted",
+          );
+          assertEquals(
+            inner()?.fullZoom,
+            1,
+            "queued replacement is not zoomed",
+          );
+          assertEquals(
+            Services.prefs.getStringPref(key),
+            before.prefs,
+            "queued initialization preserves complete settings",
+          );
+        }
+        if (replacement.type === "web") {
+          assertEquals(
+            inner()?.browsingContext?.currentWindowGlobal?.documentPrincipal
+              ?.userContextId,
+            replacement.userContextId ?? 0,
+            "replacement content uses the approved container",
+          );
+        }
+      }
+      fixtureId = `command-${name}-fresh`;
+      Services.prefs.setStringPref(key, '{"data":[]}');
+      await pause();
+      write(base);
+      await pause();
+      click();
+      await waitFor(ready, "fresh command page initializes");
+      const oldHost = host(),
+        oldZoom = inner()?.fullZoom,
+        oldMute = inner()?.audioMuted;
+      assert(
+        typeof oldZoom === "number" && typeof oldMute === "boolean",
+        "fresh content exposes command state",
+      );
+      (await command(name)).dispatchEvent(new Event("command"));
+      if (name === "unload") {
+        await waitFor(() => !host(), "fresh unload succeeds");
+      } else if (name === "delete") {
+        await waitFor(
+          () => JSON.parse(Services.prefs.getStringPref(key)).data.length === 0,
+          "fresh delete succeeds",
+        );
+      } else if (name === "mute") {
+        await waitFor(
+          () => inner()?.audioMuted === !oldMute,
+          "fresh mute succeeds",
+        );
+      } else if (name === "zoom-in") {
+        await waitFor(
+          () => Number(inner()?.fullZoom) > oldZoom,
+          "fresh zoom succeeds",
+        );
+      } else {await waitFor(() =>
+          host() !== oldHost &&
+          JSON.parse(Services.prefs.getStringPref(key)).data[0].userAgent ===
+            true, "fresh user-agent change succeeds");}
+      if (name === "change-user-agent") {
+        await waitFor(ready, "fresh user-agent child initializes");
+        const child = ChromeUtils.waiveXrays(
+          host()!.contentWindow,
+        ) as PopupWindow;
+        assertEquals(
+          child.floorpBmsUserAgent,
+          true,
+          "approved user-agent choice is applied in the native child",
+        );
+        assertEquals(
+          Services.prefs.getStringPref(key),
+          JSON.stringify({
+            data: [{ ...base, id: fixtureId, userAgent: true }],
+          }),
+          "fresh user-agent command preserves all other fields",
+        );
+      }
+    }
+    // Extension -> extension edits isolate the extensionId comparison itself.
+    for (const name of ["unload", "delete"]) {
+      fixtureId = `extension-${name}`;
+      const original = {
+        ...base,
+        type: "extension" as const,
+        url: null,
+        extensionId: fixtures.ids[0],
+      };
+      Services.prefs.setStringPref(key, '{"data":[]}');
+      await pause();
+      write(original);
+      await pause();
+      click();
+      await waitFor(extensionReady, "first registered extension initializes");
+      assertEquals(
+        inner()?.currentURI?.spec,
+        fixtures.urls[0],
+        "original registered extension destination",
+      );
+      const captured = await command(name), previous = host();
+      write({ ...original, extensionId: fixtures.ids[1] });
+      await waitFor(
+        () => !!host() && host() !== previous && extensionReady(),
+        "extension destination replacement initializes",
+      );
+      assertEquals(
+        inner()?.currentURI?.spec,
+        fixtures.urls[1],
+        "intended second extension destination",
+      );
+      const before = {
+        prefs: Services.prefs.getStringPref(key),
+        host: host(),
+        browser: inner(),
+        context: inner()?.browsingContext?.id,
+        window: inner()?.browsingContext?.currentWindowGlobal?.innerWindowId,
+        title: inner()?.browsingContext?.currentWindowGlobal?.documentTitle,
+        selected: owner.gFloorpPanelSidebarCurrentPanel,
+      };
+      captured.dispatchEvent(new Event("command"));
+      await pause();
+      assertEquals(
+        Services.prefs.getStringPref(key),
+        before.prefs,
+        "stale extension command preserves complete settings",
+      );
+      assertEquals(
+        host(),
+        before.host,
+        "stale extension command preserves host",
+      );
+      assertEquals(
+        inner(),
+        before.browser,
+        "stale extension command preserves browser",
+      );
+      assertEquals(
+        inner()?.browsingContext?.id,
+        before.context,
+        "stale extension command preserves context",
+      );
+      assertEquals(
+        inner()?.browsingContext?.currentWindowGlobal?.innerWindowId,
+        before.window,
+        "stale extension command preserves document",
+      );
+      assertEquals(
+        inner()?.browsingContext?.currentWindowGlobal?.documentTitle,
+        before.title,
+        "stale extension command preserves fixture state",
+      );
+      assertEquals(
+        owner.gFloorpPanelSidebarCurrentPanel,
+        before.selected,
+        "stale extension command preserves selection",
+      );
+      (await command(name)).dispatchEvent(new Event("command"));
+      if (name === "unload") {
+        await waitFor(() => !host(), "fresh extension unload succeeds");
+      } else {await waitFor(
+          () => JSON.parse(Services.prefs.getStringPref(key)).data.length === 0,
+          "fresh extension delete succeeds",
+        );}
+    }
+  } finally {
+    Services.prefs.setStringPref(key, '{"data":[]}');
+    await pause();
+    await fixtures.cleanup();
+  }
 }
 
 async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
@@ -72,10 +514,28 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
       null as unknown as nsISupports,
     ) as PopupWindow;
     const normal = ChromeUtils.waiveXrays(control) as PopupWindow;
-    await waitFor(
-      () => !!normal.gBrowserInit?.delayedStartupFinished,
-      "normal delayed startup",
-    );
+    normal.focus();
+    try {
+      await waitFor(
+        () => !!normal.gBrowserInit?.delayedStartupFinished,
+        "normal delayed startup",
+      );
+    } catch (error) {
+      throw new Error(`${String(error)}; startup=${
+        JSON.stringify({
+          closed: normal.closed,
+          ready: normal.document.readyState,
+          url: normal.location.href,
+          child: normal.floorpWebPanelWindow,
+          taskbar: normal.document.documentElement.getAttribute("taskbartab"),
+          selectedURI: normal.gBrowser?.selectedBrowser?.currentURI?.spec,
+          enabled: Services.prefs.getBoolPref(prefs[0], true),
+          errors: Services.console.getMessageArray().map((item) => item.message)
+            .filter((text) => /TypeError|NS_ERROR|Exception|Error:/.test(text))
+            .slice(-8).map((text) => text.slice(0, 500)),
+        })
+      }`);
+    }
     try {
       await waitFor(
         () =>
@@ -113,6 +573,7 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
       null as unknown as nsISupports,
     ) as PopupWindow;
     const second = ChromeUtils.waiveXrays(secondControl) as PopupWindow;
+    second.focus();
     await waitFor(
       () =>
         second.document.querySelectorAll(".sidebar-panel-browser").length === 3,
@@ -509,6 +970,7 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
           "closing the next panel preserves the earlier hidden panel",
         );
       }
+      await testStalePanelCommands(normal);
     } finally {
       if (oldConfigOwned) {
         Services.prefs.setStringPref("floorp.panelSidebar.config", oldConfig);
@@ -886,10 +1348,14 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
   const owned = [key, dataKey].map((name) =>
     Services.prefs.prefHasUserValue(name)
   );
+  const enabledKey = "floorp.panelSidebar.enabled",
+    enabledOwned = Services.prefs.prefHasUserValue(enabledKey),
+    enabledValue = Services.prefs.getBoolPref(enabledKey, true);
   let child: PopupWindow | null = null;
   const offline = Services.io.offline;
   const managed = Services.io.manageOfflineStatus;
   try {
+    Services.prefs.setBoolPref(enabledKey, true);
     Services.io.manageOfflineStatus = false;
     Services.io.offline = true;
     Services.prefs.setStringPref(
@@ -921,6 +1387,11 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
       null as unknown as nsISupports,
     ) as PopupWindow;
     const owner = ChromeUtils.waiveXrays(child) as PopupWindow;
+    owner.focus();
+    await waitFor(
+      () => owner.gBrowserInit?.delayedStartupFinished === true,
+      "hover fixture native startup completes",
+    );
     await waitFor(
       () => !!owner.document.getElementById("sidebar-panel-hover-consent"),
       "hover fixture preloads",
@@ -954,8 +1425,52 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
       () => !host.isConnected,
       "revocation unloads a merely previewed preload",
     );
+    const previewButton = owner.document.querySelector(
+      '[data-panel-id="hover-consent"]',
+    )!;
+    previewButton.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    await waitFor(
+      () => !!owner.document.getElementById("sidebar-panel-hover-consent"),
+      "hover creates a host without startup consent",
+    );
+    const previewHost = owner.document.getElementById(
+      "sidebar-panel-hover-consent",
+    )!;
+    previewButton.dispatchEvent(
+      new MouseEvent("mouseout", {
+        bubbles: true,
+        relatedTarget: owner.document.documentElement,
+      }),
+    );
+    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 450));
+    Services.prefs.setStringPref(
+      dataKey,
+      JSON.stringify({
+        data: [{
+          ...panel,
+          url: "https://chat.google.com/",
+          loadAtStartupForBadges: false,
+        }],
+      }),
+    );
+    await waitFor(
+      () => !previewHost.isConnected,
+      "identity edit invalidates preview-only host",
+    );
+    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 300));
+    assert(
+      !owner.document.getElementById("sidebar-panel-hover-consent"),
+      "remembered preview selection cannot navigate replacement destination",
+    );
+    assertEquals(
+      owner.gFloorpPanelSidebarCurrentPanel,
+      null,
+      "preview replacement clears selection",
+    );
   } finally {
     child?.close();
+    if (enabledOwned) Services.prefs.setBoolPref(enabledKey, enabledValue);
+    else Services.prefs.clearUserPref(enabledKey);
     Services.io.offline = offline;
     Services.io.manageOfflineStatus = managed;
     [key, dataKey].forEach((name, index) => {
@@ -967,8 +1482,35 @@ async function testHoverCannotPromoteStartupConsent(): Promise<void> {
 }
 
 export async function runAllTests(): Promise<void> {
-  await testHoverCannotPromoteStartupConsent();
   await runTests("panelSidebarPopupLifecycle.test.ts", [{
+    name: "hover consent from default, enabled and disabled initial states",
+    fn: async () => {
+      const key = "floorp.panelSidebar.enabled",
+        owned = Services.prefs.prefHasUserValue(key),
+        value = Services.prefs.getBoolPref(key, true);
+      try {
+        for (const enabled of [undefined, true, false]) {
+          if (enabled === undefined) Services.prefs.clearUserPref(key);
+          else Services.prefs.setBoolPref(key, enabled);
+          const effective = Services.prefs.getBoolPref(key, true);
+          await testHoverCannotPromoteStartupConsent();
+          assertEquals(
+            Services.prefs.getBoolPref(key, true),
+            effective,
+            "hover fixture restores enabled value",
+          );
+          assertEquals(
+            Services.prefs.prefHasUserValue(key),
+            enabled !== undefined,
+            "hover fixture restores preference ownership",
+          );
+        }
+      } finally {
+        if (owned) Services.prefs.setBoolPref(key, value);
+        else Services.prefs.clearUserPref(key);
+      }
+    },
+  }, {
     name: "native payment popup does not preload messaging panels",
     fn: testPaymentPopupDoesNotPreloadSidebar,
   }, {

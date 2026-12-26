@@ -209,6 +209,42 @@ export async function runManagementTests() {
               "replacement preserved completely",
             );
           }
+          const { rpc } = await import("../../src/lib/rpc/rpc.ts");
+          for (
+            const operation of [
+              () => data.updatePanel({ ...original, width: 500 }, original),
+              () => data.deletePanel(original),
+            ]
+          ) {
+            prefs.set(key, JSON.stringify({ data: [original] }));
+            const compare = rpc.compareAndSetStringPref;
+            let conflicts = 0;
+            rpc.compareAndSetStringPref = async (...args) => {
+              prefs.set(key, value);
+              const result = await compare(...args);
+              if (!result.updated) conflicts++;
+              return result;
+            };
+            let rejected = false;
+            try {
+              await operation();
+            } catch (error) {
+              rejected = error instanceof data.PanelTargetChangedError;
+            } finally {
+              rpc.compareAndSetStringPref = compare;
+            }
+            assertEquals(
+              conflicts,
+              1,
+              "target replacement forces a rejected CAS before retry",
+            );
+            assert(rejected, "retry revalidates target identity");
+            assertEquals(
+              String(prefs.get(key)),
+              value,
+              "retry preserves complete replacement list",
+            );
+          }
           await data.updatePanel({ ...replacement, width: 450 }, replacement);
           await data.deletePanel({ ...replacement, width: 450 });
           assertEquals(panels().length, 0, "fresh confirmation succeeds");
@@ -673,6 +709,11 @@ export async function runManagementTests() {
           "fresh edit succeeds without reloading settings",
         );
         await click('button[aria-label="Delete"]');
+        assertEquals(
+          JSON.stringify(panels()),
+          JSON.stringify([{ ...replacement, width: 450 }]),
+          "reopened save preserves the complete replacement record",
+        );
         const changedAgain = { ...replacement, width: 450, userContextId: 0 };
         prefs.set(key, JSON.stringify({ data: [changedAgain] }));
         const count = alerts.length;

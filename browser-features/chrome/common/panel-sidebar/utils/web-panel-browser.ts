@@ -4,7 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { PanelSidebarStaticNames } from "./panel-sidebar-static-names.ts";
-import type { Panel } from "./type.ts";
+import type { Panel, WebPanelMediaController } from "./type.ts";
 
 export const WEB_PANEL_CONTENT_BROWSER_ID = "floorp-webpanel-content-browser";
 
@@ -12,7 +12,12 @@ const PANEL_SIDEBAR_DATA_PREF_NAME =
   PanelSidebarStaticNames.panelSidebarDataPrefName;
 
 export type WebPanelBrowserElement = XULBrowserElement & {
-  audioMuted?: boolean;
+  readonly browsingContext:
+    | (BrowsingContext & {
+      readonly mediaController?: WebPanelMediaController;
+    })
+    | null;
+  readonly audioMuted?: boolean;
   fullZoom?: number;
   mIconURL?: string | null;
   reload?: () => void;

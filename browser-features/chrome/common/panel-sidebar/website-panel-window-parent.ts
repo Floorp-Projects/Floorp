@@ -34,7 +34,12 @@ export class WebsitePanel {
   public toggleMutePanel(webpanelId: string) {
     try {
       const browser = this.getContentBrowser(webpanelId, window);
-      browser.audioMuted = !browser.audioMuted;
+      const controller = browser.browsingContext?.mediaController;
+      if (!controller) {
+        throw new Error("Browser media controller is unavailable");
+      }
+      if (browser.audioMuted) controller.unmute();
+      else controller.mute();
     } catch (e) {
       console.error("Failed to toggle mute for webpanel", e);
     }

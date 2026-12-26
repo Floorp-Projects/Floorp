@@ -59,14 +59,14 @@ def verify_build(app, expected_revision, expected_kind='pr-chrome-overlay'):
               'expected_build_kind': expected_kind, 'build_provenance': 'unverified',
               'source_scope': 'custom chrome overlay'}
     try:
+        actual = hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest()
+        result['bundle_sha256'] = actual
+        result['native_runtime'] = native_identity(app)
         manifest = json.loads(receipt_path(app).read_text())
         if not isinstance(manifest, dict):
             raise ValueError('invalid build receipt shape')
         result['app_source_revision'] = manifest.get('source_revision', 'unknown')
         result['build_kind'] = manifest.get('build_kind')
-        actual = hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest()
-        result['bundle_sha256'] = actual
-        result['native_runtime'] = native_identity(app)
         if manifest.get('schema') != 2:
             raise ValueError('unsupported build receipt')
         if expected_kind not in KINDS or manifest.get('build_kind') != expected_kind:

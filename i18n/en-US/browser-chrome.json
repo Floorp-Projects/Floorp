@@ -363,7 +363,8 @@
     },
     "contextMenu": {
       "loadAtStartupForBadges": "Load at startup for badges (non-private windows)",
-      "clearBadge": "Clear badge",
+      "clearBadge": "Dismiss badge in this window",
+      "clearBadgeHint": "Dismisses this window’s badge. Other windows can save a live count again. Turn off startup loading to stop saving last-seen counts.",
       "unload": "Unload this webpanel",
       "mute": "Mute/Unmute this webpanel",
       "changeZoom": "Change zoom level",

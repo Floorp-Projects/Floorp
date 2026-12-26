@@ -2,7 +2,7 @@
 """Account-free popup regression against the packaged candidate, never Shop."""
 from sidebar_build_provenance import verify_build, functional_success
 from pathlib import Path
-import argparse, hashlib, platform, subprocess
+import argparse, platform, subprocess
 import http.server, importlib.util, json, socket, sys, tempfile, threading, time
 
 root = Path(__file__).resolve().parent
@@ -78,14 +78,19 @@ prefs = {
 (profile/'user.js').write_text(''.join(f'user_pref({json.dumps(k)}, {json.dumps(v)});\n' for k,v in prefs.items()))
 app = args.app.resolve()
 expected_panel_count = args.expect_popup_panels
-log = (run/'browser.log').open('w')
-host = h.HostProcess(app, app/'Contents/MacOS/floorp', profile, run, log)
+log = None
+host = None
 client = None
 expected_revision = args.expected_revision or subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
-report = {**verify_build(app,expected_revision,args.expected_build_kind), 'status': 'failed', 'profile': str(profile), 'test_pages': 'loopback fixtures only', 'expected_popup_panels': expected_panel_count, 'platform': platform.platform(),
-          'bundle_sha256': hashlib.sha256((app/'Contents/Resources/omni.ja').read_bytes()).hexdigest(),
+report = {**verify_build(app,expected_revision,args.expected_build_kind), 'status': 'failed', 'functional_status':'not_run', 'native_started':False, 'profile': str(profile), 'test_pages': 'loopback fixtures only', 'expected_popup_panels': expected_panel_count, 'platform': platform.platform(),
           'test_checkout_revision': subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()}
 try:
+    if 'bundle_sha256' not in report:
+        report['status']='unverified'
+        raise SystemExit(2)
+    log = (run/'browser.log').open('w')
+    host = h.HostProcess(app, app/'Contents/MacOS/floorp', profile, run, log)
+    report['native_started']=True
     def connect():
         if host.poll() is not None:
             raise RuntimeError(f'Candidate exited: {host.returncode}')
@@ -125,13 +130,21 @@ try:
     assert client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 1
     client.script("Services.prefs.setStringPref(\"floorp.panelSidebar.data\", JSON.stringify({data:[]}));")
     h.wait_for('Hub deletion unload', lambda: client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 0, 15)
+    # With no selected panel the content box intentionally collapses. Its
+    # connected container and the visible rail must still remain in the window.
+    sidebar_state=client.script('const box=document.getElementById("panel-sidebar-box"),rail=document.getElementById("panel-sidebar-select-box"),rect=rail?.getBoundingClientRect();return {box_exists:!!box&&box.isConnected,rail_visible:!!rail&&rail.isConnected&&getComputedStyle(rail).display!=="none"&&rect.width>0&&rect.height>0,rail_width:rect?.width,rail_height:rect?.height};')
+    sidebar_preserved=sidebar_state['box_exists'] and sidebar_state['rail_visible']
+    assert sidebar_preserved,'Normal sidebar container was lost after panel deletion'
     functional_success(report)
-    report.update( hub_deletion_unloads=True, initial_about_blank_and_opener=True, popup=geometry, opener_handshake=True, normal_sidebar_preserved=True)
+    report.update(hub_deletion_unloads=True, initial_about_blank_and_opener=True, popup=geometry, opener_handshake=True, normal_sidebar_preserved=sidebar_preserved, normal_sidebar_geometry=sidebar_state)
+except Exception as error:
+    report["error"]=str(error)
+    raise
 finally:
     if client:
         client.close()
-    host.close()
-    log.close()
+    if host: host.close()
+    if log: log.close()
     server.shutdown()
     server.server_close()
     (run/'report.json').write_text(json.dumps(report, indent=2))

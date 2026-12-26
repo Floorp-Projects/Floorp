@@ -20,6 +20,7 @@ import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 const translationKeys = {
   loadAtStartup: "panelSidebar.contextMenu.loadAtStartupForBadges",
   clearBadge: "panelSidebar.contextMenu.clearBadge",
+  clearBadgeHint: "panelSidebar.contextMenu.clearBadgeHint",
   unload: "panelSidebar.contextMenu.unload",
   mute: "panelSidebar.contextMenu.mute",
   changeZoom: "panelSidebar.contextMenu.changeZoom",
@@ -33,6 +34,7 @@ const translationKeys = {
 const getTranslations = () => ({
   loadAtStartup: i18next.t(translationKeys.loadAtStartup),
   clearBadge: i18next.t(translationKeys.clearBadge),
+  clearBadgeHint: i18next.t(translationKeys.clearBadgeHint),
   unload: i18next.t(translationKeys.unload),
   mute: i18next.t(translationKeys.mute),
   changeZoom: i18next.t(translationKeys.changeZoom),
@@ -229,7 +231,9 @@ export class SidebarContextMenuElem {
                 <xul:menuitem
                   data-floorp-context-menu-key="floorp.webpanel.clear-badge"
                   label={texts().clearBadge}
-                  onCommand={() => this.safeExecuteCommand(controls().clear)}
+                  tooltiptext={texts().clearBadgeHint}
+                  onCommand={() =>
+                    this.safeExecuteCommand(() => controls()?.clear())}
                 />
               </Show>
             )}

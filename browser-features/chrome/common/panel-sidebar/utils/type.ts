@@ -76,3 +76,9 @@ export type Sidebar = {
 export type MapSidebars = [string, Sidebar][];
 
 export type WebPanelLoad = Panel & { startupOnly?: boolean };
+
+/** Native media API used by Firefox's own tab mute action. */
+export type WebPanelMediaController = {
+  mute(): void;
+  unmute(): void;
+};

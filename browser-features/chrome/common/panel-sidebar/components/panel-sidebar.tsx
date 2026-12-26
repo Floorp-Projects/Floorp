@@ -51,7 +51,7 @@ export class CPanelSidebar {
   public readonly setUnreadBadgeControls = this.badgeControlsSignal[1];
   private panelLoads = new Map<
     string,
-    { identity: string; startupOnly: boolean }
+    { identity: string; startupOnly: boolean; explicitlyOpened: boolean }
   >();
   private panelDisposers: Map<string, () => void> = new Map();
   private get parentElement() {
@@ -86,7 +86,8 @@ export class CPanelSidebar {
             !panel || panelLoadIdentity(panel) !== load.identity ||
             (load.startupOnly && (!enabled || !shouldLoadPanelForBadges(panel)))
           ) {
-            const reopen = !load.startupOnly && !!panel && enabled &&
+            const reopen = load.explicitlyOpened && !load.startupOnly &&
+              !!panel && enabled &&
               selectedPanelId() === id;
             this.unloadPanel(id);
             // An explicit settings edit refreshes the foreground destination
@@ -167,10 +168,15 @@ export class CPanelSidebar {
     }
   }
 
-  private renderBrowserComponent(panel: Panel, startupOnly = false): void {
+  private renderBrowserComponent(
+    panel: Panel,
+    startupOnly = false,
+    explicitlyOpened = !startupOnly,
+  ): void {
     this.panelLoads.set(panel.id, {
       identity: panelLoadIdentity(panel),
       startupOnly,
+      explicitlyOpened,
     });
     if (!this.parentElement) {
       throw new Error("Parent element not found");
@@ -293,14 +299,17 @@ export class CPanelSidebar {
     if (browser) {
       const load = this.panelLoads.get(panel.id);
       if (!preview) {
-        if (load) load.startupOnly = false;
+        if (load) {
+          load.startupOnly = false;
+          load.explicitlyOpened = true;
+        }
         browser.setAttribute("data-panel-background-only", "false");
       }
       browser.removeAttribute("hidden");
       browser.setAttribute("flex", "1");
       return;
     }
-    this.renderBrowserComponent(panel);
+    this.renderBrowserComponent(panel, false, !preview);
   }
 
   /** Start opted-in messaging panels without opening them. */

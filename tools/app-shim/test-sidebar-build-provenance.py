@@ -49,6 +49,32 @@ class ProvenanceTests(unittest.TestCase):
             self.assertEqual(self.status(app,kind='test-fixture'),'unverified')
             with self.assertRaises(ValueError):record_build(app,'reviewed','test-fixture')
 
+    def test_native_metadata_schema_and_malformed_receipts_reject_with_reasons(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app=self.fixture(folder)
+            info=app/'Contents/Info.plist';original=info.read_bytes()
+            def rejection():
+                result=verify_build(app,'reviewed')
+                self.assertEqual(result['build_provenance'],'unverified')
+                self.assertTrue(result['provenance_reason'])
+                functional_success(result)
+                self.assertEqual(result['functional_status'],'passed')
+                self.assertEqual(result['status'],'unverified')
+            for key in ['CFBundleIdentifier','CFBundleShortVersionString','CFBundleVersion']:
+                record_build(app,'reviewed','pr-chrome-overlay')
+                changed=plistlib.loads(original);changed[key]+='-changed'
+                info.write_bytes(plistlib.dumps(changed));rejection()
+                info.write_bytes(original)
+                self.assertEqual(self.status(app),'passed')
+            for malformed in ['schema','json','shape']:
+                record_build(app,'reviewed','pr-chrome-overlay')
+                receipt=receipt_path(app);valid=receipt.read_bytes()
+                altered=json.loads(valid);altered['schema']=99
+                bad=json.dumps(altered) if malformed=='schema' else ('{malformed' if malformed=='json' else json.dumps([]))
+                receipt.write_text(bad)
+                rejection();receipt.write_bytes(valid)
+                self.assertEqual(self.status(app),'passed')
+
     def test_untracked_unicode_and_newline_names_change_source_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)

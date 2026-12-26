@@ -4,7 +4,12 @@ import { supportsUnreadBadge } from "./unread-badge.ts";
 
 /** The destination approved when an owning window creates a panel host. */
 export function panelLoadIdentity(panel: Panel): string {
-  return JSON.stringify([panel.type, panel.url, panel.userContextId ?? 0]);
+  const identity = [panel.type, panel.url, panel.userContextId ?? 0];
+  return JSON.stringify(
+    panel.type === "extension"
+      ? [...identity, panel.extensionId ?? ""]
+      : identity,
+  );
 }
 
 /** Revalidate deferred loads against the host's immutable approval snapshot. */
