@@ -1,5 +1,77 @@
 # Daylight OS signing
 
+## Firefox Beta major upgrades
+
+Daylight owns `.github/daylight/beta.json`, an exact Gecko source lock with
+the Firefox version, Beta display version, Mozilla commit and tree, and the
+combined source tree. The checked-in baseline remains Firefox `163.0b5`.
+The existing Runtime revision represents the reviewed Floorp delta against
+the Mozilla base recorded in `beta.py`; keep those two base revisions paired.
+Stable, `floorp-runtime.lock.json`, daily Runtime adoption and browser update
+feeds are independent and are never repointed by this track.
+
+Every Tuesday at 03:21 UTC, `daylight-beta.yml` reads Mozilla's beta ref and
+resolves both version files at that immutable commit. It ignores later betas
+of the current major and rejects a downgrade. A newer major is composed in a
+temporary Git object repository as a three-way merge of the exact Mozilla
+base, the pinned Runtime delta and the exact Beta tree. The job executes no
+upstream code, removes GitHub credentials from Git object reads, refuses
+merge conflicts, and stops if Runtime `.github` controls or `.gitmodules`
+would change. Manual dispatch is read-only apart from a preview artifact.
+
+For a valid newer major the scheduled workflow reproduces the exact handoff,
+then creates one draft pull request that changes only `beta.json`. The bot
+branch is unique to that major. It is not force-updated after review, and a
+closed unmerged proposal for the same major is not repeated automatically;
+reopen it or create a replacement manually after review. If automation stops
+after opening the draft but before starting its checks, a later protected
+schedule validates that the same-repository draft head is still a bot commit
+containing only the reviewed lock change over a trusted main ancestor. It
+resumes only a missing check dispatch for that exact head and never pushes to
+the existing branch. The repository must
+allow GitHub Actions to create pull requests. Token-created pull requests do
+not start workflows, so the proposal job has the narrowly scoped `actions`,
+`contents` and `pull-requests` permissions needed to push the branch, open
+the draft and dispatch `daylight-os-tests.yml` on it. The observe job only
+needs contents read. If bot pull requests are disabled, use the uploaded
+proposal artifact and open the draft manually.
+
+The pull-request check recomputes the proposed combined tree without running
+that source. When the lock file is first introduced, the same check validates
+and recomposes the reviewed `163.0b5` baseline; an unchanged lock is accepted
+without another network lookup. Before merging, inspect upstream updater,
+signing and packaging changes and confirm private verifier compatibility. A
+proposal never requests signing or publication. Do not merge a lock change
+while a Daylight build, signing request or publication is pending; the existing
+producer and signing revision checks reject Daylight control changes after a
+candidate run starts.
+
+After approval on protected main, the existing automatic fortnightly cycle is
+unchanged. Windows and Linux builds, both macOS slices and universal assembly
+all call `beta.py apply` in their disposable Runtime checkouts. This verifies
+the exact combined tree before patching and writes matching upstream metadata
+only in that checkout. The same reviewed lock determines application version
+checks, injected Daylight metadata, MAR product version strings and MAR header
+validation. Native compilation, OS signing, full-MAR approval, channel gates,
+health checks and publication review remain mandatory.
+
+The private signer interface is intentionally stable: `candidate.json`, the
+candidate-metadata object shape and the files enumerated by `SIGNING_FILES`
+keep their existing schema and baseline semantics. The Beta lock is already
+bound through the reviewed product commit. No verifier re-pin is required for
+the files in `SIGNING_FILES` because this change does not edit them. A private
+verifier with its own digest allowlist for build or packaging helpers must
+re-pin those helpers once when integrating this automation, and thereafter
+whenever a reviewed helper changes. A verifier that parses MAR product text
+must accept the exact Gecko version in the reviewed `beta.json` instead of
+hard-coding `163.0`; that is a data re-pin, not a signer schema change.
+
+Production builds use the reviewed commit and tree, never the moving beta
+branch or a `daily-N` Runtime release. Git 2.38 or newer is required for the
+local object composition check. The disposable checkout must reproduce the
+combined tree before patching. A newer major still requires native
+qualification on Windows, Linux and both macOS architectures before signing.
+
 ## Scheduled build, signing and delivery
 
 Set up once on protected main. Leave publication.json empty. Use a

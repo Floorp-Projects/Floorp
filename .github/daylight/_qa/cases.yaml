@@ -77,7 +77,7 @@ items:
       - Compare candidate-metadata.json to the three source runs, actual BuildIDs, per-platform buildID2 UUIDs, Gecko and display versions, Floorp SHA, channel, identical machineVersion and requested sequence. Before private signing check that no update URL, release asset or feed offers any unsigned MAR and that the native updater refuses it.
       - Replay collection and packaging on disposable copies with a wrong digest, different commit, mismatched companion run, missing platform, changed sequence, mixed machineVersion and foreign MAR header separately. Check that no candidate is handed off.
     expect:
-      criterion: Exactly three matching installers, three unsigned MAR1 files with zero signatures, one floorp-daylight product block each and version 163.0, and one matching metadata file. All seven negative runs stop before handoff. No unsigned update is accepted or served. A missing approval for retention blocks this test.
+      criterion: Exactly three matching installers, three unsigned MAR1 files with zero signatures, one floorp-daylight product block each and the exact Gecko version in the reviewed beta.json, and one matching metadata file. All seven negative runs stop before handoff. No unsigned update is accepted or served. A missing approval for retention blocks this test.
     observation: Attach per-file hashes, archive inventory, product blocks, source run and artifact IDs, extracted file comparisons, metadata, signing and verification logs, negative results, release and feed snapshots. Verify the private signer input before requesting any signature.
     cleanup: Destroy disposable trees, keep evidence privately and allow temporary artifacts to expire. Never publish test assets or update XML.
   - id: update-feed-publication
@@ -164,3 +164,22 @@ items:
       criterion: Manual and early runs are read-only. One eligible reservation, no rebuild after failure and no publication for busy, replayed, altered, missing or invalid inputs. Resume adds five files without replacement and publishes one immutable non-Latest Daylight prerelease. Exactly the Windows x64, Linux x64 and both macOS endpoint XMLs match the approved signed MARs. Linux aarch64 is not written and Stable is unchanged.
     observation: Record source_head for every stage against the planned SHA, reservations, rebuilds, uploads, replacements, patches, downloads, assets, feed_writes and latest_changes as integer counts in the applicable logs. Compare the independent clock, recorded API and git calls, release inventory, endpoint paths, before/after feed XML SHA-256 values and distinct logs per stage. Exclude any live authorization values.
     cleanup: Destroy the offline snapshot, simulated drafts and local update remotes. Never write to production Floorp-Updates.
+  - id: beta-train
+    spec: .github/daylight/README.md
+    purpose: Advance Daylight to a reviewed Firefox Beta major without changing Stable or signing a proposal.
+    modes: [pr]
+    targets: [linux-x64]
+    exclusions:
+      windows-x64: The proposal job runs on Ubuntu. Product verification remains in the Windows isolation case.
+      macos-arm64: The proposal job runs on Ubuntu. Native verification remains in the universal product case.
+    required: true
+    automation: device
+    fixture: fresh
+    steps:
+      - In an offline disposable checkout use test_beta.py and a recording API with separate Mozilla and Runtime commits. Record the Stable lock and release state.
+      - Observe a later beta of the same major and then the next major. Inspect the proposed lock, merged tree, branding and version files against the Git objects.
+      - Repeat with a release version, a descending major, a wrong tree and conflicting Runtime controls. Record every write and signature submission.
+    expect:
+      criterion: Same-major observations create no proposal. The next major yields exactly one Daylight lock with matching versions and tree. Invalid observations stop. No Stable changes, signatures or releases occur.
+    observation: Preserve independent tree, API, file-diff and version logs with the source revision.
+    cleanup: Discard the checkout and simulated services.

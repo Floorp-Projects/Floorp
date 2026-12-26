@@ -8,6 +8,7 @@ import * as Builder from "./src/builder.ts";
 import { PROJECT_ROOT } from "./src/defines.ts";
 import {
   candidateReceipt,
+  parseDaylightBetaPin,
   parsePrivateCandidatePin,
   PREVIEW_PACKAGE,
   PREVIEW_RUNTIME_ARTIFACT,
@@ -173,6 +174,7 @@ async function assembleProductFiles(
   const patchFiles = await previewPatchPaths(
     new URL("./", import.meta.url),
     pin.geckoVersion,
+    pin.flavor === "daylight",
   );
   for (const file of patchFiles) {
     const options = {
@@ -267,10 +269,15 @@ export async function assembleDaylightProduct(
   snapshotSequence: string,
   workspace: string,
 ) {
+  const beta = parseDaylightBetaPin(JSON.parse(
+    await Deno.readTextFile(
+      new URL("../.github/daylight/beta.json", import.meta.url),
+    ),
+  ));
   const pin = {
     flavor: "daylight" as const,
-    geckoVersion: "163.0",
-    displayVersion: "163.0b5",
+    geckoVersion: beta.version,
+    displayVersion: beta.display,
     buildId: validateBuildId(buildId, "Daylight BuildID"),
     buildId2: validateUuidV7(buildId2),
   };

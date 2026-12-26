@@ -20,7 +20,7 @@ def mar(content):
     entry = struct.pack(">III", 128, len(content), 420) + b"file\0"
     index = 128 + len(content)
     header = struct.pack(">4sIQIIII", b"MAR1", index, index + len(entry) + 4, 0, 1, 104, 1)
-    return (header + b"floorp-daylight\x00163.0\0".ljust(96, b"\0") + content
+    return (header + (b"floorp-daylight\x00" + d.full_mar.PIN["version"].encode() + b"\0").ljust(96, b"\0") + content
             + struct.pack(">I", len(entry)) + entry)
 
 
@@ -40,7 +40,7 @@ class Cycle(unittest.TestCase):
         build_ids = dict(linux="20261219060000", windows="20261219060100", mac="20261219060200")
         meta = dict(channel="daylight", commit="a"*40, product=dict(product_commit="a"*40, sequence="2"),
                     sources={k: dict(run=42, machineVersion=self.version, buildID=build_ids[k],
-                                     geckoVersion="163.0", displayVersion="Floorp Daylight Snapshot 2026-12-19",
+                                     geckoVersion=d.full_mar.PIN["version"], displayVersion="Floorp Daylight Snapshot 2026-12-19",
                                      buildID2="019afa12-3456-7123-8123-01234567890" + str(i))
                              for i, k in enumerate(d.full_mar.FILES, 1)})
         (self.root / d.METADATA).write_bytes(d.canonical(meta))
@@ -257,6 +257,8 @@ class Cycle(unittest.TestCase):
         windows = feed["endpoints"]["browser/daylight/WINNT/x86_64/update.xml"]
         offer = update_feed.parse_offer(windows["xml"].encode())
         signed = payload.joinpath("floorp-daylight-windows-full.mar").read_bytes()
+        self.assertEqual(offer["appVersion"], d.full_mar.PIN["version"])
+        self.assertEqual(offer["platformVersion"], d.full_mar.PIN["version"])
         self.assertEqual(offer["patchHash"], hashlib.sha512(signed).hexdigest())
         self.assertEqual(offer["patchSize"], str(len(signed)))
         self.assertIn("release=11", output.read_text())
@@ -420,3 +422,24 @@ class Cycle(unittest.TestCase):
             self.assertIn("artifact: ${{ needs.pins.outputs." + target + " }}", prepare)
             self.assertIn("sha256: ${{ needs.pins.outputs." + target + "_sha }}", prepare)
         self.assertIn("SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}", prepare)
+        beta = (folder / "daylight-beta.yml").read_text()
+        self.assertIn("contents: read", beta)
+        self.assertIn("contents: write", beta)
+        self.assertIn("pull-requests: write", beta)
+        self.assertIn("actions: write", beta)
+        self.assertIn("--draft", beta)
+        self.assertIn("gh workflow run daylight-os-tests.yml", beta)
+        resumed = beta.split('validate_proposal_head() {', 1)[1].split('closed_unmerged=', 1)[0]
+        self.assertIn("headRefOid", resumed)
+        self.assertIn("isDraft", resumed)
+        self.assertIn("git diff --name-only --no-renames", resumed)
+        self.assertIn("gh run list", resumed)
+        self.assertIn("gh workflow run daylight-os-tests.yml", resumed)
+        self.assertNotIn("push -q", resumed)
+        self.assertNotIn("secrets.", beta)
+        for script in ("build.sh", "universal.sh"):
+            self.assertIn('beta.py" apply', (folder.parent / "daylight" / script).read_text())
+        tests = (folder / "daylight-os-tests.yml").read_text()
+        self.assertIn("workflow_dispatch", tests)
+        self.assertIn("daylight-beta.yml", tests)
+        self.assertIn("beta.py verify", tests)

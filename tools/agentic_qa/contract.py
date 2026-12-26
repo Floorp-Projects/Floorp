@@ -458,6 +458,10 @@ DAYLIGHT = {
         **dict.fromkeys("missing_file missing_key empty stable multiple".split(), "UPDATE_SETTINGS_FILE_CHANNEL"),
         "valid": "updated-once",
     },
+    "daylight.beta-train": {
+        "same_major": "unchanged", "next_major": "proposed", "stable": "unchanged",
+        "invalid": "rejected", "tree": "matched", "release": "no-submission",
+    },
     "daylight.scheduled-delivery": {
         "manual": "read-only", "early": "read-only", "eligible": "reserved-once",
         "failure": "no-rebuild", "resume": "five-added", "published": "immutable-non-latest",
@@ -475,7 +479,6 @@ DAYLIGHT = {
                          "candidate_digest", "missing_receipt"), "no-handoff"),
         **dict.fromkeys("digest commit companion platform sequence machine_version header".split(), "no-handoff"),
         "retention": "approved", "unsigned": "rejected-unpublished", "metadata": "matched",
-        **dict.fromkeys(["linux", "windows", "universal"], "MAR1/0/floorp-daylight/163.0"),
     },
     "daylight.macos-channel": {
         **{f"{path}_{value}": "UPDATE_SETTINGS_FILE_CHANNEL"
@@ -507,8 +510,13 @@ def daylight_checks(key, target):
                       usb_sign_in="server-verified", platform_prompt="absent")
     system = {"linux-x64": "Linux", "windows-x64": "WINNT", "macos-arm64": "Darwin"}[target]
     cpus = ["x86_64", "aarch64"] if system == "Darwin" else ["x86_64"]
+    if key == "daylight.full-mar-package":
+        pin = Path(__file__).resolve().parents[2] / ".github/daylight/beta.json"
+        version = json.loads(pin.read_bytes())["version"]
+        require(re.fullmatch(r"[1-9][0-9]{1,3}\.0", version), "Invalid Beta version")
+        checks.update(dict.fromkeys(["linux", "windows", "universal"], "MAR1/0/floorp-daylight/" + version))
     if key in {"daylight.full-mar-package", "daylight.scheduled-delivery",
-               "daylight.update-feed-publication"}:
+               "daylight.update-feed-publication", "daylight.beta-train"}:
         return checks
     expected = {}
     for cpu in cpus:

@@ -44,12 +44,12 @@ class FullUpdate(unittest.TestCase):
 
     def test_header(self):
         prefix = struct.pack(">4sIQIIII", b"MAR1", 170, 200, 0, 1, 104, 1)
-        header = prefix + b"floorp-daylight\x00163.0\x00".ljust(96, b"\x00")
+        header = prefix + (b"floorp-daylight\x00" + full_mar.PIN["version"].encode() + b"\0").ljust(96, b"\0")
         full_mar.verify_header(header, 200)
         for other in [
             header[:-1],
             header.replace(b"daylight", b"starlite"),
-            header.replace(b"163.0", b"162.0"),
+            header.replace(full_mar.PIN["version"].encode(), b"999.0"),
             header[:19] + b"\x01" + header[20:],
         ]:
             self.assertRaises(ValueError, full_mar.verify_header, other, 200)
@@ -59,11 +59,12 @@ class FullUpdate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             file = root / "application.ini"
-            ini = "[App]\nProfile=Floorp-Daylight\nRemotingName=floorp-daylight\nVersion=163.0\nBuildID=20261216100000\n"
+            ini = "[App]\nProfile=Floorp-Daylight\nRemotingName=floorp-daylight\nVersion=%s\nBuildID=20261216100000\n"
+            ini = ini % full_mar.PIN["version"]
             file.write_text(ini)
             meta = {
                 "flavor": "daylight",
-                "geckoVersion": "163.0",
+                "geckoVersion": full_mar.PIN["version"],
                 "displayVersion": "Floorp Daylight Snapshot 2026-12-16",
                 "machineVersion": "12.21.6-daylight.3",
                 "snapshotSequence": "3",
@@ -78,7 +79,7 @@ class FullUpdate(unittest.TestCase):
                 (
                     "12.21.6-daylight.3",
                     "20261216100000",
-                    "163.0",
+                    full_mar.PIN["version"],
                     "Floorp Daylight Snapshot 2026-12-16",
                     "019afa12-3456-7123-8123-0123456789ab",
                 ),
