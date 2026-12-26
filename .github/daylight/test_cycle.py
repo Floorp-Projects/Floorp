@@ -124,17 +124,20 @@ class Cycle(unittest.TestCase):
         conn = self.enterContext(patch.object(d.http.client, "HTTPSConnection")).return_value
         conn.request.side_effect = upload
         conn.getresponse.return_value.status = 201
-        args = (self.last, "v"+self.version, "a"*40, "b"*64, self.root)
+        feed = update_feed.build(json.loads((self.root / d.METADATA).read_bytes()),
+                                 "v" + self.version, self.root)
+        args = (self.last, "v"+self.version, "a"*40, "b"*64, self.root, feed)
         with self.assertRaises(TimeoutError):
             d.stage(*args)
         plan = d.stage(*args)
         self.assertEqual(len(drafts), 1)
-        self.assertEqual(len(plan["files"]), 6)
-        self.assertEqual(conn.request.call_count, 6)
+        self.assertEqual(len(plan["files"]), 7)
+        self.assertIn(release.FEED_ASSET, plan["files"])
+        self.assertEqual(conn.request.call_count, 7)
         drafts[0]["assets"][0]["size"] += 1
         with self.assertRaises(ValueError):
             d.stage(*args)
-        self.assertEqual(conn.request.call_count, 6)
+        self.assertEqual(conn.request.call_count, 7)
 
     def test_boundary_and_failed_reservation(self):
         due = d.datetime(2027, 1, 2, 6, 5, 10, tzinfo=d.timezone.utc)
@@ -205,15 +208,11 @@ class Cycle(unittest.TestCase):
                 patch.object(cycle, "exact", return_value=item), patch.object(d.full_mar, "extract"), \
                 patch.object(release, "previous", return_value=(published, due)), \
                 patch.object(release, "stable", return_value=(12,)):
-            self.assertIsNone(d.lookup(self.root))
-            feed = {"schema": "floorp-daylight-update-feed-v1", "endpoints": {}}
+            self.assertEqual(d.lookup(self.root), {"recovery": None, "proof_state": "none"})
+            feed = update_feed.build(json.loads((self.root / d.METADATA).read_bytes()),
+                                     "v" + self.version, self.root)
             (folder / "plan.json").write_bytes(d.canonical(d.plan_record(plan, feed)))
-            with patch.object(update_feed, "verify_public", side_effect=TimeoutError) as probe:
-                self.assertEqual(d.lookup(self.root), "update-recovery")
-                probe.assert_called_once()
-            with patch.object(update_feed, "verify_public", return_value=True) as probe:
-                self.assertIsNone(d.lookup(self.root))
-                probe.assert_called_once()
+            self.assertEqual(d.lookup(self.root), {"recovery": None, "proof_state": "unapproved"})
             (folder / "plan.json").write_bytes(d.canonical(plan))
             body = published["body"]
             published["body"] = "changed"
@@ -323,63 +322,31 @@ class Cycle(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Protected schedule only"):
                     d.feed_preflight()
 
-    def test_update_feed_command_requires_token_and_approved_feed_record(self):
-        feed = {"schema": "floorp-daylight-update-feed-v1", "endpoints": {}}
-        record = d.plan_record({"release": 11}, feed)
-        work = self.root / "updates-work"
-        due = d.datetime.now(d.timezone.utc) + d.timedelta(days=13, hours=23)
-        patches = lambda: (
-            patch.object(release, "previous", return_value=(self.last, due)),
-            patch.object(d, "reconcile", return_value=record),
-            patch.object(d, "feed_preflight"),
-            patch.object(update_feed, "validate"),
-            patch.object(update_feed, "deliver"),
-        )
-        previous, reconcile, preflight, validate, deliver = patches()
-        with patch.dict(os.environ, {}, clear=True), previous, reconcile, preflight, validate, deliver as deliver_mock:
-            with self.assertRaisesRegex(ValueError, "DAYLIGHT_UPDATES_WRITE_TOKEN"):
-                d.publish_feed(self.root)
-            deliver_mock.assert_not_called()
-        previous, reconcile, preflight, validate, deliver = patches()
-        env = {"DAYLIGHT_UPDATES_WRITE_TOKEN": "token"}
-        with patch.dict(os.environ, env, clear=True), previous, reconcile, preflight as preflight_mock, \
-                validate as validate_mock, deliver as deliver_mock:
-            d.publish_feed(self.root)
-            preflight_mock.assert_called_with()
-            validate_mock.assert_called_once_with(feed)
-            deliver_mock.assert_called_once_with(feed, "token", work)
-        legacy = {"release": 11}
-        with patch.object(release, "previous", return_value=(self.last, d.datetime.now(d.timezone.utc) + d.timedelta(days=13, hours=23))), \
-                patch.object(d, "reconcile", return_value=legacy), \
-                patch.object(update_feed, "deliver") as deliver:
-            with self.assertRaisesRegex(ValueError, "no update feed"):
-                d.publish_feed(self.root)
-            deliver.assert_not_called()
-
-        expired = d.datetime.now(d.timezone.utc) + d.timedelta(days=13)
-        with patch.object(release, "previous", return_value=(self.last, expired)), \
-                patch.object(d, "reconcile") as reconcile, patch.object(update_feed, "deliver") as deliver:
-            with self.assertRaisesRegex(ValueError, "Outside the Daylight update-feed recovery window"):
-                d.publish_feed(self.root)
-            reconcile.assert_not_called()
-            deliver.assert_not_called()
-
     def test_update_feed_setup_documentation(self):
-        readme = (Path(__file__).resolve().parent / "README.md").read_text()
-        self.assertIn("DAYLIGHT_UPDATES_CLIENT_ID", readme)
+        readme = " ".join((Path(__file__).resolve().parent / "README.md").read_text().split())
         self.assertIn("Do not add required reviewers", readme)
-        self.assertIn("GitHub public preview", readme)
-        self.assertIn("leave updater publication disabled rather than", readme)
-        self.assertIn("workflow_ref", readme)
-        self.assertIn("`ref_protected` `true`", readme)
-        self.assertIn("daylight-deliver.yml@refs/heads/main", readme)
-        self.assertIn("selected event `schedule`", readme)
+        self.assertIn("Do not configure `DAYLIGHT_UPDATES_CLIENT_ID`", readme)
+        self.assertIn("extra OIDC trust or a long-lived Floorp-Updates writer token", readme)
+        self.assertIn("actions/upload-artifact` v7.0.2", readme)
+        self.assertIn("cf430e030ddbb5b0abf93d22962f4752f3646cd9", readme)
+        self.assertIn("`archive: false`", readme)
+        self.assertIn("artifact-digest` SHA-256", readme)
+        self.assertIn("Signal approved", readme)
+        self.assertIn("Daylight update feed** workflow", readme)
+        self.assertIn("workflow ID `461347241`", readme)
+        self.assertIn("UPDATE_SERVER_TOKEN", readme)
+        self.assertIn("/repos/Floorp-Projects/Floorp-Updates/actions/workflows/daylight-updates.yml/dispatches", readme)
+        self.assertIn('body `{"ref":"main"}` and no inputs', readme)
+        self.assertIn("cannot safely enumerate repository secret metadata", readme)
+        self.assertIn("missing or denied token fails the separate signal workflow", readme)
         self.assertIn("Never place signing or receipt secrets", readme)
-        self.assertIn("does not backfill", readme)
+        self.assertIn("`proof_state=missing` and `proof_state=expired`", readme)
+        self.assertIn("Six-only historical or manual releases are not backfilled", readme)
         self.assertIn("24-hour record window", readme)
-        self.assertIn("does not write Linux aarch64", readme)
-        self.assertIn("UUIDv7 `buildID2`", readme)
+        self.assertIn("must not invent Linux aarch64", readme)
+        self.assertIn("UUIDv7", readme)
         self.assertIn("SHA-512 hash", readme)
+        self.assertIn("Stable package or publication", readme)
 
     def test_workflow_routing(self):
         folder = Path(__file__).resolve().parents[1] / "workflows"
@@ -396,23 +363,25 @@ class Cycle(unittest.TestCase):
         self.assertIn("id: publish_release", deliver)
         self.assertIn("if: steps.receipt.outputs.ready == 'true'", deliver)
         self.assertIn("feed_check:", deliver)
-        self.assertIn("publish_updates:", deliver)
+        self.assertIn("publish_proof:", deliver)
         self.assertIn("needs.publish.outputs.published == 'true'", deliver)
         self.assertIn("environment: daylight-update-feed", deliver)
-        self.assertIn("python3 -B .github/daylight/delivery.py feed", deliver)
-        self.assertIn("id: updates_writer", deliver)
-        self.assertIn("client-id: ${{ secrets.DAYLIGHT_UPDATES_CLIENT_ID }}", deliver)
+        self.assertIn("python3 -B .github/daylight/delivery.py proof", deliver)
+        self.assertIn("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", deliver)
+        self.assertIn("archive: false", deliver)
+        upload = deliver.split("id: proof_upload", 1)[1].split("name: Verify raw proof artifact digest", 1)[0]
+        self.assertNotIn("\n          name:", upload)
+        self.assertIn("DIGEST: ${{ steps.proof_upload.outputs.artifact-digest }}", deliver)
         reader = deliver.split("id: reader", 1)[1].split("id: receipt", 1)[0]
         self.assertNotIn("permission-contents", reader)
-        writer = deliver.split("id: updates_writer", 1)[1].split("run: python3 -B .github/daylight/delivery.py feed", 1)[0]
-        self.assertIn("permission-contents: write", writer)
-        self.assertIn("permission-contents: write", deliver)
-        self.assertIn("DAYLIGHT_UPDATES_WRITE_TOKEN: ${{ steps.updates_writer.outputs.token }}", deliver)
-        self.assertNotIn("secrets.DAYLIGHT_UPDATES_WRITE_TOKEN", deliver)
-        updates = deliver.split("publish_updates:", 1)[1]
-        self.assertIn("id-token: write", updates)
-        self.assertNotIn("\n      contents: write", updates)
-        self.assertNotIn("python3 -B -m unittest discover", updates)
+        self.assertNotIn("id: updates_writer", deliver)
+        self.assertNotIn("DAYLIGHT_UPDATES_CLIENT_ID", deliver)
+        self.assertNotIn("DAYLIGHT_UPDATES_WRITE_TOKEN", deliver)
+        self.assertNotIn("permission-contents: write", deliver)
+        proof = deliver.split("publish_proof:", 1)[1]
+        self.assertNotIn("id-token: write", proof)
+        self.assertNotIn("\n      contents: write", proof)
+        self.assertNotIn("python3 -B -m unittest discover", proof)
         for name in ("candidate", "os-signing"):
             called = (folder / f"daylight-{name}.yml").read_text()
             self.assertIn("github.workflow_ref == 'Floorp-Projects/Floorp/" +

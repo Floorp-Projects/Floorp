@@ -22,6 +22,7 @@ jobs:
     outputs:
       request: ${{ steps.lookup.outputs.request }}
       update_recovery: ${{ steps.lookup.outputs.update_recovery }}
+      proof_state: ${{ steps.lookup.outputs.proof_state }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -102,7 +103,7 @@ jobs:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s .github/daylight
 
-  publish_updates:
+  publish_proof:
     needs: [lookup, publish, feed_check]
     if: >-
       always() && vars.DAYLIGHT_CYCLE_EXECUTOR != '' &&
@@ -112,25 +113,30 @@ jobs:
     timeout-minutes: 35
     environment: daylight-update-feed
     permissions:
-      id-token: write
       actions: read
       contents: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
-      - name: Check dedicated writer configuration
-        env:
-          CLIENT: ${{ secrets.DAYLIGHT_UPDATES_CLIENT_ID }}
-        run: '[[ -n "$CLIENT" ]]'
-      - id: updates_writer
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
-        with:
-          client-id: ${{ secrets.DAYLIGHT_UPDATES_CLIENT_ID }}
-          owner: Floorp-Projects
-          repositories: Floorp-Updates
-          permission-contents: write
-      - run: python3 -B .github/daylight/delivery.py feed
+      - id: proof
+        run: python3 -B .github/daylight/delivery.py proof
         env:
           GH_TOKEN: ${{ github.token }}
-          DAYLIGHT_UPDATES_WRITE_TOKEN: ${{ steps.updates_writer.outputs.token }}
+      - id: proof_upload
+        if: steps.proof.outputs.proof_needed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: ${{ steps.proof.outputs.proof_path }}
+          archive: false
+          retention-days: 90
+          if-no-files-found: error
+      - name: Verify raw proof artifact digest
+        if: steps.proof.outputs.proof_needed == 'true'
+        env:
+          EXPECTED: ${{ steps.proof.outputs.proof_digest }}
+          DIGEST: ${{ steps.proof_upload.outputs.artifact-digest }}
+          ARTIFACT_ID: ${{ steps.proof_upload.outputs.artifact-id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ && "$DIGEST" == "$EXPECTED" ]]

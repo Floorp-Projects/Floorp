@@ -92,45 +92,71 @@ Set the Floorp repository variable `DAYLIGHT_CYCLE_EXECUTOR` last to the
 lowercase SHA-256 of the revision string without a newline. With the variable
 absent the reviewed-draft schedule below remains in effect.
 
-Use a separate Environment named `daylight-update-feed` for automatic updater
-publication and restrict it to protected `main`. Do not add required reviewers
-when offers are meant to publish automatically; protected-main review and the
-signed-release approval are the human authorization boundary. GitHub App
-workload federation is currently a GitHub public preview. If it is unavailable
-or cannot be restricted exactly, leave updater publication disabled rather than
-substituting a long-lived token. Create a private organization GitHub App with
-Contents read and write, install it only on `Floorp-Projects/Floorp-Updates`
-and store its client ID as the Environment secret `DAYLIGHT_UPDATES_CLIENT_ID`.
-Configure Actions OIDC trust only for repository `Floorp-Projects/Floorp`,
-ref `refs/heads/main`, `ref_protected` `true`, workflow_ref
-`Floorp-Projects/Floorp/.github/workflows/daylight-deliver.yml@refs/heads/main`,
-selected event `schedule` and Environment `daylight-update-feed`. The workflow
-mints a short-lived installation token with `id-token: write` and requests only
-Contents write; no App private key or long-lived updater token is placed on the
-runner. The App must be allowed to push `main` under the Floorp-Updates branch
-protection rules. It needs no Floorp repository, package, workflow or secret
-access. Never place signing or receipt secrets in this environment. Without the
-App configuration the approved prerelease remains valid but updater publication
-fails closed and must not be bypassed manually. Activation does not backfill
-older prereleases. The feed command requires a fresh
-`floorp-daylight-delivery-record-v1` artifact as the independent approved
-binding for per-platform build metadata. The first automatic population is
-the next approved prerelease, or recovery for a release still inside its
-24-hour record window.
+Use a separate Environment named `daylight-update-feed` for post-publication
+proof and restrict it to protected `main`. Do not add required reviewers when
+offers are meant to publish automatically; protected-main review and the
+signed-release approval are the human authorization boundary. The handoff is
+keyless. An approved automatic prerelease carries an immutable public
+`daylight-update-feed.json` asset. After immutable publication, the workflow
+proves the exact public bytes by uploading raw JSON as
+`daylight-feed-proof-v1-<numeric-release-id>.json` with
+`actions/upload-artifact` v7.0.2 pinned to full commit
+`cf430e030ddbb5b0abf93d22962f4752f3646cd9` and `archive: false`. The pinned
+action contract states that `archive: false` uploads one file as-is, uses the
+file basename as the artifact name and returns an `artifact-digest` SHA-256
+output as 64 lowercase hexadecimal digits; the REST artifact metadata represents
+the same digest as `sha256:<hex>`. The workflow compares that output with the
+independently computed JSON SHA-256. A consumer must trust this artifact
+metadata only after independently confirming the successful protected first
+scheduled producer run, the exact trusted workflow and repository identities,
+a non-expired artifact and its digest. It must also validate the public immutable
+release and feed bytes with its own token before writing. Floorp never writes
+repository content directly to Floorp-Updates; the only cross-repo mutation
+is the fixed dispatch signal below.
 
-The protected-main delivery workflow exposes the lookup `update_recovery`
-output, exposes publication success only after `delivery.py publish` completes,
-runs the Daylight Python suite in a separate check job without updater or
-signing credentials and then runs the `feed` delivery command in
-`daylight-update-feed` with only the source repository Actions/Contents read
-permissions, OIDC token issuance for the dedicated writer App, `GH_TOKEN` and
-the minted writer token. Allow up to 35 minutes for the write and public
-deployment proof. Do not execute editable tests in the same job as the write
-token. The feed job remains in the existing protected-main, first-attempt
-scheduled delivery path with no manual dispatch. The command itself rechecks
-that repository, ref, protection, event, attempt and workflow identity before
-using the token. It runs after a successful initial publication and whenever
-lookup reports update recovery.
+Do not configure `DAYLIGHT_UPDATES_CLIENT_ID`, an updater writer GitHub App,
+App private key, extra OIDC trust or a long-lived Floorp-Updates writer token.
+None is used. For low-latency discovery, the separate **Signal approved
+Daylight update feed** workflow starts after `Deliver approved Daylight
+prerelease` completes and proceeds only for a trusted successful run. It has no
+checkout and downloads neither product nor proof bytes. It first verifies
+the completed run's schedule event, success, first attempt, protected-main
+context, workflow ID `461347241` and path, trusted Floorp repository and
+head repository IDs `437505831`, and then uses only `GITHUB_TOKEN` Actions
+read access to verify exactly one matching non-expired proof artifact on that
+same run. Idle successful runs and runs without proof are skipped. Only after
+that verification does a separate job make one fixed HTTPS GitHub REST POST to
+`/repos/Floorp-Projects/Floorp-Updates/actions/workflows/daylight-updates.yml/dispatches`
+with body `{"ref":"main"}` and no inputs, using the existing Stable repository
+secret `UPDATE_SERVER_TOKEN` solely as a GitHub API bearer token. The existing
+token must retain permission to dispatch that one workflow in Floorp-Updates.
+The token is never sent to the consumer checkout or printed. Before activation,
+confirm in repository settings that the exact secret name `UPDATE_SERVER_TOKEN`
+is present without exposing its value. GitHub Actions cannot safely enumerate
+repository secret metadata from this least-privilege workflow, so the dispatch
+step checks only that the secret is non-empty immediately before that single use. A missing
+or denied token fails the separate signal workflow with an actionable error;
+the release proof remains valid, no backfill is attempted and the independent
+scheduled proof/recovery path remains intact. Never place signing or receipt
+secrets in `daylight-update-feed`.
+
+The protected-main delivery workflow exposes the lookup `update_recovery` and
+unambiguous `proof_state` outputs, exposes publication success only after
+`delivery.py publish` completes, runs the Daylight Python suite in a separate
+check job without updater or signing credentials and then runs the `proof`
+command in `daylight-update-feed` with only source-repository Actions/Contents
+read permissions and `GH_TOKEN`. The command rechecks repository, ref,
+protection, event, attempt, workflow identity, current main and Stable
+inactivity. It reconciles the independent delivery record, validates the
+immutable public release and mandatory seventh asset, distinguishes a missing,
+expired or current trusted proof, rejects conflicting or duplicate trusted
+proofs and ignores artifacts from untrusted or unsuccessful runs. Only after
+an unauthenticated public download of `daylight-update-feed.json` exactly
+matches the approved canonical bytes does it write those same bytes for
+artifact upload. A current proof is a no-op. Six-only historical or manual releases are
+not backfilled. Do not execute editable tests in the same job as the proof
+artifact upload. Allow up to 35 minutes for reconciliation, public verification
+and upload. Recovery remains inside the 24-hour record window.
 
 Use a main-branch-only Environment named `daylight-signpath-approval` with
 required reviewers drawn from the authorized maintainers and self-review
@@ -174,22 +200,25 @@ after Core is signed.
 4. **Deliver approved Daylight prerelease** polls at minute 17 every two
    hours UTC. Allow at least one poll before the one-day artifacts expire.
    It verifies the private receipt and all three signatures, resumes only an
-   exact matching draft and verifies the six uploads by download before
-   publication as a non-Latest prerelease. The separate `publish_updates` job
-   reads the same independent delivery record after the immutable release check
-   and publishes only verified compatible offers: Windows x86_64,
-   Linux x86_64, and both macOS architectures using the universal MAR. It
-   does not write Linux aarch64 because the candidate has no compatible
-   Linux aarch64 MAR. Every offer binds the approved tag, machine version in
-   `appVersion2`, per-platform `buildID` and UUIDv7 `buildID2`, Gecko
-   `appVersion`/`platformVersion`, display version, details URL, complete MAR
-   URL, byte size and SHA-512 hash. The writer rejects stale, conflicting or
-   foreign non-empty feeds, retries only by reapplying the approved bytes to current
-   `Floorp-Updates` main, preserves other channels, defers while any Stable
-   package or publication workflow is active, requires the workflow revision
-   to remain current main and then requires exact public XML bytes. Check the
-   immutable public release, Stable Latest and the four published endpoint
-   hashes after delivery.
+   exact matching draft and binds the canonical release feed to the numeric
+   draft ID, target commit, actual signed MAR sizes/digests and exact approved
+   `update_feed.build` result. It uploads `daylight-update-feed.json` as the
+   seventh asset before publication, rejects any unexpected asset and verifies
+   all seven uploads by download before publication as a non-Latest prerelease.
+   The separate `publish_proof` job rereads the same independent delivery
+   record after the immutable release check, verifies the public asset bytes
+   and publishes only the raw proof artifact described above. It does not use
+   a Floorp-Updates writer. The companion consumer independently validates the
+   public release, proof run and artifact metadata before writing only verified
+   compatible offers: Windows x86_64, Linux x86_64, and both macOS
+   architectures using the universal MAR. Every offer binds the approved tag,
+   machine version in `appVersion2`, per-platform `buildID` and UUIDv7
+   `buildID2`, Gecko `appVersion`/`platformVersion`, display version, details
+   URL, complete MAR URL, byte size and SHA-512 hash. It must not invent Linux
+   aarch64 coverage. The proof command defers while any Stable package or publication
+   workflow is active and requires the workflow revision to remain current
+   main. Check the immutable public release, Stable Latest, exact proof digest
+   and signal workflow outcome after delivery.
 
 To pause, disable both scheduled workflows and inspect any in-flight jobs.
 Withhold signatures while investigating. An interrupted build, expired input
@@ -197,21 +226,20 @@ or rejected signature needs operator review. Do not delete runs or rerun
 signing to bypass the reservation. For a transient delivery error leave the
 verified draft intact for the next poll. Empty starter assets or conflicting
 bytes need operator inspection. Stop delivery before correcting a failed
-upload. Never overwrite an asset or retry signing. The writer saves a two-day
-Actions record containing only the approved release metadata, notes hash and
-file inventory before publishing. During the first 24 hours, polls compare the public release to that independent
-record, including after a lost PATCH response. The record also carries the
-exact approved update-feed XML. Feed publication is idempotent: matching
-endpoints are a no-op, older compatible endpoints are replaced, and a newer
-or same-version conflicting endpoint stops the job for inspection. A push
-race is retried against the newest main without overwriting Stable or other
-unrelated changes. Recovery polls first compare the public endpoint bytes and
-skip the credentialed feed job once all four already match. Defer edits to
-notes for that window. Later polls permit a new cycle without freezing old
-notes. They cannot recreate an interrupted pre-publication Stable snapshot.
-For manual recovery disable both workflows, clear the opt-in variable and
-use the reviewed procedure below with a fresh candidate after resolving any
-pending requests or drafts. Never replace an immutable release.
+upload. Never overwrite an asset or retry signing. The producer saves a two-day
+Actions record containing only the approved release metadata, notes hash,
+file inventory and exact approved update-feed object before publishing. During
+the first 24 hours, polls compare the public release to that independent
+record, including after a lost PATCH response. Proof recovery is idempotent:
+`proof_state=missing` and `proof_state=expired` are reported distinctly, a
+current exact trusted proof is a no-op, and a six-only historical or manual
+release is never backfilled. Conflicting, duplicate or wrong-origin proof
+metadata fails closed for inspection. Defer edits to notes for that window.
+Later polls permit a new cycle without freezing old notes. They cannot
+recreate an interrupted pre-publication Stable snapshot. For manual recovery
+disable both workflows, clear the opt-in variable and use the reviewed
+procedure below with a fresh candidate after resolving any pending requests or
+drafts. Never replace an immutable release.
 
 ## Manual fallback
 
@@ -293,9 +321,10 @@ Respect the initial distribution hold before exposing product binaries. Outputs
 expire after one day. No release, tag, update feed or MAR signing is performed.
 Before promotion, verify Windows Authenticode and Gatekeeper on native systems,
 create full MARs from the final signed trees and use the private Daylight signer.
-Until `daylight-update-feed` is configured, keep the five Daylight feeds empty.
-Once enabled, automation writes only the four routes backed by verified assets
-and never invents Linux aarch64 coverage.
+Until the companion consumer validates a public release proof, keep the five
+Daylight feeds empty. Once enabled, that consumer writes only the four routes
+backed by verified assets and never invents Linux aarch64 coverage. The Floorp
+producer itself performs no feed write.
 
 ## Full update input
 
@@ -357,7 +386,7 @@ A manual run only reports timing and whether a plan is due.
    promotion by reverting the plan to `{}`. An immutable public release
    cannot be patched in place. Escalate incidents to the release owner and
    prepare a reviewed successor. Keep Stable intact and leave updater feed
-   writes to the approved-prerelease delivery controller.
+   writes to the independently validated Floorp-Updates consumer.
 
 This schedule publishes prepared releases only. It has no signing secrets,
 build dispatch, feed write or Starlight job. It does not follow Firefox patch
