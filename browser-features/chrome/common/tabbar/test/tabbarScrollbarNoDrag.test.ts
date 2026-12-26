@@ -59,6 +59,33 @@ function testApplySucceedsAndIsIdempotent(): void {
   );
 }
 
+function testApplicationRegistersOneAgentSheet(): void {
+  assert(
+    ensureVerticalTabScrollbarNoDrag(),
+    "application should succeed before inspection",
+  );
+  const sheets = Array.from(InspectorUtils.getAllStyleSheets(document, false))
+    .filter((sheet) => sheet.href === VERTICAL_TAB_SCROLLBAR_NO_DRAG_STYLE_URI);
+  assertEquals(
+    sheets.length,
+    1,
+    "document should contain exactly one registered no-drag agent sheet",
+  );
+  assert(
+    ensureVerticalTabScrollbarNoDrag(),
+    "repeat application should remain successful before reinspection",
+  );
+  assertEquals(
+    Array.from(InspectorUtils.getAllStyleSheets(document, false))
+      .filter((sheet) =>
+        sheet.href === VERTICAL_TAB_SCROLLBAR_NO_DRAG_STYLE_URI
+      )
+      .length,
+    1,
+    "repeat application must not duplicate the agent sheet",
+  );
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
@@ -76,6 +103,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "application succeeds and is idempotent",
       fn: testApplySucceedsAndIsIdempotent,
+    },
+    {
+      name: "application registers one agent sheet",
+      fn: testApplicationRegistersOneAgentSheet,
     },
   ];
   await runTests("tabbarScrollbarNoDrag.test.ts", tests);
