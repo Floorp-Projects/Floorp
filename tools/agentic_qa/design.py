@@ -71,11 +71,27 @@ preference change when the value changes. They do not click a UI toggle.
 The panel field measures visible rail state. Use inspect_sidebar to compare
 the stored value separately. vertical_on and vertical_off also write the
 sidebar.verticalTabs preference directly. Neither pair tests a settings UI.
+tabbar_multirow preserves floorp.design.configs and selects the multirow tabbar.
+menubar_on and menubar_off call CustomizableUI.setToolbarVisibility for the
+menu bar. inspect_window_controls measures menu bar visibility and whether the
+tab-strip window-control container exists and is not hidden by CSS.
+panel_web_fixture appends one deterministic about:blank web panel with a fixed
+local SVG data icon, then clicks its rail button. inspect_panel_chrome measures
+that fixture selection, matching nonempty tooltip and accessible names on its
+header controls, use of that exact custom icon, and computed transparency of
+the rail and docked panel surfaces. Use the inspection only after the fixture.
+lepton_fully_dark preserves floorp.design.configs, selects lepton, forces the
+system dark scheme and enables userChrome.theme.fully_dark. content_pendingpaint
+explicitly applies the native pendingpaint state as a probe. inspect_content_surface
+reads the active design and fully_dark pref, computed transparency of the tabbox
+and tabpanels ancestors, opacity of the clipped browserContainer backdrop, and
+both the pendingpaint state and image. These probes measure fixed browser
+surfaces only; they do not accept selectors, URLs, scripts or other parameters.
 """
 DESIGN = """Design 1-3 PR-specific executable scenarios. Each step fixes exact
 post-action measurements and a bound screenshot. Machine checks enforce every
-field. Only rail, sidebar and tab layout steps receive additional qualitative
-visual review. Choose observations that can prove the requirement. Explain concrete
+field. Only rail, sidebar, tab layout and fixed chrome surface steps receive
+additional qualitative visual review. Choose observations that can prove the requirement. Explain concrete
 effects or evidence of non-impact for each axis. Cite exact changed filenames and
 nonblank diff lines including the leading + or - and all whitespace. Explain the
 regression each case catches and why the chosen targets suffice. Exercise a

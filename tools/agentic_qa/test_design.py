@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import design
 from design_schema import AXES, compile_case, qualitative, validate_design, verification
+from dynamic_schema import SCHEMA
 
 
 BASE, HEAD = "a"*40, "b"*40
@@ -115,6 +116,19 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(set(qualitative(restored)), {"5", "8"})
         backup = dict(automation="browser", key="workspaces.upgrade-workspace-backup", steps=["upgrade"])
         self.assertEqual(set(qualitative(backup)), {"reopened", "back", "forward"})
+
+    def test_fixed_chrome_surface_inspections_have_visual_and_machine_contracts(self):
+        steps = [dict(op=op, expect={name: allowed[0] for name, allowed in SCHEMA[op].items()})
+                 for op in ("inspect_window_controls", "inspect_panel_chrome", "inspect_content_surface")]
+        item = dict(key="generated.chrome", automation="generated", steps=steps)
+        self.assertEqual(set(qualitative(item)), {"s0", "s1", "s2"})
+        proof = verification(item)
+        self.assertEqual([row["op"] for row in proof["assertions"]],
+                         ["inspect_window_controls", "inspect_panel_chrome", "inspect_content_surface"])
+        methods = [row["method"] for row in proof["assertions"]]
+        self.assertIn("computed menu-bar layout", methods[0])
+        self.assertIn("accessibility names", methods[1])
+        self.assertIn("content-surface computed style", methods[2])
 
 
 class FormatTests(unittest.IsolatedAsyncioTestCase):
