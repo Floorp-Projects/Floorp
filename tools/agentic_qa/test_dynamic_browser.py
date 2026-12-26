@@ -218,6 +218,7 @@ class BrowserScenarios(unittest.TestCase):
         sidebarBox.visible = false;
         const tabbox = add("tabbrowser-tabbox", {}, {backgroundColor:"rgb(255, 255, 255)"});
         const panels = add("tabbrowser-tabpanels", {}, {backgroundColor:"rgb(255, 255, 255)"});
+        const inactiveContainer = makeEl({}, {backgroundColor:"rgba(0, 0, 0, 0)"});
         const container = makeEl({}, {backgroundColor:"rgb(32, 32, 32)"});
         for (const id of ["panel-sidebar-back", "panel-sidebar-forward", "panel-sidebar-reload",
                 "panel-sidebar-go-index", "panel-sidebar-float", "panel-sidebar-open-in-main-window",
@@ -227,13 +228,14 @@ class BrowserScenarios(unittest.TestCase):
             readyState:"complete",
             getElementById:key=>elements[key] || null,
             querySelector:selector=>selector === "#TabsToolbar > .titlebar-buttonbox-container" ? controls :
-                selector === ".browserContainer" ? container : null
+                selector === ".browserContainer" ? inactiveContainer : null
         };
         const browserObj = {
             currentURI:{spec:"about:blank"}, webProgress:{isLoadingDocument:false},
             browsingContext:{isActive:true, currentWindowGlobal:{}},
             contentTitle:"", docShellIsActive:true, documentURI:{spec:"about:blank"}
         };
+        browserObj.closest = selector=>selector === ".browserContainer" ? container : null;
         const tab = makeEl({selected:"", "aria-label":"Tab"});
         tab.linkedBrowser = browserObj;
         tab.linkedPanel = "panel";
@@ -275,8 +277,9 @@ class BrowserScenarios(unittest.TestCase):
             const fixture = makeEl({"data-checked":"false", "aria-expanded":"false"});
             fixture.img = {src:row.icon};
             fixture.click = ()=>{
-                fixture.attrs["data-checked"] = "true";
-                fixture.attrs["aria-expanded"] = "true";
+                const selected = fixture.attrs["data-checked"] === "true";
+                fixture.attrs["data-checked"] = selected ? "false" : "true";
+                fixture.attrs["aria-expanded"] = selected ? "false" : "true";
             };
             elements[row.id] = fixture;
         }
@@ -335,6 +338,12 @@ class BrowserScenarios(unittest.TestCase):
         assert.equal(fixtureRow.type, "web");
         assert.equal(fixtureRow.url, "about:blank");
         assert(fixtureRow.icon.startsWith("data:image/svg+xml;base64,"));
+        state = read("panel_web_fixture");
+        assert.equal(state.panelFixture, true);
+        assert.equal(state.panelSelected, true);
+        assert.equal(act("panel_web_fixture"), true);
+        assert.equal(intervals.length, 1);
+        intervals.shift()();
         state = read("panel_web_fixture");
         assert.equal(state.panelFixture, true);
         assert.equal(state.panelSelected, true);

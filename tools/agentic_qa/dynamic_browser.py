@@ -227,7 +227,7 @@ if (["inspect_content_surface", "lepton_fully_dark", "content_pendingpaint"].inc
 }
 if (arguments[2] === "inspect_content_surface") {
     const tabbox = item("tabbrowser-tabbox"), panels = item("tabbrowser-tabpanels"),
-        container = d.querySelector(".browserContainer");
+        container = b.closest?.(".browserContainer");
     if (!tabbox || !panels || !container) return {unsupported:true};
     const tabboxStyle = w.getComputedStyle(tabbox), panelStyle = w.getComputedStyle(panels),
         containerStyle = w.getComputedStyle(container);
@@ -330,7 +330,8 @@ switch (op) {
         const button = d.getElementById(fixtureId);
         if (button) {
             w.clearInterval(timer);
-            button.click();
+            if (button.getAttribute("data-checked") !== "true" ||
+                button.getAttribute("aria-expanded") !== "true") button.click();
         } else if (++attempts >= 50) w.clearInterval(timer);
     }, 100);
     break;
