@@ -187,6 +187,11 @@ async function testSameExtensionAcrossActorsIsDeduplicated(): Promise<void> {
       "the concurrent duplicate must not receive the first tab's success result",
     );
     assertEquals(
+      secondResult?.alreadyInstalled,
+      true,
+      "the concurrent duplicate success response must be machine-readable as already installed",
+    );
+    assertEquals(
       downloadCount,
       1,
       "the duplicate same-extension request should not download again after success",
@@ -205,6 +210,44 @@ async function testSameExtensionAcrossActorsIsDeduplicated(): Promise<void> {
       checkCount,
       1,
       "the duplicate request should not perform an independent installed-state check",
+    );
+  } finally {
+    restoreAll(restorers);
+  }
+}
+
+async function testExistingInstallResultIsMachineReadable(): Promise<void> {
+  let downloadCount = 0;
+  const restorers = overrideParentMethods({
+    checkExistingAddon: async (): Promise<{ name: string }> => {
+      await Promise.resolve();
+      return { name: METADATA_A.name };
+    },
+    downloadCRX: (): Promise<ArrayBuffer> => {
+      downloadCount++;
+      return Promise.resolve(new ArrayBuffer(8));
+    },
+  });
+
+  try {
+    const result = await createActor().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+
+    assertEquals(
+      result?.success,
+      false,
+      "an existing installation should not be reported as a new success",
+    );
+    assertEquals(
+      result?.alreadyInstalled,
+      true,
+      "an existing installation response must be machine-readable as already installed",
+    );
+    assertEquals(
+      downloadCount,
+      0,
+      "an existing installation must not download the extension again",
     );
   } finally {
     restoreAll(restorers);
@@ -511,6 +554,10 @@ const tests: TestCase[] = [
     name:
       "same extension installs across actors are deduplicated and duplicate success is suppressed",
     fn: testSameExtensionAcrossActorsIsDeduplicated,
+  },
+  {
+    name: "existing installation result is machine-readable",
+    fn: testExistingInstallResultIsMachineReadable,
   },
   {
     name: "different extensions may run concurrently",

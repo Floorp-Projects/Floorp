@@ -203,6 +203,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
         }
         return {
           success: false,
+          alreadyInstalled: true,
           error: t(CWS_I18N_KEYS.error.alreadyInstalled, {
             name: request.metadata.name,
           }),
@@ -222,6 +223,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       if (existingAddon) {
         return {
           success: false,
+          alreadyInstalled: true,
           error: t(CWS_I18N_KEYS.error.alreadyInstalled, {
             name: existingAddon.name,
           }),

@@ -16,6 +16,7 @@
 
 import type {
   ExtensionMetadata,
+  InstallResult,
   MutableExtensionMetadata,
 } from "../modules/chrome-web-store/types.ts";
 import {
@@ -132,6 +133,7 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
   private mainLoopInterval: number | null = null;
   private experimentEnabled: boolean | null = null;
   private isInstalled = false;
+  private destroyed = false;
   private pageVisitRevision = 0;
   private installAttemptRevision = 0;
 
@@ -294,7 +296,8 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
   }
 
   private isCurrentPageVisit(token: PageVisitToken): boolean {
-    return token.revision === this.pageVisitRevision &&
+    return !this.destroyed &&
+      token.revision === this.pageVisitRevision &&
       token.installAttemptRevision === this.installAttemptRevision &&
       token.url === (this.document?.location?.href ?? null) &&
       token.extensionId === this.currentExtensionId;
@@ -305,6 +308,8 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
    * @param extensionId - Chrome extension ID
    */
   private async checkInstallationStatus(extensionId: string): Promise<void> {
+    if (this.destroyed) return;
+
     const pageVisit = this.capturePageVisitToken(extensionId);
     try {
       const result = (await this.sendQuery("CWS:CheckAddonInstalled", {
@@ -366,6 +371,10 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
         return;
       }
 
+      if (this.destroyed) {
+        return;
+      }
+
       // Inject styles
       this.injectStyles();
 
@@ -404,6 +413,8 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
    * Following Fire-CWS's simple interval-based approach
    */
   private startMainLoop(): void {
+    if (this.destroyed) return;
+
     if (this.mainLoopInterval) {
       clearTimeout(this.mainLoopInterval);
     }
@@ -688,7 +699,13 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
   }
 
   private scheduleButtonReset(reset: () => void): void {
-    setTimeout(reset, BUTTON_RESET_DELAY);
+    if (this.destroyed) return;
+
+    setTimeout(() => {
+      if (!this.destroyed) {
+        reset();
+      }
+    }, BUTTON_RESET_DELAY);
   }
 
   /**
@@ -696,7 +713,7 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
    */
   private async handleInstallClick(): Promise<void> {
     const extensionId = this.currentExtensionId;
-    if (this.installInProgress || !extensionId) return;
+    if (this.destroyed || this.installInProgress || !extensionId) return;
 
     this.installAttemptRevision += 1;
     const pageVisit = this.capturePageVisitToken(extensionId);
@@ -714,7 +731,7 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
       const result = (await this.sendQuery("CWS:InstallExtension", {
         extensionId,
         metadata,
-      })) as { success: boolean; error?: string };
+      })) as InstallResult;
 
       if (!this.isCurrentPageVisit(pageVisit)) {
         return;
@@ -723,6 +740,9 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
       if (result.success) {
         this.updateButtonState(this.getFloorpButton(), "success");
         this.isInstalled = true;
+      } else if (result.alreadyInstalled) {
+        this.isInstalled = true;
+        this.updateButtonState(this.getFloorpButton(), "installed");
       } else {
         this.updateButtonState(this.getFloorpButton(), "error");
         this.showError(
@@ -1064,6 +1084,7 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
    * Clean up when the actor is destroyed
    */
   didDestroy(): void {
+    this.destroyed = true;
     this.pageVisitRevision += 1;
 
     // Stop the main loop

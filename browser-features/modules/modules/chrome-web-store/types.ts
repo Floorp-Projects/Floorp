@@ -296,6 +296,7 @@ export interface InstallResult {
   readonly success: boolean;
   readonly error?: string;
   readonly addonId?: string;
+  readonly alreadyInstalled?: boolean;
 }
 
 /**

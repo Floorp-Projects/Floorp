@@ -2,6 +2,7 @@
 // @colocated-env browser
 
 import { NRChromeWebStoreChild } from "../NRChromeWebStoreChild.sys.mts";
+import type { InstallResult } from "../../modules/chrome-web-store/types.ts";
 import {
   assert,
   assertEquals,
@@ -18,7 +19,6 @@ const EXTENSION_B_URL =
 
 type ButtonState = "default" | "installing" | "success" | "error" | "installed";
 
-type InstallResult = { success: boolean; error?: string };
 type InstallStatusResult = { installed: boolean };
 
 type Deferred<T> = {
@@ -37,6 +37,7 @@ type ChildTestHandle = {
   mainLoopInterval: number | null;
   experimentEnabled: boolean | null;
   isInstalled: boolean;
+  destroyed: boolean;
   pageVisitRevision: number;
   installAttemptRevision: number;
   createFloorpButton(): HTMLButtonElement;
@@ -44,6 +45,7 @@ type ChildTestHandle = {
   checkInstallationStatus(extensionId: string): Promise<void>;
   onUrlChange(): void;
   scheduleButtonReset(reset: () => void): void;
+  didDestroy(): void;
 };
 
 type StoreDocumentFixture = {
@@ -138,6 +140,7 @@ function createChildFixture(): ChildFixture {
   child.mainLoopInterval = null;
   child.experimentEnabled = true;
   child.isInstalled = false;
+  child.destroyed = false;
   child.pageVisitRevision = 0;
   child.installAttemptRevision = 0;
   Object.defineProperty(child, "document", {
@@ -587,6 +590,241 @@ async function testSamePageRerenderReceivesCurrentInstallState(): Promise<
   );
 }
 
+async function testSharedInstallAlreadyInstalledReplyMarksDuplicateInstalled(): Promise<
+  void
+> {
+  const firstFixture = createChildFixture();
+  const secondFixture = createChildFixture();
+  const firstInstall = deferred<InstallResult>();
+  const secondInstall = deferred<InstallResult>();
+
+  for (
+    const [fixture, install] of [
+      [firstFixture, firstInstall],
+      [secondFixture, secondInstall],
+    ] as const
+  ) {
+    Object.defineProperty(fixture.child, "sendQuery", {
+      value: (name: string): Promise<InstallResult> => {
+        if (name !== "CWS:InstallExtension") {
+          return Promise.reject(new Error(`unexpected query: ${name}`));
+        }
+        return install.promise;
+      },
+      configurable: true,
+    });
+  }
+
+  const firstButton = firstFixture.replaceButton();
+  const secondButton = secondFixture.replaceButton();
+  const firstInstallPromise = firstFixture.child.handleInstallClick();
+  const secondInstallPromise = secondFixture.child.handleInstallClick();
+
+  firstInstall.resolve({ success: true });
+  secondInstall.resolve({
+    success: false,
+    alreadyInstalled: true,
+    error: "already installed by the coordinated install",
+  });
+  await Promise.all([firstInstallPromise, secondInstallPromise]);
+
+  assert(
+    firstButton.classList.contains("floorp-add-button--success"),
+    "the initiating tab should show its own successful install",
+  );
+  assert(
+    secondButton.classList.contains("floorp-add-button--installed"),
+    "the duplicate tab should show installed rather than success or error",
+  );
+  assertEquals(
+    secondButton.classList.contains("floorp-add-button--success"),
+    false,
+    "the duplicate tab must not claim a new successful install",
+  );
+  assertEquals(
+    secondButton.classList.contains("floorp-add-button--error"),
+    false,
+    "the duplicate tab must not treat already-installed as an error",
+  );
+  assertEquals(
+    secondFixture.child.isInstalled,
+    true,
+    "the duplicate tab should update its installed state",
+  );
+  assertEquals(
+    secondFixture.store.document.getElementById("floorp-cws-error"),
+    null,
+    "the duplicate tab should not show an error notice",
+  );
+  assertEquals(
+    firstFixture.resetCallbacks.length,
+    1,
+    "the initiating install should expose its controlled reset",
+  );
+  assertEquals(
+    secondFixture.resetCallbacks.length,
+    1,
+    "the duplicate install should expose its controlled reset",
+  );
+
+  firstFixture.resetCallbacks[0]();
+  secondFixture.resetCallbacks[0]();
+
+  for (
+    const [label, fixture, button] of [
+      ["initiating", firstFixture, firstButton],
+      ["duplicate", secondFixture, secondButton],
+    ] as const
+  ) {
+    assert(
+      button.classList.contains("floorp-add-button--installed"),
+      `${label} tab should settle on the installed state`,
+    );
+    assertEquals(
+      button.disabled,
+      true,
+      `${label} tab should keep the installed button disabled`,
+    );
+    assertEquals(
+      fixture.child.installInProgress,
+      false,
+      `${label} tab should release its install lock`,
+    );
+  }
+}
+
+async function testDestroyedActorDoesNotStartStatusOrInstallQueries(): Promise<
+  void
+> {
+  const fixture = createChildFixture();
+  let queryCount = 0;
+  Object.defineProperty(fixture.child, "sendQuery", {
+    value: (name: string): Promise<InstallStatusResult | InstallResult> => {
+      queryCount++;
+      if (name === "CWS:CheckAddonInstalled") {
+        return Promise.resolve({ installed: true });
+      }
+      if (name === "CWS:InstallExtension") {
+        return Promise.resolve({ success: true });
+      }
+      return Promise.reject(new Error(`unexpected query: ${name}`));
+    },
+    configurable: true,
+  });
+
+  const button = fixture.replaceButton();
+  fixture.child.didDestroy();
+  await fixture.child.checkInstallationStatus(EXTENSION_A);
+  await fixture.child.handleInstallClick();
+
+  assertEquals(
+    queryCount,
+    0,
+    "a destroyed actor must not start delayed status or install queries",
+  );
+  assertEquals(
+    fixture.child.installInProgress,
+    false,
+    "a destroyed actor must not take the install lock",
+  );
+  assertEquals(
+    fixture.resetCallbacks.length,
+    0,
+    "a destroyed actor must not schedule a button reset",
+  );
+  assertEquals(
+    button.disabled,
+    false,
+    "a destroyed actor must not disable the orphaned button",
+  );
+  assertEquals(
+    fixture.child.isInstalled,
+    false,
+    "a destroyed actor must not change installed state",
+  );
+}
+
+async function runSamePageRedrawFailureRetryScenario(
+  settleFirstInstall: (install: Deferred<InstallResult>) => void,
+): Promise<void> {
+  const fixture = createChildFixture();
+  const firstInstall = deferred<InstallResult>();
+  const secondInstall = deferred<InstallResult>();
+  const installQueryCount = { value: 0 };
+  Object.defineProperty(fixture.child, "sendQuery", {
+    value: installQueryHandler(firstInstall, secondInstall, installQueryCount),
+    configurable: true,
+  });
+
+  fixture.replaceButton();
+  const firstInstallPromise = fixture.child.handleInstallClick();
+  const replacementButton = fixture.replaceButton();
+  assert(
+    replacementButton.classList.contains("floorp-add-button--installing"),
+    "a same-page redraw should preserve the visible installing state",
+  );
+
+  settleFirstInstall(firstInstall);
+  await firstInstallPromise;
+
+  assert(
+    replacementButton.classList.contains("floorp-add-button--error"),
+    "the redrawn button should receive the install failure state",
+  );
+  assertEquals(
+    fixture.store.document.getElementById("floorp-cws-error") !== null,
+    true,
+    "the failure should create an error notice",
+  );
+  assertEquals(
+    fixture.resetCallbacks.length,
+    1,
+    "the failure should expose its controlled reset",
+  );
+
+  fixture.resetCallbacks[0]();
+  assertEquals(
+    replacementButton.disabled,
+    false,
+    "the reset failure button should be interactive again",
+  );
+  assertEquals(
+    fixture.child.installInProgress,
+    false,
+    "the failure reset should release the install lock",
+  );
+
+  const retryPromise = fixture.child.handleInstallClick();
+  assert(
+    replacementButton.classList.contains("floorp-add-button--installing"),
+    "the same redrawn button should be retryable after failure",
+  );
+  assertEquals(
+    installQueryCount.value,
+    2,
+    "the retry should send a new install query",
+  );
+
+  secondInstall.resolve({ success: true });
+  await retryPromise;
+  assert(
+    replacementButton.classList.contains("floorp-add-button--success"),
+    "the retried install should be able to succeed",
+  );
+}
+
+async function testSamePageRedrawFailureResponseIsRetryable(): Promise<void> {
+  await runSamePageRedrawFailureRetryScenario((install) => {
+    install.resolve({ success: false, error: "controlled failure" });
+  });
+}
+
+async function testSamePageRedrawRejectedInstallIsRetryable(): Promise<void> {
+  await runSamePageRedrawFailureRetryScenario((install) => {
+    install.reject(new Error("controlled reject"));
+  });
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
@@ -608,6 +846,23 @@ export async function runAllTests(): Promise<void> {
     {
       name: "same-page redraw receives current install state and reset",
       fn: testSamePageRerenderReceivesCurrentInstallState,
+    },
+    {
+      name:
+        "shared install already-installed reply marks the duplicate installed",
+      fn: testSharedInstallAlreadyInstalledReplyMarksDuplicateInstalled,
+    },
+    {
+      name: "destroyed actor does not start status or install queries",
+      fn: testDestroyedActorDoesNotStartStatusOrInstallQueries,
+    },
+    {
+      name: "same-page redraw failure response is retryable",
+      fn: testSamePageRedrawFailureResponseIsRetryable,
+    },
+    {
+      name: "same-page redraw rejected install is retryable",
+      fn: testSamePageRedrawRejectedInstallIsRetryable,
     },
   ];
   await runTests("NRChromeWebStoreChild.lifecycle.test.mts", tests);
