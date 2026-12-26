@@ -798,7 +798,7 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
     const edited = {
       ...retained,
       url: "https://chat.google.com/",
-      loadAtStartupForBadges: false,
+      loadAtStartupForBadges: true,
     };
     Services.prefs.setStringPref(prefs[1], JSON.stringify({ data: [edited] }));
     for (const w of [normal, second]) {
@@ -819,8 +819,8 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
     staleChoice.dispatchEvent(new Event("command"));
     assertEquals(
       JSON.parse(Services.prefs.getStringPref(prefs[1])).data[0]
-        .loadAtStartupForBadges,
-      false,
+        .badgeStartupIdentity,
+      retained.badgeStartupIdentity,
       "stale menu cannot enable replacement identity",
     );
     normal.document.getElementById("webpanel-context")?.dispatchEvent(
@@ -828,6 +828,11 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
     );
     normal.document.querySelector('[data-panel-id="retained-panel"]')
       ?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    const startupChecked = () =>
+      normal.document.querySelector(
+        '[data-floorp-context-menu-key="floorp.webpanel.load-at-startup-for-badges"]',
+      )?.getAttribute("checked") === "true";
+    assert(!startupChecked(), "stale consent appears unchecked");
     normal.document.querySelector(
       '[data-floorp-context-menu-key="floorp.webpanel.load-at-startup-for-badges"]',
     )?.dispatchEvent(new Event("command"));
@@ -837,6 +842,18 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
       true,
       "fresh menu can enable current identity",
     );
+    assertEquals(
+      JSON.parse(Services.prefs.getStringPref(prefs[1])).data[0]
+        .badgeStartupIdentity,
+      JSON.stringify(["web", edited.url, 0]),
+      "fresh approval binds current destination",
+    );
+    normal.document.getElementById("webpanel-context")?.dispatchEvent(
+      new Event("popuphiding"),
+    );
+    normal.document.querySelector('[data-panel-id="retained-panel"]')
+      ?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    assert(startupChecked(), "renewed consent appears checked");
     normal.document.getElementById("webpanel-context")?.dispatchEvent(
       new Event("popuphiding"),
     );
@@ -1080,6 +1097,8 @@ async function testQueuedChildRejectsChangedApproval(): Promise<void> {
         { ...original, url: "https://chat.google.com/" },
         { ...original, userContextId: 1 },
         { ...original, loadAtStartupForBadges: false },
+        { ...original, badgeStartupIdentity: undefined },
+        { ...original, badgeStartupIdentity: "wrong" },
       ]
     ) {
       Services.prefs.setBoolPref("floorp.panelSidebar.enabled", true);
@@ -1201,6 +1220,8 @@ async function testApprovalChangesBeforeQueuedNavigation(): Promise<void> {
         { ...original, url: "https://chat.google.com/" },
         { ...original, userContextId: 1 },
         { ...original, loadAtStartupForBadges: false },
+        { ...original, badgeStartupIdentity: undefined },
+        { ...original, badgeStartupIdentity: "wrong" },
       ]
     ) {
       Services.prefs.setStringPref(name, JSON.stringify({ data: [original] }));
@@ -1766,7 +1787,9 @@ async function testStartupHoverRevocation(): Promise<void> {
   }
 }
 
+import { runAllTests as runSavedTests } from "./panelSidebarSavedBadge.test.ts";
 export async function runAllTests(): Promise<void> {
+  await runSavedTests();
   await runPanelSidebarLoadTests();
   await runUnreadBadgeTests();
   await runTests("panelSidebarPopupLifecycle.test.ts", [{

@@ -6,6 +6,7 @@ import {
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import {
+  pruneSavedUnreadBadges,
   removeSavedUnreadBadge,
   savedUnreadBadgeForPanel,
 } from "../utils/saved-unread-badge.ts";
@@ -19,7 +20,7 @@ export async function runAllTests(): Promise<void> {
       const owned = Services.prefs.prefHasUserValue(name);
       const previous = Services.prefs.getStringPref(name, "");
       try {
-        const writer = savedUnreadBadgeForPanel({
+        const panel = {
           id,
           type: "web",
           url: "https://messages.google.com/web/",
@@ -35,7 +36,32 @@ export async function runAllTests(): Promise<void> {
           zoomLevel: null,
           userAgent: null,
           extensionId: null,
-        });
+        } as const;
+        for (const badgeStartupIdentity of [undefined, "wrong"]) {
+          const invalid = { ...panel, badgeStartupIdentity };
+          Services.prefs.setStringPref(name, "stale");
+          assertEquals(
+            savedUnreadBadgeForPanel(invalid),
+            undefined,
+            "no writer without matching consent",
+          );
+          assert(
+            !Services.prefs.prefHasUserValue(name),
+            "invalid snapshot removed",
+          );
+          const value = JSON.stringify([panel.url, 0]) + ":3";
+          Services.prefs.setStringPref(name, value);
+          pruneSavedUnreadBadges([invalid], {
+            getChildList: () => [name],
+            getStringPref: () => value,
+            clearUserPref: (key) => Services.prefs.clearUserPref(key),
+          });
+          assert(
+            !Services.prefs.prefHasUserValue(name),
+            "pruning rejects copied approval",
+          );
+        }
+        const writer = savedUnreadBadgeForPanel(panel);
         assert(writer, "normal-window saved badge writer exists");
         writer.write("3");
         const expected = Services.prefs.getStringPref(name);

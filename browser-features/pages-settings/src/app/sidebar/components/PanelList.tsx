@@ -205,7 +205,7 @@ export const PanelList: React.FC = () => {
 
   const handleAddPanel = () => {
     const newPanel: Panel = {
-      id: `panel-${Date.now()}`,
+      id: `panel-${crypto.randomUUID()}`,
       type: "web",
       width: 300,
       url: "",

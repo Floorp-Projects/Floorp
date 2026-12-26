@@ -122,7 +122,12 @@ export function reorderPanel(
 
 /** Append a new panel to the saved list. */
 export async function addPanel(panel: Panel): Promise<void> {
-  await changePanelsList((panels) => [...panels, panel]);
+  await changePanelsList((panels) => {
+    if (panels.some((item) => item.id === panel.id)) {
+      throw new PanelTargetChangedError();
+    }
+    return [...panels, panel];
+  });
 }
 
 export class PanelTargetChangedError extends Error {
@@ -147,7 +152,9 @@ export async function updatePanel(
       .map((key) => [key, updatedPanel[key]]),
   ) as Partial<Panel>;
   await changePanelsList((panels) => {
-    const current = panels.find((panel) => panel.id === originalPanel.id);
+    const matches = panels.filter((panel) => panel.id === originalPanel.id);
+    if (matches.length !== 1) throw new PanelTargetChangedError();
+    const current = matches[0];
     if (
       updatedPanel.id !== originalPanel.id || !current ||
       !samePanelTarget(current, originalPanel)
@@ -171,7 +178,9 @@ export async function updatePanel(
 /** Delete only the destination/container the confirmation actually displayed. */
 export async function deletePanel(target: Panel): Promise<void> {
   await changePanelsList((panels) => {
-    const current = panels.find((panel) => panel.id === target.id);
+    const matches = panels.filter((panel) => panel.id === target.id);
+    if (matches.length > 1) throw new PanelTargetChangedError();
+    const current = matches[0];
     if (current && !samePanelTarget(current, target)) {
       throw new PanelTargetChangedError();
     }

@@ -48,6 +48,11 @@ export async function runManagementTests() {
         zoomLevel: null,
         userAgent: null,
         extensionId: null,
+        badgeStartupIdentity: JSON.stringify([
+          "web",
+          "https://web.whatsapp.com/",
+          0,
+        ]),
         loadAtStartupForBadges: true,
       };
       const assertSaved = (expected: Panel, label: string) =>
@@ -77,6 +82,7 @@ export async function runManagementTests() {
           ...panel,
           width: 400,
           userContextId: 1,
+          badgeStartupIdentity: undefined,
           loadAtStartupForBadges: false,
         }, "container edit saves complete destination");
         assertEquals(
@@ -92,6 +98,7 @@ export async function runManagementTests() {
         assertSaved({
           ...panel,
           url: "https://chat.google.com/",
+          badgeStartupIdentity: undefined,
           loadAtStartupForBadges: false,
         }, "URL edit saves complete destination");
         assertEquals(
@@ -115,7 +122,12 @@ export async function runManagementTests() {
         prefs.set(key, JSON.stringify({ data: [panel] }));
         await data.updatePanel({ ...panel, type: "static" }, panel);
         assertSaved(
-          { ...panel, type: "static", loadAtStartupForBadges: false },
+          {
+            ...panel,
+            type: "static",
+            badgeStartupIdentity: undefined,
+            loadAtStartupForBadges: false,
+          },
           "type edit is saved completely",
         );
         assertEquals(
@@ -412,6 +424,22 @@ export async function runManagementTests() {
             );
           }
         }
+        prefs.set(key, JSON.stringify({ data: [a] }));
+        const collision = data.addPanel(b);
+        const winner = { ...b, url: "https://chat.google.com/" };
+        prefs.set(key, JSON.stringify({ data: [a, winner] }));
+        let refused = false;
+        try {
+          await collision;
+        } catch (error) {
+          refused = error instanceof data.PanelTargetChangedError;
+        }
+        assert(refused, "retry rejects duplicate ID");
+        assertEquals(
+          JSON.stringify(panels()),
+          JSON.stringify([a, winner]),
+          "winner preserved",
+        );
         const editedB = { ...b, width: 410 };
         await conflict(() => data.addPanel(d), [a, editedB], [a, editedB, d]);
         const consentB = { ...b, loadAtStartupForBadges: true };
