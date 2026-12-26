@@ -337,13 +337,15 @@ def collect_daylight_tests(number, base, head, pr, integration, *, event="pull_r
     return result
 
 
-def pending_integration(number, base, head):
-    """Defer only a verified live run. A failed or ambiguous run is still a failure."""
-    endpoint = ("actions/workflows/colocated_runner_test.yml/runs?event=pull_request"
-                f"&head_sha={head}&per_page=100")
-    identity, status = infra_evidence.select(
-        infra_evidence.inventory(endpoint), number, base, head, pending=True)
-    return identity[0] if status != "completed" else None
+def machine_binding(context, changes, omitted, base, head, protocol):
+    runner = "tools/agentic_qa/infra_checks.py"
+    require(pr_build._source(runner, head) == Path(__file__).with_name("infra_checks.py").read_bytes(),
+            "Offline measurement runner differs from protected controller")
+    require(context["design"] == design_schema.offline_plan(changes)
+            and omitted == sorted(AUTOMATION_DEVICE_EXCLUSIONS if protocol else DAYLIGHT) and omitted
+            and context["infrastructure"]["tree"] == build_tree(dict(mode="pr", head=head)),
+            "Machine QA evidence requires complete pinned patches and the signed scope")
+    require_current_main(base)
 
 
 def automation_tree_binding(protocol, changes, base, head):
@@ -351,6 +353,15 @@ def automation_tree_binding(protocol, changes, base, head):
     head_tree = github_api(f"git/trees/{head}?recursive=1")
     require(daylight_scope.automation_tree_valid(protocol, changes, base_tree, head_tree),
             "Daylight automation blob or mode pin mismatch")
+
+
+def pending_integration(number, base, head):
+    """Defer only a verified live run. A failed or ambiguous run is still a failure."""
+    endpoint = ("actions/workflows/colocated_runner_test.yml/runs?event=pull_request"
+                f"&head_sha={head}&per_page=100")
+    identity, status = infra_evidence.select(
+        infra_evidence.inventory(endpoint), number, base, head, pending=True)
+    return identity[0] if status != "completed" else None
 
 
 def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
@@ -415,23 +426,15 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
                 if waiting:
                     return dict(mode="waiting", pr=number, integration=waiting)
             context["infrastructure"] = infra_evidence.collect(number, base, head, wait=not (fresh or defer))
-        machine = context["design"].get("scope") == "offline-qa"
-        protocol = context["design"].get("protocol")
-        if machine or protocol:
-            runner = "tools/agentic_qa/infra_checks.py"
-            require(pr_build._source(runner, head) == Path(__file__).with_name("infra_checks.py").read_bytes(),
-                    "Offline measurement runner differs from protected controller")
-            require(context["design"] == design_schema.offline_plan(changes)
-                    and omitted == sorted(AUTOMATION_DEVICE_EXCLUSIONS if protocol else DAYLIGHT) and omitted
-                    and context["infrastructure"]["tree"] == build_tree(dict(mode="pr", head=head)),
-                    "Machine QA evidence requires complete pinned patches and the signed scope")
-            require_current_main(base)
-        if machine:
+        if context["design"].get("scope") == "offline-qa":
+            machine_binding(context, changes, omitted, base, head, None)
             return dict(mode="offline-qa", run=run, attempt=attempt, pr=number, base=base, head=head,
                         merge_binding=merge, source_run=source_run, candidates=digest(candidates),
                         review_id=review, design=context["design"], measurement=context["infrastructure"],
                         description_sha=hashlib.sha256(mira_audit.description(pr).encode()).hexdigest())
+        protocol = context["design"].get("protocol")
         if protocol:
+            machine_binding(context, changes, omitted, base, head, protocol)
             automation_tree_binding(protocol, changes, base, head)
             context["automation"] = collect_daylight_tests(number, base, head, pr, context["infrastructure"],
                                                            wait=not fresh)
