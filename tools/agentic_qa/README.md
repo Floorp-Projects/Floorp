@@ -18,21 +18,32 @@ the newest package for the same repository, branch, PR association and
 current head is still active. Only a completed, successful newest package
 can be used; a failed, cancelled, unknown-state or superseded package stops
 intake. The controller never searches backward to an older green package.
-The waiting artifact is `qa-waiting-*` for integration and
-`qa-package-waiting-*` for a package, and the status names the exact kind
-and run ID. The protected recovery job listens for integration and PR QA
-completion. Package completion is not a recovery trigger: that completion
-already starts a fresh PR QA evaluation, and rerunning the old backing QA
-at the same time can cancel it through the shared concurrency group. Each
-daily scheduled integration completion also checks up to 100 runs created
-in the last 36 hours for missed events. The package fallback first verifies
-that no evaluation for a candidate with the same head is active. Only the
-matching protected first QA attempt can resume. It repeats intake and
-validation before issuing a receipt. If a newer completed integration or
-package has superseded the run named by the pending status, the fallback
-may use that newer completion only to rerun the backing QA after the fresh
-evaluation path is quiescent; the older success is never evidence. Missing
-artifacts, wrong provenance, an already consumed attempt and every
+The waiting artifact names are `qa-waiting-<backing run>-<attempt>-<pr>-<run>`
+for integration and `qa-package-waiting-<backing run>-<attempt>-<pr>-<run>`
+for a package, and the status names the exact kind and run ID. Package and
+integration are separate one-pass stages. A package wait exists only on the
+first QA attempt. After that recovery, the second attempt may defer to an
+integration run once only when the immutable same-run protected status chain
+contains the earlier package stage and no integration stage. An integration
+stage that was already used, an integration-first retry and any later attempt
+perform the bounded in-job verification instead of emitting a pending state
+that recovery could never consume. The protected recovery job listens for
+integration and PR QA completion. Package completion is not a recovery
+trigger: that completion already starts a fresh PR QA evaluation, and
+rerunning the old backing QA at the same time can cancel it through the
+shared concurrency group. Each daily scheduled integration completion also
+checks up to 100 runs created in the last 36 hours for missed events. The
+package fallback first verifies that no evaluation for a candidate with the
+same head is active. Recovery validates the unexpired artifact for the exact
+backing run and attempt, its ZIP digest and size, its run and base provenance,
+and the canonical payload binding to the kind, run, attempt, base, head, PR
+and waited run. It also validates the protected status sequence before a
+rerun, then repeats intake and validation before issuing a receipt. If a
+newer completed integration or package has superseded the run named by the
+pending status, the fallback may use that newer completion only to rerun the
+backing QA after the fresh evaluation path is quiescent; the older success
+is never evidence. Missing artifacts, wrong provenance, a stale or repeated
+stage, mutated payload content, an already consumed attempt and every
 validation failure remain blocking.
 
 If main advances and the measured merge no longer matches, update the

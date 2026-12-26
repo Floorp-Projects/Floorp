@@ -15,6 +15,7 @@ from cases import require
 from contract import canonical, check_plan, digest, positive, read_json
 from pr_build import REPOSITORY, WORKFLOW as PR_CANDIDATE, current_main, github_api
 import transport
+import waiting_evidence
 
 
 CONTEXT = {"shadow": "Floorp / Agentic QA (shadow)", "enforce": "Floorp / Agentic QA"}
@@ -220,6 +221,16 @@ def unassigned(job):
                for a in annotations)
 
 
+def valid_waiting(qa, attempt, base, head, number, waiting_id, kind, statuses):
+    """Validate the current artifact and the durable one-pass stage sequence."""
+    expected = waiting_evidence.record(kind, qa, attempt, base, head, number, waiting_id)
+    listing = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
+    require(len(listing["artifacts"]) == listing["total_count"], "Incomplete waiting artifact inventory")
+    if not waiting_evidence.verify(listing["artifacts"], expected):
+        return False
+    return waiting_evidence.transition_allowed(statuses, RUNS + str(qa), kind, attempt)
+
+
 def recovery_target(run, mode, base):
     """Return only a job/run rerun endpoint, never a status or an untrusted URL."""
     import pr_build
@@ -289,13 +300,10 @@ def recovery_target(run, mode, base):
     target = re.fullmatch(re.escape(RUNS) + r"([1-9][0-9]*)", status["target_url"] or "")
     if target:
         qa = int(target[1])
-        if writer(qa, base) == 1:
-            # A pending status alone is not authority to rerun arbitrary workflows.
-            name = f"qa-waiting-{qa}-{number}-{waiting_id}"
-            items = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
-            if any(a["name"] == name and not a["expired"] and a["workflow_run"]["id"] == qa
-                   and a["workflow_run"]["head_sha"] == base for a in items["artifacts"]):
-                return f"runs/{qa}/rerun"
+        attempt = writer(qa, base)
+        # A pending status alone is not authority to rerun arbitrary workflows.
+        if attempt and valid_waiting(qa, attempt, base, head, number, waiting_id, "integration", statuses):
+            return f"runs/{qa}/rerun"
 
 
 def active_pr_qa(base, candidates):
@@ -377,12 +385,10 @@ def package_recovery_target(run, mode, base):
     if not target:
         return
     qa = int(target[1])
-    if writer(qa, base) != 1:
+    attempt = writer(qa, base)
+    if not attempt:
         return
-    name = f"qa-package-waiting-{qa}-{number}-{waiting_id}"
-    items = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
-    if any(a["name"] == name and not a["expired"] and a["workflow_run"]["id"] == qa
-           and a["workflow_run"]["head_sha"] == base for a in items["artifacts"]):
+    if valid_waiting(qa, attempt, base, head, number, waiting_id, "package", statuses):
         if not active_pr_qa(base, candidates):
             return f"runs/{qa}/rerun"
 
@@ -404,8 +410,10 @@ def recover():
         # before the pending status is posted. Read metadata only.
         qa = source["id"]
         listing = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
-        ids = [int(m[1]) for item in listing["artifacts"]
-               if (m := re.fullmatch(f"qa-waiting-{qa}-[1-9][0-9]*-([1-9][0-9]*)", item["name"]))]
+        markers = [marker for item in listing["artifacts"]
+                   if (marker := waiting_evidence.parse_marker(item["name"])) and marker["run"] == qa]
+        ids = list(dict.fromkeys(marker["waiting"] for marker in markers if marker["kind"] == "integration"))
+        package_ids = list(dict.fromkeys(marker["waiting"] for marker in markers if marker["kind"] == "package"))
     elif source["path"] == CI and source["event"] == "pull_request":
         ids = [source["id"]]
     else:

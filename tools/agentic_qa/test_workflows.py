@@ -446,9 +446,9 @@ class Workflows(unittest.TestCase):
         flow = workflow("agentic_qa")
         plan = flow["jobs"]["plan"]
         upload, = [s for s in plan["steps"] if s.get("id") == "upload"]
-        self.assertIn("format('qa-waiting-{0}-{1}-{2}', github.run_id, steps.intake.outputs.pr, "
-                      "steps.intake.outputs.waiting)", upload["with"]["name"])
-        self.assertIn("qa-package-waiting-{0}-{1}-{2}", upload["with"]["name"])
+        self.assertIn("format('qa-waiting-{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, "
+                      "steps.intake.outputs.pr, steps.intake.outputs.waiting)", upload["with"]["name"])
+        self.assertIn("qa-package-waiting-{0}-{1}-{2}-{3}", upload["with"]["name"])
         self.assertEqual(plan["outputs"]["waiting"], "${{ steps.intake.outputs.waiting }}")
         self.assertEqual(plan["outputs"]["waiting_kind"], "${{ steps.intake.outputs.waiting_kind }}")
         self.assertEqual(flow["on"]["workflow_call"]["outputs"]["waiting"]["value"], "${{ jobs.plan.outputs.waiting }}")

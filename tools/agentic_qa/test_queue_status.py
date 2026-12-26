@@ -268,19 +268,21 @@ class Recovery(unittest.TestCase):
                         repository=repo, head_repository=repo, head_sha=HEAD, run_attempt=1, pull_requests=[],
                         referenced_workflows=[dict(path=ev.PREFIX + TREE, ref="refs/pull/9/merge", sha=TREE)])
         self.pr = dict(state="open", head=dict(sha=HEAD), base=dict(sha=BASE, ref="main"))
-        self.status = dict(context=q.CONTEXT["enforce"], state="pending", target_url=q.RUNS+"23",
+        self.status = dict(id=101, context=q.CONTEXT["enforce"], state="pending", target_url=q.RUNS+"23",
                            creator=dict(id=41898282, login="github-actions[bot]"), description="Waiting for integration 7")
+        self.statuses = [self.status]
         self.mac = dict(check_run_url=f"https://api.github.com/repos/{q.REPOSITORY}/check-runs/80",
                         id=8, name="macos-integration", steps=[], runner_name="", runner_id=0,
                         labels=["macos-26-intel"], conclusion="cancelled")
-        self.marker = dict(name="qa-waiting-23-9-7", expired=False, workflow_run=dict(id=23, head_sha=BASE))
+        self.marker = dict(name="qa-waiting-23-1-9-7", id=91, expired=False, size_in_bytes=7,
+                           digest="sha256:" + "2" * 64, workflow_run=dict(id=23, head_sha=BASE))
         self.package = dict(self.run, id=51956711561, path=q.PR_CANDIDATE, head_branch="topic", workflow_id=123,
                             display_title="QA candidate for PR 9", pull_requests=[dict(number=9)],
                             referenced_workflows=[])
         self.metadata = dict(self.package, id=51956933801, display_title="Metadata only")
         self.api = {
-            "pulls/9": self.pr, f"commits/{HEAD}/statuses?per_page=100": [self.status],
-            "actions/runs/23/artifacts?per_page=100": dict(artifacts=[self.marker]),
+            "pulls/9": self.pr, f"commits/{HEAD}/statuses?per_page=100": self.statuses,
+            "actions/runs/23/artifacts?per_page=100": dict(total_count=1, artifacts=[self.marker]),
             (f"actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run&head_sha={BASE}&per_page=100"):
                 dict(workflow_runs=[]),
             "check-runs/80/annotations?per_page=100": [
@@ -293,9 +295,34 @@ class Recovery(unittest.TestCase):
         self.jobs = self.enterContext(patch.object(ev, "_pages", return_value=[self.mac]))
         self.real_writer = q.writer
         self.writer = self.enterContext(patch.object(q, "writer", return_value=1))
+        self.waiting_payload_edits = {}
+
+        def download(url, path, sha, limit):
+            self.assertTrue(url.startswith("actions/artifacts/"))
+            path.write_bytes(b"archive")
+
+        def unpack(archive, folder, limit, expected_name=None):
+            parts = archive.name[:-4].split("-")
+            if parts[1] == "package":
+                kind, numbers = "package", parts[3:]
+            else:
+                kind, numbers = "integration", parts[2:]
+            run, attempt, pr, waiting = map(int, numbers)
+            payload = dict(schema=1, mode="waiting", waiting_kind=kind, run=run, attempt=attempt,
+                           base=BASE, head=HEAD, pr=pr, waiting=waiting)
+            payload.update(self.waiting_payload_edits)
+            (folder / (expected_name or "waiting.json")).write_bytes(canonical(payload))
+
+        self.enterContext(patch.object(q.transport, "download", side_effect=download))
+        self.enterContext(patch.object(q.transport, "unpack", side_effect=unpack))
 
     def target(self):
         return q.recovery_target(self.run, "enforce", BASE)
+
+    def waiting_status(self, status_id, kind, waiting):
+        return dict(id=status_id, context=q.CONTEXT["enforce"], state="pending", target_url=q.RUNS+"23",
+                    creator=dict(id=41898282, login="github-actions[bot]"),
+                    description=f"Waiting for {kind} {waiting}")
 
     def test_both_completion_orders_scheduled_fallback_and_last_second_change(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
@@ -340,17 +367,17 @@ class Recovery(unittest.TestCase):
     def test_only_current_pending_qa_once(self):
         self.assertEqual(self.target(), "runs/23/rerun")
         with patch.dict(self.status, description="Waiting for integration 6"), \
-                patch.dict(self.marker, name="qa-waiting-23-9-6"):
+                patch.dict(self.marker, name="qa-waiting-23-1-9-6"):
             self.assertEqual(self.target(), "runs/23/rerun")
         with patch.dict(self.status, description="Waiting for integration not-a-number"):
             self.assertIsNone(self.target())
         for obj, field, bad in [(self.status, "state", "failure"), (self.status, "description", "Waiting for integration 8"),
                                 (self.status, "target_url", q.RUNS+"23/jobs/1"), (self.marker, "expired", True),
-                                (self.marker, "name", "qa-waiting-23-8-7"), (self.pr["head"], "sha", TREE),
+                                (self.marker, "name", "qa-waiting-23-1-8-7"), (self.pr["head"], "sha", TREE),
                                 (self.run, "path", q.PR_QA), (self.run, "event", "push")]:
             with self.subTest(field=field), patch.dict(obj, {field: bad}):
                 self.assertIsNone(self.target())
-        with patch.dict(self.api, {"actions/runs/23/artifacts?per_page=100": dict(artifacts=[])}):
+        with patch.dict(self.api, {"actions/runs/23/artifacts?per_page=100": dict(total_count=0, artifacts=[])}):
             self.assertIsNone(self.target())
         with patch.dict(self.pr["base"], sha=TREE):
             self.assertEqual(self.target(), "runs/23/rerun")
@@ -360,6 +387,69 @@ class Recovery(unittest.TestCase):
                     self.target()
         self.writer.return_value = 2
         self.assertIsNone(self.target())
+
+    def test_package_then_integration_stage_recovers_exactly_once(self):
+        package = self.package["id"]
+        prior = self.waiting_status(100, "package", package)
+        self.status["description"] = "Waiting for integration 7"
+        self.statuses[:] = [self.status, prior]
+        self.marker["name"] = "qa-waiting-23-2-9-7"
+        self.writer.return_value = 2
+        self.assertEqual(self.target(), "runs/23/rerun")
+
+        self.statuses[:] = [self.status, self.waiting_status(100, "integration", 7)]
+        self.assertIsNone(self.target())
+        self.statuses[:] = [self.status, prior]
+        self.writer.return_value = 3
+        self.assertIsNone(self.target())
+
+    def test_two_stage_entrypoint_success_and_repeat_rejection(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
+        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
+                                     GITHUB_REPOSITORY=q.REPOSITORY, GITHUB_EVENT_NAME="workflow_run",
+                                     GITHUB_REF="refs/heads/main", GITHUB_REF_PROTECTED="true", QA_ROLLOUT="enforce"))
+        self.enterContext(patch.object(q, "current_main", return_value=BASE))
+        send = self.enterContext(patch.object(q, "gh"))
+        self.api["actions/runs/7"] = self.run
+        package = self.package["id"]
+        prior = self.waiting_status(100, "package", package)
+        self.statuses[:] = [self.status, prior]
+        self.marker["name"] = "qa-waiting-23-2-9-7"
+        self.writer.return_value = 2
+        path.write_bytes(canonical(dict(action="completed", workflow_run=self.run)))
+        q.recover()
+        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+
+        send.reset_mock()
+        self.statuses[:] = [self.status, self.waiting_status(100, "integration", 7)]
+        q.recover()
+        send.assert_not_called()
+        self.statuses[:] = [self.status, prior]
+        self.writer.return_value = 3
+        q.recover()
+        send.assert_not_called()
+
+    def test_waiting_rejects_stale_attempt_and_payload(self):
+        package = self.package["id"]
+        prior = self.waiting_status(100, "package", package)
+        self.statuses[:] = [self.status, prior]
+        self.writer.return_value = 2
+        self.assertIsNone(self.target())  # The attempt-1 artifact name is stale for this attempt-2 status.
+
+        self.marker["name"] = "qa-waiting-23-2-9-7"
+        self.waiting_payload_edits["attempt"] = 1
+        with self.assertRaisesRegex(ValueError, "Unbound waiting evidence"):
+            self.target()
+
+    def test_forged_prior_stage_fails_closed(self):
+        package = self.package["id"]
+        forged = self.waiting_status(100, "package", package)
+        forged["creator"] = dict(id=1, login="attacker")
+        self.statuses[:] = [self.status, forged]
+        self.marker["name"] = "qa-waiting-23-2-9-7"
+        self.writer.return_value = 2
+        with self.assertRaisesRegex(ValueError, "Unexpected waiting status issuer"):
+            self.target()
 
     def test_stale_backing_qa_base_is_an_explicit_nonretryable_binding(self):
         repo = dict(full_name=q.REPOSITORY)
@@ -379,14 +469,14 @@ class Recovery(unittest.TestCase):
     def test_package_waiting_recovery_is_bounded_to_the_current_completed_package(self):
         package = self.package["id"]
         self.status["description"] = f"Waiting for package {package}"
-        self.marker["name"] = f"qa-package-waiting-23-9-{package}"
+        self.marker["name"] = f"qa-package-waiting-23-1-9-{package}"
         with self.package_listing([self.metadata, self.package]):
             self.assertEqual(self.package_target(), "runs/23/rerun")
             with patch.dict(self.status, description=f"Waiting for package {package - 1}"), \
-                    patch.dict(self.marker, name=f"qa-package-waiting-23-9-{package - 1}"):
+                    patch.dict(self.marker, name=f"qa-package-waiting-23-1-9-{package - 1}"):
                 self.assertEqual(self.package_target(), "runs/23/rerun")
             with patch.dict(self.status, description=f"Waiting for package {package + 1}"), \
-                    patch.dict(self.marker, name=f"qa-package-waiting-23-9-{package + 1}"):
+                    patch.dict(self.marker, name=f"qa-package-waiting-23-1-9-{package + 1}"):
                 self.assertIsNone(self.package_target())
 
             packaging = dict(path=f"{q.REPOSITORY}/.github/workflows/package.yml@{TREE}",
@@ -401,7 +491,7 @@ class Recovery(unittest.TestCase):
                 (self.status, "description", f"Waiting for integration {package}"),
                 (self.status, "target_url", q.RUNS+"23/jobs/1"),
                 (self.marker, "expired", True),
-                (self.marker, "name", f"qa-package-waiting-23-8-{package}"),
+                (self.marker, "name", f"qa-package-waiting-23-1-8-{package}"),
                 (self.pr["head"], "sha", TREE),
                 (self.package, "status", "in_progress"),
                 (self.package, "conclusion", "failure"),
@@ -417,7 +507,7 @@ class Recovery(unittest.TestCase):
             with patch.dict(self.api, {f"actions/workflows/pr_qa_candidate.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100":
                                        dict(workflow_runs=[self.package, newer])}):
                 self.assertIsNone(self.package_target())
-            with patch.dict(self.api, {"actions/runs/23/artifacts?per_page=100": dict(artifacts=[])}):
+            with patch.dict(self.api, {"actions/runs/23/artifacts?per_page=100": dict(total_count=0, artifacts=[])}):
                 self.assertIsNone(self.package_target())
             self.writer.return_value = 2
             self.assertIsNone(self.package_target())
@@ -432,13 +522,31 @@ class Recovery(unittest.TestCase):
         send = self.enterContext(patch.object(q, "gh"))
         package = self.package["id"]
         self.status["description"] = f"Waiting for package {package}"
-        self.marker["name"] = f"qa-package-waiting-23-9-{package}"
+        self.marker["name"] = f"qa-package-waiting-23-1-9-{package}"
         self.api[f"actions/runs/{package}"] = self.package
         endpoint = f"actions/workflows/pr_qa_candidate.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100"
         self.api[endpoint] = dict(workflow_runs=[self.metadata, self.package])
         path.write_bytes(canonical(dict(action="completed", workflow_run=self.package)))
         with self.assertRaisesRegex(ValueError, "Unexpected recovery event"):
             q.recover()
+        send.assert_not_called()
+
+        # Reverse order is still recovered without using package completion as
+        # an immediate second starter: the backing QA completion reads its
+        # package-wait artifact after the package has already completed.
+        backing = dict(id=23, path=q.PR_QA, event="workflow_run")
+        path.write_bytes(canonical(dict(action="completed", workflow_run=backing)))
+        q.recover()
+        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+
+        active_endpoint = f"actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run&head_sha={BASE}&per_page=100"
+        fresh = dict(id=24, event="workflow_run", path=q.PR_QA, head_branch="main", head_sha=BASE,
+                     repository=dict(full_name=q.REPOSITORY), head_repository=dict(full_name=q.REPOSITORY),
+                     status="in_progress", conclusion=None,
+                     display_title=f"PR Agentic QA for candidate {package}")
+        self.api[active_endpoint] = dict(workflow_runs=[fresh])
+        send.reset_mock()
+        q.recover()
         send.assert_not_called()
 
     def test_scheduled_fallback_scans_recent_package_completions(self):
@@ -450,7 +558,7 @@ class Recovery(unittest.TestCase):
         send = self.enterContext(patch.object(q, "gh"))
         package = self.package["id"]
         self.status["description"] = f"Waiting for package {package}"
-        self.marker["name"] = f"qa-package-waiting-23-9-{package}"
+        self.marker["name"] = f"qa-package-waiting-23-1-9-{package}"
         self.api[f"actions/runs/{package}"] = self.package
         current = f"actions/workflows/pr_qa_candidate.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100"
         self.api[current] = dict(workflow_runs=[self.metadata, self.package])
@@ -510,10 +618,10 @@ class Recovery(unittest.TestCase):
                 patch.dict(self.pr, head=dict(sha=head), base=dict(sha=old_base, ref="main")), \
                 patch.dict(self.status, description=f"Waiting for integration {integration}",
                            target_url=q.RUNS + str(qa)), \
-                patch.dict(self.marker, name=f"qa-waiting-{qa}-3448-{integration}"), \
+                patch.dict(self.marker, name=f"qa-waiting-{qa}-1-3448-{integration}"), \
                 patch.dict(self.api, {
                     f"commits/{head}/statuses?per_page=100": [self.status],
-                    f"actions/runs/{qa}/artifacts?per_page=100": dict(artifacts=[self.marker]),
+                    f"actions/runs/{qa}/artifacts?per_page=100": dict(total_count=1, artifacts=[self.marker]),
                     f"actions/runs/{integration}": self.run,
                     "pulls/3448": self.pr,
                 }), patch("pr_build._merge_binding", side_effect=pr_build.MergeBindingMismatch(

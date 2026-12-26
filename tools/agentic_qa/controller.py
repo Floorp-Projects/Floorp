@@ -19,6 +19,7 @@ import design_schema
 import infra_evidence
 import visual
 import verification
+import waiting_evidence
 import daylight_scope
 import device_delivery
 from contract import DAYLIGHT
@@ -243,6 +244,18 @@ def pending_integration(number, base, head):
     return identity[0] if status != "completed" else None
 
 
+def may_defer_integration(run, attempt, head):
+    """Whether this attempt is the first use of the integration waiting stage."""
+    if attempt == 1:
+        return True
+    if attempt != 2:
+        return False
+    rows = github_api(f"commits/{head}/statuses?per_page=100")
+    target = f"https://github.com/{pr_build.REPOSITORY}/actions/runs/{run}"
+    kinds = [entry[1] for entry in waiting_evidence.waiting_statuses(rows, target)]
+    return kinds == ["package"]
+
+
 def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
     require(bool(source_run) != bool(bundle), "Select exactly one source")
     merge = ""
@@ -256,9 +269,9 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
             if package["status"] in ACTIVE_PACKAGE_STATUSES:
                 number = pr_build.associated_pr(package)
                 require_current_main(sha)
-                return dict(mode="waiting", waiting_kind="package", pr=number,
-                            waiting=package["id"], head=event["head_sha"], base=sha,
-                            source_run=event["id"])
+                require(attempt == 1, "Package wait cannot be recovered again")
+                return waiting_evidence.record("package", run, attempt, sha, event["head_sha"],
+                                               number, package["id"])
             require(package["status"] == "completed" and package["conclusion"] == "success",
                     "Latest package run is incomplete, failed or superseded")
             source_run = package["id"]
@@ -306,11 +319,15 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
                 require(change.get("patch"), "Missing fixed plan patch")
                 entry.update(patch=change["patch"], incomplete=False)
         if "infrastructure" in context["design"]:
+            inline_wait = False
             if defer and not fresh:
                 waiting = pending_integration(number, base, head)
                 if waiting:
-                    return dict(mode="waiting", waiting_kind="integration", pr=number, waiting=waiting)
-            context["infrastructure"] = infra_evidence.collect(number, base, head, wait=not (fresh or defer))
+                    if may_defer_integration(run, attempt, head):
+                        return waiting_evidence.record("integration", run, attempt, base, head, number, waiting)
+                    inline_wait = True
+            context["infrastructure"] = infra_evidence.collect(
+                number, base, head, wait=inline_wait or not (fresh or defer))
         if context["design"].get("scope") == "offline-qa":
             runner = "tools/agentic_qa/infra_checks.py"
             require(pr_build._source(runner, head) == Path(__file__).with_name("infra_checks.py").read_bytes(),
