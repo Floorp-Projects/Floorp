@@ -3,7 +3,7 @@ name: Queue Agentic QA
 on:
   workflow_run:
     # Workflow names are globs. Single quotes preserve the literal-plus escape.
-    workflows: ['(CI) 🧪 Browser Integration \+ Runner Tests', 'PR Agentic QA', 'PR QA candidate']
+    workflows: ['(CI) 🧪 Browser Integration \+ Runner Tests', 'PR Agentic QA']
     types: [completed]
 
 permissions: {}
@@ -70,10 +70,7 @@ jobs:
         github.event.workflow_run.head_sha == github.sha &&
         github.event.workflow_run.conclusion == 'success') ||
        ((github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'schedule') &&
-        github.event.workflow_run.path == '.github/workflows/colocated_runner_test.yml') ||
-       (github.event.workflow_run.event == 'pull_request' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.path == '.github/workflows/pr_qa_candidate.yml'))
+        github.event.workflow_run.path == '.github/workflows/colocated_runner_test.yml'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

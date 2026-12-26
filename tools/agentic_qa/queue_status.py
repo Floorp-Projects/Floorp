@@ -244,7 +244,7 @@ def recovery_target(run, mode, base):
     # GitHub may report the common ancestor. Verify the real merge parents.
     try:
         pr_build._merge_binding(pr, run, base, ref)
-    except ValueError as error:
+    except pr_build.MergeBindingMismatch as error:
         raise StaleRecovery("stale integration merge binding") from error
     rows = evidence.inventory(f"actions/workflows/colocated_runner_test.yml/runs?event=pull_request&head_sha={head}&per_page=100")
     latest_run = max((r for r in rows["workflow_runs"] if evidence.possibly_current(r, number)), key=lambda r: r["id"])
@@ -298,8 +298,28 @@ def recovery_target(run, mode, base):
                 return f"runs/{qa}/rerun"
 
 
+def active_pr_qa(base, candidates):
+    """Whether a same-head candidate evaluation is still active."""
+    endpoint = ("actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run"
+                f"&head_sha={base}&per_page=100")
+    rows = github_api(endpoint)["workflow_runs"]
+    prefix = "PR Agentic QA for candidate "
+    for row in rows:
+        if not (row.get("status") != "completed" and row.get("event") == "workflow_run"
+                and row.get("path") == PR_QA and row.get("head_branch") == "main"
+                and row.get("head_sha") == base
+                and row.get("repository", {}).get("full_name") == REPOSITORY
+                and row.get("head_repository", {}).get("full_name") == REPOSITORY):
+            continue
+        display = row.get("display_title")
+        match = isinstance(display, str) and re.fullmatch(re.escape(prefix) + r"([1-9][0-9]*)", display)
+        if not match or int(match[1]) in candidates:
+            return True
+    return False
+
+
 def package_recovery_target(run, mode, base):
-    """Recover a package wait only from its exact completed current package."""
+    """Validate a bounded package wait against the newest completed package."""
     import pr_build
     if not (run["event"] == "pull_request" and run["path"] == PR_CANDIDATE
             and run["status"] == "completed" and run["conclusion"] == "success"
@@ -332,10 +352,12 @@ def package_recovery_target(run, mode, base):
     endpoint = ("actions/workflows/pr_qa_candidate.yml/runs?event=pull_request"
                 f"&head_sha={head}&per_page=100")
     rows = github_api(endpoint)["workflow_runs"]
-    packages = [row for row in rows if row.get("display_title") not in {"Metadata only", "Unrelated edit"}
-                and row.get("workflow_id") == run.get("workflow_id")
-                and row.get("head_repository", {}).get("id") == run["head_repository"]["id"]
-                and row.get("head_branch") == run["head_branch"] and row.get("head_sha") == head
+    related = [row for row in rows if row.get("workflow_id") == run.get("workflow_id")
+               and row.get("head_repository", {}).get("id") == run["head_repository"]["id"]
+               and row.get("head_sha") == head]
+    candidates = {row["id"] for row in related if positive(row.get("id"))}
+    packages = [row for row in related if row.get("display_title") not in {"Metadata only", "Unrelated edit"}
+                and row.get("head_branch") == run["head_branch"]
                 and row.get("pull_requests") == refs]
     if not packages or max(row["id"] for row in packages) != rid:
         return
@@ -361,7 +383,8 @@ def package_recovery_target(run, mode, base):
     items = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
     if any(a["name"] == name and not a["expired"] and a["workflow_run"]["id"] == qa
            and a["workflow_run"]["head_sha"] == base for a in items["artifacts"]):
-        return f"runs/{qa}/rerun"
+        if not active_pr_qa(base, candidates):
+            return f"runs/{qa}/rerun"
 
 
 def recover():
@@ -385,9 +408,6 @@ def recover():
                if (m := re.fullmatch(f"qa-waiting-{qa}-[1-9][0-9]*-([1-9][0-9]*)", item["name"]))]
     elif source["path"] == CI and source["event"] == "pull_request":
         ids = [source["id"]]
-    elif source["path"] == PR_CANDIDATE and source["event"] == "pull_request":
-        ids = []
-        package_ids = [source["id"]]
     else:
         require(source["path"] == CI and source["event"] == "schedule", "Unexpected recovery event")
         since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=36)

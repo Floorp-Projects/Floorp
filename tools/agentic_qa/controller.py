@@ -254,7 +254,7 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
             package = latest_package(event)
             require(same_package_association(event, package), "Different metadata association")
             if package["status"] in ACTIVE_PACKAGE_STATUSES:
-                number = pr_build.associated_pr(event)
+                number = pr_build.associated_pr(package)
                 require_current_main(sha)
                 return dict(mode="waiting", waiting_kind="package", pr=number,
                             waiting=package["id"], head=event["head_sha"], base=sha,

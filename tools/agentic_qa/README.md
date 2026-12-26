@@ -20,15 +20,20 @@ can be used; a failed, cancelled, unknown-state or superseded package stops
 intake. The controller never searches backward to an older green package.
 The waiting artifact is `qa-waiting-*` for integration and
 `qa-package-waiting-*` for a package, and the status names the exact kind
-and run ID. The protected recovery job listens for both integration and PR
-QA completion. Each daily scheduled integration completion also checks up
-to 100 runs created in the last 36 hours for missed events. Only the
+and run ID. The protected recovery job listens for integration and PR QA
+completion. Package completion is not a recovery trigger: that completion
+already starts a fresh PR QA evaluation, and rerunning the old backing QA
+at the same time can cancel it through the shared concurrency group. Each
+daily scheduled integration completion also checks up to 100 runs created
+in the last 36 hours for missed events. The package fallback first verifies
+that no evaluation for a candidate with the same head is active. Only the
 matching protected first QA attempt can resume. It repeats intake and
 validation before issuing a receipt. If a newer completed integration or
-package has superseded the run named by the pending status, recovery may
-use that newer completion only to rerun the backing QA; the older success
-is never evidence. Missing artifacts, wrong provenance, an already consumed
-attempt and every validation failure remain blocking.
+package has superseded the run named by the pending status, the fallback
+may use that newer completion only to rerun the backing QA after the fresh
+evaluation path is quiescent; the older success is never evidence. Missing
+artifacts, wrong provenance, an already consumed attempt and every
+validation failure remain blocking.
 
 If main advances and the measured merge no longer matches, update the
 branch against main. The old pending status cannot attest the new tree.

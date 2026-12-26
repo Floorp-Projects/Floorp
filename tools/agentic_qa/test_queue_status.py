@@ -12,6 +12,7 @@ from unittest.mock import patch
 import yaml
 
 from contract import canonical, digest
+import pr_build
 import queue_status as q
 from test_contract import ATTEMPT, BASE, HEAD, RUN, plan_for
 
@@ -232,8 +233,8 @@ class QueueContract(unittest.TestCase):
         source = yaml.load((path.parent / "colocated_runner_test.yml").read_bytes(), Loader=yaml.BaseLoader)
         # GitHub treats workflows as globs. Raw equality alone passed when
         # the literal plus in the CI title prevented every notification.
-        pattern, qa, candidate = flow["on"]["workflow_run"]["workflows"]
-        self.assertEqual((qa, candidate), ("PR Agentic QA", "PR QA candidate"))
+        pattern, qa = flow["on"]["workflow_run"]["workflows"]
+        self.assertEqual(qa, "PR Agentic QA")
         self.assertFalse(set(source["name"]).intersection(r"\*?![]"))
         self.assertEqual(pattern, source["name"].replace("+", r"\+"))
         self.assertEqual(source["on"]["merge_group"]["types"], ["checks_requested"])
@@ -241,10 +242,10 @@ class QueueContract(unittest.TestCase):
         self.assertEqual(recover["permissions"], {"actions": "write", "contents": "read",
                          "checks": "read", "pull-requests": "read", "statuses": "read"})
         self.assertIn("github.ref_protected", recover["if"])
-        self.assertIn("PR QA candidate", flow["on"]["workflow_run"]["workflows"])
+        self.assertNotIn("PR QA candidate", flow["on"]["workflow_run"]["workflows"])
         self.assertIn("github.event.workflow_run.conclusion == 'success'", recover["if"])
-        self.assertIn("github.event.workflow_run.path == '.github/workflows/pr_qa_candidate.yml'", recover["if"],
-                      "PR QA candidate completion can wake bounded package recovery")
+        self.assertNotIn("github.event.workflow_run.path == '.github/workflows/pr_qa_candidate.yml'", recover["if"],
+                         "Package completion already starts a fresh PR QA evaluation")
         self.assertEqual(recover["steps"][0]["with"], {"ref": "${{ github.sha }}", "persist-credentials": "false"})
         job = flow["jobs"]["queue"]
         self.assertIn(f"github.event.workflow_run.path == '{q.CI}'", job["if"])
@@ -280,6 +281,8 @@ class Recovery(unittest.TestCase):
         self.api = {
             "pulls/9": self.pr, f"commits/{HEAD}/statuses?per_page=100": [self.status],
             "actions/runs/23/artifacts?per_page=100": dict(artifacts=[self.marker]),
+            (f"actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run&head_sha={BASE}&per_page=100"):
+                dict(workflow_runs=[]),
             "check-runs/80/annotations?per_page=100": [
                 dict(message="The job was not acquired by Runner of type hosted even after multiple attempts")],
         }
@@ -351,8 +354,10 @@ class Recovery(unittest.TestCase):
             self.assertIsNone(self.target())
         with patch.dict(self.pr["base"], sha=TREE):
             self.assertEqual(self.target(), "runs/23/rerun")
-            with patch("pr_build._merge_binding", side_effect=ValueError("bad merge")), self.assertRaises(ValueError):
-                self.target()
+            for message in ("Could not read GitHub metadata", "GitHub metadata request timed out"):
+                with self.subTest(message=message), patch("pr_build._merge_binding", side_effect=ValueError(message)), \
+                        self.assertRaisesRegex(ValueError, "^" + message + "$"):
+                    self.target()
         self.writer.return_value = 2
         self.assertIsNone(self.target())
 
@@ -418,7 +423,7 @@ class Recovery(unittest.TestCase):
             self.assertIsNone(self.package_target())
             self.writer.return_value = 1
 
-    def test_package_completion_dispatches_backing_recovery_once(self):
+    def test_package_completion_is_not_a_backing_recovery_trigger(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
         self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
                                      GITHUB_REPOSITORY=q.REPOSITORY, GITHUB_EVENT_NAME="workflow_run",
@@ -432,8 +437,9 @@ class Recovery(unittest.TestCase):
         endpoint = f"actions/workflows/pr_qa_candidate.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100"
         self.api[endpoint] = dict(workflow_runs=[self.metadata, self.package])
         path.write_bytes(canonical(dict(action="completed", workflow_run=self.package)))
-        q.recover()
-        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        with self.assertRaisesRegex(ValueError, "Unexpected recovery event"):
+            q.recover()
+        send.assert_not_called()
 
     def test_scheduled_fallback_scans_recent_package_completions(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
@@ -459,6 +465,35 @@ class Recovery(unittest.TestCase):
 
         source = dict(id=99, path=q.CI, event="schedule")
         path.write_bytes(canonical(dict(action="completed", workflow_run=source)))
+        active_endpoint = f"actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run&head_sha={BASE}&per_page=100"
+        self.api[active_endpoint] = dict(workflow_runs=[])
+        q.recover()
+        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+
+        fresh = dict(id=24, event="workflow_run", path=q.PR_QA, head_branch="main", head_sha=BASE,
+                     repository=dict(full_name=q.REPOSITORY), head_repository=dict(full_name=q.REPOSITORY),
+                     status="in_progress", conclusion=None,
+                     display_title=f"PR Agentic QA for candidate {package}")
+        unrelated = dict(fresh, id=25, display_title="PR Agentic QA for candidate 999")
+        self.api[active_endpoint] = dict(workflow_runs=[unrelated])
+        send.reset_mock()
+        q.recover()
+        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        self.api[active_endpoint] = dict(workflow_runs=[unrelated, fresh])
+        send.reset_mock()
+        q.recover()
+        send.assert_not_called()
+        other_package = dict(fresh, id=26, display_title=f"PR Agentic QA for candidate {self.metadata['id']}")
+        self.api[active_endpoint] = dict(workflow_runs=[other_package])
+        q.recover()
+        send.assert_not_called()
+        legacy = dict(fresh, id=27, display_title="PR Agentic QA")
+        self.api[active_endpoint] = dict(workflow_runs=[legacy])
+        q.recover()
+        send.assert_not_called()
+        fresh["status"] = "completed"
+        fresh["conclusion"] = "cancelled"
+        self.api[active_endpoint] = dict(workflow_runs=[fresh])
         q.recover()
         send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
 
@@ -481,7 +516,7 @@ class Recovery(unittest.TestCase):
                     f"actions/runs/{qa}/artifacts?per_page=100": dict(artifacts=[self.marker]),
                     f"actions/runs/{integration}": self.run,
                     "pulls/3448": self.pr,
-                }), patch("pr_build._merge_binding", side_effect=ValueError(
+                }), patch("pr_build._merge_binding", side_effect=pr_build.MergeBindingMismatch(
                     "Package workflow revision is unrelated to the current PR base and head")):
             with self.assertRaisesRegex(ValueError, "stale integration merge binding"):
                 self.target()

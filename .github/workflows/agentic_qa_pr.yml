@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 name: PR Agentic QA
+run-name: PR Agentic QA for candidate ${{ github.event.workflow_run.id }}
 on:
   workflow_run:
     workflows: [PR QA candidate]
@@ -112,7 +113,7 @@ jobs:
               ...context.repo, ref: source.head_sha, per_page: 100
             });
             const sameContext = existing.filter(row => row.context === contextName)
-              .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+              .sort((a, b) => (Number.isSafeInteger(b.id) ? b.id : 0) - (Number.isSafeInteger(a.id) ? a.id : 0));
             const latest = sameContext[0];
             const target = latest && typeof latest.target_url === "string" ?
               /\/actions\/runs\/([1-9][0-9]*)(?:[/?#]|$)/.exec(latest.target_url) : null;

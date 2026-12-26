@@ -303,6 +303,10 @@ class Workflows(unittest.TestCase):
                      and s.get("with", {}).get("path") == "noraneko")
         self.assertEqual(checkout["with"]["ref"], "${{ steps.provenance.outputs.floorp_ref }}")
 
+    def test_pr_qa_run_name_binds_the_source_candidate(self):
+        flow = workflow("agentic_qa_pr")
+        self.assertEqual(flow["run-name"], "PR Agentic QA for candidate ${{ github.event.workflow_run.id }}")
+
     def test_status_uses_only_the_merge_binding_from_protected_intake(self):
         qa = workflow("agentic_qa")
         self.assertEqual(qa["jobs"]["plan"]["outputs"]["merge_binding"], "${{ steps.intake.outputs.merge_binding }}")
@@ -321,10 +325,10 @@ class Workflows(unittest.TestCase):
         const main = "a".repeat(40), head = "b".repeat(40), old = "c".repeat(40), merge = "d".repeat(40);
         const proof = [main, old, merge].join(":");
         async function check(expected, base, binding, revision = merge, verified = "true", result = "success",
-                             rollout = "shadow", title = "Original", overrides = {}, statusId = 927, existing = []) {
+                             rollout = "shadow", title = "Original", overrides = {}, statusId = 927, existing = [], runId = 512) {
           const source = {event:"pull_request", pull_requests:[{number:9}], head_sha:head,
                           head_repository:{id:1}, path:".github/workflows/pr_qa_candidate.yml", conclusion:result};
-          const context = {sha:main, runId:512, repo:{}, payload:{workflow_run:source, action:expected === "pending" && !overrides.WAITING ? "requested" : "completed"}};
+          const context = {sha:main, runId, repo:{}, payload:{workflow_run:source, action:expected === "pending" && !overrides.WAITING ? "requested" : "completed"}};
           const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "qa-receipt-"));
           const receipt = path.join(dir, "receipt.json");
           const env = {DESCRIPTION_SHA:hash("Original\\n本文"), VERDICT:"pass", PLAN_SHA:"e".repeat(64),
@@ -347,7 +351,7 @@ class Workflows(unittest.TestCase):
               assert.deepEqual(outputs, [["receipt", "ready"]]);
               const exempt = env.VERDICT === "exempt";
               assert.deepEqual(JSON.parse(fs.readFileSync(receipt, "utf8")), {
-                schema:1, run:512, attempt:2, status_id:927, mode:rollout, pr:9, base:main, head,
+                schema:1, run:runId, attempt:2, status_id:927, mode:rollout, pr:9, base:main, head,
                 description_sha:hash(title+"\\n本文"), tree:env.TREE, verdict:env.VERDICT,
                 plan_sha:exempt ? "" : env.PLAN_SHA, verdict_id:exempt ? 0 : 712
               });
@@ -375,8 +379,10 @@ class Workflows(unittest.TestCase):
                       {WAITING:"123", WAITING_KIND:"package"});
           await check("failure", main, "", merge, "false", "success", "enforce", "Original", {WAITING:"NaN"});
           const shadowContext = "Floorp / Agentic QA (shadow)";
-          const newer = state => [{context:shadowContext, state, target_url:"https://github.com/Floorp-Projects/Floorp/actions/runs/777"}];
-          const older = state => [{context:shadowContext, state, target_url:"https://github.com/Floorp-Projects/Floorp/actions/runs/511"}];
+          const statusAt = (state, run, id, created_at) => ({id, created_at, context:shadowContext, state,
+            target_url:`https://github.com/Floorp-Projects/Floorp/actions/runs/${run}`});
+          const newer = state => [statusAt(state, 777, 20, "2026-12-26T00:00:01Z")];
+          const older = state => [statusAt(state, 511, 10, "2026-12-26T00:00:00Z")];
           await check("skip", main, "", merge, "false", "success", "shadow", "Original",
                       {WAITING:"123", WAITING_KIND:"package"}, 927, newer("success"));
           await check("skip", main, "", merge, "false", "success", "shadow", "Original",
@@ -392,6 +398,16 @@ class Workflows(unittest.TestCase):
                       [{context:shadowContext, state:"success", target_url:"https://example.invalid/status"}]);
           await check("pending", main, "", merge, "false", "success", "shadow", "Original",
                       {WAITING:"123", WAITING_KIND:"package"}, 927, older("success"));
+          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927,
+                      [statusAt("pending", 777, 10, "2026-12-26T00:00:00Z"),
+                       statusAt("success", 511, 20, "2026-12-26T00:00:00Z")]);
+          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"51998531526", WAITING_KIND:"package"}, 51999406981,
+                      [statusAt("pending", 51998869855, 10, "2026-12-26T19:43:18Z")], 51999406981);
+          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"51998531526", WAITING_KIND:"package"}, 51998869855,
+                      [statusAt("success", 51999406981, 20, "2026-12-26T19:50:00Z")], 51998869855);
           await check("skip", main, "", merge, "true", "success", "shadow", "Original", {}, 927, newer("success"));
           await check("skip", main, "", merge, "true", "success", "shadow", "Original", {}, 927, newer("failure"));
           await check("failure", main, "", merge, "true", "success", "shadow", "Edited");

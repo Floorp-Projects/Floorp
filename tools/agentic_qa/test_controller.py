@@ -912,6 +912,61 @@ class Controller(unittest.TestCase):
         self.review.assert_not_called()
         self.ask.assert_not_called()
 
+    def test_pr3445_metadata_edit_waits_for_the_exact_active_three_os_package(self):
+        head = "1940d3594c2188c7873643f7fd77aff19a597018"
+        branch = "t3/check-daylight-auto-delivery"
+        repository = dict(id=437505831, full_name=ci.pr_build.REPOSITORY)
+        link = dict(number=3445,
+                    head=dict(ref=branch, sha=head, repo=dict(id=repository["id"])),
+                    base=dict(ref="main", sha="6bbe0046f654465207e52dabd9950d92a017618c",
+                              repo=dict(id=repository["id"])))
+        package = dict(self.pr.run, id=51998531526, workflow_id=452411579,
+                       display_title="QA candidate for PR 3445", status="in_progress", conclusion=None,
+                       repository=repository, head_repository=repository, head_sha=head, head_branch=branch,
+                       pull_requests=[link])
+        event = dict(package, id=51998854512, display_title="Metadata only",
+                     status="completed", conclusion="success", referenced_workflows=[])
+        endpoint = f"actions/workflows/452411579/runs?head_sha={head}&event=pull_request&per_page=100"
+
+        def get(path):
+            if path == "actions/runs/51998854512":
+                return event
+            if path == endpoint:
+                return dict(workflow_runs=[event, package])
+            return self.get(path)
+
+        pr = dict(number=3445, state="open",
+                  base=dict(ref="main", sha=link["base"]["sha"],
+                            repo=dict(id=repository["id"], full_name=ci.pr_build.REPOSITORY)),
+                  head=dict(ref=branch, sha=head, repo=dict(id=repository["id"])))
+        pr_get = self.pr.get
+
+        def build_get(path):
+            if path == "pulls/3445":
+                return pr
+            return pr_get(path)
+
+        self.github.side_effect = get
+        with patch("pr_build.github_api", side_effect=build_get):
+            result = ci.prepare(51998869855, 1, MAIN, event["id"], None)
+        self.assertEqual(result, dict(mode="waiting", waiting_kind="package", pr=3445,
+                                      waiting=51998531526, head=head, base=MAIN,
+                                      source_run=51998854512))
+        self.review.assert_not_called()
+        self.ask.assert_not_called()
+
+    def test_metadata_only_package_wait_uses_the_package_fork_association(self):
+        event, package, get = self.metadata_fixture()
+        packaging = package["referenced_workflows"][0]
+        packaging["ref"] = "refs/pull/9/merge"
+        event["pull_requests"] = []
+        package["pull_requests"] = []
+        self.github.side_effect = get
+        result = ci.prepare(RUN, ATTEMPT, MAIN, event["id"], None)
+        self.assertEqual(result, dict(mode="waiting", waiting_kind="package", pr=9,
+                                      waiting=package["id"], head=HEAD, base=MAIN,
+                                      source_run=event["id"]))
+
     def test_metadata_only_never_reuses_older_green_or_waits_for_bad_package_state(self):
         event, package, get = self.metadata_fixture()
         older_green = dict(package, id=51952778558, status="completed", conclusion="success")
