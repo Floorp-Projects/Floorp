@@ -42,12 +42,14 @@ Deno.test("Starlight private snapshot Runtime patch is narrowly scoped", async (
     added,
     'DEFINES["FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR"]',
   );
-  assertStringIncludes(added, "floorp-starlight-private-mar.der");
+  assertStringIncludes(added, "floorp-starlight-private-primary.der");
+  assertStringIncludes(added, "floorp-starlight-private-secondary.der");
   for (
     const forbidden of [
       "FLOORP_RUNTIME_SNAPSHOT_MAR",
       "FLOORP_RUNTIME_STAGING_MAR",
       "floorp-daylight",
+      "floorp-starlight-private-mar.der",
       "test-floorp-starlight",
       "release_primary.der",
       "release_secondary.der",

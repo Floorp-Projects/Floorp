@@ -113,11 +113,11 @@ export FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR=floorp-starlight
 
 The patch deliberately does not include or choose production trust anchors.
 Before building, an independent validation process must copy its externally
-byte-pinned validation certificate to
-`toolkit/mozapps/update/updater/floorp-starlight-private-mar.der`. The same
-validation certificate is compiled as the primary and secondary MAR anchor for
-this private proof. Missing input fails the build; these bytes are not a Stable,
-Daylight, or production Starlight trust decision.
+byte-pinned validation certificates to
+`toolkit/mozapps/update/updater/floorp-starlight-private-primary.der` and
+`toolkit/mozapps/update/updater/floorp-starlight-private-secondary.der`. These
+are private validation inputs only. A missing input fails the build; these bytes
+are not a Stable, Daylight, or production Starlight trust decision.
 
 In the resulting product, `updater --floorp-snapshot-mar-channel` resolves the
 executable's own installation directory, reads `update-settings.ini`, and

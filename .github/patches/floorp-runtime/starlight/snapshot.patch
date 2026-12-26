@@ -51,7 +51,7 @@ index 6351d36..64cf3c2 100644
  # supported (currently Windows and macOS).
  # ==============================================================
 diff --git a/toolkit/mozapps/update/updater/moz.build b/toolkit/mozapps/update/updater/moz.build
-index ddffad4..7400e5b 100644
+index ddffad4..42a74f2 100644
 --- a/toolkit/mozapps/update/updater/moz.build
 +++ b/toolkit/mozapps/update/updater/moz.build
 @@ -107,7 +107,11 @@ xpcshell_cert.script = "gen_cert_header.py:create_header"
@@ -61,8 +61,8 @@ index ddffad4..7400e5b 100644
 -if CONFIG["MOZ_UPDATE_CHANNEL"] in ("beta", "release", "esr"):
 +if CONFIG["FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR"]:
 +    DEFINES["FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR"] = '"%s"' % CONFIG["FLOORP_STARLIGHT_PRIVATE_SNAPSHOT_MAR"]
-+    primary_cert.inputs += ["floorp-starlight-private-mar.der"]
-+    secondary_cert.inputs += ["floorp-starlight-private-mar.der"]
++    primary_cert.inputs += ["floorp-starlight-private-primary.der"]
++    secondary_cert.inputs += ["floorp-starlight-private-secondary.der"]
 +elif CONFIG["MOZ_UPDATE_CHANNEL"] in ("beta", "release", "esr"):
      primary_cert.inputs += ["release_primary.der"]
      secondary_cert.inputs += ["release_secondary.der"]
