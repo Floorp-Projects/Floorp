@@ -672,6 +672,19 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
         "same retained page state",
       );
     };
+    // Open explicitly before navigating to the off-service test document.
+    // A badge-only preload must now discard that navigation.
+    for (const w of [normal, second]) {
+      const button = w.document.querySelector(
+        '[data-panel-id="retained-panel"]',
+      );
+      assert(button, "retained panel button exists");
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await waitFor(
+        () => w.gFloorpPanelSidebarCurrentPanel === retained.id,
+        "retained panel is selected",
+      );
+    }
     for (const host of retainedHosts) {
       await waitFor(
         () =>
@@ -709,17 +722,6 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
       );
       const page = browser.browsingContext!.currentWindowGlobal!;
       documents.push({ id: page.innerWindowId, marker: page.documentTitle });
-    }
-    for (const w of [normal, second]) {
-      const button = w.document.querySelector(
-        '[data-panel-id="retained-panel"]',
-      );
-      assert(button, "retained panel button exists");
-      button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await waitFor(
-        () => w.gFloorpPanelSidebarCurrentPanel === retained.id,
-        "retained panel is selected",
-      );
     }
     Services.prefs.setStringPref(
       prefs[1],

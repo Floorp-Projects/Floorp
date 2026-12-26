@@ -730,7 +730,7 @@ export async function runManagementTests() {
         const { rpc } = await import("../../src/lib/rpc/rpc.ts");
         const compare = rpc.compareAndSetStringPref;
         const read = rpc.getStringPref;
-        for (const mode of ["write", "read", "failure"]) {
+        for (const mode of ["write", "read", "failure", "missing"]) {
           await route("features/design", 'a[href="/features/sidebar"]');
           prefs.set(key, JSON.stringify({ data: [a, b, c] }));
           await route("features/sidebar", "#enable-panel");
@@ -752,6 +752,7 @@ export async function runManagementTests() {
             if (mode !== "write" && args[0] === key && committed && !delayed) {
               delayed = true;
               await held.promise;
+              if (mode === "missing") return "";
               if (mode === "failure") {
                 throw new Error("Injected refresh failure");
               }
@@ -765,10 +766,14 @@ export async function runManagementTests() {
               () => delayed && panels()[0].id === "B",
               "reorder committed before reply",
             );
-            if (mode === "failure") {
+            if (mode === "failure" || mode === "missing") {
               held.resolve();
               await until(
-                () => alerts.length > alertCount,
+                () =>
+                  alerts.length > alertCount &&
+                  handles()[0]?.closest(".divide-y")?.getAttribute(
+                      "aria-busy",
+                    ) === "false",
                 "failed refresh is visible",
               );
               assert(
@@ -777,7 +782,10 @@ export async function runManagementTests() {
               );
               await gesture("keyboard", () => {});
               await until(
-                () => panels()[0].id === "A" && order()[0] === a.url,
+                () =>
+                  JSON.stringify(panels()) === JSON.stringify([a, b, c]) &&
+                  JSON.stringify(order()) ===
+                    JSON.stringify(expectedOrder([a, b, c])),
                 "reorder retry after failed read",
               );
               continue;

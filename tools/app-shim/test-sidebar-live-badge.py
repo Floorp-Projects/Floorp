@@ -60,6 +60,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 if not release_page.wait(30):
                     self.send_error(504)
                     return
+                if signal.get('network_error'):
+                    self.close_connection = True
+                    return
             # This is the fixture's own page script, not injected feature code.
             title = ('('+str(fixture_count)+') ' if fixture_count is not None else '')+'Google Messages for web: Conversations'
             body = '<title>'+title+'</title>'+"""
@@ -139,6 +142,10 @@ with (run/'browser.log').open('w') as log:
         client.switch(other)
         client.context('chrome')
         h.wait_for('second owning window badge',lambda:badge()=='3',30)
+        client.script('document.getElementById("live-fixture").click();')
+        h.wait_for('second window manually opened',lambda:client.script('return window.gFloorpPanelSidebarCurrentPanel==="live-fixture"'),10)
+        client.script('document.getElementById("panel-sidebar-close").dispatchEvent(new Event("command"))')
+        h.wait_for('manual host hidden without auto unload',lambda:client.script('return window.gFloorpPanelSidebarCurrentPanel===null'),10)
         client.script('Services.prefs.clearUserPref(arguments[0]);',saved)
         client.switch(original)
         client.context('chrome')
@@ -480,6 +487,35 @@ with (run/'browser.log').open('w') as log:
         h.wait_for('unsupported page committed',lambda:client.script('return window.__approvedBrowser.browsingContext.currentWindowGlobal.documentURI.spec==="https://messages.google.com/settings"'),15)
         explicit_close()
         h.wait_for('unsupported page unloaded',lambda:client.script('return !window.__approvedHost.isConnected && !window.__approvedBrowser.browsingContext && !document.getElementById("sidebar-panel-live-fixture")'),10)
+        def open_fixture():
+            client.script('document.getElementById("live-fixture").click()')
+            h.wait_for('manual fixture selected',lambda:client.script('return window.gFloorpPanelSidebarCurrentPanel==="live-fixture"'),10)
+        def capture_host():
+            client.script('window.__approvedHost=document.getElementById("sidebar-panel-live-fixture");window.__approvedBrowser=window.__approvedHost.browsingContext.associatedWindow.floorpWebPanelContentBrowser')
+        for failure in (False, True):
+            requested.clear()
+            release_page.clear()
+            try:
+                open_fixture()
+                assert requested.wait(12)
+                capture_host()
+                if failure:
+                    signal['network_error']=True
+                    release_page.set()
+                    h.wait_for('network error committed',lambda:client.script('return window.__approvedBrowser.browsingContext.currentWindowGlobal.documentURI.spec.startsWith("about:neterror")'),20)
+                else:
+                    assert client.script('return window.__approvedBrowser.browsingContext.currentWindowGlobal.documentURI.spec==="about:blank"')
+                signal['network_error']=False
+                explicit_close()
+                h.wait_for('clean replacement host',lambda:client.script('const h=document.getElementById("sidebar-panel-live-fixture");return !window.__approvedHost.isConnected && !window.__approvedBrowser.browsingContext && h && h!==window.__approvedHost && h.hidden && h.getAttribute("data-panel-background-only")==="true"'),15)
+            finally:
+                signal['network_error']=False
+                release_page.set()
+            h.wait_for('approved destination recovered',lambda:badge()=='9' and mounted()[0]==2,20)
+            capture_host()
+            client.script('window.__approvedBrowser.loadURI(Services.io.newURI("https://messages.google.com/settings"),{triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});')
+            h.wait_for('navigation after close stops background page',lambda:client.script('return !window.__approvedHost.isConnected && !window.__approvedBrowser.browsingContext && !document.getElementById("sidebar-panel-live-fixture")'),15)
+        report['pending_and_error_recovery']=True
         report['auto_unload_checks_committed_page']=True
         require_same_build(app, report, completed=True)
         functional_success(report)

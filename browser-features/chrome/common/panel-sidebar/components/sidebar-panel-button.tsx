@@ -134,6 +134,21 @@ export function PanelSidebarButton(props: {
         : "";
       const supportedDocument = eligible &&
         isSupportedUnreadBadgeDocument(url, uri.spec);
+      // Redirects and later navigations can leave the approved route even
+      // without a title change. Only retire hosts still owned by badge loading.
+      if (
+        page && !page.isClosed && uri && !supportedDocument &&
+        uri.spec !== "about:blank" && !uri.spec.startsWith("about:neterror") &&
+        gPanelSidebar.getBrowserElement(id)?.getAttribute(
+            "data-panel-background-only",
+          ) === "true"
+      ) {
+        gPanelSidebar.unloadPanel(id);
+        setUnreadBadge("");
+        setLiveFavicon(undefined);
+        setLastSeen(false);
+        return;
+      }
       const liveCount = badgeState.update(signal);
       const viewing = selectedPanelId() === id && isPanelSidebarVisible();
       if (eligible) {
