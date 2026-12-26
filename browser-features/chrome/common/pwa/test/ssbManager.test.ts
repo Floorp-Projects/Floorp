@@ -15,10 +15,10 @@ import {
 } from "../../../test/utils/test_harness.ts";
 
 /**
- * Test-local handle on the private `checkSiteCanBeInstall` method.
+ * Test-local handle on `checkSiteCanBeInstall`.
  *
- * Pulled off the prototype with a cast-to-unknown because the method is
- * `private` in TypeScript. Skipping `new SiteSpecificBrowserManager(...)`
+ * Pulled off the prototype with a cast-to-unknown to skip
+ * `new SiteSpecificBrowserManager(...)`
  * because that constructor wires up `gBrowser.addTabsProgressListener` and
  * two `Services.obs.addObserver` calls — running it here would leak
  * listeners across the test session. `checkSiteCanBeInstall` does not read
@@ -95,7 +95,192 @@ function installOrRunWithManagerLike(
     );
 }
 
+type PageChangeTestManager = {
+  onCurrentTabChangedOrLoaded: (browser: Browser) => Promise<void>;
+};
+
+const runPageChange = (
+  SiteSpecificBrowserManager.prototype as unknown as PageChangeTestManager
+).onCurrentTabChangedOrLoaded;
+
+function managerForPageChange(
+  dependencies: object,
+): SiteSpecificBrowserManager {
+  return Object.assign(
+    Object.create(SiteSpecificBrowserManager.prototype),
+    dependencies,
+  ) as SiteSpecificBrowserManager;
+}
+
+async function testPageChangeNotificationSubject(): Promise<void> {
+  const browser = gBrowser.selectedBrowser as Browser;
+  const notifications: (nsISupports | null)[] = [];
+  const observer = (subject: nsISupports | null) => notifications.push(subject);
+  let manifestBrowser: Browser | null = null;
+  let installedBrowser: Browser | null = null;
+  const uiUpdates: boolean[] = [];
+  const manager = managerForPageChange({
+    checkSiteCanBeInstall: () => true,
+    manifestProcesser: {
+      getManifestFromBrowser: (received: Browser) => {
+        manifestBrowser = received;
+        return Promise.resolve(makeManifest());
+      },
+    },
+    checkCurrentPageIsInstalled: (received: Browser) => {
+      installedBrowser = received;
+      return Promise.resolve(true);
+    },
+    updateUIElements: (installed: boolean) => uiUpdates.push(installed),
+  });
+  Services.obs.addObserver(observer, "nora-pwa-check-page-has-manifest");
+  try {
+    await runPageChange.call(manager, browser);
+    assertEquals(
+      manifestBrowser,
+      browser,
+      "manifest belongs to passed browser",
+    );
+    assertEquals(
+      installedBrowser,
+      browser,
+      "installed lookup uses passed browser",
+    );
+    assertEquals(uiUpdates.length, 1, "current selected page updates once");
+    assertEquals(uiUpdates[0], true, "installed state is propagated");
+    assertEquals(
+      notifications.length,
+      1,
+      "current page emits one notification",
+    );
+    assertEquals(
+      notifications[0],
+      browser as unknown as nsISupports,
+      "observer subject is the actual browser",
+    );
+  } finally {
+    Services.obs.removeObserver(observer, "nora-pwa-check-page-has-manifest");
+  }
+}
+
+async function testNonInstallablePageSkipsLookup(): Promise<void> {
+  let reads = 0;
+  let installedChecks = 0;
+  let updates = 0;
+  const browser = makeBrowser("about:blank");
+  const manager = managerForPageChange({
+    manifestProcesser: {
+      getManifestFromBrowser: () => {
+        reads++;
+        return Promise.resolve(null);
+      },
+    },
+    checkCurrentPageIsInstalled: () => {
+      installedChecks++;
+      return Promise.resolve(false);
+    },
+    updateUIElements: () => updates++,
+  });
+  const notifications: (nsISupports | null)[] = [];
+  const observer = (subject: nsISupports | null) => notifications.push(subject);
+  Services.obs.addObserver(observer, "nora-pwa-check-page-has-manifest");
+  try {
+    await runPageChange.call(manager, browser);
+    assertEquals(reads, 0, "non-installable page must not request a manifest");
+    assertEquals(
+      installedChecks,
+      0,
+      "non-installable page must not check installed state",
+    );
+    assertEquals(updates, 0, "non-installable page must not update UI");
+    assertEquals(
+      notifications.length,
+      0,
+      "non-installable page must not broadcast",
+    );
+  } finally {
+    Services.obs.removeObserver(observer, "nora-pwa-check-page-has-manifest");
+  }
+}
+
+async function testPageChangeSwitchDuringAwait(): Promise<void> {
+  const originalGBrowser = globalThis.gBrowser;
+  const selected = makeBrowser("https://selected.example/");
+  const other = makeBrowser("https://background.example/");
+  for (const pendingStage of ["manifest", "installed"] as const) {
+    const pendingManifest = createDeferred<Manifest | null>();
+    const pendingInstalled = createDeferred<boolean>();
+    let uiUpdates = 0;
+    let installedChecks = 0;
+    const notifications: (nsISupports | null)[] = [];
+    const observer = (subject: nsISupports | null) =>
+      notifications.push(subject);
+    const manager = managerForPageChange({
+      manifestProcesser: {
+        getManifestFromBrowser: () =>
+          pendingStage === "manifest"
+            ? pendingManifest.promise
+            : Promise.resolve(makeManifest()),
+      },
+      checkCurrentPageIsInstalled: () => {
+        installedChecks++;
+        return pendingStage === "installed"
+          ? pendingInstalled.promise
+          : Promise.resolve(false);
+      },
+      updateUIElements: () => uiUpdates++,
+    });
+    Services.obs.addObserver(observer, "nora-pwa-check-page-has-manifest");
+    try {
+      (globalThis as Record<string, unknown>).gBrowser = {
+        selectedBrowser: selected,
+      };
+      const operation = runPageChange.call(manager, selected);
+      if (pendingStage === "installed") {
+        await Promise.resolve();
+        assertEquals(
+          installedChecks,
+          1,
+          "installed lookup must be pending before switching",
+        );
+      }
+      (globalThis as Record<string, unknown>).gBrowser = {
+        selectedBrowser: other,
+      };
+      pendingManifest.resolve(makeManifest());
+      pendingInstalled.resolve(true);
+      await operation;
+      assertEquals(
+        uiUpdates,
+        0,
+        `${pendingStage}: stale selected tab must not update UI`,
+      );
+      assertEquals(
+        notifications.length,
+        0,
+        `${pendingStage}: stale selected tab must not broadcast`,
+      );
+    } finally {
+      globalThis.gBrowser = originalGBrowser;
+      Services.obs.removeObserver(observer, "nora-pwa-check-page-has-manifest");
+    }
+  }
+}
+
 const tests: TestCase[] = [
+  {
+    name: "page change notifies with its selected browser",
+    fn: testPageChangeNotificationSubject,
+  },
+  {
+    name: "non-installable page skips all lookups",
+    fn: testNonInstallablePageSkipsLookup,
+  },
+  {
+    name: "page change ignores a selected-tab switch during awaits",
+    fn: testPageChangeSwitchDuringAwait,
+  },
+
   {
     name: "https returns true",
     fn() {
@@ -177,6 +362,51 @@ const tests: TestCase[] = [
         assertEquals(threw, undefined, `${spec} must not throw`);
         assertEquals(result, false, `${spec} must return false`);
       }
+    },
+  },
+  {
+    name: "non-loopback http install command fails closed",
+    async fn() {
+      const browser = makeBrowser("http://172.16.255.2/app/");
+      let installedChecks = 0;
+      let manifestReads = 0;
+      let installs = 0;
+      let launches = 0;
+      const managerLike = {
+        getEffectiveUserContextId(): number {
+          return 0;
+        },
+        checkPageIsInstalledForContainer(): Promise<boolean> {
+          installedChecks++;
+          return Promise.resolve(false);
+        },
+        createFromBrowser(): Promise<Manifest> {
+          manifestReads++;
+          return Promise.resolve(makeManifest("http://172.16.255.2/app/"));
+        },
+        install(): Promise<void> {
+          installs++;
+          return Promise.resolve();
+        },
+        scheduleRunSsbByUrl(): void {
+          launches++;
+        },
+      };
+
+      await installOrRunWithManagerLike(managerLike, browser);
+
+      assertEquals(
+        installedChecks,
+        0,
+        "ineligible page must not check installation",
+      );
+      assertEquals(
+        manifestReads,
+        0,
+        "ineligible page must not read a manifest",
+      );
+      assertEquals(installs, 0, "ineligible page must not be installed");
+      assertEquals(launches, 0, "ineligible page must not be launched");
     },
   },
   {

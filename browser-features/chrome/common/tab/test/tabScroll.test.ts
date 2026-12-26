@@ -51,6 +51,61 @@ function withTabConfigPatch(
   }
 }
 
+function testTabScrollWheelInput(): void {
+  const browser = window.gBrowser;
+  const originalTab = browser.selectedTab;
+  const pref = "toolkit.tabbox.switchByScrolling";
+  const originalPref = Services.prefs.getBoolPref(pref);
+  const first = browser.addTrustedTab("about:blank", { skipAnimation: true });
+  const middle = browser.addTrustedTab("about:blank", { skipAnimation: true });
+  const last = browser.addTrustedTab("about:blank", { skipAnimation: true });
+
+  try {
+    for (
+      const [label, start, deltaX, deltaY, reverse, wrap, enabled, expected]
+        of [
+          ["positive deltaX", middle, 80, 0, false, false, true, last],
+          ["negative deltaX", middle, -80, 0, false, false, true, first],
+          ["positive deltaY", middle, 0, 80, false, false, true, last],
+          ["negative deltaY", middle, 0, -80, false, false, true, first],
+          ["reverse", middle, 80, 0, true, false, true, first],
+          ["no wrap", last, 80, 0, false, false, true, last],
+          ["wrap", last, 80, 0, false, true, true, browser.visibleTabs[0]],
+          ["disabled", middle, 80, 0, false, false, false, middle],
+        ] as const
+    ) {
+      withTabConfigPatch({
+        tabScrollEnabled: enabled,
+        tabScrollReverse: reverse,
+        tabScrollWrap: wrap,
+      }, () => {
+        Services.prefs.setBoolPref(pref, enabled);
+        browser.selectedTab = start;
+        const wheel = new WheelEvent("wheel", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          deltaX,
+          deltaY,
+        });
+        start.dispatchEvent(wheel);
+        assert(browser.selectedTab === expected, `${label}: selected tab`);
+        assertEquals(
+          wheel.defaultPrevented,
+          enabled,
+          `${label}: wheel canceled`,
+        );
+      });
+    }
+  } finally {
+    Services.prefs.setBoolPref(pref, originalPref);
+    browser.selectedTab = originalTab;
+    for (const tab of [first, middle, last]) {
+      browser.removeTab(tab, { animate: false });
+    }
+  }
+}
+
 function testTabScrollClassIsDefined(): void {
   assert(
     typeof TabScroll === "function",
@@ -311,12 +366,14 @@ function testTabScrollHandlesAllConfigCombinations(): void {
 }
 
 const tests: TestCase[] = [
+  { name: "Tab strip wheel input switches tabs", fn: testTabScrollWheelInput },
   {
     name: "TabScroll class is defined and constructable",
     fn: testTabScrollClassIsDefined,
   },
   {
-    name: "TabScroll constructor does not throw when #tabbrowser-tabs is absent",
+    name:
+      "TabScroll constructor does not throw when #tabbrowser-tabs is absent",
     fn: testTabScrollConstructorDoesNotThrowWhenTabBrowserTabsAbsent,
   },
   {

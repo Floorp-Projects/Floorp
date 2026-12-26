@@ -129,11 +129,11 @@ async function testStaticPanelWithInvalidKeyReturnsDefault(): Promise<void> {
   );
 }
 
-async function testWebPanelWithHttpUrlReturnsGoogleFavicon(): Promise<void> {
+async function testWebPanelUsesLocalIconOffline(): Promise<void> {
   const panel = {
     id: "test-http",
     type: "web" as const,
-    url: "http://example.com",
+    url: "http://panel-favicon-fallback.invalid",
     width: 300,
     icon: null,
     userContextId: null,
@@ -141,11 +141,18 @@ async function testWebPanelWithHttpUrlReturnsGoogleFavicon(): Promise<void> {
     userAgent: null,
     extensionId: null,
   };
-  const result = await getFaviconURLForPanel(panel);
-  assert(
-    typeof result === "string",
-    "http URL panel should return string",
-  );
+  const envVar = "MOZ_DISABLE_NONLOCAL_CONNECTIONS";
+  const previous = Services.env.get(envVar);
+  Services.env.set(envVar, "1");
+  try {
+    const result = await getFaviconURLForPanel(panel);
+    assert(
+      result === "chrome://devtools/skin/images/globe.svg",
+      "web panel without a saved icon should use the local fallback",
+    );
+  } finally {
+    Services.env.set(envVar, previous);
+  }
 }
 
 async function testWebPanelWithAboutUrlReturnsDefault(): Promise<void> {
@@ -239,7 +246,10 @@ export async function runAllTests(): Promise<void> {
     },
     { name: "web panel FTP URL fallback", fn: testWebPanelWithFtpUrlReturnsFallback },
     { name: "static panel invalid key returns default", fn: testStaticPanelWithInvalidKeyReturnsDefault },
-    { name: "web panel HTTP URL returns Google favicon", fn: testWebPanelWithHttpUrlReturnsGoogleFavicon },
+    {
+      name: "web panel uses a local icon with external connections blocked",
+      fn: testWebPanelUsesLocalIconOffline,
+    },
     { name: "web panel about: URL returns default", fn: testWebPanelWithAboutUrlReturnsDefault },
     { name: "web panel chrome: URL returns default", fn: testWebPanelWithChromeUrlReturnsDefault },
     { name: "extension panel with null extensionId", fn: testExtensionPanelWithNullExtensionId },

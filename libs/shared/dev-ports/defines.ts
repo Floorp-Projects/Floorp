@@ -60,14 +60,15 @@ export const DEV_PORT_MAX = Math.max(
 
 /**
  * Launch-profile pref carrying the port offset of the dev/test launch that
- * created the profile. Terminology (FDH Gate 2 task 2-B): one offset value
+ * created the profile. Terminology: one offset value
  * shifts every port of `DEV_PORTS` by the same amount, so concurrent dev/test
  * worktrees on one machine can run against disjoint port sets.
  *
  * The launcher (tools/src/dev_env_manager.ts) writes this pref into the launch
  * profile's `user.js` **only when the offset is non-zero**; a profile without
- * the pref resolves to offset 0, which keeps the pre-offset port behavior
- * byte-identical.
+ * the pref resolves to offset 0, preserving the Vite/Marionette base ports.
+ * The separate dev-only OS-Server preference is written even at offset 0
+ * (KAN-135); it is not a trusted page origin or an entry in this table.
  */
 export const DEV_PORT_OFFSET_PREF = "nora.dev.port_offset";
 
@@ -208,7 +209,7 @@ export function isProductionTrustedHttpOrigin(origin: string): boolean {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Port offset (FDH Gate 2 task 2-B)
+// Port offset
 // ─────────────────────────────────────────────────────────────
 
 /**

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 
-import { createRootHMR, disposeRoot } from "@nora/solid-xul";
+import {
+  createRootHMR,
+  disposeRoot,
+  isUnloadDisposalInProgress,
+} from "@nora/solid-xul";
 import { onCleanup } from "solid-js";
 import type { ViteHotContext } from "vite/types/hot";
 import { assertEquals, runTests } from "../../test/utils/test_harness.ts";
@@ -70,6 +74,47 @@ function testUnloadAndReentrantCleanup() {
   target.unload();
   assertEquals(cleanups, 1, "unload and reentrant dispose clean up once");
   assertEquals(target.listeners.size, 0, "cleanup removes its unload listener");
+}
+
+function testNestedUnloadDisposalKeepsOuterState() {
+  const target = new LifetimeTarget();
+  let innerObserved = false;
+  let outerObservedAfterNested = false;
+
+  createRootHMR(
+    () => {
+      onCleanup(() => {
+        target.unload();
+        outerObservedAfterNested = isUnloadDisposalInProgress(target);
+      });
+    },
+    undefined,
+    target,
+  );
+  createRootHMR(
+    () => {
+      onCleanup(() => {
+        innerObserved = isUnloadDisposalInProgress(target);
+      });
+    },
+    undefined,
+    target,
+  );
+
+  target.unload();
+
+  assertEquals(innerObserved, true, "nested unload disposal is marked");
+  assertEquals(
+    outerObservedAfterNested,
+    true,
+    "nested disposal does not clear the outer unload state",
+  );
+  assertEquals(target.listeners.size, 0, "nested unload removes all listeners");
+  assertEquals(
+    isUnloadDisposalInProgress(target),
+    false,
+    "outermost disposal clears the unload state",
+  );
 }
 
 function testManualDisposalBeforeHMR() {
@@ -242,6 +287,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "production unload is idempotent and reentrant",
       fn: testUnloadAndReentrantCleanup,
+    },
+    {
+      name: "nested unload disposal preserves the outer unload state",
+      fn: testNestedUnloadDisposalKeepsOuterState,
     },
     {
       name: "manual disposal detaches unload and HMR",

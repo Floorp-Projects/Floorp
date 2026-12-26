@@ -1,0 +1,69 @@
+diff --git a/moz-src/browser/components/sessionstore/SessionStore.sys.mjs b/moz-src/browser/components/sessionstore/SessionStore.sys.mjs
+--- a/moz-src/browser/components/sessionstore/SessionStore.sys.mjs
++++ b/moz-src/browser/components/sessionstore/SessionStore.sys.mjs
+@@ -1480,12 +1480,12 @@
+    */
+   #onFinalTabStateUpdateComplete(browser) {
+     let permanentKey = browser.permanentKey;
++    const closingTab = this.#closingTabMap.get(permanentKey);
+     if (
+-      this.#closingTabMap.has(permanentKey) &&
++      closingTab &&
+       !this.#crashedBrowsers.has(permanentKey)
+     ) {
+-      let { winData, closedTabs, tabData } =
+-        this.#closingTabMap.get(permanentKey);
++      let { winData, closedTabs, tabData } = closingTab;
+
+       // We expect no further updates.
+       this.#closingTabMap.delete(permanentKey);
+@@ -1522,6 +1522,9 @@
+     this.#browserSHistoryListener.get(permanentKey)?.unregister();
+     this.#restoreListeners.get(permanentKey)?.unregister();
+
++    // The final update can beat the next timer tick. Publish this tab's
++    // pending change before observers see its completed shutdown flush.
++    closingTab?.notifyClosedTab?.();
+     Services.obs.notifyObservers(
+       /** @type {nsISupports} */ (browser),
+       NOTIFY_BROWSER_SHUTDOWN_FLUSH
+@@ -1640,8 +1643,9 @@
+           // shouldn't record the closed tab.
+           this.#onTabClose(win, tab, detail.inMultiselection);
+         }
++        const closingTab = this.#closingTabMap.get(tab.linkedBrowser.permanentKey);
+         this.#onTabRemove(win, tab);
+-        this.#notifyOfClosedObjectsChange();
++        this.#notifyOfClosedObjectsChange(closingTab);
+         break;
+       }
+       case "TabSelect":
+@@ -7348,14 +7352,25 @@
+    * Notifies observers that the list of closed tabs and/or windows has changed.
+    * Waits a tick to allow SessionStorage a chance to register the change.
+    */
+-  #notifyOfClosedObjectsChange() {
++  #notifyOfClosedObjectsChange(closingTab = null) {
+     if (!this.#closedObjectsChanged) {
+       return;
+     }
+     this.#closedObjectsChanged = false;
+-    lazy.setTimeout(() => {
++    const notify = () => {
++      if (closingTab) {
++        delete closingTab.notifyClosedTab;
++      }
+       Services.obs.notifyObservers(null, NOTIFY_CLOSED_OBJECTS_CHANGED);
+-    }, 0);
++    };
++    if (closingTab) {
++      // Both paths consume the same callback. Keep the timer for tabs
++      // that never send a final update, including discarded tabs.
++      closingTab.notifyClosedTab = notify;
++      lazy.setTimeout(() => closingTab.notifyClosedTab?.(), 0);
++    } else {
++      lazy.setTimeout(notify, 0);
++    }
+   }
+
+   /**

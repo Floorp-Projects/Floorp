@@ -27,6 +27,7 @@ import {
 import { getFaviconURLForPanel } from "../utils/favicon-getter";
 import type { CPanelSidebar } from "./panel-sidebar";
 import {
+  isPanelSidebarHoverPreview,
   isPanelSidebarVisible,
   panelSidebarData,
   selectedPanelId,
@@ -143,7 +144,9 @@ export function PanelSidebarButton(props: {
               saveCount(liveCount);
             }
           }
-        } else if (supportedDocument && viewing) {
+        } else if (
+          supportedDocument && viewing && !isPanelSidebarHoverPreview()
+        ) {
           awaitingLiveCount = false;
           saveCount("");
         }

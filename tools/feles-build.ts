@@ -23,8 +23,7 @@ import { Logger } from "./src/utils.ts";
 const logger = new Logger("feles-build");
 
 /**
- * Parse the optional `--port-offset <n|auto>` argument from feles-build argv
- * (FDH Gate 2 task 2-B). `auto` probes the smallest free admissible offset.
+ * Parse the optional `--port-offset <n|auto>` argument. `auto` probes the smallest free admissible offset.
  * Without the flag the offset is 0 and every port/pref write stays
  * byte-identical to the pre-offset behavior.
  */
@@ -86,7 +85,7 @@ async function runDev(portOffset = 0): Promise<void> {
   }
 
   // Initial setup
-  // Prefer the Debug FTP channel. Allow the locked Release runtime when the
+  // Prefer the Daily Debug prerelease. Allow the locked Release runtime when the
   // latest Debug runtime is incompatible with this checkout's patches.
   await Initializer.run({
     distribution: Deno.env.get("FLOORP_DEV_RUNTIME_DISTRIBUTION") === "release"
@@ -94,8 +93,7 @@ async function runDev(portOffset = 0): Promise<void> {
       : "debug",
   });
   CustomAppIcons.run();
-  // A packaged Debug Runtime has no moz-src; `fdh task prepare` records
-  // FLOORP_SKIP_PATCHER=1 so the local loop can start without aborting.
+  // Packaged Debug Runtime builds can start without a moz-src checkout.
   if (Deno.env.get("FLOORP_SKIP_PATCHER") !== "1") Patcher.run("apply");
   Pref.run();
   Symlinker.run();
@@ -170,15 +168,14 @@ async function runStage(
   // Initial setup
   await Initializer.run();
   CustomAppIcons.run();
-  // A packaged Debug Runtime has no moz-src; `fdh task prepare` records
-  // FLOORP_SKIP_PATCHER=1 so the local loop can start without aborting.
+  // Packaged Debug Runtime builds can start without a moz-src checkout.
   if (Deno.env.get("FLOORP_SKIP_PATCHER") !== "1") Patcher.run("apply");
   Pref.run();
   Symlinker.run();
 
-  // Build production assets
+  // Build packaged assets with a stage startup marker for profile isolation.
   const buildid2 = Update.generateUuidV7();
-  await Builder.run("production", buildid2);
+  await Builder.run("stage", buildid2);
 
   // Inject manifests but keep dev-style directory so dev servers and browser use the built assets
   Injector.run("stage");
@@ -236,8 +233,7 @@ async function runTest(
   // Initial setup
   await Initializer.run();
   CustomAppIcons.run();
-  // A packaged Debug Runtime has no moz-src; `fdh task prepare` records
-  // FLOORP_SKIP_PATCHER=1 so the local loop can start without aborting.
+  // Packaged Debug Runtime builds can start without a moz-src checkout.
   if (Deno.env.get("FLOORP_SKIP_PATCHER") !== "1") Patcher.run("apply");
   Pref.run();
   Symlinker.run();
@@ -269,6 +265,7 @@ async function runTest(
       BrowserLauncher.run({
         marionette: true,
         ownLinuxSession: ownNativeSession,
+        env: { FLOORP_DISABLE_REMOTE_NOTIFICATIONS: "1" },
       }).catch((e: unknown) => {
         logger.error(
           `Browser launcher failed: ${e instanceof Error ? e.message : e}`,

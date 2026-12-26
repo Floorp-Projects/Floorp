@@ -11,7 +11,7 @@ import {
 import type { DevProcessInfo } from "./dev_process_types.ts";
 
 async function withCommandOutput(
-  output: (cmd: string, args: string[]) => string,
+  output: (cmd: string, args: string[], env: Record<string, string>) => string,
   run: () => Promise<void>,
 ): Promise<void> {
   const original = Object.getOwnPropertyDescriptor(Deno, "Command");
@@ -24,7 +24,7 @@ async function withCommandOutput(
         code: 0,
         signal: null,
         stdout: new TextEncoder().encode(
-          output(this.cmd, this.options.args ?? []),
+          output(this.cmd, this.options.args ?? [], this.options.env ?? {}),
         ),
         stderr: new Uint8Array(),
       });
@@ -54,7 +54,8 @@ const process: DevProcessInfo = {
 function snapshotOutput(_cmd: string, args: string[]): string {
   if (Deno.build.os === "windows") return JSON.stringify([process]);
   if (args.includes("pid=,comm=")) return `${process.pid} deno`;
-  return `${process.pid} ${process.ppid} ${process.startTime} ${process.commandLine}`;
+  // ps -o pid=,ppid=,pgid=,lstart=,args= (the group id is the pid here).
+  return `${process.pid} ${process.ppid} ${process.pid} ${process.startTime} ${process.commandLine}`;
 }
 
 Deno.test("process recorder writes identity atomically and preserves orphan records", async () => {
@@ -97,6 +98,38 @@ Deno.test("process reader tolerates a missing checkout registry", async () => {
     await Deno.remove(directory, { recursive: true });
   }
 });
+
+Deno.test(
+  "macOS process snapshots preserve Unicode paths and the start time format",
+  {
+    ignore: Deno.build.os !== "darwin",
+  },
+  async () => {
+    const commandLine = "/Applications/Floorp.app/floorp -profile /tmp/検証 😺";
+    const legacyLine = "/Applications/Floorp.app/floorp -profile /tmp/escaped";
+    await withCommandOutput((cmd, args, env) => {
+      assertEquals(cmd, "ps");
+      const unicode = env.LC_ALL !== "C";
+      if (unicode) {
+        assertEquals(env.LC_ALL, "");
+        assertEquals(env.LC_CTYPE, "UTF-8");
+        assertEquals(env.LC_TIME, "C");
+      }
+      if (args.includes("pid=,comm=")) return `${process.pid} floorp`;
+      const argsDisplay = unicode ? commandLine : legacyLine;
+      return `${process.pid} 1 ${process.pid} ${process.startTime} ${argsDisplay}`;
+    }, async () => {
+      const [legacy] = await listDevProcesses(process.pid);
+      const [snapshot] = await listDevProcesses(process.pid, {
+        unicodeArguments: true,
+      });
+      assertEquals(legacy.commandLine, legacyLine);
+      assertEquals(snapshot.commandLine, commandLine);
+      assertEquals(legacy.startTime, process.startTime);
+      assertEquals(snapshot.startTime, process.startTime);
+    });
+  },
+);
 
 Deno.test(
   "Windows process snapshot handles zero and one entries and rejects malformed data",

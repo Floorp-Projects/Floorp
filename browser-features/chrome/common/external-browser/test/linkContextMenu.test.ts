@@ -224,6 +224,25 @@ async function testLinkContextMenuHasLabelAttribute(): Promise<void> {
   }
 }
 
+async function testLinkContextMenuHasAccessKey(): Promise<void> {
+  cleanupDOM();
+  createMockContentAreaContextMenu();
+
+  try {
+    const mod = await import("../link-context-menu.tsx");
+    createLinkContextMenu(mod);
+
+    const menu = document!.getElementById(MENU_ID);
+    assertEquals(
+      menu?.getAttribute("accesskey"),
+      "E",
+      "external-browser menu needs an access key in the native context menu",
+    );
+  } finally {
+    cleanupDOM();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Tests: ExternalBrowserLinkContextMenu — DOM hierarchy
 // ---------------------------------------------------------------------------
@@ -883,6 +902,10 @@ const tests: TestCase[] = [
   },
 
   // Menu structure
+  {
+    name: "link context menu has access key",
+    fn: testLinkContextMenuHasAccessKey,
+  },
   {
     name: "link context menu has menupopup child",
     fn: testLinkContextMenuHasMenupopupChild,

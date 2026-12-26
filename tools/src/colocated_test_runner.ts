@@ -45,6 +45,7 @@ const TEST_RUN_ID_PREF = "nora.tests.run_id";
 const TEST_CONTROL_FILE = "nora-tests-control.json";
 const TEST_CONTROL_SCHEMA_VERSION = 1;
 const MAX_TEST_EXECUTION_TIMEOUT_MS = 1_800_000;
+const MAX_COLLECTION_TIMEOUT_MS = 3_600_000;
 const DEFAULT_TEST_COLLECTION_TIMEOUT_MS = MAX_TEST_EXECUTION_TIMEOUT_MS;
 const DEFAULT_AUTOSTART_READY_TIMEOUT_MS = MAX_TEST_EXECUTION_TIMEOUT_MS;
 const AUTOSTART_POLL_INTERVAL_MS = 1_000;
@@ -68,7 +69,7 @@ Options:
   --near, -n <path>              Run tests near a directory or source file
   --list, -l                     List resolved targets without executing
   --layer <all|chrome|esm|pages> Filter by test layer (default: all)
-  --timeout-ms <ms>              Browser result collection timeout (default/max: 1800000)
+  --timeout-ms <ms>              Browser result collection timeout (default: 1800000, max: 3600000)
   --startup-timeout-ms <ms>      Auto-start browser ready timeout (default/max: 1800000)
   --no-autostart                 Do not auto-start browser when unavailable
   --env browser                  Accepted for compatibility; host mode is not supported
@@ -365,7 +366,7 @@ export function parseOptions(args: string[]): RunnerOptions {
       parsed["timeout-ms"],
       "timeout-ms",
       DEFAULT_TEST_COLLECTION_TIMEOUT_MS,
-      MAX_TEST_EXECUTION_TIMEOUT_MS,
+      MAX_COLLECTION_TIMEOUT_MS,
     ),
     startupTimeoutMs: parsePositiveIntegerMs(
       parsed["startup-timeout-ms"],
@@ -1499,11 +1500,13 @@ export async function stopWindowsAutoStartedBrowser(
 
 function startTestBrowserProcess(): Deno.ChildProcess {
   const denoPath = Deno.execPath();
+  // Keep startup diagnostics when the hosted browser exits before connecting.
+  const output = Deno.env.get("GITHUB_ACTIONS") === "true" ? "inherit" : "null";
   return new Deno.Command(denoPath, {
     args: ["task", "feles-build", "test"],
     cwd: PROJECT_ROOT,
-    stdout: "null",
-    stderr: "null",
+    stdout: output,
+    stderr: output,
   }).spawn();
 }
 
@@ -2083,7 +2086,139 @@ export function clearBrowserTestControlPrefs(
   }
 }
 
-async function main(): Promise<number> {
+// Start a fresh browser between window-heavy backup suites on hosted Macs.
+// Every discovered file belongs to exactly one batch, including new suites.
+export function browserBatches(files: string[]): string[][] {
+  const batches = new Map<string, string[]>();
+  for (const file of files) {
+    const group = file.match(/\/workspaces\/test\/(workspacesBackupQaG\d+)/)
+      ?.[1];
+    const key = group ?? "other";
+    const batch = batches.get(key) ?? [];
+    batch.push(file);
+    batches.set(key, batch);
+  }
+  return [...batches.values()];
+}
+
+// The launcher can exit before the browser releases its Marionette port.
+// Never attach the next batch to a previous browser or kill a new listener.
+export async function waitForBatchShutdown(
+  listening: () => Promise<boolean>,
+  pause: (ms: number) => Promise<void>,
+): Promise<void> {
+  for (let elapsed = 0; elapsed < AUTOSTART_STOP_TIMEOUT_MS; elapsed += 100) {
+    if (!await listening()) return;
+    await pause(100);
+  }
+  if (await listening()) {
+    throw new Error("Previous test browser still listening");
+  }
+}
+
+// A browser result is atomic at the file boundary (runAllTests can group
+// multiple assertions). Never retry a partial collection or imported Firefox tests.
+export function exactCollection(
+  collection: BrowserTestCollection,
+  targets: string[],
+): boolean {
+  const exact = (paths: string[]) => {
+    const actual = new Set(paths.map(normalizeBrowserResultPath));
+    return paths.length === targets.length && actual.size === targets.length &&
+      targets.every((file) => actual.has(file));
+  };
+  return targets.length > 0 && new Set(targets).size === targets.length &&
+    !collection.aborted && !collection.abortReason &&
+    exact(collection.discoveredFiles) &&
+    exact(collection.results.map((r) => r.file)) &&
+    collection.results.every((result) =>
+      typeof result.ok === "boolean" && !result.timedOut
+    );
+}
+export function retryFiles(
+  collection: BrowserTestCollection,
+  targets: string[],
+): string[] {
+  if (!exactCollection(collection, targets)) return [];
+  const failed: string[] = [];
+  for (const result of collection.results) {
+    if (result.ok) continue;
+    const file = normalizeBrowserResultPath(result.file);
+    if (
+      result.source || !file.startsWith("browser-features/") ||
+      !["runAllTests", "mozillaTasks"].includes(result.mode)
+    ) return [];
+    failed.push(file);
+  }
+  return failed;
+}
+
+// 75 is private to the CI launcher. Any collection, teardown or log error
+// returns 1 instead. The second execution never receives a retry budget.
+const RETRY = 75;
+export async function runWithRetry(
+  files: string[],
+  rotate: () => Promise<void>,
+  run: (files: string[]) => Promise<number>,
+  recovered: (file: string) => void,
+): Promise<number> {
+  if (!files.length) return 1;
+  await rotate();
+  if (await run(files) !== 0) return 1;
+  for (const file of files) recovered(file);
+  return 0;
+}
+
+export async function rotateTestProfile(
+  profile: string,
+  listening: () => Promise<boolean>,
+) {
+  await waitForBatchShutdown(listening, sleep);
+  const archive = await Deno.makeTempDir({
+    dir: path.dirname(profile),
+    prefix: "retry-",
+  });
+  await Deno.rename(profile, path.join(archive, "first"));
+  await Deno.mkdir(profile);
+  return archive;
+}
+
+async function retryBrowserFiles(files: string[]) {
+  return await runWithRetry(
+    files,
+    async () => {
+      await rotateTestProfile(PATHS.profile_test, hasRunningTestBrowser);
+    },
+    (targets) =>
+      main(
+        targets.map((file) => path.join(PROJECT_ROOT, file)),
+        undefined,
+        true,
+      ),
+    reportFlaky,
+  );
+}
+
+function reportFlaky(file: string) {
+  const safe = encodeURIComponent(file).replaceAll("%2F", "/");
+  console.log(
+    "::warning::Flaky browser test passed on one fresh-profile retry: " + safe,
+  );
+  const summary = Deno.env.get("GITHUB_STEP_SUMMARY");
+  if (summary) {
+    Deno.writeTextFileSync(
+      summary,
+      "- Flaky browser test recovered on retry: " + safe + "\n",
+      { append: true },
+    );
+  }
+}
+
+async function main(
+  batch?: string[],
+  retry?: string[],
+  retrying = false,
+): Promise<number> {
   const startedAt = new Date();
   const logLines: string[] = [];
   const logFilePath = path.join(
@@ -2115,6 +2250,7 @@ async function main(): Promise<number> {
 
   logLines.push(`[META] startedAt=${startedAt.toISOString()}`);
   logLines.push(`[META] args=${JSON.stringify(Deno.args)}`);
+  if (retrying) logLines.push("[META] retry=true");
 
   try {
     let options: RunnerOptions;
@@ -2131,7 +2267,11 @@ async function main(): Promise<number> {
       return exitCode;
     }
 
-    const runDeadlineMs = Date.now() + MAX_TEST_EXECUTION_TIMEOUT_MS;
+    const overallTimeoutMs = Math.max(
+      MAX_TEST_EXECUTION_TIMEOUT_MS,
+      options.timeoutMs,
+    );
+    const runDeadlineMs = Date.now() + overallTimeoutMs;
     const resolveStageTimeoutMs = (
       requestedMs: number,
       stageName: string,
@@ -2139,7 +2279,7 @@ async function main(): Promise<number> {
       const remainingMs = runDeadlineMs - Date.now();
       if (remainingMs <= 0) {
         throw new Error(
-          `Overall test execution exceeded ${MAX_TEST_EXECUTION_TIMEOUT_MS}ms before ${stageName}.`,
+          `Overall test execution exceeded ${overallTimeoutMs}ms before ${stageName}.`,
         );
       }
       return Math.min(requestedMs, remainingMs);
@@ -2153,11 +2293,11 @@ async function main(): Promise<number> {
     );
     writeLine(
       "INFO",
-      `Configured timeouts: collection=${options.timeoutMs}ms, startup=${options.startupTimeoutMs}ms, overall-cap=${MAX_TEST_EXECUTION_TIMEOUT_MS}ms`,
+      `Configured timeouts: collection=${options.timeoutMs}ms, startup=${options.startupTimeoutMs}ms, overall-cap=${overallTimeoutMs}ms`,
     );
     writeSection("Discovered Test Targets");
 
-    let testFiles = discoverBrowserTests();
+    let testFiles = batch ?? discoverBrowserTests();
     testFiles = filterByLayer(testFiles, options.layer);
     if (options.near) {
       testFiles = filterNear(testFiles, options.near);
@@ -2184,7 +2324,8 @@ async function main(): Promise<number> {
     writeLine("INFO", "Waiting for browser test results via prefs file...");
 
     const runningBeforeConnect = await hasRunningTestBrowser();
-    const scopedRun = options.near !== undefined || options.layer !== "all";
+    const scopedRun = batch !== undefined || options.near !== undefined ||
+      options.layer !== "all";
     if (runningBeforeConnect && scopedRun) {
       writeLine(
         "ERROR",
@@ -2287,6 +2428,11 @@ async function main(): Promise<number> {
         resolveStageTimeoutMs(options.timeoutMs, "browser test collection"),
         runId,
       );
+      if (retrying && !exactCollection(browserCollection, targetRels)) {
+        throw new Error(
+          "Retry did not return exactly the requested browser files",
+        );
+      }
       const browserResults = browserCollection.results;
       const results = filterBrowserResults(browserResults, targetRels);
       const missingTargets = browserCollection.aborted
@@ -2428,8 +2574,23 @@ async function main(): Promise<number> {
           `Downloaded Firefox coverage: ${downloadedResults.length} file(s), ${downloadedTasks.length} task(s), ${passedDownloadedTasks} passed`,
         );
       }
+      if (batch && passed !== batch.length) {
+        writeLine(
+          "ERROR",
+          `Expected ${batch.length} passing files, got ${passed}`,
+        );
+        exitCode = 1;
+      }
       if (failed > 0) {
         exitCode = 1;
+        if (
+          retry && ownedRunId && !missingTargets.length &&
+          !unexpectedBrowserTargets.length &&
+          !unknownAliasResults.length
+        ) {
+          retry.push(...retryFiles(browserCollection, targetRels));
+          if (retry.length) exitCode = RETRY;
+        }
       }
     } catch (error) {
       writeLine(
@@ -2449,7 +2610,10 @@ async function main(): Promise<number> {
     try {
       await stopPageTestServers?.();
     } catch (error) {
-      writeLine("ERROR", `Failed to stop UI test servers: ${errorToMessage(error)}`);
+      writeLine(
+        "ERROR",
+        `Failed to stop UI test servers: ${errorToMessage(error)}`,
+      );
       exitCode = 1;
     }
     if (autoStartedBrowser) {
@@ -2512,6 +2676,100 @@ async function main(): Promise<number> {
 }
 
 if (import.meta.main) {
-  const exitCode = await main();
-  Deno.exit(exitCode);
+  if (Deno.env.get("FLOORP_ISOLATE_WINDOW_TESTS") === "1") {
+    const options = parseOptions(Deno.args);
+    if (
+      !options.autoStart || options.near || options.layer !== "all" ||
+      options.listOnly || options.help
+    ) {
+      throw new Error("Window isolation requires a full auto-started run");
+    }
+    const files = discoverBrowserTests();
+    if (!files.length) throw new Error("Empty browser test discovery");
+    // Each hosted batch owns a fresh profile. Refuse to move an existing
+    // developer profile, even when isolation is requested locally.
+    const profileRoot = path.dirname(PATHS.profile_test);
+    await Deno.mkdir(profileRoot, { recursive: true });
+    await Deno.mkdir(PATHS.profile_test);
+    const archive = await Deno.makeTempDir({
+      dir: profileRoot,
+      prefix: "batches-",
+    });
+    const batches = browserBatches(files);
+    let failed = false;
+    for (const [index, batch] of batches.entries()) {
+      console.log(
+        `Browser batch ${index + 1}/${batches.length}: ${batch.length} files`,
+      );
+      if (index > 0) {
+        await waitForBatchShutdown(hasRunningTestBrowser, sleep);
+        await Deno.rename(
+          PATHS.profile_test,
+          path.join(archive, String(index)),
+        );
+        await Deno.mkdir(PATHS.profile_test);
+      }
+      const retry: string[] = [];
+      const code = await main(
+        batch,
+        Deno.env.get("GITHUB_ACTIONS") === "true" ? retry : undefined,
+      );
+      if (code === RETRY) {
+        if (await retryBrowserFiles(retry)) failed = true;
+      } else if (code !== 0) failed = true;
+    }
+    if (failed) Deno.exit(1);
+    console.log(
+      `All ${files.length} browser files passed across ${batches.length} batches`,
+    );
+  } else if (
+    Deno.env.get("GITHUB_ACTIONS") === "true" && Deno.env.get("FLOORP_CI_RETRY")
+  ) {
+    const mode = Deno.env.get("FLOORP_CI_RETRY");
+    const options = parseOptions(Deno.args);
+    if (
+      options.near || options.listOnly || options.help ||
+      options.layer !== "all"
+    ) throw new Error("Expected a full CI run");
+    // Linux owns its browser outside this runner until the gesture checks
+    // finish. Hand off once, after teardown, using a job-specific manifest.
+    const manifest = path.join(
+      TEST_LOG_DIR,
+      "retry-" + Deno.env.get("GITHUB_RUN_ID") + "-" +
+        Deno.env.get("GITHUB_RUN_ATTEMPT") + ".json",
+    );
+    if (mode === "collect" && !options.autoStart) {
+      try {
+        await Deno.remove(path.join(TEST_LOG_DIR, "first-attempt.log"));
+      } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+      }
+      const retry: string[] = [];
+      const code = await main(undefined, retry);
+      if (code === RETRY) {
+        await Deno.writeTextFile(manifest, JSON.stringify(retry), {
+          createNew: true,
+        });
+      }
+      Deno.exit(code);
+    }
+    if (mode !== "resume" || !options.autoStart) {
+      throw new Error("Unexpected CI retry mode");
+    }
+    const files = JSON.parse(await Deno.readTextFile(manifest));
+    const known = new Set(discoverBrowserTests().map(relPath));
+    if (
+      !Array.isArray(files) || !files.length ||
+      files.length !== new Set(files).size ||
+      !files.every((f) => known.has(f) && f.startsWith("browser-features/"))
+    ) throw new Error("Invalid retry targets");
+    await Deno.remove(manifest);
+    await Deno.rename(
+      path.join(TEST_LOG_DIR, "latest.log"),
+      path.join(TEST_LOG_DIR, "first-attempt.log"),
+    );
+    Deno.exit(await retryBrowserFiles(files));
+  } else {
+    Deno.exit(await main());
+  }
 }

@@ -3,6 +3,19 @@ import type {
   TProgressiveWebAppFormData,
   TProgressiveWebAppObject,
 } from "@/types/pref.ts";
+import type { PwaBridge } from "./types.ts";
+
+const bridge = globalThis as typeof globalThis & PwaBridge;
+
+export function hasPwaContainers() {
+  return typeof bridge.NRGetContainers === "function";
+}
+
+function requireConfirmation(result: unknown) {
+  if (result !== "ok") {
+    throw new Error(typeof result === "string" ? result : "unconfirmed");
+  }
+}
 
 export async function savePwaSettings(
   settings: TProgressiveWebAppFormData,
@@ -36,7 +49,7 @@ export async function getPwaSettings(): Promise<TProgressiveWebAppFormData> {
 export function getInstalledApps(): Promise<TProgressiveWebAppObject> {
   return new Promise((resolve, _reject) => {
     try {
-      globalThis.NRGetInstalledApps((installedApps: string) => {
+      bridge.NRGetInstalledApps((installedApps: string) => {
         if (!installedApps) {
           resolve({});
           return;
@@ -57,13 +70,11 @@ export function getInstalledApps(): Promise<TProgressiveWebAppObject> {
 }
 
 export async function renamePwaApp(id: string, newName: string): Promise<void> {
-  const result: unknown = await globalThis.NRRenameSsb(id, newName);
-  if (typeof result === "string" && result !== "ok") throw new Error(result);
+  requireConfirmation(await bridge.NRRenameSsb(id, newName));
 }
 
 export async function uninstallPwaApp(id: string): Promise<void> {
-  const result: unknown = await globalThis.NRUninstallSsb(id);
-  if (typeof result === "string" && result !== "ok") throw new Error(result);
+  requireConfirmation(await bridge.NRUninstallSsb(id));
 }
 
 export type Container = {
@@ -75,11 +86,11 @@ export type Container = {
 export function getContainers(): Promise<Container[]> {
   return new Promise((resolve, _reject) => {
     try {
-      if (typeof globalThis.NRGetContainers !== "function") {
+      if (typeof bridge.NRGetContainers !== "function") {
         resolve([]);
         return;
       }
-      globalThis.NRGetContainers((containersJson: string) => {
+      bridge.NRGetContainers((containersJson: string) => {
         try {
           resolve(JSON.parse(containersJson));
         } catch (e) {
@@ -101,6 +112,5 @@ export async function setSsbContainer(
   id: string,
   userContextId: number,
 ): Promise<void> {
-  const result: unknown = await globalThis.NRSetSsbContainer(id, userContextId);
-  if (typeof result === "string" && result !== "ok") throw new Error(result);
+  requireConfirmation(await bridge.NRSetSsbContainer?.(id, userContextId));
 }

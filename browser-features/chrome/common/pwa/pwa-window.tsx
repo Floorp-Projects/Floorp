@@ -98,10 +98,21 @@ export class PwaWindowSupport {
       await this.setupContainerVisual();
     }
     this.disableUrlbarInteractions();
+    // Initialization — including any synchronous container migration — is
+    // complete. The launch path in the runner module waits for this marker
+    // before starting the initial navigation, which makes the launch path
+    // the single owner of that navigation even when migration replaced the
+    // original tab with a container one.
+    document?.documentElement?.setAttribute("floorp-ssb-init-done", "true");
   }
 
   private initializeWindow(): void {
     globalThis.floorpSsbWindow = true;
+    // Structural PWA marker for navigation enforcement. Web panels also carry
+    // the taskbartab attribute, so enforcement cannot use it; this marker is
+    // only ever set here, and it is stamped before setupTabs can run the
+    // container migration that may navigate.
+    document?.documentElement?.setAttribute("floorp-ssb-window", "true");
     this.configureTitlebarBehavior();
     this.configureViewSource();
     createRootHMR(() => {
@@ -206,7 +217,9 @@ export class PwaWindowSupport {
   ): Promise<void> {
     document?.getElementById("ssb-container-toolbar")?.remove();
 
-    const allIndicators = document?.querySelectorAll("#ssb-container-indicator");
+    const allIndicators = document?.querySelectorAll(
+      "#ssb-container-indicator",
+    );
     if (allIndicators && allIndicators.length > 1) {
       for (let i = 1; i < allIndicators.length; i++) {
         allIndicators[i].remove();
@@ -310,6 +323,11 @@ export class PwaWindowSupport {
 
     for (const tab of tabsToMigrate) {
       const browser = globalThis.gBrowser.getBrowserForTab(tab);
+      // Copy the current URL only. The initial navigation is exclusively
+      // owned by the launch path in the runner module, which waits for
+      // initialization (this migration included) to complete before
+      // loading the start URL into whatever browser is selected then;
+      // starting the URL here as well would duplicate the request.
       const url = browser?.currentURI?.spec ?? "about:blank";
 
       const newTab = globalThis.gBrowser.addTrustedTab(url, {

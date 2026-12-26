@@ -25,7 +25,7 @@
   display: none !important;
 }
 
-#floorp-tabbar-window-manage-container {
+#nav-bar > #floorp-tabbar-window-manage-container {
   display: flex !important;
   visibility: visible !important;
 }

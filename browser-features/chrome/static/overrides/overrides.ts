@@ -34,13 +34,18 @@ export class Overrides {
     for (const modulePath of this.loadedModules) {
       const moduleName = modulePath.replace("./", "").replace("/index.ts", "");
       if (modules.override[moduleName]) {
-        (async () => {
-          (
-            (await modules.override[moduleName]()) as {
-              overrides?: (typeof Function)[];
-            }
-          ).overrides?.forEach((override) => override());
-        })();
+        void (async () => {
+          const { overrides } = await modules.override[moduleName]() as {
+            overrides?: Array<() => void>;
+          };
+          if (!globalThis.closed) {
+            overrides?.forEach((override) => override());
+          }
+        })().catch((error: unknown) => {
+          if (!globalThis.closed) {
+            console.error("[Overrides] Failed to load", moduleName, error);
+          }
+        });
       }
     }
   }

@@ -56,6 +56,96 @@ function remapFlexRatiosToOrder(
 
 // Track active drag cleanup so clearSplitHandles can abort in-progress drags
 let activeDragCleanup: (() => void) | null = null;
+let nativeSplitter: {
+  panelIds: readonly [string, string];
+  cleanup: () => void;
+} | null = null;
+const MIN_PANE_SIZE = 140;
+
+export function hasNativeHorizontalSplitter(
+  panelIds: readonly string[],
+): boolean {
+  return nativeSplitter !== null && panelIds.length === 2 &&
+    nativeSplitter.panelIds[0] === panelIds[0] &&
+    nativeSplitter.panelIds[1] === panelIds[1];
+}
+
+function setupNativeHorizontalSplitter(
+  tabpanels: Element,
+  panelIds: string[],
+  firstRatio: number,
+): void {
+  const splitter = tabpanels.querySelector<HTMLElement>(
+    ":scope > .split-view-splitter",
+  );
+  const [first, second] = panelIds.map((id) => document.getElementById(id));
+  if (!splitter || !first || !second) return;
+
+  const clearWidths = () => {
+    for (const panel of [first, second]) {
+      panel.removeAttribute("width");
+      panel.style.removeProperty("width");
+    }
+  };
+  const availableWidth = () =>
+    first.getBoundingClientRect().width + second.getBoundingClientRect().width;
+  const clampWidth = (width: number, total: number) => {
+    const min = Math.min(MIN_PANE_SIZE, total / 2);
+    return Math.max(min, Math.min(width, total - min));
+  };
+  const restoreWidth = (total: number) => {
+    if (total <= 0) return;
+    const width = Math.round(clampWidth(total * firstRatio, total));
+    first.setAttribute("width", String(width));
+    first.style.setProperty("width", `${width}px`);
+  };
+
+  let restoreFrame: number | undefined;
+  const cancelRestore = () => {
+    if (restoreFrame !== undefined) {
+      cancelAnimationFrame(restoreFrame);
+      restoreFrame = undefined;
+    }
+  };
+  const onResize = () => {
+    cancelRestore();
+    // Gecko sets this width before dispatching command. The CSS width
+    // transition can still be running when we save the completed resize.
+    const width = Number(first.getAttribute("width"));
+    const total = availableWidth();
+    if (!(width > 0 && total > 0)) return;
+    const ratio = clampWidth(width, total) / total;
+    persistPaneSizesForPanelIds(panelIds, {
+      ...resolvePaneSizesForPanelIds(panelIds),
+      flexRatios: [ratio, 1 - ratio],
+    });
+  };
+
+  clearWidths();
+  splitter.style.setProperty("--splitter-order", "1");
+  splitter.addEventListener("command", onResize);
+  nativeSplitter = {
+    panelIds: [first.id, second.id],
+    cleanup: () => {
+      cancelRestore();
+      splitter.removeEventListener("command", onResize);
+      splitter.style.removeProperty("--splitter-order");
+      clearWidths();
+    },
+  };
+
+  if (firstRatio !== 0.5) {
+    const total = availableWidth();
+    if (total > 0) {
+      restoreWidth(total);
+    } else {
+      restoreFrame = requestAnimationFrame(() => {
+        restoreFrame = undefined;
+        restoreWidth(availableWidth());
+      });
+    }
+  }
+}
 
 function getTabpanels(): Element | null {
   return document?.getElementById("tabbrowser-tabpanels") ?? null;
@@ -68,10 +158,14 @@ export function clearSplitHandles(): void {
     activeDragCleanup = null;
   }
 
+  nativeSplitter?.cleanup();
+  nativeSplitter = null;
+
   const tabpanels = getTabpanels();
   if (!tabpanels) return;
+  tabpanels.removeAttribute("data-floorp-native-splitter");
   const handles = tabpanels.querySelectorAll(
-    ".floorp-split-handle, .floorp-grid-handle, .split-view-splitter",
+    ".floorp-split-handle, .floorp-grid-handle",
   );
   log.debug(`[clearSplitHandles] removing ${handles.length} handle(s)`);
   for (const handle of handles) {
@@ -133,17 +227,31 @@ export function insertFlexHandles(
     }]`,
   );
 
+  // Two side-by-side panes keep Firefox's keyboard-accessible splitter.
+  const useNativeSplitter = orientation === "horizontal" &&
+    orderedIds.length === 2;
+  if (useNativeSplitter) {
+    tabpanels.setAttribute("data-floorp-native-splitter", "true");
+  }
+
   for (let i = 0; i < orderedIds.length; i++) {
     const panelEl = document?.getElementById(orderedIds[i]!) as
       | HTMLElement
       | null;
     if (panelEl) {
-      panelEl.style.setProperty("flex", `${ratios[i]} 1 0%`);
+      if (!useNativeSplitter) {
+        panelEl.style.setProperty("flex", `${ratios[i]} 1 0%`);
+      }
       // DOM order of tabpanels children can stay creation order; match tabs.
       panelEl.style.setProperty("order", String(2 * i));
     } else {
       log.warn(`[insertFlexHandles] panel element not found: ${orderedIds[i]}`);
     }
+  }
+
+  if (useNativeSplitter) {
+    setupNativeHorizontalSplitter(tabpanels, orderedIds, ratios[0]!);
+    return;
   }
 
   for (let i = 0; i < orderedIds.length - 1; i++) {
@@ -350,7 +458,6 @@ function onFlexHandleMouseDown(
   const startAfter = isHorizontal ? afterRect.width : afterRect.height;
   const totalSize = startBefore + startAfter;
 
-  const minPaneSize = 140;
   let frameRequested = false;
   let pendingBefore = startBefore;
   let pendingAfter = startAfter;
@@ -367,8 +474,8 @@ function onFlexHandleMouseDown(
     const currentPos = isHorizontal ? e.clientX : e.clientY;
     const delta = currentPos - startPos;
     const newBefore = Math.max(
-      minPaneSize,
-      Math.min(startBefore + delta, totalSize - minPaneSize),
+      MIN_PANE_SIZE,
+      Math.min(startBefore + delta, totalSize - MIN_PANE_SIZE),
     );
     const newAfter = totalSize - newBefore;
     pendingBefore = newBefore;

@@ -37,6 +37,7 @@ export function installBridge() {
       PREF_BOOL: 128,
       PREF_INT: 64,
       PREF_STRING: 32,
+      PREF_INVALID: 0,
       getPrefType: (key: string) => {
         if (key === faults.read) throw new Error("Injected read failure");
         const type = typeof prefs.get(key);
@@ -139,6 +140,41 @@ export async function input(selector: string, value: string) {
   const target = element<HTMLInputElement | HTMLSelectElement>(selector);
   assert(!target.matches(":disabled"), `Disabled: ${selector}`);
   target.focus();
+  await dispatchEdit(target, value);
+}
+
+/** Exercise blur-committed inputs through one mounted, focused control. */
+export async function inputAndBlur(selector: string, value: string) {
+  await until(
+    () => document.querySelector(`${selector}:enabled`),
+    `${selector} not enabled`,
+    15_000,
+  );
+  const field = element<HTMLInputElement>(selector);
+  field.focus();
+  // Let the control finish its focus transition before changing the draft.
+  await pause();
+  await until(
+    () => field.isConnected && document.activeElement === field,
+    `${selector} not focused`,
+  );
+  await dispatchEdit(field, value);
+  assert(
+    field.isConnected && document.activeElement === field,
+    `${selector} lost focus during input`,
+  );
+  assert(
+    field.value === value,
+    `${selector} unexpected draft before blur: ${field.value}`,
+  );
+  field.blur();
+  return field;
+}
+
+async function dispatchEdit(
+  target: HTMLInputElement | HTMLSelectElement,
+  value: string,
+) {
   const prototype = target instanceof HTMLSelectElement
     ? HTMLSelectElement.prototype
     : HTMLInputElement.prototype;
@@ -215,14 +251,25 @@ export async function runFixture(url: string) {
       triggeringPrincipal: host.Services.scriptSecurityManager
         .getSystemPrincipal(),
     });
-    await until(
-      () => {
-        manager.sendAsyncMessage(request);
-        return serializedReport?.includes('"status":"done"');
-      },
-      "UI fixture did not finish",
-      110000,
-    );
+    try {
+      await until(
+        () => {
+          manager.sendAsyncMessage(request);
+          return serializedReport?.includes('"status":"done"');
+        },
+        "UI fixture did not finish",
+        110000,
+      );
+    } catch (error) {
+      if (!serializedReport) throw error;
+      const partial = JSON.parse(serializedReport) as UiTestReport;
+      const last = partial.results.at(-1)?.name ?? "none";
+      const firstFailure = partial.results.find((result) => !result.ok)?.name ??
+        "none";
+      throw new Error(
+        `${error}: completed=${partial.results.length}, last=${last}, first failure=${firstFailure}`,
+      );
+    }
     const report = JSON.parse(serializedReport!) as UiTestReport;
     const failures = report.results.filter((result) => !result.ok);
     assert(report.results.length > 0, "No UI checks executed");

@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: MPL-2.0
+// @colocated-env browser
+
+import {
+  assert,
+  runTests,
+  type TestCase,
+} from "../../../test/utils/test_harness.ts";
+import type { Manifest } from "../type.ts";
+
+const { SsbRunnerUtils, PwaNavigationPolicyTestHooks } = ChromeUtils
+  .importESModule(
+    "resource://noraneko/modules/pwa/SsbCommandLineHandler.sys.mjs",
+  );
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      return true;
+    }
+    await sleep(200);
+  }
+  return predicate();
+}
+
+/**
+ * Request-counting server listening on all interfaces. The counter is the
+ * observable for enforcement: a vetoed navigation never reaches the network.
+ */
+function startCountingServer(
+  response: string,
+): {
+  port: number;
+  requests: () => number;
+  hitTimes: () => number[];
+  stop: () => void;
+} {
+  const t0 = Date.now();
+  const times: number[] = [];
+  const socket = Cc["@mozilla.org/network/server-socket;1"].createInstance(
+    Ci.nsIServerSocket,
+  );
+  socket.init(-1, false, -1);
+  let count = 0;
+  socket.asyncListen({
+    onSocketAccepted(_serv: nsIServerSocket, transport: nsISocketTransport) {
+      count++;
+      times.push(Date.now() - t0);
+      try {
+        const output = transport.openOutputStream(0, 0, 0);
+        output.write(response, response.length);
+        output.close();
+      } catch (error) {
+        console.error("[ssbNavigationEnforcement.test] server error", error);
+      }
+    },
+    onStopListening() {},
+  });
+  return {
+    port: socket.port,
+    requests: () => count,
+    hitTimes: () => times,
+    stop: () => socket.close(),
+  };
+}
+
+function makeLoopbackManifest(port: number, path = "/"): Manifest {
+  const startUrl = `http://127.0.0.1:${port}${path}`;
+  return {
+    id: `enforcement-test-${port}`,
+    name: "Enforcement Test",
+    start_url: startUrl,
+    scope: startUrl,
+    display: "standalone",
+    icons: [],
+  } as unknown as Manifest;
+}
+
+function makeExampleManifest(): Manifest {
+  return {
+    ...makeLoopbackManifest(0),
+    start_url: "https://example.com/",
+  };
+}
+
+function closeQuietly(win: Window | undefined): void {
+  try {
+    win?.close();
+  } catch {
+    // window may already be closed
+  }
+}
+
+function fakeDocumentLoadInfo(embedder: unknown): nsILoadInfo {
+  return {
+    externalContentPolicyType: Ci.nsIContentPolicy.TYPE_DOCUMENT,
+    browsingContext: { embedderElement: embedder },
+  } as unknown as nsILoadInfo;
+}
+
+/**
+ * Decision logic driven through the exported hooks with a real browser
+ * element inside an opened PWA window. The contract-registered components
+ * cannot be driven with fake load information because XPConnect type-checks
+ * component method arguments, so the logic is exercised here while the
+ * Gecko-mediated chain is covered by the real navigation tests.
+ */
+async function testPolicyLogicWithRealPwaWindow(): Promise<void> {
+  let win: Window | undefined;
+  try {
+    win = await SsbRunnerUtils.openSsbWindow(makeExampleManifest()) as Window;
+    // deno-lint-ignore no-explicit-any
+    const gBrowser = (win as any).gBrowser;
+    assert(gBrowser, "PWA window exposes gBrowser");
+    // deno-lint-ignore no-explicit-any
+    const docEl = (win as any).document?.documentElement;
+    assert(
+      !!docEl?.getAttribute?.("floorp-ssb-window"),
+      "floorp-ssb-window attribute present on PWA window document element",
+    );
+    const policy = Cc["@floorp/pwa-navigation-policy;1"].createInstance(
+      Ci.nsIContentPolicy,
+    );
+    assert(!!policy, "navigation policy instantiates by contract");
+    const fakeLoadInfo = fakeDocumentLoadInfo(gBrowser.selectedBrowser);
+    const httpUri = Services.io.newURI("http://192.0.2.1/x");
+    const httpsUri = Services.io.newURI("https://example.com/x");
+    const loopbackUri = Services.io.newURI("http://127.0.0.1/x");
+    const call = (uri: nsIURI) =>
+      PwaNavigationPolicyTestHooks.checkNavigation(uri, fakeLoadInfo) as number;
+    assert(
+      call(httpUri) === Ci.nsIContentPolicy.REJECT_REQUEST,
+      `policy rejects non-loopback HTTP (got ${call(httpUri)})`,
+    );
+    assert(
+      call(httpsUri) === Ci.nsIContentPolicy.ACCEPT,
+      "policy accepts HTTPS",
+    );
+    assert(
+      call(loopbackUri) === Ci.nsIContentPolicy.ACCEPT,
+      "policy accepts loopback HTTP",
+    );
+    const outside = PwaNavigationPolicyTestHooks.checkNavigation(
+      httpUri,
+      fakeDocumentLoadInfo(
+        (globalThis as unknown as {
+          gBrowser?: { selectedBrowser?: unknown };
+        }).gBrowser?.selectedBrowser,
+      ),
+    );
+    assert(
+      outside === Ci.nsIContentPolicy.ACCEPT,
+      "policy does not affect non-PWA windows",
+    );
+  } finally {
+    closeQuietly(win);
+  }
+}
+
+/**
+ * Redirect sink decision logic driven with a real PWA-window embedder
+ * element. The sink itself is verified to be contract-registered, which is
+ * what Gecko consults on real redirects.
+ */
+async function testRedirectSinkVetoWithRealPwaWindow(): Promise<void> {
+  let win: Window | undefined;
+  try {
+    win = await SsbRunnerUtils.openSsbWindow(makeExampleManifest()) as Window;
+    // deno-lint-ignore no-explicit-any
+    const embedder = (win as any).gBrowser?.selectedBrowser;
+    assert(embedder, "PWA window exposes a browser element");
+    const sink = Cc["@floorp/pwa-redirect-policy;1"].createInstance(
+      Ci.nsIChannelEventSink,
+    );
+    assert(!!sink, "redirect sink instantiates by contract");
+    const fakeLoadInfo = fakeDocumentLoadInfo(embedder);
+    const httpUri = Services.io.newURI("http://192.0.2.1/redirected");
+    const httpsUri = Services.io.newURI("https://example.com/redirected");
+    assert(
+      PwaNavigationPolicyTestHooks.shouldVetoRedirect(httpUri, fakeLoadInfo),
+      "redirect to non-loopback HTTP is vetoed in PWA window",
+    );
+    assert(
+      !PwaNavigationPolicyTestHooks.shouldVetoRedirect(httpsUri, fakeLoadInfo),
+      "redirect to HTTPS is allowed",
+    );
+  } finally {
+    closeQuietly(win);
+  }
+}
+
+/**
+ * Web panels also stamp taskbartab on their chrome documents, so a window
+ * carrying only that attribute must NOT be classified as a PWA: its
+ * non-loopback HTTP loads have to pass, or ordinary intranet panels break.
+ */
+function testWebPanelLikeWindowIsNotVetoed(): void {
+  const harnessDoc = (globalThis as unknown as {
+    document?: { documentElement?: Element };
+  }).document?.documentElement;
+  assert(!!harnessDoc, "harness window document element exists");
+  const hadAttr = harnessDoc.getAttribute("taskbartab");
+  harnessDoc.setAttribute("taskbartab", "panel-emulation");
+  try {
+    const embedder = (globalThis as unknown as {
+      gBrowser?: { selectedBrowser?: unknown };
+    }).gBrowser?.selectedBrowser;
+    assert(embedder, "harness window exposes a browser element");
+    assert(
+      !harnessDoc.getAttribute("floorp-ssb-window"),
+      "harness window must not carry the PWA marker",
+    );
+    const fakeLoadInfo = fakeDocumentLoadInfo(embedder);
+    const httpUri = Services.io.newURI("http://192.0.2.1/panel");
+    const verdict = PwaNavigationPolicyTestHooks.checkNavigation(
+      httpUri,
+      fakeLoadInfo,
+    );
+    assert(
+      verdict === Ci.nsIContentPolicy.ACCEPT,
+      `taskbartab-only (web-panel-like) window is not vetoed (got ${verdict})`,
+    );
+    assert(
+      !PwaNavigationPolicyTestHooks.shouldVetoRedirect(httpUri, fakeLoadInfo),
+      "redirect sink does not veto taskbartab-only windows",
+    );
+  } finally {
+    if (hadAttr === null || hadAttr === undefined) {
+      harnessDoc.removeAttribute("taskbartab");
+    } else {
+      harnessDoc.setAttribute("taskbartab", hadAttr);
+    }
+  }
+}
+
+/**
+ * Real-chain redirect test. The redirect target host is written as
+ * 127.0.0.2: outside the veto's exemption list (which covers only the
+ * literals "localhost" and "127.0.0.1"), yet routed to loopback on Linux,
+ * so the counting server observes any broken veto while a working veto
+ * leaves the target count at zero. Non-Linux platforms do not route the
+ * 127/8 block, so the reachability control is strict only on Linux.
+ *
+ * A loopback server redirects the PWA start URL to that target. The
+ * redirector count proves the redirect is actually exercised, and the
+ * harness-window control proves the target is reachable through the very
+ * same redirect, so the zero target count isolates the veto.
+ */
+async function testRealRedirectVetoedByGecko(): Promise<void> {
+  const target = startCountingServer(
+    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+  );
+  const redirector = startCountingServer(
+    `HTTP/1.1 302 Found\r\nLocation: http://127.0.0.2:${target.port}/landed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
+  );
+  let win: Window | undefined;
+  try {
+    win = await SsbRunnerUtils.openSsbWindow(
+      makeLoopbackManifest(redirector.port),
+    ) as Window;
+    assert(!!win, "PWA window opened against loopback redirect server");
+    const redirectorSawPwa = await waitForCondition(
+      () => redirector.requests() > 0,
+      8000,
+    );
+    assert(
+      redirectorSawPwa,
+      "PWA actually reaches the redirector (otherwise the veto is untested)",
+    );
+    await sleep(3000);
+    assert(
+      target.requests() === 0,
+      `redirect to non-loopback HTTP reached the target ${target.requests()} time(s), hitTimes=${
+        JSON.stringify(target.hitTimes())
+      } redirectorHitTimes=${JSON.stringify(redirector.hitTimes())}`,
+    );
+    // Control: the ordinary harness window must be able to follow the very
+    // same redirect to the target, proving reachability and that the zero
+    // count means veto rather than a generically unreachable target.
+    // deno-lint-ignore no-explicit-any
+    const harnessBrowser = (globalThis as any).gBrowser?.selectedBrowser;
+    harnessBrowser.loadURI(
+      Services.io.newURI(`http://127.0.0.1:${redirector.port}/redir`),
+      {
+        triggeringPrincipal: Services.scriptSecurityManager
+          .getSystemPrincipal(),
+      },
+    );
+    const controlReached = await waitForCondition(
+      () => target.requests() > 0,
+      8000,
+    );
+    if (Services.appinfo.OS === "Linux") {
+      assert(
+        controlReached,
+        "control navigation from non-PWA window follows the redirect to the target",
+      );
+    } else if (!controlReached) {
+      console.warn(
+        "[ssbNavigationEnforcement.test] control navigation did not reach the target; 127/8 routing is Linux-specific",
+      );
+    }
+  } finally {
+    target.stop();
+    redirector.stop();
+    closeQuietly(win);
+    try {
+      // deno-lint-ignore no-explicit-any
+      (globalThis as any).gBrowser?.selectedBrowser?.loadURI(
+        Services.io.newURI("about:blank"),
+        {
+          triggeringPrincipal: Services.scriptSecurityManager
+            .getSystemPrincipal(),
+        },
+      );
+    } catch {
+      // best effort cleanup
+    }
+  }
+}
+
+export async function runAllTests(): Promise<void> {
+  const tests: TestCase[] = [
+    {
+      name: "policy logic enforced with real PWA window embedder",
+      fn: testPolicyLogicWithRealPwaWindow,
+    },
+    {
+      name: "redirect sink vetoes non-loopback HTTP with real PWA embedder",
+      fn: testRedirectSinkVetoWithRealPwaWindow,
+    },
+    {
+      name: "taskbartab-only web-panel-like window is not vetoed",
+      fn: testWebPanelLikeWindowIsNotVetoed,
+    },
+    {
+      name: "Gecko vetoes a real redirect to non-loopback HTTP in a PWA window",
+      fn: testRealRedirectVetoedByGecko,
+    },
+  ];
+  await runTests("ssbNavigationEnforcement.test.ts", tests);
+}

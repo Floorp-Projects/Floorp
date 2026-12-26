@@ -13,13 +13,21 @@ export function Clock() {
 
   const hours = time.getHours().toString().padStart(2, "0");
   const minutes = time.getMinutes().toString().padStart(2, "0");
+  // Reuse the clock tick so an idle new tab can stop VSync between updates.
+  const colonDimmed = time.getSeconds() % 2 !== 0;
 
   return (
     <div className="bg-gray-800/50 backdrop-blur-sm rounded-lg shadow-sm p-3">
       <div className="flex items-center gap-3">
         <div className="text-2xl font-medium text-white tabular-nums tracking-wide">
           {hours}
-          <span className="animate-pulse mx-0.5">:</span>
+          <span
+            className={`mx-0.5 ${
+              colonDimmed ? "opacity-50 motion-reduce:opacity-100" : ""
+            }`}
+          >
+            :
+          </span>
           {minutes}
         </div>
         <div className="flex flex-col text-right">

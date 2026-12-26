@@ -1,8 +1,31 @@
-import { launchDevPorts } from "./dev_port_offset.ts";
-
-/** Launch-local dev port resolver (FDH Gate 2 task 2-B): dev URLs of this
- * launch resolve to the ports actually served. */
-const launchDevPort = launchDevPorts();
+/**
+ * Dev-mode-only settings page URL builder.
+ *
+ * NOTE: this file is loaded through Services.scriptloader.loadSubScript as a
+ * CLASSIC script (see NRAboutPreferencesChild). Any static `import` at top
+ * level is a SyntaxError in a classic script, which kills the whole file and
+ * nothing gets injected into about:preferences. The tsdown multi-entry build
+ * extracts modules shared with chrome_root.ts into separate chunks, so even
+ * a single static import of a shared module breaks everything. Keep this
+ * file free of static imports.
+ *
+ * The logic below mirrors devPort()/devHttpOrigin() for the "settings" entry
+ * of libs/shared/dev-ports/defines.ts (base port 5183 + launch offset), used
+ * only in dev-mode click handlers. If the dev port table changes, update the
+ * base port here as well.
+ */
+function devSettingsUrl(pathname: string): string {
+  let offset = 0;
+  try {
+    const value = Services.prefs.getIntPref("nora.dev.port_offset", 0);
+    if (Number.isInteger(value) && value >= 0) {
+      offset = value;
+    }
+  } catch {
+    // pref unavailable; fall back to the base port
+  }
+  return `http://localhost:${5183 + offset}${pathname}`;
+}
 
 interface FirefoxWindow extends Window {
   gBrowser: {
@@ -66,6 +89,7 @@ type FloorpHubWarningTexts = {
 type I18NextLike = {
   isInitialized: boolean;
   on(event: string, callback: () => void): void;
+  off(event: string, callback: () => void): void;
   t(key: string, options?: Record<string, unknown>): string | string[];
 };
 
@@ -164,6 +188,7 @@ let i18nUtilsInstance:
   | {
     getPrimaryBrowserLocaleMapped(): string;
     addLocaleChangeListener(callback: (locale: string) => void): void;
+    removeLocaleChangeListener(callback: (locale: string) => void): void;
   }
   | null
   | undefined;
@@ -193,7 +218,7 @@ let globalI18nInitializedObserverBound = false;
 function bindGlobalI18nInitializedObserver(): void {
   if (globalI18nInitializedObserverBound) return;
   try {
-    Services.obs.addObserver((...args: Array<unknown>) => {
+    const onInitialized = (...args: Array<unknown>) => {
       try {
         const topic = args[1] as string | undefined;
         if (topic !== "noraneko-i18n-initialized") return;
@@ -214,7 +239,12 @@ function bindGlobalI18nInitializedObserver(): void {
           // swallow any errors thrown while attempting to log
         }
       }
-    }, "noraneko-i18n-initialized");
+    };
+    const topic = "noraneko-i18n-initialized";
+    Services.obs.addObserver(onInitialized, topic);
+    doc.defaultView?.addEventListener("unload", () => {
+      Services.obs.removeObserver(onInitialized, topic);
+    }, { once: true });
     globalI18nInitializedObserverBound = true;
     logFloorpHub("Bound global i18n initialized observer.");
   } catch {
@@ -226,11 +256,7 @@ function openFloorpHub(): void {
   if (import.meta.env.MODE === "dev") {
     logFloorpHub("Opening Floorp Hub in development mode.");
     // Use globalThis in environments where `window` may not be defined.
-    (globalThis as unknown as Window).location.href = launchDevPort
-      .httpOrigin(
-        "settings",
-        "/",
-      );
+    (globalThis as unknown as Window).location.href = devSettingsUrl("/");
     return;
   }
 
@@ -533,9 +559,13 @@ function bindI18nHandlersForWarning(): void {
 
   try {
     // Prefer event binding if available
-    if (typeof instance.on === "function") {
-      instance.on("initialized", () => applyFloorpHubWarningTexts());
-      instance.on("languageChanged", () => applyFloorpHubWarningTexts());
+    if (typeof instance.on === "function" && typeof instance.off === "function") {
+      instance.on("initialized", applyFloorpHubWarningTexts);
+      instance.on("languageChanged", applyFloorpHubWarningTexts);
+      doc.defaultView?.addEventListener("unload", () => {
+        instance.off("initialized", applyFloorpHubWarningTexts);
+        instance.off("languageChanged", applyFloorpHubWarningTexts);
+      }, { once: true });
       warningI18nHandlersBound = true;
       logFloorpHub("Bound i18next event handlers for warning banner.");
       // If already initialized, apply immediately
@@ -588,12 +618,16 @@ function bindLocaleObserverForWarning(): void {
   }
 
   try {
-    utils.addLocaleChangeListener(() => {
+    const onLocaleChange = () => {
       logFloorpHub(
         "Locale change detected via I18nUtils; updating warning texts.",
       );
       applyFloorpHubWarningTexts();
-    });
+    };
+    utils.addLocaleChangeListener(onLocaleChange);
+    doc.defaultView?.addEventListener("unload", () => {
+      utils.removeLocaleChangeListener(onLocaleChange);
+    }, { once: true });
     localeObserverBound = true;
     logFloorpHub("Bound locale change observer for warning banner.");
   } catch (error) {
@@ -797,11 +831,9 @@ function createFloorpStartWarning(): void {
   button.setAttribute("label", defaultStartWarningTexts.buttonLabel);
   button.addEventListener("click", () => {
     if (import.meta.env.MODE === "dev") {
-      (globalThis as unknown as Window).location.href = launchDevPort
-        .httpOrigin(
-          "settings",
-          "/#/features/design",
-        );
+      (globalThis as unknown as Window).location.href = devSettingsUrl(
+        "/#/features/design",
+      );
       return;
     }
     const win = Services.wm.getMostRecentWindow(
@@ -863,6 +895,7 @@ function applyFloorpStartWarningTexts(): void {
 function getI18nUtils(): {
   getPrimaryBrowserLocaleMapped(): string;
   addLocaleChangeListener(callback: (locale: string) => void): void;
+  removeLocaleChangeListener(callback: (locale: string) => void): void;
   // Optional translation provider APIs added to I18nUtils
   getTranslationProvider?: () => {
     t?: (key: string, opts?: Record<string, unknown>) => string | string[];
@@ -886,6 +919,7 @@ function getI18nUtils(): {
       I18nUtils: {
         getPrimaryBrowserLocaleMapped(): string;
         addLocaleChangeListener(callback: (locale: string) => void): void;
+        removeLocaleChangeListener(callback: (locale: string) => void): void;
       };
     };
     i18nUtilsInstance = module.I18nUtils;
@@ -1059,6 +1093,11 @@ function initHideNewTabPage(): void {
   // Legacy UI relies on this notification; harmless under the redesign.
   try {
     Services.obs.addObserver(hideNewTabPage, "home-pane-loaded");
+    doc.defaultView?.addEventListener("unload", () => {
+      Services.obs.removeObserver(hideNewTabPage, "home-pane-loaded");
+      floorpStartObserver?.disconnect();
+      floorpStartObserver = null;
+    }, { once: true });
   } catch (error) {
     console.error(
       "[Floorp Hub]",

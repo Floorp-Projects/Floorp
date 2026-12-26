@@ -8,11 +8,12 @@ import {
   effectiveReleaseNotesMode,
   RELEASE_NOTES_PREFS,
   releaseNotesAudience,
+  releaseNotesUrl,
   shouldShowReleaseNotesChoice,
 } from "../common/release-notes.ts";
 import { launchDevPorts } from "../common/dev-port-offset.ts";
 
-/** Launch-local dev port resolver (FDH Gate 2 task 2-B): dev/test URLs of
+/** Launch-local dev port resolver: dev/test URLs of
  * this launch resolve to the ports actually in use, not the base table. */
 const launchDevPort = launchDevPorts();
 
@@ -96,8 +97,10 @@ function getComponentRegistrar(): nsIComponentRegistrar | null {
 }
 
 const executedFunctions = new Set<string>();
-const RELEASE_NOTES_URL =
-  `https://blog.floorp.app/release/${NoranekoConstants.version2}`;
+const RELEASE_NOTES_URL = releaseNotesUrl(
+  AppConstants.MOZ_UPDATE_CHANNEL,
+  NoranekoConstants.version2,
+);
 
 export function executeOnce(id: string, callback: () => void): boolean {
   if (executedFunctions.has(id)) {
@@ -164,9 +167,29 @@ export function onFinalUIStartup(): void {
   ChromeUtils.importESModule(
     "resource://noraneko/modules/i18n/I18n-Utils.sys.mjs",
   );
+
+  try {
+    const { FloorpRemoteNotificationService } = ChromeUtils.importESModule(
+      "resource://noraneko/modules/remote-notifications/FloorpRemoteNotificationService.sys.mjs",
+    ) as {
+      FloorpRemoteNotificationService: { init: () => Promise<void> };
+    };
+    FloorpRemoteNotificationService.init().catch((error) => {
+      console.error(
+        "[NoranekoStartup] remote notification startup failed:",
+        error,
+      );
+    });
+  } catch (error) {
+    console.error(
+      "[NoranekoStartup] remote notification module load failed:",
+      error,
+    );
+  }
 }
 
 async function openReleaseNotesInRecentWindow(): Promise<void> {
+  if (RELEASE_NOTES_URL === null) return;
   const { SessionStore } = await ChromeUtils.importESModule(
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   );
@@ -245,6 +268,7 @@ async function openReleaseNotesInRecentWindow(): Promise<void> {
 }
 
 function showReleaseNotesChoice(): void {
+  if (RELEASE_NOTES_URL === null) return;
   if (
     !shouldShowReleaseNotesChoice(
       Services.prefs.getStringPref(RELEASE_NOTES_PREFS.audience, "existing"),
@@ -554,6 +578,18 @@ async function initializeExperiments() {
 
 (async () => {
   registerSsbCommandLineHandler();
+  // macOS Web App ownership has a separate native lifecycle; do not replay
+  // those windows until restart has been validated with the native shim.
+  if (isMainBrowser && ["WINNT", "Linux"].includes(Services.appinfo.OS)) {
+    try {
+      const { SsbRestart } = ChromeUtils.importESModule(
+        "resource://noraneko/modules/pwa/SsbRestart.sys.mjs",
+      );
+      SsbRestart.init();
+    } catch (error) {
+      console.error("[NoranekoStartup] PWA restart setup failed:", error);
+    }
+  }
   await registerCustomAboutPages();
   initializeVersionInfo();
   await initializeExperiments();

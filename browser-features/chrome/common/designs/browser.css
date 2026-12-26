@@ -102,20 +102,6 @@ browser[type="content"] > html {
   filter: brightness(50%);
 }
 
-#statusBar:-moz-lwtheme {
-  background-color: var(--lwt-accent-color-inactive, var(--toolbar-background-color, var(--toolbar-bgcolor)));
-}
-
-#statusBar {
-  background-color: var(--toolbar-background-color, var(--toolbar-bgcolor));
-  > #status-text {
-    justify-content: center !important;
-    > * {
-      border: none !important;
-    }
-  }
-}
-
 #private-browsing-indicator-with-label {
   display: none !important;
 }
@@ -274,7 +260,10 @@ browser[type="content"] > html {
 }
 
 notification-message[message-bar-type="infobar"] {
-  --info-bar-text-color: var(--lwt-text-color, #222) !important;
+  --info-bar-text-color: var(
+    --lwt-text-color,
+    light-dark(var(--color-gray-100), var(--color-gray-0))
+  ) !important;
 }
 
 @media (-moz-platform: linux) {

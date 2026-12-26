@@ -27,6 +27,9 @@ subprocess.run([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain(cert, key)
 signal = {'count': 3}
+release_page = threading.Event()
+release_page.set()
+requested = threading.Event()
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
@@ -52,6 +55,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         elif self.path.startswith('/settings'):
             body = '<title>Google Messages Settings</title>'
         else:
+            if self.path.startswith('/web/'):
+                requested.set()
+                if not release_page.wait(30):
+                    self.send_error(504)
+                    return
             # This is the fixture's own page script, not injected feature code.
             title = ('('+str(fixture_count)+') ' if fixture_count is not None else '')+'Google Messages for web: Conversations'
             body = '<title>'+title+'</title>'+"""
@@ -65,6 +73,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
 
 class Marionette(h.Marionette):
     def __init__(self, port):
+        self.max_frame = None
         self.socket = socket.create_connection(('127.0.0.1', port), timeout=5)
         self.socket.settimeout(60)
         self.buffer, self.sequence = b'', 0
@@ -302,6 +311,8 @@ with (run/'browser.log').open('w') as log:
         # Paired initialized startup hover -> click-to-pin -> consent withdrawal.
         current=client.command('WebDriver:GetWindowHandle')
         current=current.get('value') if isinstance(current,dict) else current
+        client.script('document.getElementById("panel-sidebar-close").dispatchEvent(new Event("command"));')
+        h.wait_for('original owner closed',lambda:client.script('return window.gFloorpPanelSidebarCurrentPanel===null'),10)
         old_handles=set(client.handles())
         client.script('window.__pinOldConfig={owned:Services.prefs.prefHasUserValue("floorp.panelSidebar.config"),value:Services.prefs.getStringPref("floorp.panelSidebar.config","{}")};window.__pinOldData=Services.prefs.getStringPref("floorp.panelSidebar.data");const p=JSON.parse(window.__pinOldData);p.data[0].loadAtStartupForBadges=true;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));Services.prefs.setStringPref("floorp.panelSidebar.config",JSON.stringify({...JSON.parse(window.__pinOldConfig.value),overlay:true,openOnHover:true,autoUnload:false}));window.__pinWindow=Services.ww.openWindow(window,"chrome://browser/content/browser.xhtml","_blank","chrome,dialog=no,all=yes,toolbar=yes,menubar=yes,location=yes,width=700,height=600",null);')
         def pin_owner():
@@ -313,8 +324,17 @@ with (run/'browser.log').open('w') as log:
         pinned=h.wait_for('pin owning window',pin_owner,30)
         h.wait_for('initialized eligible startup page',lambda:badge()=='4',30)
         assert client.script('return document.getElementById("sidebar-panel-live-fixture").getAttribute("data-panel-background-only")==="true"'),'pin control must start as startup-only'
+        signal['count'] = None
+        h.wait_for('neutral title before preview', lambda:client.script('return document.getElementById("sidebar-panel-live-fixture").browsingContext.associatedWindow.floorpWebPanelContentBrowser.browsingContext.currentWindowGlobal.documentTitle==="Google Messages for web: Conversations"'),15)
+        before_hover = client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)
+        assert before_hover.endswith(':4')
         client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("mouseover",{bubbles:true}));')
         h.wait_for('eligible hover preview',lambda:client.script('return document.getElementById("sidebar-panel-live-fixture").getAttribute("flex")==="1"'),10)
+        time.sleep(2.2)
+        assert client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==before_hover, 'preview erased the shared count'
+        signal['count'] = 4
+        h.wait_for('live title after preview',lambda:client.script('return document.getElementById("sidebar-panel-live-fixture").browsingContext.associatedWindow.floorpWebPanelContentBrowser.browsingContext.currentWindowGlobal.documentTitle.startsWith("(4)")'),15)
+        report['neutral_preview_preserves_snapshot']=True
         client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("click",{bubbles:true}));const h=document.getElementById("sidebar-panel-live-fixture"),b=ChromeUtils.waiveXrays(h.contentWindow).floorpWebPanelContentBrowser;window.__pinState={host:h,browser:b,context:b.browsingContext.id,inner:b.browsingContext.currentWindowGlobal.innerWindowId,title:b.browsingContext.currentWindowGlobal.documentTitle};document.getElementById("live-fixture").dispatchEvent(new MouseEvent("mouseout",{bubbles:true,relatedTarget:document.documentElement}));const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));p.data[0].loadAtStartupForBadges=false;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));')
         time.sleep(0.6)
         assert client.script('const s=window.__pinState,h=document.getElementById("sidebar-panel-live-fixture"),b=ChromeUtils.waiveXrays(h?.contentWindow)?.floorpWebPanelContentBrowser;return h===s.host&&h.getAttribute("data-panel-background-only")==="false"&&b===s.browser&&b.browsingContext.id===s.context&&b.browsingContext.currentWindowGlobal.innerWindowId===s.inner&&b.browsingContext.currentWindowGlobal.documentTitle===s.title&&window.gFloorpPanelSidebarCurrentPanel==="live-fixture"&&getComputedStyle(document.getElementById("panel-sidebar-box")).display!=="none";'),'clicked eligible preview must retain visible initialized page after consent withdrawal'
@@ -323,6 +343,42 @@ with (run/'browser.log').open('w') as log:
         client.script('window.__pinWindow.close();Services.prefs.setStringPref("floorp.panelSidebar.data",window.__pinOldData);if(window.__pinOldConfig.owned)Services.prefs.setStringPref("floorp.panelSidebar.config",window.__pinOldConfig.value);else Services.prefs.clearUserPref("floorp.panelSidebar.config");')
         h.wait_for('pin window closes',lambda:pinned not in client.handles(),15)
         report['click_to_pin_retains_initialized_session_after_revocation']=True
+        # Exercise a live identity change while the second response is held.
+        def change_container(number):
+            client.script("""
+                const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));
+                Object.assign(p.data[0], {userContextId:arguments[0],loadAtStartupForBadges:true});
+                Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));
+            """,number)
+        def mounted():
+            return client.script("""
+                const b=document.getElementById("sidebar-panel-live-fixture")?.browsingContext?.associatedWindow?.floorpWebPanelContentBrowser;
+                const page=b?.browsingContext?.currentWindowGlobal;
+                const icon=document.querySelector("#live-fixture img");
+                return [page?.documentPrincipal?.isContentPrincipal && page.documentPrincipal.userContextId,
+                        icon?.getAttribute("src"),Services.prefs.getStringPref(arguments[0],"")];
+            """,saved)
+        change_container(1)
+        client.script('document.getElementById("live-fixture").click();')
+        h.wait_for('container one live badge',lambda:badge()=='4' and mounted()[0]==1,20)
+        marker='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+        client.script('document.getElementById("sidebar-panel-live-fixture").browsingContext.associatedWindow.floorpWebPanelContentBrowser.mIconURL=arguments[0]',marker)
+        h.wait_for('container one icon and saved count',lambda:mounted()[1]==marker and mounted()[2].endswith(',1]:4'),15)
+        signal['count']=8
+        release_page.clear()
+        requested.clear()
+        try:
+            change_container(2)
+            assert requested.wait(12), 'replacement page never requested'
+            for _ in range(12):
+                principal, icon, snapshot=mounted()
+                assert badge()=='' and icon!=marker and not snapshot and principal!=1, (badge(),icon,snapshot,principal)
+                time.sleep(0.1)
+        finally:
+            release_page.set()
+        h.wait_for('approved container two live count',lambda:badge()=='8' and mounted()[0]==2 and mounted()[2].endswith(',2]:8'),20)
+        assert mounted()[1]!=marker
+        report['container_replacement_isolated']=True
         functional_success(report)
         report.update(unsupported_route_is_window_local=True,mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=4,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
     finally:

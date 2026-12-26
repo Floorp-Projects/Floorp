@@ -193,7 +193,7 @@ export function extractBridgeLoader(
   chromeRootText: string,
   pathFromRoot = "bridge/startup/src/chrome_root.ts",
 ): ArchitectureInventory["bridgeLoader"] {
-  // FDH Gate 2 task 2-B: chrome_root.ts resolves the loader URL through the
+  // chrome_root.ts resolves the loader URL through the
   // launch port resolver, so the literal-table reference lives in
   // `launchDevPort.httpOrigin(...)`; accept both spellings and document the
   // frozen base topology.
@@ -465,6 +465,7 @@ export function parseWorkflowTriggers(workflowText: string): string[] {
     "workflow_dispatch",
     "pull_request",
     "pull_request_target",
+    "merge_group",
     "pull_request_review",
     "workflow_run",
     "push",

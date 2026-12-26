@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { isUnloadDisposalInProgress } from "@nora/solid-xul";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import type {} from "solid-styled-jsx";
 
@@ -55,15 +56,20 @@ export class StatusBarManager {
     onCleanup(() => {
       // CustomizableUI releases this window's toolbar itself on native close.
       // The area and placements belong to the process and surviving windows.
-      if (window.closed) return;
+      if (isUnloadDisposalInProgress(window) || window.closed) return;
       globalThis.CustomizableUI.unregisterArea("nora-statusbar", true);
     });
   }
 
   init() {
-    globalThis.CustomizableUI.registerArea("nora-statusbar", {
-      type: globalThis.CustomizableUI.TYPE_TOOLBAR,
-      defaultPlacements: ["screenshot-button", "fullscreen-button"],
+    const customizableUI = globalThis.CustomizableUI;
+    customizableUI.registerArea("nora-statusbar", {
+      type: customizableUI.TYPE_TOOLBAR,
+      // The shared area keeps these placements after this window closes.
+      defaultPlacements: Cu.cloneInto(
+        ["screenshot-button", "fullscreen-button"],
+        Cu.getGlobalForObject(customizableUI),
+      ),
     });
 
     const statusbarNode = document?.getElementById("nora-statusbar");
@@ -74,7 +80,7 @@ export class StatusBarManager {
       return;
     }
 
-    globalThis.CustomizableUI.registerToolbarNode(statusbarNode);
+    customizableUI.registerToolbarNode(statusbarNode);
 
     //move elem to bottom of window
     const appContent = document?.querySelector("#appcontent");

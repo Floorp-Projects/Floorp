@@ -1347,6 +1347,30 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
   }
 }
 
+async function initializedHoverContent(owner: PopupWindow, id: string) {
+  const host = () =>
+    owner.document.getElementById(id) as XULBrowserElement | null;
+  const child = () =>
+    ChromeUtils.waiveXrays(host()?.contentWindow) as PopupWindow;
+  await waitFor(
+    () =>
+      !!owner.gBrowserInit?.delayedStartupFinished &&
+      !!host()?.contentWindow && !!child()?.floorpWebPanelInitialization,
+    "native startup and hover child initialization",
+  );
+  const panel = child();
+  assertEquals(
+    await panel.floorpWebPanelInitialization,
+    "ready",
+    "hover child initialized",
+  );
+  const browser = panel.floorpWebPanelContentBrowser;
+  if (!browser?.isConnected) {
+    throw new Error("Missing initialized hover browser");
+  }
+  return { browser, panel };
+}
+
 async function testExplicitOpenLaterPreviewIdentityEdit(): Promise<void> {
   const key = "floorp.panelSidebar.config",
     dataKey = "floorp.panelSidebar.data";
@@ -1396,9 +1420,9 @@ async function testExplicitOpenLaterPreviewIdentityEdit(): Promise<void> {
     ) as PopupWindow;
     const owner = ChromeUtils.waiveXrays(child) as PopupWindow;
     owner.focus();
-    await waitFor(
-      () => !!owner.document.getElementById("sidebar-panel-hover-consent"),
-      "hover fixture preloads after native startup",
+    const initialized = await initializedHoverContent(
+      owner,
+      "sidebar-panel-hover-consent",
     );
     const explicitButton = owner.document.querySelector(
       '[data-panel-id="hover-consent"]',
@@ -1408,7 +1432,7 @@ async function testExplicitOpenLaterPreviewIdentityEdit(): Promise<void> {
       () =>
         owner.gFloorpPanelSidebarCurrentPanel === "hover-consent" &&
         !!owner.document.getElementById("sidebar-panel-hover-consent"),
-      "fresh host opens explicitly after startup revocation",
+      "fresh host opens explicitly",
     );
     const retainedHost = owner.document.getElementById(
       "sidebar-panel-hover-consent",
@@ -1431,10 +1455,17 @@ async function testExplicitOpenLaterPreviewIdentityEdit(): Promise<void> {
       new MouseEvent("mouseover", { bubbles: true }),
     );
     await waitFor(
-      () => retainedHost.getAttribute("flex") === "1",
+      () =>
+        retainedHost.getAttribute("flex") === "1" &&
+        owner.document.documentElement.style.getPropertyValue(
+            "--panel-sidebar-display",
+          ) === "flex" &&
+        initialized.panel.floorpWebPanelContentBrowser ===
+          initialized.browser &&
+        initialized.browser.isConnected,
       "later hover previews the retained host",
     );
-    explicitButton.dispatchEvent(
+    clickPinButton.dispatchEvent(
       new MouseEvent("mouseout", {
         bubbles: true,
         relatedTarget: owner.document.documentElement,
@@ -1570,9 +1601,9 @@ async function testStartupHoverRevocation(): Promise<void> {
     ) as PopupWindow;
     const owner = ChromeUtils.waiveXrays(child) as PopupWindow;
     owner.focus();
-    await waitFor(
-      () => !!owner.document.getElementById("sidebar-panel-hover-revoke"),
-      "eligible startup panel preloads after native startup",
+    const initialized = await initializedHoverContent(
+      owner,
+      "sidebar-panel-hover-revoke",
     );
     const host = owner.document.getElementById("sidebar-panel-hover-revoke")!;
     const button = owner.document.querySelector(
@@ -1612,7 +1643,9 @@ async function testStartupHoverRevocation(): Promise<void> {
       JSON.stringify({ data: [{ ...panel, loadAtStartupForBadges: false }] }),
     );
     await waitFor(
-      () => !host.isConnected,
+      () =>
+        !host.isConnected && initialized.panel.closed &&
+        !initialized.browser.browsingContext,
       "revoking startup consent unloads the same previewed host",
     );
     assert(

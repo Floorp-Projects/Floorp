@@ -158,7 +158,15 @@ export async function runAllTests(): Promise<void> {
         () => called++,
       );
       assertEquals(added, 1, "observer is registered once");
-      registered!.observe(null, "floorp.panelSidebar.data", null);
+      const observer = registered as nsIObserver | null;
+      if (!observer || typeof observer === "function") {
+        throw new Error("Expected an observer object");
+      }
+      observer.observe(
+        Services.prefs,
+        "nsPref:changed",
+        "floorp.panelSidebar.data",
+      );
       assertEquals(called, 1, "observer receives preference changes");
       cleanup();
       cleanup();

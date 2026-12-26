@@ -82,3 +82,8 @@ export type WebPanelMediaController = {
   mute(): void;
   unmute(): void;
 };
+
+export type StaticPanelTranslate = (
+  key: string,
+  options: { defaultValue: string },
+) => string;
