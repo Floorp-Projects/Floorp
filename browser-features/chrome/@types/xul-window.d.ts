@@ -199,6 +199,7 @@ declare namespace globalThis {
   var gFloorpPanelSidebarCurrentPanel: unknown;
   var gFloorpPanelSidebar: unknown;
   var floorpWebPanelWindow: unknown;
+  var floorpWebPanelInitialization: Promise<"ready" | "rejected"> | undefined;
   var floorpWebPanelContentBrowser: XULBrowserElement & {
     audioMuted?: boolean;
     fullZoom?: number;

@@ -509,6 +509,9 @@
         "searchResultsDescription": "Search results for \"{{query}}\". Only {{productName}} settings are searched; Firefox settings are not included."
     },
     "panelSidebar": {
+    "orderRefreshFailed": "Could not refresh the panel list. Reopen these settings to see the saved order.",
+    "reorderSaveFailed": "Could not save the panel order. Please try again.",
+    "targetChanged": "This panel changed in another window. Close and reopen the editor or confirmation before trying again.",
         "overlay": "Display over the page",
         "overlayDescription": "Open the sidebar over the website without changing the website's size.",
         "openOnHover": "Open on mouse hover",

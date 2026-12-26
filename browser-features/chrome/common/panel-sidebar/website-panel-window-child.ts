@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { approvedPanelLoad } from "./utils/panel-load.ts";
 import type { Panels } from "./utils/type.ts";
 import {
   isWebPanelChildUrl,
@@ -13,6 +14,8 @@ import {
   loadUriInWebPanelBrowser,
   type WebPanelBrowserElement,
 } from "./utils/web-panel-browser.ts";
+import { observePanelData } from "./utils/panel-zoom-observer.ts";
+
 import { WebPanelPopupNotifications } from "./utils/web-panel-popup-notifications.ts";
 import {
   registerWebPanelBrowserId,
@@ -62,6 +65,7 @@ export function prepareWebPanelTab(
 
 export class WebsitePanelWindowChild {
   private static instance: WebsitePanelWindowChild;
+  private removeZoomPreferenceObserver: (() => void) | null = null;
   static getInstance() {
     if (!WebsitePanelWindowChild.instance) {
       WebsitePanelWindowChild.instance = new WebsitePanelWindowChild();
@@ -114,6 +118,23 @@ export class WebsitePanelWindowChild {
     return this.panelSidebarData.find((panel) => panel.id === id) ?? null;
   }
 
+  private get approvedPanel() {
+    const backgroundOnly =
+      window.frameElement?.getAttribute("data-panel-background-only") ??
+        this.currentURL.searchParams.get("floorpWebPanelStartupOnly");
+    const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+      "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+    );
+    return approvedPanelLoad(
+      this.panelSidebarData,
+      this.webpanelId ?? "",
+      this.currentURL.searchParams.get("floorpWebPanelIdentity"),
+      backgroundOnly === "true",
+      Services.prefs.getBoolPref("floorp.panelSidebar.enabled", true) &&
+        !PrivateBrowsingUtils.isWindowPrivate(window),
+    );
+  }
+
   get isBmsWindow() {
     return isWebPanelChildUrl(this.currentURL.href);
   }
@@ -124,19 +145,33 @@ export class WebsitePanelWindowChild {
     }
 
     globalThis.floorpWebPanelWindow = true;
+    globalThis.addEventListener(
+      "unload",
+      () => this.removeZoomPreferenceObserver?.(),
+      {
+        once: true,
+      },
+    );
     document?.documentElement?.setAttribute("taskbartab", this.webpanelId);
 
-    void this.initWhenReady();
+    const initialization = this.initWhenReady();
+    globalThis.floorpWebPanelInitialization = initialization;
+    void initialization.catch((error: unknown) => {
+      if (
+        !window.closed &&
+        (window.frameElement as XULBrowserElement | null)?.contentWindow ===
+          window
+      ) {
+        window.frameElement?.setAttribute("data-panel-init-failed", "true");
+      }
+      console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
+    });
   }
 
-  private async initWhenReady(): Promise<void> {
-    try {
-      await this.waitForDocumentReady();
-      await this.waitForRequiredElements();
-      this.createWebpanelWindow();
-    } catch (error) {
-      console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
-    }
+  private async initWhenReady(): Promise<"ready" | "rejected"> {
+    await this.waitForDocumentReady();
+    await this.waitForRequiredElements();
+    return this.createWebpanelWindow() ? "ready" : "rejected";
   }
 
   private waitForDocumentReady(): Promise<void> {
@@ -221,10 +256,10 @@ export class WebsitePanelWindowChild {
     document.documentElement?.appendChild(style);
   }
 
-  private getContentBrowser(): WebPanelBrowserElement {
+  private getContentBrowser(userContextId: number): WebPanelBrowserElement {
     const browser = prepareWebPanelTab(
       globalThis.gBrowser as unknown as WebPanelTabBrowser,
-      this.userContextId,
+      userContextId,
     );
     globalThis.floorpWebPanelContentBrowser = browser;
     return browser;
@@ -269,16 +304,20 @@ export class WebsitePanelWindowChild {
     applySavedZoomLevel(browser, panelId);
   }
 
-  createWebpanelWindow() {
+  /** Initialize the embedded browser and start navigation even when hidden. */
+  createWebpanelWindow(): boolean {
     const panelId = this.webpanelId;
-    const loadURL = this.loadURL;
+    const approved = this.approvedPanel;
+    // Preference edits may have revoked or replaced a queued startup host.
+    if (!approved) return false;
+    const loadURL = approved.url;
     const mainWindow = this.mainWindow;
 
     if (!loadURL || !panelId || !mainWindow) {
       throw new Error("Web panel prerequisites are missing");
     }
 
-    globalThis.floorpBmsUserAgent = this.userAgent;
+    globalThis.floorpBmsUserAgent = approved.userAgent;
     globalThis.bmsLoadedURI = loadURL;
 
     this.hideChromeUi();
@@ -288,16 +327,23 @@ export class WebsitePanelWindowChild {
       "toolbar menubar directories extrachrome",
     );
 
-    const browser = this.getContentBrowser();
+    const browser = this.getContentBrowser(approved.userContextId ?? 0);
+
     this.setUpContentBrowser(browser);
 
-    globalThis.requestAnimationFrame(() => {
+    // Startup panels are hidden and may never receive an animation frame.
+    globalThis.setTimeout(() => {
+      if (window.closed || !this.approvedPanel) return;
       loadUriInWebPanelBrowser(browser, loadURL);
       this.setZoomLevel(browser);
-    });
+    }, 0);
 
-    Services.prefs.addObserver(PANEL_SIDEBAR_DATA_PREF_NAME, () => {
-      this.setZoomLevel(browser);
-    });
+    this.removeZoomPreferenceObserver?.();
+    this.removeZoomPreferenceObserver = observePanelData(
+      Services.prefs,
+      PANEL_SIDEBAR_DATA_PREF_NAME,
+      () => this.setZoomLevel(browser),
+    );
+    return true;
   }
 }

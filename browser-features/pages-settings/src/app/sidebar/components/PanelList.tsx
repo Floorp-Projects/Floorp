@@ -2,7 +2,7 @@ import styles from "@/components/common/settings-sections.module.css";
 import { ConfirmModal } from "@/components/common/ConfirmModal.tsx";
 import { Button } from "../../../../../../libs/ui/button.tsx";
 import type React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   closestCenter,
@@ -18,7 +18,6 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import {
-  arrayMove,
   SortableContext,
   sortableKeyboardCoordinates,
   useSortable,
@@ -31,7 +30,7 @@ import {
   deletePanel,
   getPanelsList,
   getStaticPanelDisplayName,
-  savePanelsList,
+  reorderPanel,
   updatePanel,
 } from "../dataManager.ts";
 import type {
@@ -90,7 +89,11 @@ const SortablePanel = ({
         <div className="min-w-0">
           <div className="font-medium flex items-center gap-2">
             {panel.icon && (
-              <img src={panel.icon} alt="" className="w-5 h-5 shrink-0 rounded-full" />
+              <img
+                src={panel.icon}
+                alt=""
+                className="w-5 h-5 shrink-0 rounded-full"
+              />
             )}
             <span className="max-w-md truncate">
               {displayName}
@@ -169,6 +172,7 @@ export const PanelList: React.FC = () => {
   const { t } = useTranslation();
   const [panels, setPanels] = useState<Panels>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isAddingPanel, setIsAddingPanel] = useState(false);
   const [currentPanel, setCurrentPanel] = useState<Panel | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -199,9 +203,20 @@ export const PanelList: React.FC = () => {
     fetchPanels();
   }, []);
 
+  // Writes can finish in a different order than their replies. Read after
+  // each reply and never let an older read overwrite a newer refresh.
+  const refreshVersion = useRef(0);
+  const refreshPanels = async () => {
+    const version = ++refreshVersion.current;
+    const latest = await getPanelsList();
+    if (version !== refreshVersion.current) return;
+    if (!latest) throw new Error("Missing saved panel list");
+    setPanels(latest);
+  };
+
   const handleAddPanel = () => {
     const newPanel: Panel = {
-      id: `panel-${Date.now()}`,
+      id: `panel-${crypto.randomUUID()}`,
       type: "web",
       width: 300,
       url: "",
@@ -212,29 +227,39 @@ export const PanelList: React.FC = () => {
       extensionId: null,
     };
 
+    setIsAddingPanel(true);
     setCurrentPanel(newPanel);
     setIsModalOpen(true);
   };
 
   const handleEditPanel = (panel: Panel) => {
+    setIsAddingPanel(false);
     setCurrentPanel({ ...panel });
     setIsModalOpen(true);
   };
 
   const handleSavePanel = async (panel: Panel) => {
-
-    const isNew = !panels.some((p) => p.id === panel.id);
-
-    if (isNew) {
-      await addPanel(panel);
-    } else {
-      await updatePanel(panel);
+    try {
+      if (isAddingPanel) {
+        await addPanel(panel);
+      } else {
+        await updatePanel(panel, currentPanel ?? panel);
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "PanelTargetChangedError") {
+        try {
+          await refreshPanels();
+        } catch (refreshError) {
+          console.error(
+            "[PanelSidebar] Could not refresh changed panel",
+            refreshError,
+          );
+        }
+      }
+      throw error;
     }
 
-    const updatedPanels = await getPanelsList();
-    if (updatedPanels) {
-      setPanels(updatedPanels);
-    }
+    await refreshPanels();
     setIsModalOpen(false);
   };
 
@@ -246,11 +271,19 @@ export const PanelList: React.FC = () => {
   const handleDeletePanel = async () => {
     if (!panelToDelete) return;
 
-    await deletePanel(panelToDelete.id);
-    const updatedPanels = await getPanelsList();
-    if (updatedPanels) {
-      setPanels(updatedPanels);
+    try {
+      await deletePanel(panelToDelete);
+    } catch (error) {
+      if (
+        !(error instanceof Error) || error.name !== "PanelTargetChangedError"
+      ) throw error;
+      await refreshPanels();
+      setIsDeleteModalOpen(false);
+      setPanelToDelete(null);
+      globalThis.alert(t("panelSidebar.targetChanged"));
+      return;
     }
+    await refreshPanels();
 
     setIsDeleteModalOpen(false);
     setPanelToDelete(null);
@@ -265,18 +298,29 @@ export const PanelList: React.FC = () => {
     setActiveId(event.active.id as string);
   };
 
-  const handleDragEnd = (event: DragEndEvent) => {
+  const savingOrder = useRef(false);
+  const [orderBusy, setOrderBusy] = useState(false);
+
+  /** Save the requested reorder and reload the saved list on failure. */
+  const handleDragEnd = async (event: DragEndEvent) => {
     setActiveId(null);
     const { active, over } = event;
+    if (!over || active.id === over.id || savingOrder.current) return;
 
-    if (over && active.id !== over.id) {
-      setPanels((items) => {
-        const oldIndex = items.findIndex((item) => item.id === active.id);
-        const newIndex = items.findIndex((item) => item.id === over.id);
-        const newItems = arrayMove(items, oldIndex, newIndex);
-        savePanelsList(newItems);
-        return newItems;
+    savingOrder.current = true;
+    setOrderBusy(true);
+    try {
+      await reorderPanel(String(active.id), String(over.id));
+    } catch (error) {
+      console.error("[PanelSidebar] Failed to save panel order", error);
+      globalThis.alert(t("panelSidebar.reorderSaveFailed"));
+    } finally {
+      await refreshPanels().catch((error) => {
+        console.error("[PanelSidebar] Could not refresh panel order", error);
+        globalThis.alert(t("panelSidebar.orderRefreshFailed"));
       });
+      setOrderBusy(false);
+      savingOrder.current = false;
     }
   };
 
@@ -331,7 +375,7 @@ export const PanelList: React.FC = () => {
                 items={panels}
                 strategy={verticalListSortingStrategy}
               >
-                <div className="divide-y divide-base-300 rounded-lg overflow-hidden bg-base-200">
+                <div aria-busy={orderBusy} className="divide-y divide-base-300 rounded-lg overflow-hidden bg-base-200">
                   {panels.map((panel) => (
                     <SortablePanel
                       key={panel.id}
