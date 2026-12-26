@@ -158,7 +158,8 @@ _STRIP = "Check the tab strip for obscured labels, clipping or overlap with the 
 _BOOKMARKS = "Check Bookmarks sidebar presentation for stale content or overlap."
 _HISTORY = "Check restored tab labels are legible and agree with the selected content."
 _WINDOW_CONTROLS = "Check the menu bar and window controls for duplication, clipping or overlap."
-_PANEL_CHROME = "Check panel header labels, the selected custom icon and transparent chrome surfaces."
+_PANEL_CHROME = "Check panel header labels, the selected custom icon, mode separation and chrome surfaces."
+_ROUNDED_PAGE = "Check the rounded normal-page card, frame, clipping, shadow suppression and split-view boundary."
 _CONTENT_SURFACE = "Check the dark content backdrop, clipped corners and pendingpaint indicator."
 _FIXED = {
     "common.two-window-restart": {},
@@ -187,6 +188,11 @@ _VISUAL_OPS = {
     "vertical_on": _STRIP, "vertical_off": _STRIP, "inspect_tab_style": _STRIP,
     "tabbar_multirow": _STRIP, "inspect_window_controls": _WINDOW_CONTROLS,
     "panel_web_fixture": _PANEL_CHROME, "inspect_panel_chrome": _PANEL_CHROME,
+    "panel_overlay_on": _PANEL_CHROME, "panel_overlay_off": _PANEL_CHROME,
+    "panel_float_on": _PANEL_CHROME, "panel_float_off": _PANEL_CHROME,
+    "split_view_fixture": _ROUNDED_PAGE,
+    "rounded_page_on": _ROUNDED_PAGE, "rounded_page_off": _ROUNDED_PAGE,
+    "inspect_rounded_page": _ROUNDED_PAGE,
     "lepton_fully_dark": _CONTENT_SURFACE, "content_pendingpaint": _CONTENT_SURFACE,
     "inspect_content_surface": _CONTENT_SURFACE,
 }
@@ -234,7 +240,8 @@ def verification(item):
                 "inspect_tab_style": "Stored design and native sidebar state",
                 "inspect_workspace": "Window startup state, DOM and workspace membership",
                 "inspect_window_controls": "Chrome DOM state and computed menu-bar layout",
-                "inspect_panel_chrome": "Fixed panel DOM, accessibility names, icon URL and computed surfaces",
+                "inspect_panel_chrome": "Fixed panel DOM, accessibility names, icon URL, mode and computed surfaces",
+                "inspect_rounded_page": "Persisted design config and fixed rounded-page computed geometry",
                 "inspect_content_surface": "Persisted design prefs and fixed content-surface computed style",
                 "restart": "Clean exit, new launch and restored browser state",
                 "pwa_copy_selection": "Exact selected text and trusted paste",

@@ -45,7 +45,7 @@ class BrowserScenarios(unittest.TestCase):
         active = step("inspect_active", page="last", label="Last")
         for probe in (style, active, step("inspect_sidebar"), step("inspect_accessibility"),
                       step("inspect_window_controls"), step("inspect_panel_chrome"),
-                      step("inspect_content_surface")):
+                      step("inspect_content_surface"), step("inspect_rounded_page")):
             op, expected = probe["op"], probe["expect"]
             client.script.return_value = expected
             self.assertEqual(browser.state(ctx, client, op), expected)
@@ -188,11 +188,15 @@ class BrowserScenarios(unittest.TestCase):
         const assert = require("node:assert/strict");
         const [OBSERVE, ACT] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
         function makeEl(attrs={}, style={}) {
+            const computed = {display:"flex", visibility:"visible",
+                              backgroundColor:"rgba(0, 0, 0, 0)", backgroundImage:"none", ...style};
+            computed.getPropertyValue = key => computed[key] ??
+                computed[key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] ?? "";
+            const classes = new Set(String(attrs.class || "").split(/\s+/).filter(Boolean));
             const e = {
                 attrs:{...attrs},
-                style:{display:"flex", visibility:"visible",
-                       backgroundColor:"rgba(0, 0, 0, 0)", backgroundImage:"none", ...style},
-                isConnected:true, hidden:false, closing:false, children:[], img:null,
+                style:computed,
+                isConnected:true, hidden:false, closing:false, children:[], img:null, parentElement:null,
                 checkVisibility:()=>e.visible !== false,
                 getBoundingClientRect:()=>({width:e.width ?? 10, height:e.height ?? 10}),
                 getAttribute:key=>Object.hasOwn(e.attrs,key) ? e.attrs[key] : null,
@@ -202,6 +206,11 @@ class BrowserScenarios(unittest.TestCase):
                 contains:node=>e.children.includes(node),
                 querySelector:selector=>selector === "img" ? e.img : null,
                 click:()=>{}
+            };
+            e.classList = {
+                contains:name=>classes.has(name),
+                add:name=>classes.add(name),
+                remove:name=>classes.delete(name)
             };
             return e;
         }
@@ -220,10 +229,51 @@ class BrowserScenarios(unittest.TestCase):
         const panels = add("tabbrowser-tabpanels", {}, {backgroundColor:"rgb(255, 255, 255)"});
         const inactiveContainer = makeEl({}, {backgroundColor:"rgba(0, 0, 0, 0)"});
         const container = makeEl({}, {backgroundColor:"rgb(32, 32, 32)"});
+        const innerBrowser = makeEl({});
+        const normalParent = makeEl({class:"browserSidebarContainer"});
+        container.parentElement = normalParent;
+        container.querySelector = selector=>selector === ".browserStack > browser" ? innerBrowser : null;
+        const setBorder = (el, radius, widths, overflow, shadow) => {
+            for (const side of ["top-left", "top-right", "bottom-right", "bottom-left"])
+                el.style["border-" + side + "-radius"] = radius;
+            for (const [side, width] of Object.entries(widths))
+                el.style["border-" + side + "-width"] = width;
+            if (overflow !== null) {
+                el.style["overflow-x"] = overflow;
+                el.style["overflow-y"] = overflow;
+            }
+            if (shadow !== null) el.style["box-shadow"] = shadow;
+        };
+        const applyRoundedGeometry = enabled => {
+            setBorder(container, enabled ? "15px" : "0px",
+                      {top:enabled ? "0px" : "0px", right:enabled ? "5px" : "0px",
+                       bottom:enabled ? "5px" : "0px", left:enabled ? "5px" : "0px"},
+                      enabled ? "clip" : "visible", enabled ? "none" : "0px 0px 4px rgb(0, 0, 0)");
+            setBorder(innerBrowser, enabled ? "10px" : "0px",
+                      {top:enabled ? "1px" : "0px", right:enabled ? "1px" : "0px",
+                       bottom:enabled ? "1px" : "0px", left:enabled ? "1px" : "0px"},
+                      null, null);
+        };
+        applyRoundedGeometry(false);
         for (const id of ["panel-sidebar-back", "panel-sidebar-forward", "panel-sidebar-reload",
                 "panel-sidebar-go-index", "panel-sidebar-float", "panel-sidebar-open-in-main-window",
                 "panel-sidebar-close"])
             add(id, {tooltiptext:id + " label", "aria-label":id + " label"});
+        const floatButton = elements["panel-sidebar-float"];
+        const setFloatText = floating => {
+            const text = floating ? "Dock panel" : "Float panel";
+            floatButton.attrs.tooltiptext = text;
+            floatButton.attrs["aria-label"] = text;
+        };
+        setFloatText(false);
+        floatButton.click = ()=>{
+            const floating = panelBox.attrs["data-floating"] === "true";
+            if (floating) panelBox.attrs["data-floating"] = "false";
+            else panelBox.attrs["data-floating"] = "true";
+            setFloatText(!floating);
+            syncPanelConfig();
+        };
+        syncPanelConfig();
         const doc = {
             readyState:"complete",
             getElementById:key=>elements[key] || null,
@@ -243,6 +293,12 @@ class BrowserScenarios(unittest.TestCase):
         const strip = makeEl({"aria-multiselectable":"true"});
         strip.verticalMode = false;
         const g = {selectedTab:tab, selectedBrowser:browserObj, tabContainer:strip, tabs:[tab]};
+        g.addTabSplitView = splitTabs=>{
+            normalParent.classList.add("split-view-panel");
+            g.activeSplitView = {tabs:splitTabs};
+            syncDesign();
+            return g.activeSplitView;
+        };
         const intervals = [];
         const w = {
             closed:false, gBrowser:g, document:doc, browsingContext:{id:1},
@@ -256,15 +312,18 @@ class BrowserScenarios(unittest.TestCase):
         const types = {
             "floorp.panelSidebar.enabled":"bool", "sidebar.verticalTabs":"bool", "sidebar.revamp":"bool",
             "userChrome.theme.fully_dark":"bool", "floorp.design.configs":"string",
-            "floorp.panelSidebar.data":"string", "ui.systemUsesDarkTheme":"int"
+            "floorp.panelSidebar.data":"string", "floorp.panelSidebar.config":"string",
+            "ui.systemUsesDarkTheme":"int"
         };
         const values = {
             "floorp.panelSidebar.enabled":true, "sidebar.verticalTabs":false, "sidebar.revamp":true,
             "floorp.design.configs":JSON.stringify({
                 globalConfigs:{userInterface:"proton", faviconColor:false},
                 tabbar:{tabbarStyle:"horizontal", multiRowTabBar:{maxRowEnabled:true, maxRow:2}},
+                uiCustomization:{display:{deleteBrowserBorder:false}, other:{keep:true}},
                 other:{keep:true}
             }),
+            "floorp.panelSidebar.config":JSON.stringify({overlay:false, position_start:true}),
             "floorp.panelSidebar.data":JSON.stringify({data:[
                 {id:"existing-panel", type:"static", url:"floorp//bookmarks", width:0}
             ]})
@@ -283,6 +342,29 @@ class BrowserScenarios(unittest.TestCase):
             };
             elements[row.id] = fixture;
         }
+        function syncPanelConfig() {
+            let config = {};
+            try { config = JSON.parse(values["floorp.panelSidebar.config"]); } catch {}
+            const floating = panelBox.attrs["data-floating"] === "true";
+            const overlay = config.overlay === true && !floating;
+            panelBox.attrs["data-overlay"] = overlay ? "true" : "false";
+            panelBox.style.backgroundColor = overlay || floating ? "rgb(32, 32, 32)" : "rgba(0, 0, 0, 0)";
+            panelBox.style.backgroundImage = "none";
+        }
+        function syncDesign() {
+            let design;
+            try { design = JSON.parse(values["floorp.design.configs"]); } catch { return; }
+            const enabled = design.uiCustomization?.display?.deleteBrowserBorder === true;
+            if (enabled) {
+                if (!elements["floorp-DB"]) elements["floorp-DB"] = makeEl({});
+            } else delete elements["floorp-DB"];
+            applyRoundedGeometry(enabled && !normalParent.classList.contains("split-view-panel"));
+        }
+        function syncPrefs(key) {
+            if (key === "floorp.panelSidebar.data") syncFixture();
+            if (key === "floorp.panelSidebar.config") syncPanelConfig();
+            if (key === "floorp.design.configs") syncDesign();
+        }
         const prefs = {
             PREF_BOOL:32, PREF_STRING:128, PREF_INT:64,
             getPrefType:key=>Object.hasOwn(values,key) ?
@@ -292,7 +374,7 @@ class BrowserScenarios(unittest.TestCase):
             getStringPref:(key,fallback)=>Object.hasOwn(values,key) ? values[key] : fallback,
             setBoolPref:(key,value)=>{ values[key] = value; },
             setIntPref:(key,value)=>{ values[key] = value; },
-            setStringPref:(key,value)=>{ values[key] = value; syncFixture(); }
+            setStringPref:(key,value)=>{ values[key] = value; syncPrefs(key); }
         };
         const Services = {wm:{getEnumerator:()=>[w]}, prefs};
         const ChromeUtils = {importESModule:()=>({PrivateBrowsingUtils:{isWindowPrivate:win=>!!win.private}})};
@@ -369,6 +451,44 @@ class BrowserScenarios(unittest.TestCase):
         panelBox.style.backgroundColor = "rgb(255, 255, 255)";
         assert.equal(read("inspect_panel_chrome").panelTransparent, false);
         panelBox.style.backgroundColor = "rgba(0, 0, 0, 0)";
+        state = read("inspect_panel_chrome");
+        assert.equal(state.panelOverlay, false);
+        assert.equal(state.panelFloating, false);
+        assert.equal(state.panelOpaque, false);
+        assert.equal(Object.hasOwn(state, "floatLabelDynamic"), false);
+
+        assert.equal(act("panel_overlay_on"), true);
+        assert.equal(JSON.parse(values["floorp.panelSidebar.config"]).overlay, true);
+        assert.equal(JSON.parse(values["floorp.panelSidebar.config"]).position_start, true);
+        state = read("panel_overlay_on");
+        assert.equal(state.panelOverlay, true);
+        state = read("inspect_panel_chrome");
+        assert.equal(state.panelOverlay, true);
+        assert.equal(state.panelOpaque, true);
+        assert.equal(state.panelTransparent, false);
+        assert.equal(act("panel_overlay_off"), true);
+        state = read("panel_overlay_off");
+        assert.equal(state.panelOverlay, false);
+        assert.equal(read("inspect_panel_chrome").panelTransparent, true);
+
+        assert.equal(act("panel_float_on"), true);
+        state = read("panel_float_on");
+        assert.equal(state.panelFloating, true);
+        assert.equal(state.floatLabelDynamic, true);
+        state = read("inspect_panel_chrome");
+        assert.equal(state.labels, true);
+        assert.equal(state.panelOpaque, true);
+        assert.equal(state.panelTransparent, false);
+        assert.equal(act("panel_float_off"), true);
+        state = read("panel_float_off");
+        assert.equal(state.panelFloating, false);
+        assert.equal(state.floatLabelDynamic, true);
+        state = read("inspect_panel_chrome");
+        assert.equal(state.labels, true);
+        assert.equal(state.panelTransparent, true);
+        values["floorp.panelSidebar.config"] = "not-json";
+        assert.equal(act("panel_overlay_on"), false);
+        values["floorp.panelSidebar.config"] = JSON.stringify({overlay:false, position_start:true});
 
         assert.equal(act("tabbar_multirow"), true);
         let design = JSON.parse(values["floorp.design.configs"]);
@@ -390,6 +510,68 @@ class BrowserScenarios(unittest.TestCase):
         assert.equal(state.design, "lepton");
         assert.equal(state.fullyDark, true);
         assert.equal(state.pendingPaint, false);
+
+        state = read("inspect_rounded_page");
+        assert.equal(state.roundedEnabled, false);
+        assert.equal(state.sheetLoaded, false);
+        assert.equal(state.containerRounded, false);
+        assert.equal(state.legacyTransparent, false);
+        assert.equal(act("rounded_page_on"), true);
+        design = JSON.parse(values["floorp.design.configs"]);
+        assert.equal(design.uiCustomization.display.deleteBrowserBorder, true);
+        assert.deepEqual(design.uiCustomization.other, {keep:true});
+        assert.equal(design.globalConfigs.userInterface, "lepton");
+        assert.equal(design.tabbar.tabbarStyle, "multirow");
+        state = read("rounded_page_on");
+        assert.equal(state.roundedEnabled, true);
+        assert.equal(state.sheetLoaded, true);
+        tabbox.style.backgroundColor = "rgba(0, 0, 0, 0)";
+        panels.style.backgroundColor = "rgba(0, 0, 0, 0)";
+        state = read("inspect_rounded_page");
+        for (const key of ["roundedEnabled", "sheetLoaded", "containerRounded", "containerClipped",
+                "containerFramed", "containerShadowless", "innerRounded", "innerSeparated", "legacyTransparent"])
+            assert.equal(state[key], true, key);
+        assert.equal(state.splitView, false);
+        container.style["border-top-left-radius"] = "14px";
+        assert.equal(read("inspect_rounded_page").containerRounded, false);
+        container.style["overflow-x"] = "visible";
+        assert.equal(read("inspect_rounded_page").containerClipped, false);
+        container.style["border-right-width"] = "4px";
+        assert.equal(read("inspect_rounded_page").containerFramed, false);
+        container.style["box-shadow"] = "0px 0px 4px rgb(0, 0, 0)";
+        assert.equal(read("inspect_rounded_page").containerShadowless, false);
+        innerBrowser.style["border-top-left-radius"] = "9px";
+        assert.equal(read("inspect_rounded_page").innerRounded, false);
+        innerBrowser.style["border-top-width"] = "0px";
+        assert.equal(read("inspect_rounded_page").innerSeparated, false);
+        normalParent.classList.add("split-view-panel");
+        assert.equal(read("inspect_rounded_page").splitView, true);
+        normalParent.classList.remove("split-view-panel");
+        applyRoundedGeometry(true);
+        const secondTab = makeEl({selected:"", "aria-label":"Second"});
+        g.tabs.push(secondTab);
+        assert.equal(act("split_view_fixture"), true);
+        state = read("split_view_fixture");
+        assert.equal(state.splitView, true);
+        state = read("inspect_rounded_page");
+        assert.equal(state.splitView, true);
+        for (const key of ["containerRounded", "containerClipped", "containerFramed",
+                "containerShadowless", "innerRounded", "innerSeparated"])
+            assert.equal(state[key], false, key);
+        normalParent.classList.remove("split-view-panel");
+        delete g.activeSplitView;
+        g.tabs.pop();
+        applyRoundedGeometry(true);
+        assert.equal(act("rounded_page_off"), true);
+        state = read("rounded_page_off");
+        assert.equal(state.roundedEnabled, false);
+        assert.equal(state.sheetLoaded, false);
+        state = read("inspect_rounded_page");
+        for (const key of ["containerRounded", "containerClipped", "containerFramed",
+                "containerShadowless", "innerRounded", "innerSeparated"])
+            assert.equal(state[key], false, key);
+        tabbox.style.backgroundColor = "rgb(255, 255, 255)";
+        panels.style.backgroundColor = "rgb(255, 255, 255)";
 
         state = read("inspect_content_surface");
         assert.equal(state.tabboxTransparent, false);
