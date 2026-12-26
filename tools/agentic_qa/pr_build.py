@@ -25,6 +25,10 @@ TARGETS = {
 }
 
 
+class MergeBindingMismatch(ValueError):
+    """The recorded merge does not bind the current protected base and PR head."""
+
+
 def github_api(endpoint: str, *, deadline=None):
     timeout = 60 if deadline is None else min(60, deadline - time.monotonic())
     if timeout <= 0:
@@ -145,7 +149,7 @@ def _merge_binding(pr, run, main, package, *, deadline=None):
         commit = github_api(f"git/commits/{revision}", **options)
         if (commit["sha"] != revision or
                 [p["sha"] for p in commit["parents"]] != [main, head]):
-            raise ValueError("Package workflow revision is unrelated to the current PR base and head")
+            raise MergeBindingMismatch("Package workflow revision is unrelated to the current PR base and head")
     reported = pr["base"]["sha"]
     if reported == main:
         return ""

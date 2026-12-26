@@ -128,6 +128,11 @@ class Candidates(unittest.TestCase):
         with self.assertRaises(ValueError):
             build.resolve(9, 42)
 
+    def test_unrelated_merge_revision_is_typed_for_recovery(self):
+        self.parents[0]["sha"] = "e" * 40
+        with self.assertRaises(build.MergeBindingMismatch):
+            build.resolve(9, 42)
+
     def test_fork_with_lagging_base_needs_verified_current_merge_and_ancestor(self):
         self.run["pull_requests"] = []
         self.run["referenced_workflows"][0]["ref"] = "refs/pull/9/merge"

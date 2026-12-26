@@ -138,7 +138,7 @@ class Workflows(unittest.TestCase):
 
     def test_description_edits_produce_a_completed_run_without_checkout(self):
         # An all-skipped workflow cannot serve as a metadata update. Both
-        # existing_build and the final status writer require success.
+        # Package resolution and the final status writer require success.
         job = workflow("pr_qa_candidate")["jobs"]["description"]
         self.assertEqual(job["if"].strip(), "github.event.action == 'edited' && "
                          "(github.event.changes.title || github.event.changes.body)")
@@ -146,6 +146,54 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("environment", job)
         self.assertNotIn("needs", job)
         self.assertEqual(job["steps"], [{"run": "echo 'Recheck current description on protected main'"}])
+
+    def test_macos_deno_install_retries_only_the_observed_network_cache_failure_once(self):
+        steps = workflow("colocated_runner_test")["jobs"]["macos-integration"]["steps"]
+        script = next(s["run"] for s in steps if "deno-install-attempt-1.log" in s.get("run", ""))
+        self.assertIn("lightningcss-darwin-x64@1.32.0", script)
+        self.assertIn("error reading a body from connection", script)
+        self.assertIn("retrying deno install once", script)
+        self.assertNotIn("while", script)
+        self.assertEqual(script.count("deno install 2>&1"), 2)
+        wrapper = """
+        deno() {
+          echo call >> deno-calls
+          if [[ "$failure" == "transient" && ! -e transient-done ]]; then
+            touch transient-done
+            echo "error: Failed caching npm package 'lightningcss-darwin-x64@1.32.0'"
+            echo "    error reading a body from connection"
+            return 1
+          fi
+          if [[ "$failure" == "always" ]]; then
+            echo "error: Failed caching npm package 'lightningcss-darwin-x64@1.32.0'"
+            echo "    error reading a body from connection"
+            return 1
+          fi
+          if [[ "$failure" == "permanent" ]]; then
+            echo "error: checksum mismatch"
+            return 2
+          fi
+          echo installed
+          return 0
+        }
+        export -f deno
+        """
+        import tempfile
+        for failure, code, calls in (("none", 0, 1), ("transient", 0, 2), ("always", 1, 2), ("permanent", 2, 1)):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                proc = subprocess.run(["bash", "-c", wrapper + script], cwd=directory,
+                                      env={"failure": failure, "PATH": os.environ.get("PATH", "")},
+                                      capture_output=True, text=True, timeout=10)
+                self.assertEqual(proc.returncode, code, proc.stderr + proc.stdout)
+                count = len((Path(directory) / "deno-calls").read_text().splitlines())
+                self.assertEqual(count, calls)
+                first = Path(directory) / "logs/test/deno-install-attempt-1.log"
+                self.assertEqual(first.exists(), failure != "none")
+                if failure in ("transient", "always"):
+                    self.assertIn("lightningcss-darwin-x64@1.32.0", first.read_text())
+                    self.assertTrue((Path(directory) / "logs/test/deno-install-retry.log").exists())
+                else:
+                    self.assertFalse((Path(directory) / "logs/test/deno-install-retry.log").exists())
 
     def test_uncredentialed_trials_recheck_the_shared_plan_on_linux(self):
         jobs = workflow("agentic_qa_product")["jobs"]
@@ -255,6 +303,10 @@ class Workflows(unittest.TestCase):
                      and s.get("with", {}).get("path") == "noraneko")
         self.assertEqual(checkout["with"]["ref"], "${{ steps.provenance.outputs.floorp_ref }}")
 
+    def test_pr_qa_run_name_binds_the_source_candidate(self):
+        flow = workflow("agentic_qa_pr")
+        self.assertEqual(flow["run-name"], "PR Agentic QA for candidate ${{ github.event.workflow_run.id }}")
+
     def test_status_uses_only_the_merge_binding_from_protected_intake(self):
         qa = workflow("agentic_qa")
         self.assertEqual(qa["jobs"]["plan"]["outputs"]["merge_binding"], "${{ steps.intake.outputs.merge_binding }}")
@@ -273,10 +325,10 @@ class Workflows(unittest.TestCase):
         const main = "a".repeat(40), head = "b".repeat(40), old = "c".repeat(40), merge = "d".repeat(40);
         const proof = [main, old, merge].join(":");
         async function check(expected, base, binding, revision = merge, verified = "true", result = "success",
-                             rollout = "shadow", title = "Original", overrides = {}, statusId = 927) {
+                             rollout = "shadow", title = "Original", overrides = {}, statusId = 927, existing = [], runId = 512) {
           const source = {event:"pull_request", pull_requests:[{number:9}], head_sha:head,
                           head_repository:{id:1}, path:".github/workflows/pr_qa_candidate.yml", conclusion:result};
-          const context = {sha:main, runId:512, repo:{}, payload:{workflow_run:source, action:expected === "pending" && !overrides.WAITING ? "requested" : "completed"}};
+          const context = {sha:main, runId, repo:{}, payload:{workflow_run:source, action:expected === "pending" && !overrides.WAITING ? "requested" : "completed"}};
           const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "qa-receipt-"));
           const receipt = path.join(dir, "receipt.json");
           const env = {DESCRIPTION_SHA:hash("Original\\n本文"), VERDICT:"pass", PLAN_SHA:"e".repeat(64),
@@ -285,18 +337,21 @@ class Workflows(unittest.TestCase):
           const data = {title,body:"本文", state:"open", head:{sha:head, repo:{id:1}}, base:{ref:"main", sha:base},
                         merge_commit_sha:revision};
           const writes = [], errors = [], outputs = [];
-          const rest = {pulls:{get:async () => ({data})}, repos:{createCommitStatus:async x => {
-            assert.equal(fs.existsSync(receipt), false);
-            writes.push(x);
-            return {data:{id:statusId}};
-          }}};
+          const rest = {pulls:{get:async () => ({data})}, repos:{
+            listCommitStatusesForRef:async x => ({data:existing}),
+            createCommitStatus:async x => {
+              assert.equal(fs.existsSync(receipt), false);
+              writes.push(x);
+              return {data:{id:statusId}};
+            }
+          }};
           try {
             await report(context, {rest}, {setFailed:e => errors.push(e), setOutput:(k,v) => outputs.push([k,v])}, {env});
             if (expected === "success" && statusId) {
               assert.deepEqual(outputs, [["receipt", "ready"]]);
               const exempt = env.VERDICT === "exempt";
               assert.deepEqual(JSON.parse(fs.readFileSync(receipt, "utf8")), {
-                schema:1, run:512, attempt:2, status_id:927, mode:rollout, pr:9, base:main, head,
+                schema:1, run:runId, attempt:2, status_id:927, mode:rollout, pr:9, base:main, head,
                 description_sha:hash(title+"\\n本文"), tree:env.TREE, verdict:env.VERDICT,
                 plan_sha:exempt ? "" : env.PLAN_SHA, verdict_id:exempt ? 0 : 712
               });
@@ -307,14 +362,54 @@ class Workflows(unittest.TestCase):
           } finally {
             fs.rmSync(dir, {recursive:true, force:true});
           }
-          assert.deepEqual(writes.map(w => [w.sha, w.state]), [[head, expected]]);
-          assert.equal(writes[0].context, rollout === "shadow" ? "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA");
+          assert.deepEqual(writes.map(w => [w.sha, w.state]), expected === "skip" ? [] : [[head, expected]]);
+          if (writes.length) {
+            assert.equal(writes[0].context, rollout === "shadow" ? "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA");
+            if (env.WAITING_KIND === "package") {
+              assert.equal(writes[0].description, `Waiting for package ${env.WAITING}`);
+            }
+          }
           assert.equal(errors.length, expected === "failure" || !statusId ? 1 : 0);
         }
         (async () => {
           await check("pending", main, "");
-          await check("pending", main, "", merge, "false", "success", "enforce", "Original", {WAITING:"123"});
+          await check("pending", main, "", merge, "false", "success", "enforce", "Original",
+                      {WAITING:"123", WAITING_KIND:"integration"});
+          await check("pending", main, "", merge, "false", "success", "enforce", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"});
           await check("failure", main, "", merge, "false", "success", "enforce", "Original", {WAITING:"NaN"});
+          const shadowContext = "Floorp / Agentic QA (shadow)";
+          const statusAt = (state, run, id, created_at) => ({id, created_at, context:shadowContext, state,
+            target_url:`https://github.com/Floorp-Projects/Floorp/actions/runs/${run}`});
+          const newer = state => [statusAt(state, 777, 20, "2026-12-26T00:00:01Z")];
+          const older = state => [statusAt(state, 511, 10, "2026-12-26T00:00:00Z")];
+          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927, newer("success"));
+          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927, newer("pending"));
+          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927, newer("failure"));
+          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927,
+                      [{context:shadowContext, state:"pending",
+                        target_url:"https://github.com/Floorp-Projects/Floorp/actions/runs/512"}]);
+          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927,
+                      [{context:shadowContext, state:"success", target_url:"https://example.invalid/status"}]);
+          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927, older("success"));
+          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927,
+                      [statusAt("pending", 777, 10, "2026-12-26T00:00:00Z"),
+                       statusAt("success", 511, 20, "2026-12-26T00:00:00Z")]);
+          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"51998531526", WAITING_KIND:"package"}, 51999406981,
+                      [statusAt("pending", 51998869855, 10, "2026-12-26T19:43:18Z")], 51999406981);
+          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"51998531526", WAITING_KIND:"package"}, 51998869855,
+                      [statusAt("success", 51999406981, 20, "2026-12-26T19:50:00Z")], 51998869855);
+          await check("skip", main, "", merge, "true", "success", "shadow", "Original", {}, 927, newer("success"));
+          await check("skip", main, "", merge, "true", "success", "shadow", "Original", {}, 927, newer("failure"));
           await check("failure", main, "", merge, "true", "success", "shadow", "Edited");
           await check("success", main, "");
           await check("success", main, "", merge, "true", "success", "enforce");
@@ -351,12 +446,17 @@ class Workflows(unittest.TestCase):
         flow = workflow("agentic_qa")
         plan = flow["jobs"]["plan"]
         upload, = [s for s in plan["steps"] if s.get("id") == "upload"]
-        self.assertIn("format('qa-waiting-{0}-{1}-{2}', github.run_id, steps.intake.outputs.pr, "
-                      "steps.intake.outputs.waiting)", upload["with"]["name"])
+        self.assertIn("format('qa-waiting-{0}-{1}-{2}-{3}', github.run_id, github.run_attempt, "
+                      "steps.intake.outputs.pr, steps.intake.outputs.waiting)", upload["with"]["name"])
+        self.assertIn("qa-package-waiting-{0}-{1}-{2}-{3}", upload["with"]["name"])
         self.assertEqual(plan["outputs"]["waiting"], "${{ steps.intake.outputs.waiting }}")
+        self.assertEqual(plan["outputs"]["waiting_kind"], "${{ steps.intake.outputs.waiting_kind }}")
         self.assertEqual(flow["on"]["workflow_call"]["outputs"]["waiting"]["value"], "${{ jobs.plan.outputs.waiting }}")
+        self.assertEqual(flow["on"]["workflow_call"]["outputs"]["waiting_kind"]["value"],
+                         "${{ jobs.plan.outputs.waiting_kind }}")
         env = workflow("agentic_qa_pr")["jobs"]["status"]["steps"][0]["env"]
         self.assertIn("needs.qa.result == 'success' && needs.qa.outputs.waiting", env["WAITING"])
+        self.assertEqual(env["WAITING_KIND"], "${{ needs.qa.outputs.waiting_kind }}")
 
     def test_scope_annotation_cannot_turn_a_failed_intake_into_a_pass(self):
         steps = workflow("agentic_qa")["jobs"]["plan"]["steps"]

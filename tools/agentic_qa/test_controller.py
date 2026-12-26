@@ -350,16 +350,18 @@ class Controller(unittest.TestCase):
               patch("infra_evidence.inventory", return_value={}),
               patch("infra_evidence.select", return_value=((45, 1, HEAD), "queued")) as select,
               patch("infra_evidence.collect") as collect):
-            result = ci.prepare(RUN, ATTEMPT, MAIN, 42, None, defer=True)
-            self.assertEqual(result, dict(mode="waiting", pr=9, integration=45))
+            result = ci.prepare(RUN, 1, MAIN, 42, None, defer=True)
+            self.assertEqual(result, dict(schema=1, mode="waiting", waiting_kind="integration", run=RUN, attempt=1,
+                                          base=MAIN, head=HEAD, pr=9, waiting=45))
             select.assert_called_once_with({}, 9, MAIN, HEAD, pending=True)
             collect.assert_not_called()
-            with patch.dict(os.environ, GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT=str(ATTEMPT),
+            with patch.dict(os.environ, GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT="1",
                             GITHUB_SHA=MAIN, SOURCE_RUN="42", BUNDLE=""), patch("sys.argv", ["ci", "prepare"]):
                 ci.main()
             self.assertEqual(read_json(ci.ARTIFACT / "waiting.json", 1024), result)
             emitted = Path(os.environ["GITHUB_OUTPUT"]).read_text(encoding="utf8").splitlines()
             self.assertIn("waiting=45", emitted)
+            self.assertIn("waiting_kind=integration", emitted)
             self.assertIn("pr=9", emitted)
             self.assertFalse((ci.ARTIFACT / "offline.json").exists())
             select.return_value = ((45, 1, HEAD), "completed")
@@ -367,6 +369,47 @@ class Controller(unittest.TestCase):
             select.side_effect = ValueError("invalid run")
             with self.assertRaisesRegex(ValueError, "invalid run"):
                 ci.pending_integration(9, MAIN, HEAD)
+
+    def test_retry_defers_integration_only_after_a_package_stage(self):
+        from infra_checks import PROBES
+        self.changes[0]["filename"] = "tools/agentic_qa/design.py"
+        signed = dict(cases=[generated()], impact={}, infrastructure=sorted(PROBES))
+        target = f"https://github.com/{ci.pr_build.REPOSITORY}/actions/runs/{RUN}"
+
+        def status(status_id, kind, waiting):
+            return dict(id=status_id, context="Floorp / Agentic QA", state="pending", target_url=target,
+                        creator=dict(id=41898282, login="github-actions[bot]"),
+                        description=f"Waiting for {kind} {waiting}")
+
+        def prepare_attempt(attempt, statuses):
+            def get(endpoint):
+                if endpoint == f"commits/{HEAD}/statuses?per_page=100":
+                    return statuses
+                return self.get(endpoint)
+            self.github.side_effect = get
+            with (patch("mira_audit.signed_design", return_value=signed),
+                  patch("infra_evidence.inventory", return_value={}),
+                  patch("infra_evidence.select", return_value=((45, 1, HEAD), "in_progress")),
+                  patch("infra_evidence.collect", return_value=dict(run=123, attempt=1, tree="f" * 40, artifact=42)) as collect):
+                return ci.prepare(RUN, attempt, MAIN, 42, None, defer=True), collect
+
+        result, collect = prepare_attempt(2, [status(100, "integration", 45)])
+        self.assertNotEqual(result["mode"], "waiting")
+        collect.assert_called_once_with(9, MAIN, HEAD, wait=True)
+
+        result, collect = prepare_attempt(3, [status(100, "package", 42), status(101, "integration", 45)])
+        self.assertNotEqual(result["mode"], "waiting")
+        collect.assert_called_once_with(9, MAIN, HEAD, wait=True)
+
+        result, collect = prepare_attempt(2, [status(100, "package", 42)])
+        self.assertEqual(result, dict(schema=1, mode="waiting", waiting_kind="integration", run=RUN, attempt=2,
+                                      base=MAIN, head=HEAD, pr=9, waiting=45))
+        collect.assert_not_called()
+
+        forged = status(100, "package", 42)
+        forged["creator"] = dict(id=1, login="attacker")
+        with self.assertRaisesRegex(ValueError, "Unexpected waiting status issuer"):
+            prepare_attempt(2, [forged])
 
     def test_infrastructure_measurement_is_rechecked(self):
         from infra_checks import PROBES
@@ -873,6 +916,137 @@ class Controller(unittest.TestCase):
                 resolve.assert_not_called()
         self.matches.assert_called_once()
 
+    def metadata_fixture(self, package_status="in_progress", package_conclusion=None):
+        package = dict(self.pr.run, id=51956711561, workflow_id=123,
+                       display_title="QA candidate for PR 9", status=package_status,
+                       conclusion=package_conclusion)
+        event = dict(package, id=51956933801, display_title="Metadata only",
+                     status="completed", conclusion="success", referenced_workflows=[])
+        endpoint = f"actions/workflows/123/runs?head_sha={HEAD}&event=pull_request&per_page=100"
+
+        def get(path):
+            if path == "actions/runs/51956933801":
+                return event
+            if path == "actions/runs/51956711561":
+                return package
+            if path == endpoint:
+                return dict(workflow_runs=[event, package])
+            return self.get(path)
+
+        return event, package, get
+
+    def test_metadata_only_waits_for_active_same_head_package(self):
+        event, package, get = self.metadata_fixture()
+        self.github.side_effect = get
+        result = ci.prepare(RUN, 1, MAIN, event["id"], None)
+        self.assertEqual(result, dict(schema=1, mode="waiting", waiting_kind="package", run=RUN, attempt=1,
+                                      base=MAIN, head=HEAD, pr=9, waiting=package["id"]))
+        with patch.dict(os.environ, GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT="1",
+                        GITHUB_SHA=MAIN, SOURCE_RUN=str(event["id"]), BUNDLE=""), \
+                patch("sys.argv", ["ci", "prepare"]):
+            ci.main()
+        self.assertEqual(read_json(ci.ARTIFACT / "waiting.json", 1024), result)
+        emitted = Path(os.environ["GITHUB_OUTPUT"]).read_text(encoding="utf8").splitlines()
+        self.assertIn("waiting_kind=package", emitted)
+        self.assertIn(f"waiting={package['id']}", emitted)
+        self.assertIn("pr=9", emitted)
+        self.review.assert_not_called()
+        self.ask.assert_not_called()
+
+    def test_pr3445_metadata_edit_waits_for_the_exact_active_three_os_package(self):
+        head = "1940d3594c2188c7873643f7fd77aff19a597018"
+        branch = "t3/check-daylight-auto-delivery"
+        repository = dict(id=437505831, full_name=ci.pr_build.REPOSITORY)
+        link = dict(number=3445,
+                    head=dict(ref=branch, sha=head, repo=dict(id=repository["id"])),
+                    base=dict(ref="main", sha="6bbe0046f654465207e52dabd9950d92a017618c",
+                              repo=dict(id=repository["id"])))
+        package = dict(self.pr.run, id=51998531526, workflow_id=452411579,
+                       display_title="QA candidate for PR 3445", status="in_progress", conclusion=None,
+                       repository=repository, head_repository=repository, head_sha=head, head_branch=branch,
+                       pull_requests=[link])
+        event = dict(package, id=51998854512, display_title="Metadata only",
+                     status="completed", conclusion="success", referenced_workflows=[])
+        endpoint = f"actions/workflows/452411579/runs?head_sha={head}&event=pull_request&per_page=100"
+
+        def get(path):
+            if path == "actions/runs/51998854512":
+                return event
+            if path == endpoint:
+                return dict(workflow_runs=[event, package])
+            return self.get(path)
+
+        pr = dict(number=3445, state="open",
+                  base=dict(ref="main", sha=link["base"]["sha"],
+                            repo=dict(id=repository["id"], full_name=ci.pr_build.REPOSITORY)),
+                  head=dict(ref=branch, sha=head, repo=dict(id=repository["id"])))
+        pr_get = self.pr.get
+
+        def build_get(path):
+            if path == "pulls/3445":
+                return pr
+            return pr_get(path)
+
+        self.github.side_effect = get
+        with patch("pr_build.github_api", side_effect=build_get):
+            result = ci.prepare(51998869855, 1, MAIN, event["id"], None)
+        self.assertEqual(result, dict(schema=1, mode="waiting", waiting_kind="package", run=51998869855, attempt=1,
+                                      base=MAIN, head=head, pr=3445, waiting=51998531526))
+        self.review.assert_not_called()
+        self.ask.assert_not_called()
+
+    def test_metadata_only_package_wait_uses_the_package_fork_association(self):
+        event, package, get = self.metadata_fixture()
+        packaging = package["referenced_workflows"][0]
+        packaging["ref"] = "refs/pull/9/merge"
+        event["pull_requests"] = []
+        package["pull_requests"] = []
+        self.github.side_effect = get
+        result = ci.prepare(RUN, 1, MAIN, event["id"], None)
+        self.assertEqual(result, dict(schema=1, mode="waiting", waiting_kind="package", run=RUN, attempt=1,
+                                      base=MAIN, head=HEAD, pr=9, waiting=package["id"]))
+
+    def test_metadata_only_package_wait_is_not_repeated_on_a_retry(self):
+        event, package, get = self.metadata_fixture()
+        self.github.side_effect = get
+        with self.assertRaisesRegex(ValueError, "Package wait cannot be recovered again"):
+            ci.prepare(RUN, 2, MAIN, event["id"], None)
+
+    def test_metadata_only_never_reuses_older_green_or_waits_for_bad_package_state(self):
+        event, package, get = self.metadata_fixture()
+        older_green = dict(package, id=51952778558, status="completed", conclusion="success")
+        endpoint = f"actions/workflows/123/runs?head_sha={HEAD}&event=pull_request&per_page=100"
+
+        def mixed(rows):
+            def lookup(path):
+                if path == endpoint:
+                    return dict(workflow_runs=rows)
+                return get(path)
+            return lookup
+
+        for status in ("in_progress", "queued", "waiting"):
+            active = dict(package, status=status, conclusion=None)
+            with self.subTest(status=status):
+                self.github.side_effect = mixed([event, active, older_green])
+                result = ci.prepare(RUN, 1, MAIN, event["id"], None)
+                self.assertEqual((result["mode"], result["waiting"]), ("waiting", active["id"]))
+
+        for rows in (
+            [event, dict(package, status="completed", conclusion="failure"), older_green],
+            [event, dict(package, id=51956933802, status="in_progress", conclusion=None), older_green],
+            [event, dict(package, status="completed", conclusion="cancelled"), older_green],
+            [event, dict(package, status="stale", conclusion=None), older_green],
+        ):
+            with self.subTest(status=rows[1]["status"], conclusion=rows[1]["conclusion"]):
+                self.github.side_effect = mixed(rows)
+                with self.assertRaisesRegex(ValueError, "Latest package"):
+                    ci.prepare(RUN, 1, MAIN, event["id"], None)
+
+        self.github.side_effect = get
+        with patch.dict(self.pr.pr["head"], sha="d" * 40), \
+                self.assertRaisesRegex(ValueError, "Candidate run differs"):
+            ci.prepare(RUN, 1, MAIN, event["id"], None)
+
     def test_description_update_never_selects_an_older_green_package(self):
         build = dict(id=42, path=ci.pr_build.WORKFLOW, head_sha=HEAD, head_repository=dict(id=1),
                      head_branch="topic", repository=dict(full_name=ci.pr_build.REPOSITORY),
@@ -881,10 +1055,10 @@ class Controller(unittest.TestCase):
         edit = dict(build, id=45, display_title="Metadata only")
         rows = [edit, dict(edit, id=44, display_title="Unrelated edit"), build]
         self.github.side_effect = lambda _: dict(workflow_runs=rows)
-        self.assertEqual(ci.existing_build(edit), 42)
+        self.assertEqual(ci.latest_package(edit)["id"], 42)
         rows.append(dict(build, id=43, conclusion="failure"))
-        with self.assertRaisesRegex(ValueError, "Latest package"):
-            ci.existing_build(edit)
+        latest = ci.latest_package(edit)
+        self.assertEqual((latest["id"], latest["conclusion"]), (43, "failure"))
 
     def test_description_update_requires_fresh_design(self):
         self.matches.side_effect = [False, True]

@@ -616,7 +616,6 @@ class GateTest(unittest.TestCase):
     def test_intermediate_checkpoints_are_required_and_bound(self):
         self.plan = plan_for("stable")
         for key, expected in CHECKPOINTS.items():
-            item = TRACKED[key]
             stages = deepcopy(expected)
             if key == "workspaces.container-history":
                 stages.update(saved_sha256="d"*64, reopened_sha256="d"*64)

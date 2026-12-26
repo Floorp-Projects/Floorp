@@ -13,14 +13,46 @@ are untrusted diagnostics and never influence the verdict.
 
 When signed PR QA needs infrastructure measurements, a verified active
 integration run leaves a pending status and a waiting artifact instead of
-holding a runner. The protected recovery job listens for both integration
-and PR QA completion. Each daily scheduled integration completion also
-checks up to 100 runs created in the last 36 hours for missed events. Only the matching protected first QA
-attempt can resume. It repeats intake and validation before issuing a receipt.
+holding a runner. A metadata-only PR edit uses the same bounded form when
+the newest package for the same repository, branch, PR association and
+current head is still active. Only a completed, successful newest package
+can be used; a failed, cancelled, unknown-state or superseded package stops
+intake. The controller never searches backward to an older green package.
+The waiting artifact names are `qa-waiting-<backing run>-<attempt>-<pr>-<run>`
+for integration and `qa-package-waiting-<backing run>-<attempt>-<pr>-<run>`
+for a package, and the status names the exact kind and run ID. Package and
+integration are separate one-pass stages. A package wait exists only on the
+first QA attempt. After that recovery, the second attempt may defer to an
+integration run once only when the immutable same-run protected status chain
+contains the earlier package stage and no integration stage. An integration
+stage that was already used, an integration-first retry and any later attempt
+perform the bounded in-job verification instead of emitting a pending state
+that recovery could never consume. The protected recovery job listens for
+integration and PR QA completion. Package completion is not a recovery
+trigger: that completion already starts a fresh PR QA evaluation, and
+rerunning the old backing QA at the same time can cancel it through the
+shared concurrency group. Each daily scheduled integration completion also
+checks up to 100 runs created in the last 36 hours for missed events. The
+package fallback first verifies that no evaluation for a candidate with the
+same head is active. Recovery validates the unexpired artifact for the exact
+backing run and attempt, its ZIP digest and size, its run and base provenance,
+and the canonical payload binding to the kind, run, attempt, base, head, PR
+and waited run. It also validates the protected status sequence before a
+rerun, then repeats intake and validation before issuing a receipt. If a
+newer completed integration or package has superseded the run named by the
+pending status, the fallback may use that newer completion only to rerun the
+backing QA after the fresh evaluation path is quiescent; the older success
+is never evidence. Missing artifacts, wrong provenance, a stale or repeated
+stage, mutated payload content, an already consumed attempt and every
+validation failure remain blocking.
 
 If main advances and the measured merge no longer matches, update the
 branch against main. The old pending status cannot attest the new tree.
-The recovery job logs skipped run IDs and never issues a substitute verdict.
+Recovery classifies that stale binding as needing a PR update and fresh
+package and integration evidence. It does not retry the stale measurement
+or issue a substitute verdict. The status writer also compares the latest
+status for the same context before posting. A delayed pending, failure or
+success from an older run must not overwrite a newer evaluation.
 
 For same-repository PRs, the recovery job can rerun a cancelled, unassigned
 Intel job once when GitHub explicitly reports hosted acquisition failure.
@@ -90,7 +122,11 @@ blocks the queue verdict. This also covers changes that mix browser and QA
 code. It never removes a browser test, platform, device or release requirement.
 The PR run checks the two parents of the proposed merge. The queue run checks
 the queue base and generated revision. Both check the tree before and after
-execution and require a clean tracked checkout.
+execution and require a clean tracked checkout. On macOS, `deno install` may
+retry once only before any test or product startup and only when the first
+log contains the observed `lightningcss-darwin-x64@1.32.0` cache download
+followed by `error reading a body from connection`. Both attempts are
+preserved; any other or repeated failure stops the job.
 
 The [fixed probes](infra_checks.py) exercise receipt validation, device selection,
 offline exclusions, signed recovery, exact execution, preservation of the mandatory matrix, build provenance,
@@ -218,8 +254,10 @@ fresh signed receipts for affected PRs.
 On a PR title or body edit, mark the status pending and compare the exact
 description digest again at publication. For a metadata-only run, revalidate
 the newest matching package against the same head, live base and merge.
-Never select an older passing package. A signed pass for an earlier description
-requires a new design. A signed rejection cannot be retried by editing text.
+If that exact package is active, leave the bounded package wait described
+above instead of failing the edit. Never select an older passing package.
+A signed pass for an earlier description requires a new design. A signed
+rejection cannot be retried by editing text.
 Mira caps automatic issuance at three receipts per head, base and policy.
 Missing signatures or exhausted budgets block publication of a pass.
 
@@ -536,6 +574,25 @@ one added tab and container 1 selected throughout Last → First → about:blank
   restored strip must preserve all four URLs and their order. Collapse
   hides only the pair, expansion restores five tabs with the same label and
   members, and selecting Left must show both panes together in order.
+
+### Chrome Web Store header control
+
+`chrome-web-store.header-control` is a fixed protected browser vocabulary
+key, not approval of a PR-supplied scenario definition. The trusted adapter
+creates a visible synthetic extension header inside the disposable browser
+document. It does not contact the Chrome Web Store, use external network
+access, install an extension, add a proxy or certificate trust override,
+or use personal data. It invokes the candidate product's DOM placement
+helper with a 32-letter fixture extension ID, redraws equivalent header
+markup without the control, and invokes the same helper again.
+
+At both stages exactly one control may exist. It must be visible, a direct
+child of the current visible header section and tagged with the fixture
+extension ID. Hidden, stale, duplicate, off-header and wrong-extension
+controls fail the fixed oracle. Distinct contact, initial and redraw images
+are required. The synthetic fixture and markers are removed before quit.
+Unknown browser keys remain fatal; do not ignore them or copy a PR's prose
+as authority.
 
 ### Web Apps
 
