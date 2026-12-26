@@ -2,17 +2,17 @@
 
 import i18next from "i18next";
 import type {
-  PaletteCommand,
   CommandStepChoice,
+  PaletteCommand,
   StepChoicesResult,
 } from "../../types.ts";
 import type {
-  ChromeWindow,
+  HistoryPlacesUtilsModule,
   SqliteConnection,
   SqliteModule,
-  HistoryPlacesUtilsModule,
 } from "./types.ts";
 import { getJapaneseReadings } from "../../utils/getJapaneseReadings.ts";
+import { navigateToUrl } from "../../utils/providerUtils.ts";
 import { getEnglishStepCommandKeywords } from "#features-chrome/common/command-palette/utils/getEnglishKeywords.ts";
 import { getSegmentedKeywordsFromI18nKeys } from "#features-chrome/common/command-palette/utils/budouxSegmenter.ts";
 
@@ -43,8 +43,8 @@ async function queryHistory(
 
     if (!conn) return [];
 
-    const sevenDaysAgoMicroseconds =
-      (Date.now() - 7 * 24 * 60 * 60 * 1000) * 1000;
+    const sevenDaysAgoMicroseconds = (Date.now() - 7 * 24 * 60 * 60 * 1000) *
+      1000;
 
     const rows = await conn.executeCached(
       `SELECT p.url, p.title, p.visit_count,
@@ -95,33 +95,21 @@ export function loadHistory(): Promise<
       hasMore: hasExtra,
       loadMore: hasExtra
         ? async (): Promise<{
-            choices: CommandStepChoice[];
-            hasMore: boolean;
-          }> => {
-            const nextPage = await queryHistory(offset, PAGE_SIZE + 1);
-            const hasMoreResults = nextPage.length > PAGE_SIZE;
-            if (hasMoreResults) {
-              nextPage.pop();
-            }
-            offset += nextPage.length;
-
-            return { choices: nextPage, hasMore: hasMoreResults };
+          choices: CommandStepChoice[];
+          hasMore: boolean;
+        }> => {
+          const nextPage = await queryHistory(offset, PAGE_SIZE + 1);
+          const hasMoreResults = nextPage.length > PAGE_SIZE;
+          if (hasMoreResults) {
+            nextPage.pop();
           }
+          offset += nextPage.length;
+
+          return { choices: nextPage, hasMore: hasMoreResults };
+        }
         : undefined,
     };
   })();
-}
-
-function navigateToUrl(win: Window, url: string): void {
-  try {
-    const { gBrowser } = win as unknown as ChromeWindow;
-    const principal = gBrowser?.selectedBrowser?.contentPrincipal;
-    gBrowser?.loadURI?.(Services.io.newURI(url), {
-      triggeringPrincipal: principal,
-    });
-  } catch (e) {
-    console.error("[HistorySwitcher] Failed to navigate", e);
-  }
 }
 
 export const historySwitcherCommand: PaletteCommand = {

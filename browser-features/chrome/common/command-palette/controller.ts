@@ -29,7 +29,7 @@ import {
   searchHistoryCommands,
 } from "./command-registry.ts";
 import { shareModeEnabled } from "../browser-share-mode/browser-share-mode.tsx";
-import { fuzzyScore, fuzzySearch } from "./fuzzy.ts";
+import { fuzzyScore, fuzzySearch, hasMultipleSearchTerms } from "./fuzzy.ts";
 import { getTabCommands } from "./tab-provider.ts";
 import { searchBookmarks } from "./bookmark-provider.ts";
 import { searchHistory } from "./history-provider.ts";
@@ -49,6 +49,11 @@ import {
   isPaletteTargetAvailable,
   resolvePaletteTarget,
 } from "./utils/targetContext.ts";
+import {
+  containsJapaneseKana,
+  warmJapaneseReadings,
+} from "./utils/sudachiReadings.ts";
+import { collectReadingTexts } from "./utils/providerUtils.ts";
 
 function looksLikeUrl(query: string): boolean {
   if (query.startsWith("http://") || query.startsWith("https://")) return true;
@@ -58,8 +63,49 @@ function looksLikeUrl(query: string): boolean {
   return false;
 }
 
+function filterStepChoices(
+  query: string,
+  choices: readonly CommandStepChoice[],
+): CommandStepChoice[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...choices];
+
+  const prioritizeWholePhraseMatches = hasMultipleSearchTerms(query);
+  const scored: Array<{
+    choice: CommandStepChoice;
+    score: number;
+    directMatch: boolean;
+  }> = [];
+  for (const choice of choices) {
+    const directMatch = choice.label.toLowerCase().includes(q) ||
+      choice.value.toLowerCase().includes(q) ||
+      (choice.description?.toLowerCase().includes(q) ?? false);
+    const score = fuzzyScore(query, {
+      id: choice.value,
+      label: choice.label,
+      description: choice.description ?? "",
+      category: "step-choice",
+      keywords: [choice.value],
+    });
+    if (directMatch || score > 0) {
+      scored.push({ choice, score: Math.max(score, 1), directMatch });
+    }
+  }
+  scored.sort((a, b) => {
+    if (
+      prioritizeWholePhraseMatches &&
+      a.directMatch !== b.directMatch
+    ) {
+      return a.directMatch ? -1 : 1;
+    }
+    return b.score - a.score;
+  });
+  return scored.map(({ choice }) => choice);
+}
+
 export class CommandPaletteController {
   private eventListenersAttached = false;
+  private stepChoiceSelectionTouched = false;
   private targetWindow: Window;
   readonly state: PaletteState = createPaletteState();
 
@@ -174,26 +220,99 @@ export class CommandPaletteController {
     );
   }
 
-  private updateStepChoices(query: string): void {
+  private warmReadingsForQuery(
+    query: string,
+    texts: readonly string[],
+    onWarmed: () => void,
+  ): void {
+    if (!containsJapaneseKana(query)) return;
+    warmJapaneseReadings(texts)
+      .then(({ targetCount }) => {
+        // A concurrent warmup for an older keypress may populate the cache
+        // first. In that case this operation warms zero entries itself, but
+        // the current query still needs one refresh because its synchronous
+        // scoring ran before either warmup completed.
+        if (targetCount > 0) onWarmed();
+      })
+      .catch((error) => {
+        console.error("[command-palette] Sudachi warmup failed", error);
+      });
+  }
+
+  private scheduleCommandReadingRefresh(
+    query: string,
+    generation: number,
+  ): void {
+    this.warmReadingsForQuery(
+      query,
+      collectReadingTexts(getPaletteCommands(this.targetWindow)),
+      () => {
+        if (generation !== this.searchGeneration) return;
+        this.doUpdateSearch(query, { skipReadingWarmup: true });
+      },
+    );
+  }
+
+  private scheduleStepChoiceReadingRefresh(
+    query: string,
+    choices: readonly CommandStepChoice[],
+  ): void {
+    const texts: string[] = [];
+    for (const choice of choices) {
+      texts.push(choice.label, choice.value, choice.description ?? "");
+    }
+    this.warmReadingsForQuery(query, texts, () => {
+      if (this.state.mode() !== "input") return;
+      if (this.state.query() !== query) return;
+      this.updateStepChoices(query, false, { skipReadingWarmup: true });
+    });
+  }
+
+  private preserveStepChoiceSelection(
+    previousChoice: CommandStepChoice | undefined,
+  ): void {
+    const filtered = this.state.filteredStepChoices();
+    if (!this.stepChoiceSelectionTouched) {
+      this.state.setSelectedChoiceIndex(0);
+      return;
+    }
+    const previousIndex = previousChoice
+      ? filtered.indexOf(previousChoice)
+      : -1;
+    if (previousIndex >= 0) {
+      this.state.setSelectedChoiceIndex(previousIndex);
+      return;
+    }
+    const maxIndex = Math.max(filtered.length - 1, 0);
+    this.state.setSelectedChoiceIndex(
+      Math.min(this.state.selectedChoiceIndex(), maxIndex),
+    );
+  }
+
+  private updateStepChoices(
+    query: string,
+    resetSelection = true,
+    options: { skipReadingWarmup?: boolean } = {},
+  ): void {
     const baseChoices = this.state.stepChoicesBase();
     if (baseChoices.length === 0) {
       this.state.setFilteredStepChoices([]);
       return;
     }
 
-    const q = query.trim().toLowerCase();
-    if (!q) {
-      this.state.setFilteredStepChoices(baseChoices);
-    } else {
-      const filtered = baseChoices.filter(
-        (c) =>
-          c.label.toLowerCase().includes(q) ||
-          c.value.toLowerCase().includes(q) ||
-          (c.description?.toLowerCase().includes(q) ?? false),
-      );
-      this.state.setFilteredStepChoices(filtered);
+    const previousChoice = resetSelection
+      ? undefined
+      : this.state.filteredStepChoices()[this.state.selectedChoiceIndex()];
+    if (query.trim() && !options.skipReadingWarmup) {
+      this.scheduleStepChoiceReadingRefresh(query, baseChoices);
     }
-    this.state.setSelectedChoiceIndex(0);
+    this.state.setFilteredStepChoices(filterStepChoices(query, baseChoices));
+    if (resetSelection) {
+      this.stepChoiceSelectionTouched = false;
+      this.state.setSelectedChoiceIndex(0);
+    } else {
+      this.preserveStepChoiceSelection(previousChoice);
+    }
   }
 
   private handleInputModeKeyDown(event: KeyboardEvent): void {
@@ -217,6 +336,7 @@ export class CommandPaletteController {
 
       case "ArrowDown":
         if (hasChoices) {
+          this.stepChoiceSelectionTouched = true;
           event.preventDefault();
           event.stopPropagation();
           const choices = this.state.filteredStepChoices();
@@ -241,6 +361,7 @@ export class CommandPaletteController {
 
       case "ArrowUp":
         if (hasChoices) {
+          this.stepChoiceSelectionTouched = true;
           event.preventDefault();
           event.stopPropagation();
           const choices = this.state.filteredStepChoices();
@@ -255,6 +376,7 @@ export class CommandPaletteController {
 
       case "Tab":
         if (hasChoices) {
+          this.stepChoiceSelectionTouched = true;
           event.preventDefault();
           event.stopPropagation();
           const choices = this.state.filteredStepChoices();
@@ -571,6 +693,7 @@ export class CommandPaletteController {
     this.state.setHasMoreChoices(false);
     this.state.setLoadMoreCallback(null);
     this.state.setLoadingMore(false);
+    this.stepChoiceSelectionTouched = false;
 
     // Static choices take priority
     if (step.choices && step.choices.length > 0) {
@@ -714,19 +837,19 @@ export class CommandPaletteController {
         const updatedBase = [...currentBase, ...newChoices];
         this.state.setStepChoicesBase(updatedBase);
 
-        // Re-apply current filter to the expanded list
-        const q = this.state.query().trim().toLowerCase();
-        if (!q) {
-          this.state.setFilteredStepChoices(updatedBase);
-        } else {
-          const filtered = updatedBase.filter(
-            (c) =>
-              c.label.toLowerCase().includes(q) ||
-              c.value.toLowerCase().includes(q) ||
-              (c.description?.toLowerCase().includes(q) ?? false),
-          );
-          this.state.setFilteredStepChoices(filtered);
+        // Re-apply current filter to the expanded list without resetting the
+        // selection position where "load more" was triggered.
+        const query = this.state.query();
+        const previousChoice = this.state.filteredStepChoices()[
+          this.state.selectedChoiceIndex()
+        ];
+        if (query.trim()) {
+          this.scheduleStepChoiceReadingRefresh(query, updatedBase);
         }
+        this.state.setFilteredStepChoices(
+          filterStepChoices(query, updatedBase),
+        );
+        this.preserveStepChoiceSelection(previousChoice);
 
         // Keep selection at the same position (where "load more" was triggered)
         // Don't reset selectedChoiceIndex — keep it where it was
@@ -1425,7 +1548,10 @@ export class CommandPaletteController {
     return reserved;
   }
 
-  private doUpdateSearch(query: string): void {
+  private doUpdateSearch(
+    query: string,
+    options: { skipReadingWarmup?: boolean } = {},
+  ): void {
     // In input mode, don't search — just update query state
     if (this.state.mode() === "input") {
       this.state.setQuery(query);
@@ -1441,6 +1567,9 @@ export class CommandPaletteController {
     const hasTrailingSpace = /\s$/.test(query);
     const trimmed = query.trim();
     const results: PaletteCommand[] = [];
+    if (!options.skipReadingWarmup) {
+      this.scheduleCommandReadingRefresh(query, this.searchGeneration);
+    }
 
     // @prefix shortcut matching — pinned to the very top, above everything else.
     // When query starts with "@", show matching shortcuts (exact prefix match
