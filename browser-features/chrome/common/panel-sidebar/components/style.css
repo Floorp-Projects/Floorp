@@ -62,10 +62,10 @@
     var(--toolbox-text-color, var(--toolbar-color))
   );
   background-color: light-dark(#e8e8e8, #202020);
-  background-image: image(var(
-    --sidebar-background-color,
-    var(--panel-sidebar-background-color, Canvas)
-  ));
+  background-image: linear-gradient(
+    var(--sidebar-background-color, var(--panel-sidebar-background-color, Canvas)),
+    var(--sidebar-background-color, var(--panel-sidebar-background-color, Canvas))
+  );
 }
 
 /* Panel Sidebar Splitter */
