@@ -65,7 +65,7 @@ function getFallbackFavicon(panel: Panel): string {
   switch (panel.type) {
     case "static":
       return (
-        STATIC_PANEL_DATA[panel.url as keyof typeof STATIC_PANEL_DATA].icon ??
+        STATIC_PANEL_DATA[panel.url as keyof typeof STATIC_PANEL_DATA]?.icon ??
           DEFAULT_FAVICON
       );
     case "extension":

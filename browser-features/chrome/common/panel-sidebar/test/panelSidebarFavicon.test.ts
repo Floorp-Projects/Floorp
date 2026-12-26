@@ -117,20 +117,10 @@ async function testStaticPanelWithInvalidKeyReturnsDefault(): Promise<void> {
     userAgent: null,
     extensionId: null,
   };
-  // The source code accesses STATIC_PANEL_DATA[panel.url] without checking if the key exists.
-  // For an invalid key, this will be undefined, and accessing .icon on undefined throws.
-  // The getFaviconURLForPanel catches the error and returns the fallback.
-  let result: string;
-  try {
-    result = await getFaviconURLForPanel(panel);
-  } catch {
-    // If it throws instead of gracefully handling, that's also a valid behavior
-    // to test - the implementation may or may not catch this
-    result = "error-handled";
-  }
+  const result = await getFaviconURLForPanel(panel);
   assert(
-    typeof result === "string",
-    "invalid static panel should return a string (fallback or error result)",
+    result === "chrome://devtools/skin/images/globe.svg",
+    "invalid static panel should use the default favicon",
   );
 }
 
