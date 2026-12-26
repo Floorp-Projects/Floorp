@@ -291,7 +291,7 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
     paths = [[c["status"], c.get("previous_filename"), c["filename"]] for c in changes]
     context = {"base": base, "head": head, "case_revision": head,
                "paths": paths, "matrix": matrix}
-    offline = proposal is not None and proposal.get("scope") == "offline-qa"
+    offline = proposal is not None and proposal.get("scope") in ("offline-qa", "daylight-tests")
     if offline:
         from design_schema import validate_design
         validate_design(proposal, changes)
@@ -370,7 +370,13 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
     async def inspect_stage(stage, task, data, required):
         fixed = proposal is not None and "fixed" in proposal
         report_limit = 12000 if fixed or offline else SCHEMA["properties"]["report"]["maxLength"]
-        if offline:
+        if offline and proposal.get("scope") == "daylight-tests":
+            task += (" Independently review the untrusted automation or lock content against the "
+                     "exact signed scope. Deterministic workflow evidence is the measurement; "
+                     "do not claim browser or device unaffectedness. Check every changed path, "
+                     "release, signing, Runtime, credential, queue and CI-control consequence. "
+                     "Cite changed filenames and deterministic test names. No execution verdict.")
+        elif offline:
             task += (" Independently confirm no shipping or device impact. Check every changed "
                      "QA path against contract tests and expected probes, not browser gestures. "
                      "Cite changed filenames and test names. No execution verdict.")
@@ -1003,6 +1009,10 @@ async def review(number, head, auth, cfg, key, retry_id=None):
         if verdict == "Passed" and proposal and proposal.get("scope") == "offline-qa":
             # Passing the dedicated audit explicitly attests device isolation.
             scope = DAYLIGHT_UNAFFECTED
+        elif verdict == "Passed" and proposal and proposal.get("scope") == "daylight-tests":
+            # Do not falsely attest that release automation is unaffected. The
+            # bounded evidence path replaces device measurement for this exact scope.
+            scope = "DAYLIGHT_SCOPE=AUTOMATION\n"
         elif verdict == "Passed" and proposal is not None and previous_scope:
             field, prior_id = previous_scope
             scope = field + "\n"

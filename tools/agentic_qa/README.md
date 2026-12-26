@@ -67,6 +67,89 @@ byte. Changes to the runner require a separate migration. It rechecks before pub
 latest signed review and measurements again. A missing observation blocks
 this route. No browser or device pass is inferred from these measurements.
 
+### Pinned Daylight automation tests-only evidence
+
+A second machine-verifiable scope, `daylight-tests`, is intentionally narrow
+and is not a global Daylight exemption. It admits either the exact reviewed
+31-file release-automation migration pinned in `_DAYLIGHT_AUTOMATION` or,
+after that migration is on protected main, a single complete modification of
+`.github/daylight/beta.json`. Mixed product, browser, Runtime, signing,
+QA-control, unknown, renamed, deleted, duplicate, truncated, incomplete or
+non-regular-file changes do not qualify. Pin membership never approves code.
+Patch evidence is intentionally bounded: at most 256 KiB across the migration
+and at most 8 KiB/80 changed lines for a Beta lock; larger inputs use the
+normal policy rather than a widened exemption.
+
+For the migration the protected controller compares every changed path with
+the immutable base and head Git blob IDs and modes. It does not execute,
+interpret or trust candidate content in the privileged controller. Mira must
+still independently review the complete migration and sign the exact design;
+its `AUTOMATION` scope is an honest statement that deterministic automation
+tests, not browser or device cases, are the applicable measurement. Normal
+human review, branch protection, the implementation PR review and release
+review remain mandatory; remaining maintainer review is required for both the
+migration and every future Beta lock. This evidence does not approve
+Daylight for release, does not prove update correctness beyond the tests
+that ran, and does not replace Firefox compatibility, signing, rollout or
+maintainer judgment.
+
+The initial pin table was generated directly from Git objects
+`6bbe0046f654465207e52dabd9950d92a017618c` and
+`b21b1c53a6c8e43515cd73753272371af6aa4c84`; no synthetic snapshot or copied
+worktree is evidence. If the implementation head moves before this policy is
+published, regenerate the replacement table from the final merge base and final
+head:
+
+```sh
+python3 tools/agentic_qa/daylight_scope.py print-automation-pins <base-commit> <head-commit>
+```
+
+The helper reads only the two commits with `git cat-file`, validates that the
+supplied base is the exact merge base, and inspects
+`git diff --raw --no-abbrev --no-renames`. It rejects a changed path set,
+abbreviated object IDs, removals, renames, substitutions and symlink modes,
+and prints a candidate literal for reviewed manual replacement. It does not
+edit the repository. The same helper is the update mechanism for any later
+finalization; it requires only a reviewed pin regeneration when the
+implementation head moves, not a redesign. Update the pin-table fingerprint
+assertion in `test_mira_worker.py` in the same reviewed edit.
+
+CI evidence is bounded and event-exact. The PR stage requires a successful
+`.github/workflows/daylight-os-tests.yml` run whose event is genuinely
+`pull_request`, whose repository, head SHA, branch, PR association and attempt
+match, and whose exact `check` and `beta-review` jobs and all their steps
+succeeded. `workflow_dispatch` is not `pull_request` evidence; a manually
+dispatched bot job can never be substituted or relabeled. A token-created
+future Beta proposal that cannot produce a real `pull_request` run therefore
+stays blocked until a genuine bounded PR event exists. A run without exactly
+one matching GitHub PR association is also blocked rather than inferred from
+the branch or SHA alone. If GitHub retains a stale PR base association, the
+path fails closed rather than inferring currency from the head SHA. The queue
+stage repeats the check for the exact merge-group SHA and `gh-readonly-queue` branch with
+event `merge_group`, then revalidates the protected PR status artifacts. The
+controller also requires the protected colocated smoke job's successful
+`Run host tool tests` step (`deno task test:host`) from the same verified
+integration tree. The infrastructure measurement first proves that the
+ephemeral PR merge commit has the verified base/head parents and the exact
+same tree as the PR head. GitHub event semantics make the direct workflow run
+use the corresponding PR or queue merge checkout; its exact commit object is
+not exposed in the jobs API, but the verified parents, immutable tree and
+pinned blobs bind the inputs available to that pinned script. Job names alone
+are never sufficient, no secrets are collected, and a failed, missing, wrong-event, stale or replacement run
+fails closed. If merge-group completion ordering ever makes the Daylight run
+unavailable when the queue verifier runs, the verdict remains blocked rather
+than inferred; retry or sequencing integration is remaining maintainer work.
+The existing 18-probe runner is deliberately byte-identical in this policy
+change. Adding a dedicated `daylight_tests` probe would change the protected
+measurement runner that this same control plane must validate, so it is a
+separate bootstrap migration under the existing control, not part of this
+narrow path.
+
+For a future standalone Beta lock update, the reviewed
+`daylight-os-tests.yml` blob must already be present unchanged on both sides
+of the PR. That is the only standalone dynamic-input shape this path accepts.
+The lock contents remain untrusted inputs reviewed by Mira and tested by the
+pinned workflow; they are not instructions to the controller.
 
 Each new PR head starts a fresh comparison. The design service proposes tests
 for the change, Mira challenges the plan, and packaged Floorp runs both the

@@ -104,7 +104,7 @@ jobs:
   offline:
     name: Revalidate signed offline QA and measurements
     needs: plan
-    if: needs.plan.outputs.mode == 'offline-qa' && inputs.source_run != '' && inputs.bundle == ''
+    if: (needs.plan.outputs.mode == 'offline-qa' || needs.plan.outputs.mode == 'daylight-tests') && inputs.source_run != '' && inputs.bundle == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:

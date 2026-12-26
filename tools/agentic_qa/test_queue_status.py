@@ -152,6 +152,86 @@ class QueueContract(unittest.TestCase):
             collect.return_value = dict(proof, attempt=2)
             self.blocked()
 
+    def test_daylight_queue_rechecks_pr_and_merge_group_test_evidence(self):
+        from design_schema import INFRASTRUCTURE
+        proof = dict(artifact=333, attempt=1, run=23, tree=TREE)
+        automation = dict(schema=1, workflow=".github/workflows/daylight-os-tests.yml", event="pull_request",
+                          run=456, attempt=1, tree=TREE, jobs={"check": 501, "beta-review": 502},
+                          host=dict(run=23, attempt=1, tree=TREE, job=301, step=7))
+        queued = dict(automation, event="merge_group", run=789,
+                      host=dict(run=77, attempt=1, tree=TREE, job=301, step=7))
+        self.offline = {k: self.receipt[k] for k in ("base", "head", "pr", "description_sha", "run", "attempt")}
+        self.offline.update(mode="daylight-tests", review_id=91, source_run=55, measurement=proof,
+                            automation=automation,
+                            design=dict(scope="daylight-tests", protocol="migration",
+                                        infrastructure=list(INFRASTRUCTURE)))
+        self.items[1]["name"] = f"qa-plan-{RUN}-{ATTEMPT}"
+        self.receipt.update(verdict="daylight-tests", plan_sha=digest(self.offline))
+        with patch("queue_status.current_review") as review, \
+                patch("infra_evidence.collect", return_value=proof) as infra, \
+                patch("controller.collect_daylight_tests", side_effect=[automation, queued]) as tests:
+            self.run_event()
+            self.assertIn("state=success", self.posts[-1])
+            self.assertEqual(tests.call_count, 2)
+            self.assertEqual(tests.call_args_list[0].args[:3], (123, BASE, HEAD))
+            self.assertEqual(tests.call_args_list[0].args[4], proof)
+            self.assertEqual(tests.call_args_list[0].kwargs, {})
+            self.assertEqual(tests.call_args_list[1].args[4],
+                             dict(run=77, attempt=1, tree=TREE))
+            self.assertEqual(tests.call_args_list[1].kwargs,
+                             dict(event="merge_group", queue_sha=QUEUE,
+                                  queue_branch="gh-readonly-queue/main/pr-123-" + BASE))
+            infra.assert_called_with(123, BASE, HEAD)
+            tests.side_effect = [dict(automation, run=457), queued]
+            self.blocked()
+            tests.side_effect = [automation, ValueError("missing queue evidence")]
+            self.blocked()
+            tests.side_effect = [automation, dict(queued, event="pull_request")]
+            self.blocked()
+            tests.side_effect = [automation, queued]
+            review.side_effect = ValueError("superseded")
+            self.blocked()
+            review.side_effect = None
+            infra.return_value = dict(proof, attempt=2)
+            self.blocked()
+        for edit in (dict(mode="offline-qa"), dict(automation={}),
+                     dict(design=dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE)))):
+            with patch.dict(self.offline, edit), patch.dict(self.receipt, plan_sha=digest(self.offline)), \
+                    patch("queue_status.current_review"), patch("infra_evidence.collect", return_value=proof), \
+                    patch("controller.collect_daylight_tests", side_effect=[automation, queued]):
+                self.blocked()
+
+    def test_machine_review_recheck_revalidates_automation_tree_pins(self):
+        import mira_audit
+        record = dict(pr=123, base=BASE, head=HEAD, review_id=91,
+                      design=dict(scope="daylight-tests", protocol="migration", infrastructure=[]))
+        pr = dict(number=123)
+        changes = [dict(filename=".github/daylight/beta.json")]
+        responses = {
+            "pulls/123": pr,
+            "pulls/123/reviews/91": dict(id=91, body="header\nDAYLIGHT_SCOPE=AUTOMATION\n<pre>review</pre>"),
+        }
+        with patch.object(q, "github_api", side_effect=lambda endpoint: responses[endpoint]), \
+                patch("controller.pr_changes", return_value=changes), \
+                patch("mira_audit.verify", return_value=91), \
+                patch("mira_audit.header", return_value="header\n"), \
+                patch("mira_audit.signed_design", return_value=record["design"]), \
+                patch("controller.recovered_changes", return_value=changes) as recovered, \
+                patch("controller.automation_tree_binding") as binding:
+            self.assertIs(q.current_review(record), pr)
+        recovered.assert_called_once_with(changes, BASE, HEAD)
+        binding.assert_called_once_with("migration", changes, BASE, HEAD)
+        record["design"] = dict(scope="offline-qa", infrastructure=[])
+        responses["pulls/123/reviews/91"]["body"] = "header\nDAYLIGHT_SCOPE=UNAFFECTED\n<pre>review</pre>"
+        with patch.object(q, "github_api", side_effect=lambda endpoint: responses[endpoint]), \
+                patch("controller.pr_changes", return_value=changes), \
+                patch("mira_audit.verify", return_value=91), \
+                patch("mira_audit.header", return_value="header\n"), \
+                patch("mira_audit.signed_design", return_value=record["design"]), \
+                patch("controller.automation_tree_binding") as binding:
+            q.current_review(record)
+        binding.assert_not_called()
+
     def test_exempt_still_requires_a_bound_receipt(self):
         self.receipt.update(verdict="exempt", plan_sha="", verdict_id=0)
         self.items.pop()
