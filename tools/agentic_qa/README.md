@@ -282,15 +282,18 @@ Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md)
   `oneliner_on` and `oneliner_off` preserve the design configuration while
   changing only `uiCustomization.chromeExtras.tabbarOneLiner`, then wait for
   the generated sheet and nav/tab row transition. `inspect_oneliner_layout`
-  reads fixed nav, tab-strip and urlbar rectangles for row state, geometric
-  overlap, visibility and usable width.
+  requires the generated `--uc-oneliner-toolbar-reserve` declaration and its
+  use, then reads fixed nav, tab-strip and urlbar rectangles for row state,
+  geometric overlap, visibility (including opacity) and usable width.
   `close_hover_on` and `close_hover_off` preserve the design configuration
   while changing only
   `uiCustomization.chromeExtras.clippedTabCloseButtonOnHover`.
   `close_hover_probe` applies the fixed inspector `:hover` lock to the first
-  eligible unpinned background tab, and `close_hover_clear` removes it.
-  `inspect_close_hover` reads the setting, generated rule, eligibility,
-  close-button display/visibility/opacity, containment and unchanged tab geometry; ordinary
+  eligible unpinned background tab after releasing any earlier probe lock, and
+  `close_hover_clear` removes it. `inspect_close_hover` reads the setting,
+  generated rule, eligibility, close-button display/visibility/opacity,
+  containment and unchanged full tab geometry; stability is null rather than
+  true before any probe or after the probed tab disappears. Ordinary
   vertical and multirow operations can express the exclusion states.
   `inspect_scrollbar_nodrag` verifies exactly one fixed data-URI agent sheet
   with a bare `scrollbar` rule and important `-moz-window-dragging: no-drag`.

@@ -343,10 +343,12 @@ if (["inspect_oneliner_layout", "oneliner_on", "oneliner_off"].includes(argument
     if (typeof enabled !== "boolean") return {unsupported:true};
     inspection.oneLinerEnabled = enabled;
     const extras = item("floorp-chrome-extras");
-    let oneLinerRules = [];
-    try { oneLinerRules = Array.from(extras?.sheet?.cssRules || []); } catch { oneLinerRules = []; }
-    inspection.oneLinerRule = oneLinerRules.some(rule =>
-        (rule?.cssText || "").includes("--uc-navbar-width"));
+    if (!extras?.sheet) return {unsupported:true};
+    let oneLinerRules;
+    try { oneLinerRules = Array.from(extras.sheet.cssRules || []); } catch { return {unsupported:true}; }
+    const oneLinerText = oneLinerRules.map(rule => rule?.cssText || "").join(" ");
+    inspection.oneLinerRule = oneLinerText.includes("--uc-oneliner-toolbar-reserve:") &&
+        oneLinerText.includes("var(--uc-oneliner-toolbar-reserve)");
     const nav = item("nav-bar"), tabsElement = item("TabsToolbar"), urlbar = item("urlbar-container");
     if (!nav || !tabsElement || !urlbar) return {unsupported:true};
     const navRect = nav.getBoundingClientRect(), tabsRect = tabsElement.getBoundingClientRect(),
@@ -356,9 +358,11 @@ if (["inspect_oneliner_layout", "oneliner_on", "oneliner_off"].includes(argument
     inspection.oneLinerSameRow = verticalOverlap > 1;
     inspection.oneLinerOverlap = horizontal > 1 && verticalOverlap > 1;
     const urlbarStyle = w.getComputedStyle(urlbar);
+    const urlbarOpacity = parseFloat(cssValue(urlbarStyle, "opacity"));
     inspection.urlbarVisible = urlbarRect.width > 0 && urlbarRect.height > 0 &&
         cssValue(urlbarStyle, "display") !== "none" &&
-        !["hidden", "collapse"].includes(cssValue(urlbarStyle, "visibility"));
+        !["hidden", "collapse"].includes(cssValue(urlbarStyle, "visibility")) &&
+        (!Number.isFinite(urlbarOpacity) || urlbarOpacity > 0);
     inspection.urlbarUsable = inspection.urlbarVisible && urlbarRect.width >= 200;
 }
 if (["inspect_close_hover", "close_hover_on", "close_hover_off", "close_hover_probe",
@@ -368,8 +372,9 @@ if (["inspect_close_hover", "close_hover_on", "close_hover_off", "close_hover_pr
     if (typeof enabled !== "boolean") return {unsupported:true};
     inspection.closeEnabled = enabled;
     const extras = item("floorp-chrome-extras");
-    let closeRules = [];
-    try { closeRules = Array.from(extras?.sheet?.cssRules || []); } catch { closeRules = []; }
+    if (!extras?.sheet) return {unsupported:true};
+    let closeRules;
+    try { closeRules = Array.from(extras.sheet.cssRules || []); } catch { return {unsupported:true}; }
     inspection.closeRule = closeRules.some(rule => {
         const selector = rule?.selectorText || "";
         return selector.includes("#TabsToolbar") && selector.includes("closebuttons") &&
@@ -398,12 +403,14 @@ if (["inspect_close_hover", "close_hover_on", "close_hover_off", "close_hover_pr
             buttonRect.right <= targetRect.right + 1 && buttonRect.top >= targetRect.top - 1 &&
             buttonRect.bottom <= targetRect.bottom + 1;
     }
-    if (!probeTab || !probe || !Number.isFinite(probe.left) || !Number.isFinite(probe.width)) {
-        inspection.closeStable = true;
+    if (!probeTab || !probe || !Number.isFinite(probe.left) || !Number.isFinite(probe.width) ||
+            !Number.isFinite(probe.top) || !Number.isFinite(probe.height)) {
+        inspection.closeStable = null;
     } else {
         const rect = probeTab.getBoundingClientRect();
         inspection.closeStable = Math.abs(rect.left - probe.left) <= 1 &&
-            Math.abs(rect.width - probe.width) <= 1;
+            Math.abs(rect.width - probe.width) <= 1 && Math.abs(rect.top - probe.top) <= 1 &&
+            Math.abs(rect.height - probe.height) <= 1;
     }
 }
 if (arguments[2] === "inspect_scrollbar_nodrag") {
@@ -579,8 +586,15 @@ switch (op) {
     const target = tabs.find(tab => tab !== g.selectedTab && !tab.pinned && !tab.hasAttribute("pinned"));
     if (!target?.querySelector(".tab-close-button")) return false;
     if (!inspector || typeof inspector.addPseudoClassLock !== "function") return false;
+    const previous = w.__floorpQACloseProbe;
+    if (previous?.locked && previous.panel !== target.linkedPanel &&
+            typeof inspector.removePseudoClassLock === "function") {
+        const old = Array.from(g.tabs).find(tab => tab.linkedPanel === previous.panel);
+        if (old && old !== target) inspector.removePseudoClassLock(old, ":hover");
+    }
     const rect = target.getBoundingClientRect();
-    w.__floorpQACloseProbe = {panel:target.linkedPanel, left:rect.left, width:rect.width, locked:true};
+    w.__floorpQACloseProbe = {panel:target.linkedPanel, left:rect.left, width:rect.width,
+        top:rect.top, height:rect.height, locked:true};
     inspector.addPseudoClassLock(target, ":hover");
     break;
   }

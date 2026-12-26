@@ -367,7 +367,8 @@ class BrowserScenarios(unittest.TestCase):
             panelBox.style.backgroundColor = overlay || floating ? "rgb(32, 32, 32)" : "rgba(0, 0, 0, 0)";
             panelBox.style.backgroundImage = "none";
         }
-        let closeHoverLocked = false, closeButton = null;
+        const hoverLocks = new Set();
+        let closeButton = null, closeButtonOwner = null;
         const syncChromeExtras = ()=>{
             let design = {};
             try { design = JSON.parse(values["floorp.design.configs"]); } catch {}
@@ -377,7 +378,8 @@ class BrowserScenarios(unittest.TestCase):
             const rules = [];
             if (enabled) rules.push({selectorText:
                 '#TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"] .tab-close-button'});
-            if (oneLiner) rules.push({cssText:':root{--uc-navbar-width:40vw}'});
+            if (oneLiner) rules.push({cssText:
+                ':root{--uc-oneliner-toolbar-reserve:240px;--uc-navbar-width:max(40vw, calc(275px + var(--uc-oneliner-toolbar-reserve)))}'});
             extras.sheet = {cssRules:rules};
             tabsToolbar.left = oneLiner ? 500 : 0;
             tabsToolbar.top = oneLiner ? 0 : 35;
@@ -386,8 +388,8 @@ class BrowserScenarios(unittest.TestCase):
                 !Object.hasOwn(elements.TabsToolbar.attrs, "multibar");
             if (closeButton) {
                 closeButton.style.display = enabled && eligible ? "inline-flex" : "none";
-                closeButton.style.visibility = enabled && eligible && closeHoverLocked ? "visible" : "collapse";
-                closeButton.style.opacity = enabled && eligible && closeHoverLocked ? "1" : "0";
+                closeButton.style.visibility = enabled && eligible && hoverLocks.has(closeButtonOwner) ? "visible" : "collapse";
+                closeButton.style.opacity = enabled && eligible && hoverLocks.has(closeButtonOwner) ? "1" : "0";
             }
         };
         function syncDesign() {
@@ -438,12 +440,12 @@ class BrowserScenarios(unittest.TestCase):
             getAllStyleSheets:()=>inspectorSheets,
             addPseudoClassLock:(el, pseudo)=>{
                 assert.equal(pseudo, ":hover");
-                closeHoverLocked = true;
+                hoverLocks.add(el);
                 syncChromeExtras();
             },
             removePseudoClassLock:(el, pseudo)=>{
                 assert.equal(pseudo, ":hover");
-                closeHoverLocked = false;
+                hoverLocks.delete(el);
                 syncChromeExtras();
             }
         };
@@ -454,6 +456,7 @@ class BrowserScenarios(unittest.TestCase):
         }
         const observe = compile(OBSERVE), act = compile(ACT);
         const read = op=>observe("first", "last", op);
+        syncChromeExtras();
 
         let state = read("inspect_window_controls");
         assert.equal(state.menubar, false);
@@ -580,17 +583,39 @@ class BrowserScenarios(unittest.TestCase):
         urlbar.width = 100;
         assert.equal(read("inspect_oneliner_layout").urlbarUsable, false);
         urlbar.width = 300;
+        urlbar.style.opacity = "0";
+        state = read("inspect_oneliner_layout");
+        assert.equal(state.urlbarVisible, false);
+        assert.equal(state.urlbarUsable, false);
+        delete urlbar.style.opacity;
+        assert.equal(read("inspect_oneliner_layout").urlbarVisible, true);
+        elements["floorp-chrome-extras"].sheet = {cssRules:[{cssText:':root{--uc-navbar-width:40vw}'}]};
+        assert.equal(read("inspect_oneliner_layout").oneLinerRule, false);
+        syncChromeExtras();
+        assert.equal(read("inspect_oneliner_layout").oneLinerRule, true);
+        delete elements["floorp-chrome-extras"].sheet;
+        assert.equal(read("inspect_oneliner_layout").unsupported, true);
+        elements["floorp-chrome-extras"].sheet = {get cssRules() { throw new Error("denied"); }};
+        assert.equal(read("inspect_oneliner_layout").unsupported, true);
+        syncChromeExtras();
         assert.equal(act("oneliner_off"), true);
         state = read("oneliner_off");
         assert.equal(state.oneLinerEnabled, false);
         assert.equal(state.oneLinerRule, false);
         assert.equal(read("inspect_oneliner_layout").oneLinerSameRow, false);
 
+        const pinnedTab = makeEl({selected:null, "aria-label":"Pinned"});
+        pinnedTab.pinned = true;
+        pinnedTab.linkedPanel = "pinned-panel";
+        const pinnedButton = makeEl({}, {display:"none", visibility:"collapse", opacity:"0"});
+        pinnedTab.querySelector = selector=>selector === ".tab-close-button" ? pinnedButton : null;
+        g.tabs.push(pinnedTab);
         const backgroundTab = makeEl({selected:null, "aria-label":"Background"});
         closeButton = makeEl({}, {display:"none", visibility:"collapse", opacity:"0"});
         backgroundTab.querySelector = selector=>selector === ".tab-close-button" ? closeButton : null;
         backgroundTab.pinned = false;
         backgroundTab.linkedPanel = "background-panel";
+        closeButtonOwner = backgroundTab;
         g.tabs.push(backgroundTab);
         syncChromeExtras();
         state = read("inspect_close_hover");
@@ -599,6 +624,7 @@ class BrowserScenarios(unittest.TestCase):
         assert.equal(state.closeEligible, true);
         assert.equal(state.closeTarget, true);
         assert.equal(state.closeDisplay, false);
+        assert.equal(state.closeStable, null);
         assert.equal(act("close_hover_on"), true);
         const closeDesign = JSON.parse(values["floorp.design.configs"]);
         assert.equal(closeDesign.uiCustomization.chromeExtras.clippedTabCloseButtonOnHover, true);
@@ -612,6 +638,9 @@ class BrowserScenarios(unittest.TestCase):
         assert.equal(state.closeHidden, true);
         assert.equal(state.closeShown, false);
         assert.equal(act("close_hover_probe"), true);
+        assert.equal(hoverLocks.has(backgroundTab), true);
+        assert.equal(hoverLocks.has(pinnedTab), false);
+        assert.equal(hoverLocks.has(g.selectedTab), false);
         state = read("close_hover_probe");
         for (const key of ["closeEligible", "closeTarget", "closeDisplay", "closeShown",
                 "closeWithin", "closeStable"])
@@ -619,12 +648,42 @@ class BrowserScenarios(unittest.TestCase):
         closeButton.left = 20;
         assert.equal(read("inspect_close_hover").closeWithin, false);
         closeButton.left = 0;
+        backgroundTab.height = 30;
+        assert.equal(read("inspect_close_hover").closeStable, false);
+        backgroundTab.height = 10;
+        backgroundTab.top = 25;
+        assert.equal(read("inspect_close_hover").closeStable, false);
+        backgroundTab.top = 0;
+        assert.equal(read("inspect_close_hover").closeStable, true);
+        const probeSecondTab = makeEl({selected:null, "aria-label":"Second"});
+        const secondButton = makeEl({}, {display:"none", visibility:"collapse", opacity:"0"});
+        probeSecondTab.querySelector = selector=>selector === ".tab-close-button" ? secondButton : null;
+        probeSecondTab.pinned = false;
+        probeSecondTab.linkedPanel = "second-panel";
+        g.tabs.push(probeSecondTab);
+        backgroundTab.pinned = true;
+        assert.equal(act("close_hover_probe"), true);
+        assert.equal(hoverLocks.has(probeSecondTab), true);
+        assert.equal(hoverLocks.has(backgroundTab), false);
+        hoverLocks.clear();
+        syncChromeExtras();
+        backgroundTab.pinned = false;
+        g.tabs.splice(g.tabs.indexOf(probeSecondTab), 1);
+        delete w.__floorpQACloseProbe;
+        assert.equal(act("close_hover_probe"), true);
+        state = read("close_hover_probe");
+        assert.equal(state.closeShown, true);
         assert.equal(act("close_hover_clear"), true);
+        assert.equal(hoverLocks.has(backgroundTab), false);
         state = read("close_hover_clear");
         assert.equal(state.closeTarget, true);
         assert.equal(state.closeHidden, true);
         assert.equal(state.closeShown, false);
         assert.equal(state.closeStable, true);
+        g.tabs.splice(g.tabs.indexOf(backgroundTab), 1);
+        state = read("inspect_close_hover");
+        assert.equal(state.closeStable, null);
+        g.tabs.push(backgroundTab);
         strip.attrs.orient = "vertical";
         syncChromeExtras();
         state = read("inspect_close_hover");
@@ -636,8 +695,10 @@ class BrowserScenarios(unittest.TestCase):
         state = read("close_hover_off");
         assert.equal(state.closeEnabled, false);
         assert.equal(state.closeRule, false);
-        g.tabs.pop();
+        g.tabs.splice(g.tabs.indexOf(backgroundTab), 1);
+        g.tabs.splice(g.tabs.indexOf(pinnedTab), 1);
         closeButton = null;
+        closeButtonOwner = null;
         delete w.__floorpQACloseProbe;
 
         state = read("inspect_scrollbar_nodrag");

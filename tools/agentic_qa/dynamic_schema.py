@@ -58,7 +58,7 @@ SCHEMA = {
                             "closeRule": [False, True], "closeEligible": [False, True],
                             "closeTarget": [False, True], "closeDisplay": [False, True],
                             "closeHidden": [False, True], "closeShown": [False, True],
-                            "closeWithin": [False, True], "closeStable": [False, True]},
+                            "closeWithin": [False, True], "closeStable": [False, True, None]},
     "inspect_scrollbar_nodrag": {"named": [True], "tablist": [True], "sheetRegistered": [False, True],
                                  "sheetUnique": [False, True], "ruleBare": [False, True],
                                  "ruleNoDrag": [False, True]},
