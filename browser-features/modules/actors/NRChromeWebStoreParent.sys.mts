@@ -18,6 +18,7 @@ import type {
   ExtensionMetadata,
   InstallRequest,
   InstallResult,
+  AddonInstall,
   AddonInstallListener,
   GeckoAddonManager,
   CRXConverterModule,
@@ -34,6 +35,10 @@ import {
 } from "../modules/chrome-web-store/Constants.sys.mts";
 
 import type { TranslationProvider } from "../modules/i18n/I18n-Utils.sys.mts";
+import {
+  chromeWebStoreInstallCoordinator,
+  InstallAttemptLifecycle,
+} from "../modules/chrome-web-store/InstallCoordinator.sys.mts";
 
 // Lazy-loaded modules
 const lazy: {
@@ -186,6 +191,27 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
   }
 
   private async installExtension(
+    request: InstallRequest,
+  ): Promise<InstallResult> {
+    return await chromeWebStoreInstallCoordinator.runExclusive(
+      request.extensionId,
+      () => this.installExtensionExclusive(request),
+      async (activeInstall) => {
+        const result = await activeInstall;
+        if (!result.success) {
+          return result;
+        }
+        return {
+          success: false,
+          error: t(CWS_I18N_KEYS.error.alreadyInstalled, {
+            name: request.metadata.name,
+          }),
+        };
+      },
+    );
+  }
+
+  private async installExtensionExclusive(
     request: InstallRequest,
   ): Promise<InstallResult> {
     const { extensionId, metadata } = request;
@@ -427,6 +453,8 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       };
     }
 
+    let tempFile: nsIFile | null = null;
+
     try {
       // Get the browser window for the installation prompt
       const browserWindow = this.browsingContext
@@ -439,7 +467,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
         };
       }
 
-      const tempFile = await this.createTempXPIFileAsync(xpiData, metadata.id);
+      tempFile = await this.createTempXPIFileAsync(xpiData, metadata.id);
 
       // Use AddonManager.getInstallForFile for file-based installation
       const install = await lazy.AddonManager.getInstallForFile(
@@ -448,6 +476,8 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       );
 
       if (!install) {
+        await this.removeTempXPIFile(tempFile);
+        tempFile = null;
         return {
           success: false,
           error: t(CWS_I18N_KEYS.error.createInstallFailed),
@@ -460,85 +490,92 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
 
       // Set up install listeners with timeout
       const INSTALL_TIMEOUT_MS = 60000; // 60 seconds timeout
+      const INSTALL_CANCEL_TIMEOUT_MS = 5000;
+      const installTempFile = tempFile;
 
-      return new Promise((resolve) => {
-        let resolved = false;
-        let timeoutId: nsITimer | null = null;
-
-        const cleanup = () => {
-          if (timeoutId && lazy.clearTimeout) {
-            lazy.clearTimeout(timeoutId);
-            timeoutId = null;
+      const timerScheduler = {
+        setTimeout: (callback: () => void, ms: number): unknown => {
+          return lazy.setTimeout ? lazy.setTimeout(callback, ms) : null;
+        },
+        clearTimeout: (handle: unknown): void => {
+          if (handle && lazy.clearTimeout) {
+            lazy.clearTimeout(handle as nsITimer);
           }
-          install.removeListener(listener);
-        };
+        },
+      };
 
-        const safeResolve = (result: InstallResult) => {
-          if (!resolved) {
-            resolved = true;
-            cleanup();
-            resolve(result);
+      let listener: AddonInstallListener | null = null;
+      const lifecycle = new InstallAttemptLifecycle<InstallResult>({
+        timeoutMs: INSTALL_TIMEOUT_MS,
+        cancelTimeoutMs: INSTALL_CANCEL_TIMEOUT_MS,
+        timeoutResult: {
+          success: false,
+          error: t(CWS_I18N_KEYS.error.timeout),
+        },
+        scheduler: timerScheduler,
+        cancel: () => {
+          const cancellableInstall = install as AddonInstall & {
+            cancel?: () => Promise<void> | void;
+          };
+          return cancellableInstall.cancel?.();
+        },
+        detach: () => {
+          if (listener) {
+            install.removeListener(listener);
           }
-        };
+        },
+        cleanup: () => this.removeTempXPIFile(installTempFile),
+      });
 
-        const listener: AddonInstallListener = {
-          onInstallStarted: () => {
-            // Installation started
-          },
-          onInstallEnded: (_install, addon) => {
-            safeResolve({
-              success: true,
-              addonId: addon.id,
-            });
-          },
+      listener = {
+        onInstallStarted: () => {
+          // Installation started
+        },
+        onInstallEnded: (_install, addon) => {
+          lifecycle.finish({
+            success: true,
+            addonId: addon.id,
+          }, false);
+        },
 
-          onInstallFailed: (installObj) => {
-            safeResolve({
-              success: false,
-              error: this.getInstallErrorMessage(installObj.error ?? -7),
-            });
-          },
+        onInstallFailed: (installObj) => {
+          lifecycle.finish({
+            success: false,
+            error: this.getInstallErrorMessage(installObj.error ?? -7),
+          }, false);
+        },
 
-          onInstallCancelled: () => {
-            safeResolve({
-              success: false,
-              error: t(CWS_I18N_KEYS.error.cancelledByUser),
-            });
-          },
+        onInstallCancelled: () => {
+          lifecycle.finish({
+            success: false,
+            error: t(CWS_I18N_KEYS.error.cancelledByUser),
+          }, false);
+        },
 
-          onDownloadFailed: (installObj) => {
-            safeResolve({
-              success: false,
-              error: this.getInstallErrorMessage(installObj.error ?? -7),
-            });
-          },
+        onDownloadFailed: (installObj) => {
+          lifecycle.finish({
+            success: false,
+            error: this.getInstallErrorMessage(installObj.error ?? -7),
+          }, false);
+        },
 
-          onDownloadCancelled: () => {
-            safeResolve({
-              success: false,
-              error: t(CWS_I18N_KEYS.error.downloadCancelled),
-            });
-          },
-        };
+        onDownloadCancelled: () => {
+          lifecycle.finish({
+            success: false,
+            error: t(CWS_I18N_KEYS.error.downloadCancelled),
+          }, false);
+        },
+      };
 
+      // Get the browser element for the installation prompt
+      const win = browserWindow as Window & {
+        gBrowser?: { selectedBrowser?: unknown };
+        __chromeWebStoreInstallInfo?: { name: string; id: string };
+      };
+      const browser = win.gBrowser?.selectedBrowser;
+
+      try {
         install.addListener(listener);
-
-        // Set up timeout to prevent hanging
-        if (lazy.setTimeout) {
-          timeoutId = lazy.setTimeout(() => {
-            safeResolve({
-              success: false,
-              error: t(CWS_I18N_KEYS.error.timeout),
-            });
-          }, INSTALL_TIMEOUT_MS);
-        }
-
-        // Get the browser element for the installation prompt
-        const win = browserWindow as Window & {
-          gBrowser?: { selectedBrowser?: unknown };
-          __chromeWebStoreInstallInfo?: { name: string; id: string };
-        };
-        const browser = win.gBrowser?.selectedBrowser;
 
         if (browser && lazy.AddonManager) {
           // Set a flag on the window to indicate this is a Chrome Web Store install
@@ -563,10 +600,35 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
           );
         } else {
           // Fallback to silent installation if browser element is not available
-          install.install();
+          void Promise.resolve(install.install()).catch((installError) => {
+            const errorMessage = installError instanceof Error
+              ? installError.message
+              : String(installError);
+            lifecycle.finish({
+              success: false,
+              error: t(CWS_I18N_KEYS.error.xpiInstallError, {
+                error: errorMessage,
+              }),
+            }, false);
+          });
         }
-      });
+      } catch (startError) {
+        const errorMessage = startError instanceof Error
+          ? startError.message
+          : String(startError);
+        lifecycle.finish({
+          success: false,
+          error: t(CWS_I18N_KEYS.error.xpiInstallError, {
+            error: errorMessage,
+          }),
+        }, true);
+      }
+
+      return await lifecycle.promise;
     } catch (error) {
+      if (tempFile) {
+        await this.removeTempXPIFile(tempFile);
+      }
       const errorMessage =
         error instanceof Error ? error.message : String(error);
       return {
@@ -589,13 +651,30 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
     // Create a temporary file for the XPI
     const tempDir = Services.dirsvc.get("TmpD", Ci.nsIFile);
     const tempFile = tempDir.clone();
-    tempFile.append(`floorp-cws-${extensionId}.xpi`);
+    const attemptId = Services.uuid.generateUUID().toString().replace(
+      /[{}]/g,
+      "",
+    );
+    tempFile.append(`floorp-cws-${extensionId}-${attemptId}.xpi`);
 
-    // Use IOUtils for fast async write
-    const uint8Array = new Uint8Array(xpiData);
-    await IOUtils.write(tempFile.path, uint8Array);
+    try {
+      // Use IOUtils for fast async write
+      const uint8Array = new Uint8Array(xpiData);
+      await IOUtils.write(tempFile.path, uint8Array);
+    } catch (error) {
+      await this.removeTempXPIFile(tempFile);
+      throw error;
+    }
 
     return tempFile;
+  }
+
+  private async removeTempXPIFile(file: nsIFile): Promise<void> {
+    try {
+      await IOUtils.remove(file.path, { ignoreAbsent: true });
+    } catch {
+      // Temporary file cleanup is best-effort.
+    }
   }
 
   /**
