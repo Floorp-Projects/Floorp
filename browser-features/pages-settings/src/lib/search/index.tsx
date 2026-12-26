@@ -258,8 +258,10 @@ export function buildSearchDocuments(
       i18nInstance,
       definition.excludedTextKeys,
     );
-    const textContent = renderedText ||
-      sanitizeWhitespace(`${description} ${title}`);
+    const isField = definition.id.startsWith("field:");
+    const textContent = sanitizeWhitespace(
+      `${renderedText || title} ${isField ? description : ""}`,
+    );
     const preview = (definition.id.startsWith("field:")
       ? description
       : description || renderedText || title).slice(
