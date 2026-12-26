@@ -97,7 +97,7 @@ wrong-protocol evidence is never reused.
 
 The pins were generated directly from Git objects
 `6bbe0046f654465207e52dabd9950d92a017618c` and
-`46965e63f9ee7aa487bd1ccaf6d527c77ee4ce42`; no synthetic snapshot or copied
+`4d83bd2a82a984ecfba6ec3e679ce3cbdef04876`; no synthetic snapshot or copied
 worktree is evidence. If the implementation head moves before publication,
 regenerate them from the final merge base and head with
 `python3 tools/agentic_qa/daylight_scope.py print-automation-pins <base> <head>`

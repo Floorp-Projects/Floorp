@@ -351,7 +351,7 @@ class Workflows(unittest.TestCase):
         docs = " ".join((ROOT / "tools/agentic_qa/README.md").read_text(encoding="utf8").split())
         for required in (
             "print-automation-pins", "6bbe0046f654465207e52dabd9950d92a017618c",
-            "46965e63f9ee7aa487bd1ccaf6d527c77ee4ce42",
+            "4d83bd2a82a984ecfba6ec3e679ce3cbdef04876",
             "`workflow_dispatch` is not `pull_request` evidence", "merge_group",
             "deno task test:host", "does not approve Daylight for release",
             "remaining maintainer review"):
