@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 """Collect successful, revision-pinned Daylight jobs for offline MAR approval."""
 
+import configparser
 from functools import lru_cache
 import hashlib
 import json
+import lzma
 import os
 import re
 import struct
@@ -195,8 +197,7 @@ def unpack(file, root):
         tar.extractall(root, members=members, filter="data")
 
 
-def version(app):
-    config = ini(app / "application.ini")["App"]
+def version_data(config, meta, buildid2):
     require(
         config["Profile"] == "Floorp-Daylight"
         and config["RemotingName"] == "floorp-daylight"
@@ -204,12 +205,6 @@ def version(app):
         and re.fullmatch("[0-9]{14}", config["BuildID"]),
         "Wrong Daylight identity",
     )
-    path = app / "daylight-version.json"
-    if path.is_file():
-        meta = json.loads(path.read_bytes())
-    else:
-        with zipfile.ZipFile(app / "omni.ja") as omni:
-            meta = json.loads(omni.read(path.name))
     require(
         meta["flavor"] == "daylight"
         and meta["geckoVersion"] == PIN["version"]
@@ -218,7 +213,6 @@ def version(app):
         and meta["machineVersion"].endswith("." + meta["snapshotSequence"]),
         "Wrong snapshot",
     )
-    buildid2 = (app / "browser/buildid2").read_text()
     require(update_feed.UUIDV7.fullmatch(buildid2), "Wrong Daylight buildID2")
     return (
         meta["machineVersion"],
@@ -227,6 +221,110 @@ def version(app):
         meta["displayVersion"],
         buildid2,
     )
+
+
+def version(app):
+    config = ini(app / "application.ini")["App"]
+    path = app / "daylight-version.json"
+    if path.is_file():
+        meta = json.loads(path.read_bytes())
+    else:
+        with zipfile.ZipFile(app / "omni.ja") as omni:
+            meta = json.loads(omni.read(path.name))
+    return version_data(config, meta, (app / "browser/buildid2").read_text())
+
+
+def metadata_version(row):
+    return (
+        row["machineVersion"],
+        row["buildID"],
+        row["geckoVersion"],
+        row["displayVersion"],
+        row["buildID2"],
+    )
+
+
+def mar_index(path):
+    size = path.stat().st_size
+    with path.open("rb") as file:
+        header = file.read(8)
+        require(len(header) == 8 and header[:4] == b"MAR1", "Invalid MAR")
+        index = struct.unpack(">I", header[4:])[0]
+        require(128 <= index < size - 4, "Invalid MAR index")
+        file.seek(index)
+        raw = file.read(4)
+        require(len(raw) == 4, "Invalid MAR index")
+        length = struct.unpack(">I", raw)[0]
+        require(length == size - index - 4 and length <= 16_000_000, "Invalid MAR index")
+        table = file.read(length)
+        require(len(table) == length, "Invalid MAR index")
+    entries = {}
+    position = 0
+    while position < len(table):
+        require(position + 13 <= len(table), "Invalid MAR index entry")
+        start, content_size, _flags = struct.unpack_from(">III", table, position)
+        end = table.find(b"\x00", position + 12)
+        require(end != -1, "Invalid MAR index entry")
+        try:
+            name = table[position + 12:end].decode()
+        except UnicodeDecodeError as error:
+            raise ValueError("Invalid MAR index entry") from error
+        require(
+            name and name not in entries and start + content_size <= index,
+            "Invalid MAR index entry",
+        )
+        entries[name] = (start, content_size)
+        position = end + 1
+    return entries
+
+
+def inflate_member(raw):
+    decompress = lzma.LZMADecompressor()
+    try:
+        data = decompress.decompress(raw, 1_000_001)
+    except lzma.LZMAError as error:
+        raise ValueError("Invalid MAR member") from error
+    require(len(data) <= 1_000_000 and decompress.eof and not decompress.unused_data,
+            "Invalid MAR member")
+    return data
+
+
+def ini_bytes(raw):
+    data = configparser.ConfigParser(interpolation=None)
+    try:
+        data.read_string(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, configparser.Error) as error:
+        raise ValueError("Invalid MAR application metadata") from error
+    return data
+
+
+def mar_version(path, target):
+    require(target in FILES, "Unsupported target")
+    prefix = "Contents/Resources/" if target == "mac" else ""
+    entries = mar_index(path)
+    with path.open("rb") as file:
+        def member(name):
+            require(name in entries, "Missing MAR metadata member")
+            start, content_size = entries[name]
+            file.seek(start)
+            raw = file.read(content_size)
+            require(len(raw) == content_size, "Invalid MAR member")
+            return inflate_member(raw)
+
+        try:
+            config = ini_bytes(member(prefix + "application.ini"))["App"]
+            meta = json.loads(member(prefix + "daylight-version.json"))
+            buildid2 = member(prefix + "browser/buildid2").decode()
+        except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ValueError("Invalid MAR snapshot metadata") from error
+    try:
+        return version_data(config, meta, buildid2)
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError("Invalid MAR snapshot metadata") from error
+
+
+def require_mar_version(path, target, expected):
+    require(mar_version(path, target) == tuple(expected), "MAR metadata mismatch")
 
 
 def verify_header(header, size):
@@ -307,6 +405,7 @@ def pack(root, *, scheduled_pin=None):
         with output.open("rb") as file:
             verify_header(file.read(128), output.stat().st_size)
         subprocess.run([mar, "-t", output], stdout=subprocess.DEVNULL, check=True)
+        require_mar_version(output, target, metadata_version(metadata[target]))
     (payload / "candidate-metadata.json").write_text(
         json.dumps(
             {

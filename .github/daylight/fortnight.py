@@ -18,6 +18,8 @@ FILES = {"floorp-daylight-" + suffix for suffix in (
     "linux-full.mar", "mac-full.mar", "windows-full.mar",
 )}
 FEED_ASSET = "daylight-update-feed.json"
+STABLE_WORKFLOWS = ("package_and_publish_release.yml", "publish_release.yml", "package.yml")
+ACTIVE_RUNS = ("in_progress", "queued", "requested", "waiting", "pending")
 
 
 def check(ok, message):
@@ -115,11 +117,22 @@ def stable():
     )
 
 
+def active_workflow(workflow):
+    query = "exclude_pull_requests=true"
+    recent = api(f"actions/workflows/{workflow}/runs?{query}&per_page=100")
+    if any(row["status"] != "completed" for row in recent["workflow_runs"]):
+        return True
+    for status in ACTIVE_RUNS:
+        runs = api(f"actions/workflows/{workflow}/runs?{query}&status={status}&per_page=1")
+        if runs["workflow_runs"]:
+            return True
+    return False
+
+
 def preflight(head, plan):
     check(api("branches/main")["commit"]["sha"] == head, "Stale workflow revision")
-    for workflow in ("package_and_publish_release.yml", "publish_release.yml", "package.yml"):
-        runs = api(f"actions/workflows/{workflow}/runs?exclude_pull_requests=true&per_page=100")
-        check(all(r["status"] == "completed" for r in runs["workflow_runs"]), "Stable has priority")
+    for workflow in STABLE_WORKFLOWS:
+        check(not active_workflow(workflow), "Stable has priority")
     check(not api("git/matching-refs/tags/" + plan["tag"]), "Tag already exists")
     check(api(f"compare/{plan['commit']}...{head}")["status"] in ("ahead", "identical"),
           "Target must be on main")

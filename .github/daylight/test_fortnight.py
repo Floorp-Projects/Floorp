@@ -36,6 +36,8 @@ class Publication(unittest.TestCase):
         if path in ("releases/2", "releases/tags/v12.21.6-daylight.2"):
             return self.draft
         if path.startswith("actions/workflows/"):
+            if "status=" in path:
+                return {"workflow_runs": []}
             return {"workflow_runs": [{"status": "queued" if self.busy else "completed"}]}
         return {"branches/main": {"commit": {"sha": "main"}},
                 "git/matching-refs/tags/v12.21.6-daylight.2": [],
@@ -133,6 +135,19 @@ class Publication(unittest.TestCase):
                 f.run(self.now, self.plan, "main" if busy else "old", True)
         self.downloads.assert_not_called()
         self.assertFalse(self.writes)
+
+    def test_stable_priority_finds_active_runs_outside_the_recent_page(self):
+        for status in ("in_progress", "queued", "requested", "waiting", "pending"):
+            with self.subTest(status=status):
+                def api(path, body=None):
+                    if f"status={status}" in path:
+                        return {"workflow_runs": [{"status": status}]}
+                    if path.startswith("actions/workflows/"):
+                        return {"workflow_runs": [{"status": "completed"}] * 100}
+                    return self.api(path, body)
+
+                with patch.object(f, "api", api), self.assertRaisesRegex(ValueError, "Stable has priority"):
+                    f.preflight("main", self.plan)
 
     def test_recheck_after_download(self):
         def change(_):

@@ -368,16 +368,20 @@ def prepare_draft(tmp):
             "Wrong receipt")
     root = tmp / "payload"
     full_mar.extract(artifact, run, release.FILES | {METADATA}, root)
-    version = json.loads((root / METADATA).read_bytes())["sources"]["linux"]["machineVersion"]
+    metadata = json.loads((root / METADATA).read_bytes())
+    version = metadata["sources"]["linux"]["machineVersion"]
     tag = "v" + version
     require(release.version(tag) > release.version(last["tag_name"]) and
             sha(request(root, version, last["id"], run, artifact)) == key, "Approval mismatch")
     for target, signature in receipt["signatures"].items():
         path = root / f"floorp-daylight-{target}-full.mar"
         path.write_bytes(assemble(preimage(path.read_bytes()), signature))
+    for target in full_mar.FILES:
+        path = root / f"floorp-daylight-{target}-full.mar"
+        full_mar.require_mar_version(path, target, full_mar.metadata_version(metadata["sources"][target]))
     head = os.environ["GITHUB_SHA"]
     release.preflight(head, dict(commit=run["head_sha"], tag=tag))
-    feed = update_feed.build(json.loads((root / METADATA).read_bytes()), tag, root)
+    feed = update_feed.build(metadata, tag, root)
     plan = stage(last, tag, run["head_sha"], key, root, feed)
     (tmp / "plan.json").write_bytes(canonical(plan_record(plan, feed)))
     cycle.emit(release=plan["release"])
@@ -398,10 +402,8 @@ def feed_preflight():
     head = os.environ.get("GITHUB_SHA", "")
     require(re.fullmatch("[0-9a-f]{40}", head), "Missing workflow revision")
     require(release.api("branches/main")["commit"]["sha"] == head, "Stale workflow revision")
-    for workflow in ("package_and_publish_release.yml", "publish_release.yml", "package.yml"):
-        runs = release.api(f"actions/workflows/{workflow}/runs?exclude_pull_requests=true&per_page=100")
-        require(all(row["status"] == "completed" for row in runs["workflow_runs"]),
-                "Stable has priority")
+    for workflow in release.STABLE_WORKFLOWS:
+        require(not release.active_workflow(workflow), "Stable has priority")
 
 
 def publish_proof(tmp):

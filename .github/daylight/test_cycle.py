@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import lzma
 import os
 from pathlib import Path
 import shutil
@@ -24,6 +25,52 @@ def mar(content):
             + struct.pack(">I", len(entry)) + entry)
 
 
+def mar_archive(entries, signed=False):
+    start = 520 if signed else 128
+    content = []
+    rows = []
+    offset = start
+    for name, data in entries:
+        compressed = lzma.compress(data)
+        rows.append(struct.pack(">III", offset, len(compressed), 420) + name.encode() + b"\0")
+        content.append(compressed)
+        offset += len(compressed)
+    index = offset
+    index_data = b"".join(rows)
+    size = index + 4 + len(index_data)
+    product = (b"floorp-daylight\x00" + d.full_mar.PIN["version"].encode() + b"\0").ljust(96, b"\0")
+    additional = struct.pack(">III", 1, 104, 1) + product
+    if signed:
+        header = struct.pack(">4sIQIII", b"MAR1", index, size, 1, 2, 384) + bytes(384) + additional
+    else:
+        header = struct.pack(">4sIQIIII", b"MAR1", index, size, 0, 1, 104, 1) + product
+    return header + b"".join(content) + struct.pack(">I", len(index_data)) + index_data
+
+
+def product_mar(target, machine, build, buildid2, signed=False):
+    prefix = "Contents/Resources/" if target == "mac" else ""
+    ini = (
+        "[App]\nProfile=Floorp-Daylight\nRemotingName=floorp-daylight\n"
+        f"Version={d.full_mar.PIN['version']}\nBuildID={build}\n"
+    ).encode()
+    metadata = json.dumps({
+        "flavor": "daylight",
+        "geckoVersion": d.full_mar.PIN["version"],
+        "displayVersion": "Floorp Daylight Snapshot 2026-12-19",
+        "machineVersion": machine,
+        "snapshotSequence": machine.rsplit(".", 1)[1],
+    }).encode()
+    return mar_archive([
+        (prefix + "application.ini", ini),
+        (prefix + "daylight-version.json", metadata),
+        (prefix + "browser/buildid2", buildid2.encode()),
+    ], signed)
+
+
+def insert_signature(data):
+    return data[:28] + bytes(384) + data[28:]
+
+
 class Cycle(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -35,14 +82,20 @@ class Cycle(unittest.TestCase):
         self.artifact = dict(id=8, digest="sha256:"+"b"*64)
         self.enterContext(patch.dict(os.environ, dict(EXECUTOR=d.sha(b"a"*40), REVISION="a"*40,
             RECEIPT_REPO="fixture", RECEIPT_READER="fixture", GH_TOKEN="fixture")))
-        for name in release.FILES:
-            (self.root / name).write_bytes(mar(name.encode()))
         build_ids = dict(linux="20261219060000", windows="20261219060100", mac="20261219060200")
+        build_id2 = {k: "019afa12-3456-7123-8123-01234567890" + str(i)
+                     for i, k in enumerate(d.full_mar.FILES, 1)}
+        for name in release.FILES:
+            target = next((k for k in d.full_mar.FILES if name == f"floorp-daylight-{k}-full.mar"), None)
+            if target is None:
+                (self.root / name).write_bytes(mar(name.encode()))
+            else:
+                (self.root / name).write_bytes(product_mar(target, self.version, build_ids[target], build_id2[target]))
         meta = dict(channel="daylight", commit="a"*40, product=dict(product_commit="a"*40, sequence="2"),
                     sources={k: dict(run=42, machineVersion=self.version, buildID=build_ids[k],
                                      geckoVersion=d.full_mar.PIN["version"], displayVersion="Floorp Daylight Snapshot 2026-12-19",
-                                     buildID2="019afa12-3456-7123-8123-01234567890" + str(i))
-                             for i, k in enumerate(d.full_mar.FILES, 1)})
+                                     buildID2=build_id2[k])
+                             for k in d.full_mar.FILES})
         (self.root / d.METADATA).write_bytes(d.canonical(meta))
 
     def test_number(self):
@@ -242,7 +295,7 @@ class Cycle(unittest.TestCase):
         with patch.dict(os.environ, env), \
                 patch.object(d, "lookup", return_value=(self.last, self.run, self.artifact, key)), \
                 patch.object(d.full_mar, "extract", side_effect=extract), \
-                patch.object(d, "assemble", side_effect=lambda data, _signature: data), \
+                patch.object(d, "assemble", side_effect=lambda data, _signature: insert_signature(data)), \
                 patch.object(release, "preflight"), \
                 patch.object(d, "stage", return_value=plan) as stage:
             d.prepare_draft(self.root)
@@ -261,6 +314,38 @@ class Cycle(unittest.TestCase):
         self.assertEqual(offer["patchHash"], hashlib.sha512(signed).hexdigest())
         self.assertEqual(offer["patchSize"], str(len(signed)))
         self.assertIn("release=11", output.read_text())
+
+    def test_prepare_draft_rejects_signed_mar_metadata_drift(self):
+        key = d.sha(d.request(self.root, self.version, 1, self.run, self.artifact))
+        signatures = {target: "signature" for target in d.full_mar.FILES}
+        (self.root / "receipt.json").write_text(json.dumps(dict(request=key, signatures=signatures)))
+        output = self.root / "github-output"
+        output.write_text("")
+
+        def extract(_artifact, _run, names, root):
+            root.mkdir(parents=True, exist_ok=True)
+            for name in names:
+                shutil.copy2(self.root / name, root / name)
+
+        targets = iter(signatures)
+        row = json.loads((self.root / d.METADATA).read_bytes())["sources"]["linux"]
+
+        def assemble_wrong(data, _signature):
+            target = next(targets)
+            if target == "linux":
+                return product_mar("linux", "12.21.6-daylight.3", row["buildID"], row["buildID2"], signed=True)
+            return insert_signature(data)
+
+        env = dict(REQUEST_ID=key, GITHUB_SHA="f" * 40, GITHUB_OUTPUT=str(output))
+        with patch.dict(os.environ, env), \
+                patch.object(d, "lookup", return_value=(self.last, self.run, self.artifact, key)), \
+                patch.object(d.full_mar, "extract", side_effect=extract), \
+                patch.object(d, "assemble", side_effect=assemble_wrong), \
+                patch.object(release, "preflight"), \
+                patch.object(d, "stage", return_value={"release": 11, "previous": 1, "tag": "v" + self.version}) as stage:
+            with self.assertRaisesRegex(ValueError, "MAR metadata"):
+                d.prepare_draft(self.root)
+        stage.assert_not_called()
 
     def test_release_notes_do_not_claim_manual_only_distribution(self):
         notes = d.release_notes("a" * 64, "b" * 40, {})
@@ -293,6 +378,9 @@ class Cycle(unittest.TestCase):
         def fixture(path, active=False):
             if path == "branches/main":
                 return {"commit": {"sha": head}}
+            if "status=" in path:
+                self.assertIn(path.split("?", 1)[0] + "?exclude_pull_requests=true&per_page=100", workflows)
+                return {"workflow_runs": []}
             self.assertIn(path, workflows)
             return {"workflow_runs": [{"status": "in_progress" if active and path == workflows[0] else "completed"}]}
 
@@ -308,7 +396,7 @@ class Cycle(unittest.TestCase):
         )
         with patch.dict(os.environ, env, clear=True), patch.object(release, "api", side_effect=fixture) as api:
             d.feed_preflight()
-            self.assertEqual(api.call_count, 4)
+            self.assertEqual(api.call_count, 19)
         with patch.dict(os.environ, env, clear=True), patch.object(release, "api", side_effect=lambda path: fixture(path, active=True)):
             with self.assertRaisesRegex(ValueError, "Stable has priority"):
                 d.feed_preflight()
@@ -321,6 +409,30 @@ class Cycle(unittest.TestCase):
                     patch.object(release, "api", side_effect=fixture):
                 with self.assertRaisesRegex(ValueError, "Protected schedule only"):
                     d.feed_preflight()
+
+    def test_feed_preflight_finds_active_stable_runs_outside_the_recent_page(self):
+        head = "f" * 40
+        env = dict(
+            GITHUB_SHA=head,
+            GITHUB_REPOSITORY="Floorp-Projects/Floorp",
+            GITHUB_REPOSITORY_ID="437505831",
+            GITHUB_REF="refs/heads/main",
+            GITHUB_REF_PROTECTED="true",
+            GITHUB_EVENT_NAME="schedule",
+            GITHUB_RUN_ATTEMPT="1",
+            GITHUB_WORKFLOW_REF="Floorp-Projects/Floorp/.github/workflows/daylight-deliver.yml@refs/heads/main",
+        )
+
+        def fixture(path):
+            if path == "branches/main":
+                return {"commit": {"sha": head}}
+            if "status=queued" in path:
+                return {"workflow_runs": [{"status": "queued"}]}
+            return {"workflow_runs": [{"status": "completed"}] * 100}
+
+        with patch.dict(os.environ, env, clear=True), patch.object(release, "api", side_effect=fixture):
+            with self.assertRaisesRegex(ValueError, "Stable has priority"):
+                d.feed_preflight()
 
     def test_update_feed_setup_documentation(self):
         readme = " ".join((Path(__file__).resolve().parent / "README.md").read_text().split())
