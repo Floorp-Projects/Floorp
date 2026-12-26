@@ -40,6 +40,14 @@ No PR number or branch grants admission. Any new edit, missing file or
 mixed policy change falls outside this protocol. The signed audit, current
 build, full measurements and required checks still apply.
 
+The closed browser operation vocabulary is control-plane adapter code, not a
+product runner. `dynamic_browser.py` and `dynamic_schema.py` qualify only
+when the same complete patch set also changes `test_dynamic_browser.py`.
+That companion contract must pin the fixed DOM fixtures, preference handling
+and observation semantics for every changed operation. Without the companion,
+or with any path outside the explicit allowlist, the change cannot use the
+offline scope.
+
 A separate six-file protocol covers only the settings and workspace
 [test fixture diff](https://github.com/Floorp-Projects/Floorp/compare/0d2e7627e4512dec21ba2133946b32b6410a8a28...e72851c93e1b258a3afcd8b4c5c0c64b2be0bb76).
 Use `0d2e762 e72851c` for this comparison in the command below. All six

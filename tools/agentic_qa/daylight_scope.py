@@ -229,16 +229,25 @@ _PRODUCT = re.compile(
 
 
 # Only QA control-plane code. Never admit product runners, build definitions,
-# release files, case matrices, or the workflow that produces measurements.
+# release files, case matrices, or measurement workflows. The closed browser
+# operation adapter is admitted only under the companion-test rule below.
 _OFFLINE = frozenset("tools/agentic_qa/" + name for name in (
     "README.md", "controller.py", "contract.py", "daylight_scope.py", "design.py",
-    "design_context.py", "design_schema.py", "evidence_summary.py", "infra_checks.py",
-    "mira_audit.py", "mira_policy.md", "mira_worker.py", "preflight_evidence.py",
-    "queue_status.py", "scope.py", "verification.py", "test_controller.py",
-    "test_design.py", "test_flexible.py", "test_mira_worker.py", "test_queue_status.py",
-    "test_workflows.py", "test_design_context.py", "test_mira_audit.py", "test_infra_checks.py",
+    "design_context.py", "design_schema.py", "dynamic_browser.py", "dynamic_schema.py",
+    "evidence_summary.py", "infra_checks.py", "mira_audit.py", "mira_policy.md",
+    "mira_worker.py", "preflight_evidence.py", "queue_status.py", "scope.py",
+    "verification.py", "test_controller.py", "test_design.py", "test_dynamic_browser.py",
+    "test_flexible.py", "test_mira_worker.py", "test_queue_status.py", "test_workflows.py",
+    "test_design_context.py", "test_mira_audit.py", "test_infra_checks.py",
 )) | {".github/workflows/agentic_qa.yml", ".github/workflows/agentic_qa_pr.yml",
       ".github/workflows/agentic_qa_queue.yml"}
+
+
+# The fixed browser measurement vocabulary is executable adapter code. Offline
+# review may consider it only with its companion contract test in the same change.
+_MEASUREMENT_TEST = "tools/agentic_qa/test_dynamic_browser.py"
+_MEASUREMENT_SOURCES = frozenset("tools/agentic_qa/" + name for name in (
+    "dynamic_browser.py", "dynamic_schema.py"))
 
 
 # Signed host-runner migrations are isolated from ordinary control-plane edits.
@@ -296,6 +305,8 @@ def offline_paths(changes):
                         row.get("status") == "added" and path.startswith("tools/agentic_qa/test_"))):
             return False
         seen.add(path)
+    if seen & _MEASUREMENT_SOURCES and _MEASUREMENT_TEST not in seen:
+        return False
     return True
 
 
