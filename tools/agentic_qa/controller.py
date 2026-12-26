@@ -21,7 +21,7 @@ import visual
 import verification
 import daylight_scope
 import device_delivery
-from contract import DAYLIGHT
+from contract import AUTOMATION_DEVICE_EXCLUSIONS, DAYLIGHT
 import mira_audit
 from evidence_summary import write_summary
 import pr_build
@@ -169,8 +169,8 @@ def pr_cases(items, number, base, head, changes, review, *, report=False, offlin
         elif protocol:
             require(minimum == frozenset() and marker[0] == "AUTOMATION",
                     "Daylight automation scope disagreement")
-            required = minimum
-            reason = "Pinned Daylight automation is covered only by verified deterministic test evidence."
+            required = set(DAYLIGHT) - set(AUTOMATION_DEVICE_EXCLUSIONS)
+            reason = "Pinned automation requires deterministic proof; the unavailable device lab is excluded, not claimed."
         else:
             required = minimum | daylight_scope.selected(marker[0])
             reason = ("Reviewed dependencies have no device impact." if not required else
@@ -389,7 +389,8 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
         signed = mira_audit.signed_design(
             github_api(f"pulls/{number}/reviews/{review}"), number, base, head, changes, pr, github_api)
         items, omitted = pr_cases(items, number, base, head, changes, review, report=True,
-                                  offline=signed.get("scope") in ("offline-qa", "daylight-tests"))
+                                  offline=signed.get("scope") == "offline-qa"
+                                  or signed.get("protocol") in ("migration", "beta-update"))
     else:
         candidates = stable.resolve(bundle, sha, run, attempt)
         head, base = sha, candidates["linux-x64"]["previous"]["head"]
@@ -414,26 +415,26 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
                 if waiting:
                     return dict(mode="waiting", pr=number, integration=waiting)
             context["infrastructure"] = infra_evidence.collect(number, base, head, wait=not (fresh or defer))
-        machine_scope = context["design"].get("scope")
-        if machine_scope in ("offline-qa", "daylight-tests"):
+        machine = context["design"].get("scope") == "offline-qa"
+        protocol = context["design"].get("protocol")
+        if machine or protocol:
             runner = "tools/agentic_qa/infra_checks.py"
             require(pr_build._source(runner, head) == Path(__file__).with_name("infra_checks.py").read_bytes(),
                     "Offline measurement runner differs from protected controller")
             require(context["design"] == design_schema.offline_plan(changes)
-                    and omitted == sorted(DAYLIGHT) and omitted
+                    and omitted == sorted(AUTOMATION_DEVICE_EXCLUSIONS if protocol else DAYLIGHT) and omitted
                     and context["infrastructure"]["tree"] == build_tree(dict(mode="pr", head=head)),
                     "Machine QA evidence requires complete pinned patches and the signed scope")
             require_current_main(base)
-            record = dict(mode=machine_scope, run=run, attempt=attempt, pr=number, base=base, head=head,
-                          merge_binding=merge, source_run=source_run, candidates=digest(candidates),
-                          review_id=review, design=context["design"], measurement=context["infrastructure"],
-                          description_sha=hashlib.sha256(mira_audit.description(pr).encode()).hexdigest())
-            if machine_scope == "daylight-tests":
-                protocol = context["design"]["protocol"]
-                automation_tree_binding(protocol, changes, base, head)
-                record["automation"] = collect_daylight_tests(number, base, head, pr, context["infrastructure"],
-                                                              wait=not fresh)
-            return record
+        if machine:
+            return dict(mode="offline-qa", run=run, attempt=attempt, pr=number, base=base, head=head,
+                        merge_binding=merge, source_run=source_run, candidates=digest(candidates),
+                        review_id=review, design=context["design"], measurement=context["infrastructure"],
+                        description_sha=hashlib.sha256(mira_audit.description(pr).encode()).hexdigest())
+        if protocol:
+            automation_tree_binding(protocol, changes, base, head)
+            context["automation"] = collect_daylight_tests(number, base, head, pr, context["infrastructure"],
+                                                           wait=not fresh)
         context["description"] = (pr.get("title", "") + "\n" + (pr.get("body") or ""))[:12000]
     if mode == "stable":
         context.update(base=base, head=head)
@@ -543,6 +544,8 @@ def instructions(plan):
         audit.update(review_id=plan["review_id"], design=design)
         if "infrastructure" in design:
             audit["infrastructure"] = context["infrastructure"]
+        if "automation" in context:
+            audit["daylight_tests"] = context["automation"]
         plan["probe"] = (design_schema.fixed_probe(items, fixed) if fixed else
                          dict(generated[0], targets=generated[0]["targets"][:1]))
         plan["change"] = dict(diff=context["diff"], description=context["description"])
@@ -617,18 +620,29 @@ def recheck(plan):
         require(pr["state"] == "open" and pr["head"]["sha"] == plan["head"]
                 and pr["user"]["id"] == plan["pr_author"]
                 and merge == plan["merge_binding"], "PR head or base changed")
-        expected, omitted = pr_cases(inventory(plan["head"]), plan["pr"], plan["base"],
-                                     plan["head"], changes, plan["audit"]["review_id"])
         review_id = plan["audit"]["review_id"]
         design = mira_audit.signed_design(github_api(f"pulls/{plan['pr']}/reviews/{review_id}"),
                                           plan["pr"], plan["base"], plan["head"], changes, pr, github_api)
         require(design == plan["audit"]["design"], "Test design changed")
+        protocol = design.get("protocol")
+        expected, omitted = pr_cases(inventory(plan["head"]), plan["pr"], plan["base"],
+                                     plan["head"], changes, review_id,
+                                     offline=design.get("scope") == "offline-qa"
+                                     or protocol in ("migration", "beta-update"))
+        proof = None
         if "infrastructure" in design:
             proof = infra_evidence.collect(plan["pr"], plan["base"], plan["head"])
             require(canonical(proof) == canonical(plan["audit"].get("infrastructure")),
                     "Infrastructure measurements changed")
         else:
             require("infrastructure" not in plan["audit"], "Unexpected infrastructure evidence")
+        if protocol:
+            require(protocol in ("migration", "beta-update"), "Unknown Daylight test protocol")
+            automation = collect_daylight_tests(plan["pr"], plan["base"], plan["head"], pr, proof)
+            require(canonical(automation) == canonical(plan["audit"].get("daylight_tests")),
+                    "Daylight test evidence changed")
+        else:
+            require("daylight_tests" not in plan["audit"], "Unexpected Daylight test evidence")
         if fixed:
             expected = design_schema.fixed_cases(expected, fixed)
         expected.extend(design_schema.compile_case(c) for c in design["cases"])
@@ -860,9 +874,8 @@ def build_tree(data):
 
 
 def verify_offline(record, run, attempt, base, source_run, artifact_id, expected):
-    require(re.fullmatch("[1-9][0-9]*", artifact_id) and source_run
-            and record["mode"] in ("offline-qa", "daylight-tests")
-            and digest(record) == expected, "Invalid machine QA artifact")
+    require(re.fullmatch("[1-9][0-9]*", artifact_id) and source_run and record["mode"] == "offline-qa"
+            and digest(record) == expected, "Invalid offline QA artifact")
     live = prepare(run, attempt, base, source_run, None, fresh=True)
     require(canonical(record) == canonical(live), "Offline QA evidence changed")
     return f"{artifact_id}:{expected}:{live['head']}"
@@ -880,22 +893,14 @@ def main():
             emit(mode="waiting", pr=data["pr"], waiting=data["integration"])
             print("Deferring QA until integration run", data["integration"], "completes")
             return
-        if data["mode"] in ("offline-qa", "daylight-tests"):
+        if data["mode"] == "offline-qa":
             (ARTIFACT / "offline.json").write_bytes(canonical(data))
             emit(plan_sha=digest(data), description_sha=data["description_sha"], mode=data["mode"],
                  tree=data["measurement"]["tree"], pr=data["pr"], merge_binding=data["merge_binding"])
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as summary:
-                if data["mode"] == "daylight-tests":
-                    print("### Pinned Daylight automation tests only", file=summary)
-                    print("Complete changes match the reviewed Daylight automation pin. Device scenarios "
-                          "are excluded only after deterministic PR test evidence is verified.", file=summary)
-                    tests = data["automation"]
-                    print(f"Test workflow run {tests['run']}, check {tests['jobs']['check']}, "
-                          f"beta-review {tests['jobs']['beta-review']}", file=summary)
-                else:
-                    print("### Offline QA tooling only", file=summary)
-                    print("Complete changes confined to offline tools. Mira confirmed no browser or "
-                          "device impact. Browser scenarios excluded. Fresh verification required.", file=summary)
+                print("### Offline QA tooling only", file=summary)
+                print("Complete changes confined to offline tools. Mira confirmed no browser or "
+                      "device impact. Browser scenarios excluded. Fresh verification required.", file=summary)
                 print(f"Review {data['review_id']}, probes {data['measurement']['run']}, "
                       f"artifact {data['measurement']['artifact']}", file=summary)
             return
@@ -908,11 +913,10 @@ def main():
              description_sha=hashlib.sha256(data["context"]["description"].encode()).hexdigest()
              if data["mode"] == "pr" else "")
     elif command == "verify-offline":
-        record = read_json(ARTIFACT / "offline.json", 16384)
-        verified = verify_offline(record, run, attempt,
+        verified = verify_offline(read_json(ARTIFACT / "offline.json", 16384), run, attempt,
                                   os.environ["GITHUB_SHA"], int(os.environ["SOURCE_RUN"]),
                                   os.environ["QA_VERDICT_ID"], os.environ["QA_PLAN_SHA"])
-        emit(verdict=record["mode"], verified_binding=verified, plan_sha=os.environ["QA_PLAN_SHA"],
+        emit(verdict="offline-qa", verified_binding=verified, plan_sha=os.environ["QA_PLAN_SHA"],
              verdict_id=os.environ["QA_VERDICT_ID"])
     elif command == "plan":
         plan = instructions(read_json(WORK / "input.json", 2 * 1024**2))

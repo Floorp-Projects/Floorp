@@ -126,15 +126,50 @@ def current_review(record):
     review = mira_audit.verify(number, base, head, changes, github_api)
     require(review == record["review_id"], "Superseded offline review")
     row = github_api(f"pulls/{number}/reviews/{review}")
-    scope = "AUTOMATION" if record["design"].get("scope") == "daylight-tests" else "UNAFFECTED"
+    protocol = record["design"].get("protocol")
+    require(protocol is None or protocol in ("migration", "beta-update"), "Unknown Daylight test protocol")
+    scope = "AUTOMATION" if protocol else "UNAFFECTED"
     prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE=" + scope + "\n<pre>"
     require(row["id"] == review and row["body"].replace("\r\n", "\n").startswith(prefix)
             and mira_audit.signed_design(row, number, base, head, changes, pr, github_api) == record["design"],
-            "Machine QA review no longer matches")
-    if record["design"].get("scope") == "daylight-tests":
+            "Offline review no longer matches")
+    if protocol:
         complete = controller.recovered_changes(changes, base, head)
-        controller.automation_tree_binding(record["design"]["protocol"], complete, base, head)
+        controller.automation_tree_binding(protocol, complete, base, head)
     return pr
+
+
+def fresh_daylight(record, proof, automation):
+    import controller
+    from infra_evidence import collect
+    require(type(proof) is dict and type(automation) is dict, "Missing pinned Daylight evidence")
+    args = record["pr"], record["base"], record["head"]
+    current = current_review(record)
+    require(canonical(collect(*args)) == canonical(proof), "Superseded offline measurements")
+    require(canonical(controller.collect_daylight_tests(*args, current, proof)) == canonical(automation),
+            "Superseded Daylight test evidence")
+    return current
+
+
+def validate_daylight(identity, record, proof, automation, queue_source):
+    import controller
+    require(type(automation) is dict and automation.get("schema") == 1
+            and automation.get("workflow") == controller.daylight_scope.DAYLIGHT_TEST_WORKFLOW
+            and automation.get("event") == "pull_request" and automation.get("tree") == identity["tree"]
+            and positive(automation.get("run")) and positive(automation.get("attempt")),
+            "Unbound Daylight test evidence")
+    pr = fresh_daylight(record, proof, automation)
+    args = identity["pr"], identity["base"], identity["head"]
+    integration = dict(run=queue_source["id"], attempt=queue_source["run_attempt"], tree=identity["tree"])
+    queued = controller.collect_daylight_tests(
+        *args, pr, integration, event="merge_group", queue_sha=queue_source["head_sha"],
+        queue_branch=queue_source["head_branch"], wait=True)
+    require(queued.get("schema") == 1 and queued.get("event") == "merge_group"
+            and queued.get("workflow") == controller.daylight_scope.DAYLIGHT_TEST_WORKFLOW
+            and queued.get("tree") == identity["tree"]
+            and positive(queued.get("run")) and positive(queued.get("attempt")),
+            "Missing merge-group Daylight test evidence")
+    fresh_daylight(record, proof, automation)
 
 
 def evidence(identity, mode, status_id, run, attempt, root, queue_source):
@@ -144,63 +179,24 @@ def evidence(identity, mode, status_id, run, attempt, root, queue_source):
     artifact(items["artifacts"], run, identity["base"], "qa-status-" + suffix, root, 16384, "receipt.json")
     receipt = read_json(root / "receipt.json", 8192)
     expected = dict(identity, schema=1, mode=mode, run=run, attempt=attempt, status_id=status_id)
-    if receipt["verdict"] in ("offline-qa", "daylight-tests"):
+    if receipt["verdict"] == "offline-qa":
         from design_schema import INFRASTRUCTURE
-        machine = receipt["verdict"]
         identifier = artifact(items["artifacts"], run, identity["base"], "qa-plan-" + suffix,
                               root, 16384, "offline.json")
         record = read_json(root / "offline.json", 16384)
         proof = record["measurement"]
-        design = dict(scope=machine, infrastructure=list(INFRASTRUCTURE))
-        if machine == "daylight-tests":
-            protocol = type(record.get("design")) is dict and record["design"].get("protocol")
-            require(protocol in ("migration", "beta-update"), "Unknown Daylight test protocol")
-            design["protocol"] = protocol
-        require(record["mode"] == machine and positive(record["review_id"])
+        require(record["mode"] == "offline-qa" and positive(record["review_id"])
                 and positive(record["source_run"]) and positive(proof["artifact"])
                 and positive(proof["run"]) and positive(proof["attempt"])
                 and proof["tree"] == identity["tree"]
-                and record["design"] == design
+                and record["design"] == dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE))
                 and all(record[k] == expected[k] for k in ("base", "head", "pr", "description_sha", "run", "attempt")),
-                "Unbound machine QA result")
-        args = identity["pr"], identity["base"], identity["head"]
+                "Unbound offline QA result")
+        current_review(record)
         from infra_evidence import collect
-        if machine == "daylight-tests":
-            import controller
-            automation = record.get("automation")
-            require(type(automation) is dict and automation.get("schema") == 1
-                    and automation.get("workflow") == controller.daylight_scope.DAYLIGHT_TEST_WORKFLOW
-                    and automation.get("event") == "pull_request"
-                    and automation.get("tree") == identity["tree"]
-                    and positive(automation.get("run")) and positive(automation.get("attempt")),
-                    "Unbound Daylight test evidence")
-
-            def live():
-                current = current_review(record)
-                require(canonical(collect(*args)) == canonical(proof),
-                        "Superseded offline measurements")
-                require(canonical(controller.collect_daylight_tests(*args, current, proof)) == canonical(automation),
-                    "Superseded Daylight test evidence")
-                return current
-
-            pr = live()
-            queue_integration = dict(run=queue_source["id"], attempt=queue_source["run_attempt"],
-                                     tree=identity["tree"])
-            queued = controller.collect_daylight_tests(
-                *args, pr, queue_integration,
-                event="merge_group", queue_sha=queue_source["head_sha"],
-                queue_branch=queue_source["head_branch"], wait=True)
-            require(queued.get("schema") == 1 and queued.get("event") == "merge_group"
-                    and queued.get("workflow") == controller.daylight_scope.DAYLIGHT_TEST_WORKFLOW
-                    and queued.get("tree") == identity["tree"]
-                    and positive(queued.get("run")) and positive(queued.get("attempt")),
-                    "Missing merge-group Daylight test evidence")
-            live()
-        else:
-            current_review(record)
-            require(canonical(collect(*args)) == canonical(proof),
-                    "Superseded offline measurements")
-        expected.update(verdict=machine, plan_sha=digest(record), verdict_id=identifier)
+        require(canonical(collect(identity["pr"], identity["base"], identity["head"])) == canonical(proof),
+                "Superseded offline measurements")
+        expected.update(verdict="offline-qa", plan_sha=digest(record), verdict_id=identifier)
     elif receipt["verdict"] == "exempt":
         expected.update(verdict="exempt", plan_sha="", verdict_id=0)
     else:
@@ -220,6 +216,12 @@ def evidence(identity, mode, status_id, run, attempt, root, queue_source):
         require(observation["findings"] == [] and set(observation["visual"]) == set(plan["candidates"])
                 and canonical(verdict) == canonical(dict(verified, verdict="pass", plan=digest(plan),
                      observer=observation["session"], observation_sha=digest(observation))), "Changed verdict")
+        design = plan["audit"].get("design", {})
+        if type(design) is dict and design.get("protocol") is not None:
+            record = dict(pr=identity["pr"], base=identity["base"], head=identity["head"],
+                          review_id=plan["review_id"], design=design)
+            validate_daylight(identity, record, plan["audit"].get("infrastructure"),
+                              plan["audit"].get("daylight_tests"), queue_source)
         expected.update(verdict="pass", plan_sha=digest(plan), verdict_id=verdict_id)
     require(canonical(expected) == canonical(receipt), "Receipt does not bind the current queue tree and status")
 

@@ -125,6 +125,37 @@ class QueueContract(unittest.TestCase):
         self.event.write_bytes(canonical(dict(action="completed", workflow_run=self.source)))
         q.main()
 
+    def bind_plan(self):
+        self.receipt["plan_sha"] = digest(self.plan)
+        self.verdict["plan"] = digest(self.plan)
+
+    def use_daylight_plan(self, protocol):
+        import design_schema
+        from contract import AUTOMATION_DEVICE_EXCLUSIONS
+        from test_cases import TRACKED
+        if protocol == "migration":
+            from test_mira_worker import automation_rows
+            rows = automation_rows()
+        else:
+            rows = [dict(filename=".github/daylight/beta.json", status="modified", additions=5, deletions=5,
+                         patch="@@ -1,5 +1,5 @@\n-old\n+new\n-old2\n+new2\n-old3\n+new3\n-old4\n+new4\n-old5\n+new5")]
+        design = design_schema.offline_plan(rows)
+        items = [dict(TRACKED[key]) for key in ("common.smoke", "common.two-window-restart")]
+        fixed = design["fixed"]
+        proof = dict(artifact=333, attempt=1, run=23, tree=TREE)
+        automation = dict(schema=1, workflow=".github/workflows/daylight-os-tests.yml", event="pull_request",
+                          run=456, attempt=1, tree=TREE, jobs={"check": 501, "beta-review": 502},
+                          host=dict(run=23, attempt=1, tree=TREE, job=301, step=7))
+        audit = dict(self.plan["audit"], design=design, infrastructure=proof,
+                     daylight_tests=automation, daylight_excluded=sorted(AUTOMATION_DEVICE_EXCLUSIONS),
+                     digest=digest(items), candidates=digest(self.plan["candidates"]))
+        self.plan.update(cases=items, audit=audit, order=[item["key"] for item in items],
+                         probe=design_schema.fixed_probe(items, fixed))
+        self.plan["change"]["diff"] = [dict(path=row["filename"], status=row["status"],
+                                            patch=row["patch"], incomplete=False) for row in rows]
+        self.bind_plan()
+        return proof, automation
+
     def test_publishes_only_to_live_queue_sha(self):
         self.run_event()
         self.assertEqual(len(self.posts), 1)
@@ -153,20 +184,9 @@ class QueueContract(unittest.TestCase):
             self.blocked()
 
     def test_daylight_queue_rechecks_pr_and_merge_group_test_evidence(self):
-        from design_schema import INFRASTRUCTURE
-        proof = dict(artifact=333, attempt=1, run=23, tree=TREE)
-        automation = dict(schema=1, workflow=".github/workflows/daylight-os-tests.yml", event="pull_request",
-                          run=456, attempt=1, tree=TREE, jobs={"check": 501, "beta-review": 502},
-                          host=dict(run=23, attempt=1, tree=TREE, job=301, step=7))
+        proof, automation = self.use_daylight_plan("migration")
         queued = dict(automation, event="merge_group", run=789,
                       host=dict(run=77, attempt=1, tree=TREE, job=301, step=7))
-        self.offline = {k: self.receipt[k] for k in ("base", "head", "pr", "description_sha", "run", "attempt")}
-        self.offline.update(mode="daylight-tests", review_id=91, source_run=55, measurement=proof,
-                            automation=automation,
-                            design=dict(scope="daylight-tests", protocol="migration",
-                                        infrastructure=list(INFRASTRUCTURE)))
-        self.items[1]["name"] = f"qa-plan-{RUN}-{ATTEMPT}"
-        self.receipt.update(verdict="daylight-tests", plan_sha=digest(self.offline))
         with patch("queue_status.current_review") as review, \
                 patch("infra_evidence.collect", return_value=proof) as infra, \
                 patch("controller.collect_daylight_tests", side_effect=[automation, queued, automation]) as tests:
@@ -176,8 +196,7 @@ class QueueContract(unittest.TestCase):
             self.assertEqual(tests.call_args_list[0].args[:3], (123, BASE, HEAD))
             self.assertEqual(tests.call_args_list[0].args[4], proof)
             self.assertEqual(tests.call_args_list[0].kwargs, {})
-            self.assertEqual(tests.call_args_list[1].args[4],
-                             dict(run=77, attempt=1, tree=TREE))
+            self.assertEqual(tests.call_args_list[1].args[4], dict(run=77, attempt=1, tree=TREE))
             self.assertEqual(tests.call_args_list[1].kwargs,
                              dict(event="merge_group", queue_sha=QUEUE, wait=True,
                                   queue_branch="gh-readonly-queue/main/pr-123-" + BASE))
@@ -200,8 +219,27 @@ class QueueContract(unittest.TestCase):
             infra.side_effect = [proof, dict(proof, attempt=2)]
             self.blocked()
             infra.side_effect = None
-            self.offline["design"]["protocol"] = "beta-update"
-            self.receipt["plan_sha"] = digest(self.offline)
+            from contract import DAYLIGHT
+            with patch.dict(DAYLIGHT, {"daylight.future-device": {}}):
+                self.blocked()
+            for key in ("daylight_tests", "infrastructure"):
+                saved = self.plan["audit"].pop(key)
+                self.bind_plan()
+                self.blocked()
+                self.plan["audit"][key] = saved
+                self.bind_plan()
+                tests.side_effect = [automation, queued, automation]
+            for key in ("common.smoke", "common.two-window-restart"):
+                cases = self.plan["cases"]
+                self.plan["cases"] = [item for item in cases if item["key"] != key]
+                self.plan["audit"]["digest"] = digest(self.plan["cases"])
+                self.bind_plan()
+                self.blocked()
+                self.plan["cases"] = cases
+                self.plan["audit"]["digest"] = digest(cases)
+                self.bind_plan()
+                tests.side_effect = [automation, queued, automation]
+            self.use_daylight_plan("beta-update")
             tests.side_effect = [automation, queued, automation]
             self.run_event()
             review.side_effect = ValueError("superseded")
@@ -209,17 +247,11 @@ class QueueContract(unittest.TestCase):
             review.side_effect = None
             infra.return_value = dict(proof, attempt=2)
             self.blocked()
-        for edit in (dict(mode="offline-qa"), dict(automation={}),
-                     dict(design=dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE)))):
-            with patch.dict(self.offline, edit), patch.dict(self.receipt, plan_sha=digest(self.offline)), \
-                    patch("queue_status.current_review"), patch("infra_evidence.collect", return_value=proof), \
-                    patch("controller.collect_daylight_tests", side_effect=[automation, queued]):
-                self.blocked()
 
     def test_machine_review_recheck_revalidates_automation_tree_pins(self):
         import mira_audit
         record = dict(pr=123, base=BASE, head=HEAD, review_id=91,
-                      design=dict(scope="daylight-tests", protocol="migration", infrastructure=[]))
+                      design=dict(cases=[], fixed=dict(areas=["common"]), protocol="migration", infrastructure=[]))
         pr = dict(number=123)
         changes = [dict(filename=".github/daylight/beta.json")]
         responses = {
@@ -281,6 +313,7 @@ class QueueContract(unittest.TestCase):
             (self.receipt, dict(status_id=55)), (self.receipt, dict(mode="shadow")), (self.receipt, dict(pr=124)),
             (self.receipt, dict(head=QUEUE)), (self.receipt, dict(plan_sha="0"*64)),
             (self.receipt, dict(attempt=4)), (self.receipt, dict(verdict="failure")),
+            (self.receipt, dict(verdict="daylight-tests")),
             (self.plan, dict(base=QUEUE)), (self.visual, dict(findings=["unresolved"])),
             (self.verdict, dict(verdict="failure")),
         ]:

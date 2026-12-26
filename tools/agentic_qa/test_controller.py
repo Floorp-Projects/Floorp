@@ -2,12 +2,13 @@
 """Synthetic GitHub and ACP exchanges around the real controller and evidence checks."""
 
 import base64
-from contextlib import chdir
+from contextlib import chdir, contextmanager
 from copy import deepcopy
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -533,19 +534,15 @@ class Controller(unittest.TestCase):
                                           dict(run=123, attempt=2, tree="f" * 40, artifact=0),
                                           event="merge_group", queue_sha=queue, queue_branch=branch)
 
-    def test_daylight_migration_requires_exact_pins_scope_marker_and_test_evidence(self):
-        from test_mira_worker import automation_rows, automation_trees
-        self.changes = automation_rows()
-        self.pr.pr.update(changed_files=len(self.changes),
-                          additions=sum(row["additions"] for row in self.changes),
-                          deletions=sum(row["deletions"] for row in self.changes))
-        signed = ci.design_schema.offline_plan(self.changes)
-        self.assertEqual(signed["scope"], "daylight-tests")
+    def daylight_fixtures(self, rows, base_nodes, head_nodes, marker):
+        self.changes = rows
+        self.pr.pr.update(changed_files=len(rows), additions=sum(row["additions"] for row in rows),
+                          deletions=sum(row["deletions"] for row in rows))
+        signed = ci.design_schema.offline_plan(rows)
         proof = dict(run=123, attempt=1, tree="f" * 40, artifact=42)
         automation = dict(schema=1, workflow=".github/workflows/daylight-os-tests.yml", event="pull_request",
                           run=456, attempt=1, tree="f" * 40, jobs={"check": 501, "beta-review": 502},
                           host=dict(run=123, attempt=1, tree="f" * 40, job=301, step=7))
-        base_nodes, head_nodes = (tree["tree"] for tree in automation_trees())
         original_get = self.get
         def get(endpoint):
             if endpoint == f"git/trees/{MAIN}?recursive=1":
@@ -557,104 +554,122 @@ class Controller(unittest.TestCase):
                 data["tree"].extend(deepcopy(head_nodes))
                 return data
             if endpoint == "pulls/9/reviews/111":
-                header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
-                return dict(id=111, body=header + "DAYLIGHT_SCOPE=" + marker + "\n<pre>review</pre>")
+                header = ci.mira_audit.header(9, MAIN, HEAD, rows, "Passed")
+                return dict(id=111, body=header + "DAYLIGHT_SCOPE=" + marker[0] + "\n<pre>review</pre>")
             return original_get(endpoint)
         self.github.side_effect = get
         self.pr.sources[f"contents/tools/agentic_qa/infra_checks.py?ref={HEAD}"] = \
             ci.Path(ci.__file__).with_name("infra_checks.py").read_bytes()
+        return signed, proof, automation
+
+    @contextmanager
+    def daylight_mocks(self, signed, proof, automation):
         with patch("controller.inventory", return_value=list(TRACKED.values())), \
                 patch("cases.local", return_value=list(TRACKED.values())), \
                 patch("mira_audit.receipt_verdict", return_value="Passed"), \
                 patch("mira_audit.signed_design", return_value=signed), \
                 patch("infra_evidence.collect", return_value=proof), \
                 patch.object(ci, "collect_daylight_tests", return_value=automation) as tests:
-            marker = "UNAFFECTED"
+            yield tests
+
+    def assert_daylight_product_plan(self, data, signed, proof, automation, tests):
+        self.assertEqual(data["mode"], "pr")
+        self.assertEqual(data["context"]["design"], signed)
+        self.assertEqual(data["context"]["automation"], automation)
+        self.assertEqual(data["context"]["daylight_excluded"], sorted(ci.AUTOMATION_DEVICE_EXCLUSIONS))
+        self.assertTrue(all(not row["incomplete"] for row in data["context"]["diff"]))
+        tests.assert_called_with(9, MAIN, HEAD, self.pr.pr, proof, wait=True)
+        plan = ci.instructions(data)
+        self.assertEqual(plan["audit"]["design"], signed)
+        self.assertEqual(plan["audit"]["infrastructure"], proof)
+        self.assertEqual(plan["audit"]["daylight_tests"], automation)
+        self.assertEqual(plan["audit"]["daylight_excluded"], sorted(ci.AUTOMATION_DEVICE_EXCLUSIONS))
+        self.assertEqual(set(plan["candidates"]), set(ci.design_schema.TARGETS))
+        keys = {item["key"]: item for item in plan["cases"]}
+        self.assertEqual(set(keys), {"common.smoke", "common.two-window-restart"})
+        self.assertEqual(keys["common.smoke"]["steps"], ["startup", "navigate", "tabs"])
+        restart = keys["common.two-window-restart"]
+        self.assertEqual((restart["automation"], restart["required"]), ("browser", True))
+        self.assertTrue({"linux-x64", "windows-x64", "macos-arm64"} <= set(restart["targets"]))
+        import contract
+        self.assertEqual(contract.CHECKPOINT_VIEWS["common.two-window-restart"], "before before_b after after_b")
+        self.assertEqual((plan["probe"]["key"], len(plan["probe"]["targets"])), ("common.smoke", 1))
+        self.assertNotIn("exploration", plan)
+        check_plan(plan, digest(plan), RUN, ATTEMPT)
+        return plan
+
+    def test_daylight_migration_requires_common_product_and_test_evidence(self):
+        from test_mira_worker import automation_rows, automation_trees
+        rows = automation_rows()
+        base_nodes, head_nodes = (tree["tree"] for tree in automation_trees())
+        marker = ["AUTOMATION"]
+        signed, proof, automation = self.daylight_fixtures(rows, base_nodes, head_nodes, marker)
+        with self.daylight_mocks(signed, proof, automation) as tests:
+            marker[0] = "UNAFFECTED"
             with self.assertRaisesRegex(ValueError, "manual review"):
                 self.pr_input()
-            marker = "AUTOMATION"
-            record = self.pr_input()
-            self.assertEqual(record["mode"], "daylight-tests")
-            self.assertEqual(record["design"], signed)
-            self.assertEqual(record["automation"], automation)
-            self.assertEqual(record["measurement"], proof)
-            tests.assert_called_with(9, MAIN, HEAD, self.pr.pr, proof, wait=True)
-            def verify():
-                return ci.verify_offline(record, RUN, ATTEMPT, MAIN, 42, "7", digest(record))
-            self.assertEqual(verify(), f"7:{digest(record)}:{HEAD}")
+            marker[0] = "AUTOMATION"
+            plan = self.assert_daylight_product_plan(self.pr_input(), signed, proof, automation, tests)
+            ci.recheck(plan)
             tests.return_value = dict(automation, run=457)
-            with self.assertRaisesRegex(ValueError, "evidence changed"):
-                verify()
+            with self.assertRaisesRegex(ValueError, "Daylight test evidence changed"):
+                ci.recheck(plan)
             tests.return_value = automation
-            for marker in ("UNAFFECTED", "REVIEW", "FULL"):
-                with self.assertRaises(ValueError):
-                    verify()
+            full = dict(plan, feedback=dict(initial=digest(plan), receipts={}, images=[], observations=[],
+                                            sessions=[plan["executor"]]))
+            with patch("transport.github_api", return_value=dict(artifacts=[], total_count=0)), \
+                    self.assertRaisesRegex(ValueError, "Incomplete evidence"):
+                ci.check_results(full)
+            self.evidence(full)
+            with self.assertRaisesRegex(ValueError, "Missing planned results"):
+                ci.check_results(full)
+            for target in full["candidates"]:
+                shutil.rmtree(self.work / target)
+            shutil.rmtree(self.work / "results")
+            self.evidence(full, status="fail")
+            with self.assertRaisesRegex(ValueError, "Product failure"):
+                ci.check_results(full)
         workflow = ".github/workflows/daylight-os-tests.yml"
         node = next(n for n in head_nodes if n["path"] == workflow)
         node["sha"] = "0" * 40
-        with patch("controller.inventory", return_value=list(TRACKED.values())), \
-                patch("cases.local", return_value=list(TRACKED.values())), \
-                patch("mira_audit.receipt_verdict", return_value="Passed"), \
-                patch("mira_audit.signed_design", return_value=signed), \
-                patch("infra_evidence.collect", return_value=proof), \
-                patch.object(ci, "collect_daylight_tests", return_value=automation):
-            marker = "AUTOMATION"
+        with self.daylight_mocks(signed, proof, automation):
             with self.assertRaisesRegex(ValueError, "blob"):
                 self.pr_input()
+        future = dict(TRACKED["daylight.update-route"], key="daylight.future-device")
+        with patch.dict(ci.DAYLIGHT, {"daylight.future-device": {}}), \
+                patch.object(ci.daylight_scope, "ALL", ci.daylight_scope.ALL | {"daylight.future-device"}), \
+                patch("mira_audit.receipt_verdict", return_value="Passed"):
+            applicable, omitted = ci.pr_cases([*TRACKED.values(), future], 9, MAIN, HEAD, rows, 111,
+                                              offline=True)
+        self.assertIn("daylight.future-device", {item["key"] for item in applicable})
+        self.assertEqual(omitted, sorted(ci.AUTOMATION_DEVICE_EXCLUSIONS))
+        with self.assertRaisesRegex(ValueError, "device-required"):
+            ci.design_schema.fixed_cases(applicable, signed["fixed"])
+        with patch.dict(ci.DAYLIGHT, {}) as inventory, \
+                patch("mira_audit.receipt_verdict", return_value="Passed"):
+            inventory.pop("daylight.update-route")
+            with self.assertRaises(ValueError) as failure:
+                ci.pr_cases(list(TRACKED.values()), 9, MAIN, HEAD, rows, 111, offline=True)
+            self.assertIn("Device inventory changed", str(failure.exception.__cause__))
         self.ask.assert_not_called()
 
-    def test_standalone_beta_lock_end_to_end_requires_pinned_workflow(self):
+    def test_daylight_beta_update_uses_the_same_product_evidence_contract(self):
         beta = ".github/daylight/beta.json"
         row = dict(filename=beta, status="modified", additions=5, deletions=5,
                    patch="@@ -1,5 +1,5 @@\n-old\n+new\n-old2\n+new2\n-old3\n+new3\n-old4\n+new4\n-old5\n+new5")
-        self.changes = [row]
-        self.pr.pr.update(changed_files=1, additions=5, deletions=5)
-        signed = ci.design_schema.offline_plan(self.changes)
-        self.assertEqual((signed["scope"], signed["protocol"]), ("daylight-tests", "beta-update"))
         workflow = ".github/workflows/daylight-os-tests.yml"
         _status, _base_mode, _base_blob, mode, blob = ci.daylight_scope._DAYLIGHT_AUTOMATION[workflow]
         base_nodes = [dict(path=beta, mode="100644", type="blob", sha="1" * 40),
                       dict(path=workflow, mode=mode, type="blob", sha=blob)]
         head_nodes = [dict(path=beta, mode="100644", type="blob", sha="2" * 40),
                       dict(path=workflow, mode=mode, type="blob", sha=blob)]
-        proof = dict(run=123, attempt=1, tree="f" * 40, artifact=42)
-        automation = dict(schema=1, workflow=workflow, event="pull_request", run=456, attempt=1,
-                          tree="f" * 40, jobs={"check": 501, "beta-review": 502},
-                          host=dict(run=123, attempt=1, tree="f" * 40, job=301, step=7))
-        original_get = self.get
-        def get(endpoint):
-            if endpoint == f"git/trees/{MAIN}?recursive=1":
-                return dict(tree=deepcopy(base_nodes), truncated=False)
-            if endpoint == f"git/trees/{HEAD}?recursive=1":
-                data = deepcopy(original_get(endpoint))
-                pinned = {node["path"] for node in head_nodes}
-                data["tree"] = [node for node in data["tree"] if node.get("path") not in pinned]
-                data["tree"].extend(deepcopy(head_nodes))
-                return data
-            if endpoint == "pulls/9/reviews/111":
-                header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
-                return dict(id=111, body=header + "DAYLIGHT_SCOPE=AUTOMATION\n<pre>review</pre>")
-            return original_get(endpoint)
-        self.github.side_effect = get
-        self.pr.sources[f"contents/tools/agentic_qa/infra_checks.py?ref={HEAD}"] = \
-            ci.Path(ci.__file__).with_name("infra_checks.py").read_bytes()
-        with patch("controller.inventory", return_value=list(TRACKED.values())), \
-                patch("cases.local", return_value=list(TRACKED.values())), \
-                patch("mira_audit.receipt_verdict", return_value="Passed"), \
-                patch("mira_audit.signed_design", return_value=signed), \
-                patch("infra_evidence.collect", return_value=proof), \
-                patch.object(ci, "collect_daylight_tests", return_value=automation):
-            record = self.pr_input()
-            self.assertEqual(record["mode"], "daylight-tests")
-            self.assertEqual(record["design"]["protocol"], "beta-update")
-            self.assertEqual(record["automation"], automation)
+        signed, proof, automation = self.daylight_fixtures([row], base_nodes, head_nodes, ["AUTOMATION"])
+        with self.daylight_mocks(signed, proof, automation) as tests:
+            plan = self.assert_daylight_product_plan(self.pr_input(), signed, proof, automation, tests)
+            self.assertEqual(plan["audit"]["design"]["protocol"], "beta-update")
+            ci.recheck(plan)
         base_nodes[1]["sha"] = "0" * 40
-        with patch("controller.inventory", return_value=list(TRACKED.values())), \
-                patch("cases.local", return_value=list(TRACKED.values())), \
-                patch("mira_audit.receipt_verdict", return_value="Passed"), \
-                patch("mira_audit.signed_design", return_value=signed), \
-                patch("infra_evidence.collect", return_value=proof), \
-                patch.object(ci, "collect_daylight_tests", return_value=automation):
+        with self.daylight_mocks(signed, proof, automation):
             with self.assertRaisesRegex(ValueError, "blob"):
                 self.pr_input()
 
@@ -683,21 +698,6 @@ class Controller(unittest.TestCase):
             select.side_effect = ValueError("invalid run")
             with self.assertRaisesRegex(ValueError, "invalid run"):
                 ci.pending_integration(9, MAIN, HEAD)
-
-    def test_verify_offline_command_emits_the_actual_machine_verdict(self):
-        record = dict(mode="daylight-tests", head=HEAD)
-        (ci.ARTIFACT / "offline.json").write_bytes(ci.canonical(record))
-        expected = digest(record)
-        with patch.dict(os.environ, GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT=str(ATTEMPT),
-                        GITHUB_SHA=MAIN, SOURCE_RUN="42", QA_VERDICT_ID="7",
-                        QA_PLAN_SHA=expected), patch.object(ci.sys, "argv", ["controller.py", "verify-offline"]), \
-                patch.object(ci, "verify_offline", return_value=f"7:{expected}:{HEAD}") as check:
-            ci.main()
-        check.assert_called_once_with(record, RUN, ATTEMPT, MAIN, 42, "7", expected)
-        emitted = (self.work / "outputs").read_text()
-        self.assertIn("verdict=daylight-tests", emitted)
-        self.assertNotIn("verdict=offline-qa\n", emitted)
-        self.assertIn(f"verified_binding=7:{expected}:{HEAD}", emitted)
 
     def test_infrastructure_measurement_is_rechecked(self):
         from infra_checks import PROBES

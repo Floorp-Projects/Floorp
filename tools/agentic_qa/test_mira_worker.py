@@ -23,28 +23,27 @@ CHANGES = [CHANGE]
 def actual_no_newline_fixture_patch():
     """Return the exact GitHub patch for the pinned single-line fixture."""
     import zlib
-    encoded = (
-        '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'
-    )
-    return zlib.decompress(base64.b64decode(encoded)).decode()
+    encoded = """\
+c-rk)+l~`Q5Pjz>M)S&!-
+S^9ignd9rNQgw?l80=Bs=KP!6OG4~XABF7e@~6qdt(;@NIV2s$?KWE)aj}|r>o0HM^z&ZM0HnIM@M(=zN_<UxopS!u!hh4s}JhZb~Mz7@9NU6R
+-1K$@TO}|7Gu-3{r0pe+pe1}VN)OeCEY<iEI?UzSS%V9Ng3xcWP!S%k>IRG{zj#;v0i1RofS!FH@%`wB^6<k2d(PA4?co-
+8r(}~W+QB7r*9e5$xBe<5(MFjE<$Ay6!Ira2qvN_7)#D3s+58(){_m!fykyvG~O#0<ZYl!$k$vn7ig&2m=(f!4K5|pU<lAfbVx`EtWX6cBZfdh
+#^43_2J)de9d!&JLHq4#v+dhgv>BkA;qv6Vi&7h7v&@c!7s7fDGs@(OkWh#~pbtKW7+v%tX%(zWV0@G@#)2;6ZJ@8)9#^l2Yi@=ML{frKMv@xY
+9!D=xEH+6`DrZQcD9nnolf+L!^SWZ<z>@P(Xl>G`5chl8_QMEWN1GX)5~F)@fgZtX!OoIEW=<#?JQ=i5g3Xb6q$33)ve6kHQ$#>d1qGI%q9NiS
+zdxuq)DaA9St@O;^C7bRyr3np5<XnpesII##O9S`0c_U@BfXp&CK==f^gVSv^?VMGp&r+(wjXywNgH;KHuLlT`2*On%X5HDUN|#9GdMe4cGGAW
+1{!Z!$TjAj2ZYC+lRZbnTJnWmRa#_EvXp3Tq+9@|X0*KjSt2S;nd#271TR$z5S&0Z$r?J@K{FJ;PMm93J-<seQ*!1m)-
+qGvy<2X5?>>K5`=P%a*K#I~>x%lk!nQx*hUd>7HsQFw|Lbvo@66GGAFFErQjKrc#KV?tzuNFjY=?CRZ(dv&e7Flk^<WQOJ?&vVELLNsgmR5kjf
+^}E*6YhD(&^nQ*w9#3o8`@(v~4?l^nhC?D^kfQoKQksv!td8H$1<bJ@pG2fmN-ViAW7cQ#WDyCoZTZ^yC$d(00S~KOXa(#W=2q!}<KA9T(d)<1
+=`E=4A8xX7vx{aoE4l_uL!iBb>}%-L{rpC^?vG81v#hmTYm|(MSyZ)rhRezFPs_20Q;0H5qhh-
+%iVrhMyNOEFNzAJf3X;lhsPKZ+`*Zb{eP*f_B2j;=C(`Fe9f2r$kOcWU$2*@+4$I<+RjU`W$8P6og6z$fMDTGlszeKJvk?B|))#`tUi&IV+dw(
+MLxvCI@Jp6k1vzwF#*N8Pah*KcnPci4#@lmt3v+$oQCq&rYnL3jV3!p9=n;Dfsbpef%;3e{jRSDPdH6xzh=fPGp!rI(f}46jRhr3z=A~NjMw8d
+S){4C6JP~MQI6H1#?xxJFp*6#NykCSbqN^zE008GIpOS<4{ZlPCCg+tz&jkFpasWprArBEaqsm0xnyG&d!2|k`wE<aLJUliXIdqacZ*CVN9OuA
+LFwihavdD#a`4UXtdnub@512KnR(O6;+&&8NNowe?EHh<k^?W_(p+qQ^+LQ8^KNoQy@~zep)*hl*Xa<1kp_ej<MP!AfJ2%EM=d(<Q(KUidTiah
+x-AgEWeGE)%P#u4=H*@%;7V|4BASv!YV66EP*6w#rH^4q{-
+1{Z#b4&WC7D}1Rz~z#wWgbBGWes1m}Ww(P`FzWyS~LqRyBLrz&PU>z~{tUgEq>DS;|%O>ojD&k5X4JO3YIe*cN8`)u5mqMP@Nhuso7wsYsWda|
+l|dd&wQRWPzxuv(RB`lae$O7Z;e
+"""
+    return zlib.decompress(base64.b85decode("".join(encoded.split()))).decode()
 
 
 def automation_rows():
@@ -759,8 +758,11 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         import daylight_scope as day
         import design_schema as schema
         rows = automation_rows()
-        plan = dict(scope="daylight-tests", protocol="migration", infrastructure=list(schema.INFRASTRUCTURE))
-        self.assertEqual(schema.offline_plan(rows[::-1]), plan)
+        plan = schema.offline_plan(rows[::-1])
+        self.assertEqual((plan["protocol"], plan["cases"], plan["fixed"]["areas"]), ("migration", [], ["common"]))
+        self.assertEqual(set(plan["fixed"]["targets"]), schema.TARGETS)
+        self.assertIn("common.two-window-restart", plan["fixed"]["reason"])
+        self.assertIn("excluded, not claimed", plan["fixed"]["reason"])
         self.assertEqual(day.automation_protocol(rows), "migration")
         policy = audit.policy_for(rows)
         self.assertIn("cryptographically pinned Daylight automation migration", policy)
@@ -883,8 +885,9 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         beta = ".github/daylight/beta.json"
         row = dict(filename=beta, status="modified", additions=5, deletions=5,
                    patch="@@ -1,5 +1,5 @@\n-old\n+new\n-old2\n+new2\n-old3\n+new3\n-old4\n+new4\n-old5\n+new5")
-        plan = dict(scope="daylight-tests", protocol="beta-update", infrastructure=list(schema.INFRASTRUCTURE))
-        self.assertEqual(schema.offline_plan([row]), plan)
+        plan = schema.offline_plan([row])
+        self.assertEqual((plan["protocol"], plan["cases"], plan["fixed"]["areas"]), ("beta-update", [], ["common"]))
+        self.assertEqual(set(plan["fixed"]["targets"]), schema.TARGETS)
         workflow = ".github/workflows/daylight-os-tests.yml"
         _status, _base_mode, _base_blob, mode, blob = day._DAYLIGHT_AUTOMATION[workflow]
         base = dict(truncated=False, tree=[dict(path=beta, mode="100644", type="blob", sha="1" * 40),
@@ -1003,8 +1006,9 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verdict, "Passed")
         system = llm.complete_with_tools.call_args.args[0][0]["content"]
         self.assertIn("cryptographically pinned Daylight automation migration", system)
-        self.assertIn("Deterministic workflow evidence is the measurement", system)
-        self.assertIn("do not claim browser or device unaffectedness", system)
+        self.assertIn("common packaged-browser", system)
+        self.assertIn("never claim native, release or signing proof", system)
+        self.assertIn("must not be claimed", system)
         self.assertNotIn("confirm no shipping or device impact", system)
 
     async def test_signed_daylight_automation_scope_uses_honest_automation_marker(self):
@@ -1025,8 +1029,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("DAYLIGHT_SCOPE=AUTOMATION\n<pre>", receipt["body"])
                 self.assertNotIn("DAYLIGHT_SCOPE=UNAFFECTED\n<pre>", receipt["body"])
                 verified = await asyncio.to_thread(audit.signed_design, receipt, 9, BASE, HEAD, rows, self.pr, None)
-                self.assertEqual(verified["scope"], "daylight-tests")
-                self.assertEqual(verified["protocol"], protocol)
+                self.assertEqual((verified["protocol"], verified["cases"], verified["fixed"]["areas"]),
+                                 (protocol, [], ["common"]))
                 self.assertEqual(verified, check.await_args.kwargs["proposal"])
                 # An unchanged redelivery reuses the signed automation evidence.
                 await worker.review(*self.args)
