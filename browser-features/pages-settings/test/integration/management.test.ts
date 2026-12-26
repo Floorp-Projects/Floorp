@@ -770,6 +770,94 @@ export async function runManagementTests() {
     },
   }, {
     name:
+      "Mounted identity edits remove startup approval only from the edited panel",
+    fn: async () => {
+      const key = "floorp.panelSidebar.data", previous = prefs.get(key);
+      const url = "https://web.whatsapp.com/";
+      const original: Panel = {
+        id: "edited",
+        type: "web",
+        url,
+        width: 300,
+        userContextId: 0,
+        icon: null,
+        zoomLevel: null,
+        userAgent: true,
+        extensionId: null,
+        loadAtStartupForBadges: true,
+        badgeStartupIdentity: JSON.stringify(["web", url, 0]),
+      };
+      const other = { ...original, id: "other" };
+      try {
+        for (
+          const change of [
+            { url: "https://chat.google.com/" },
+            { userContextId: 1 },
+            {
+              type: "static",
+              url: "floorp//bookmarks",
+              userContextId: null,
+              userAgent: null,
+            },
+          ] as const
+        ) {
+          await route("features/design", 'a[href="/features/sidebar"]');
+          prefs.set(key, JSON.stringify({ data: [original, other] }));
+          await route("features/sidebar", "#enable-panel");
+          const open = async () => {
+            await click('button[aria-label="Edit Panel"]');
+            await until(
+              () => document.querySelector("#panel-type"),
+              "edit dialog opens",
+            );
+          };
+          await open();
+          if (change.type) await input("#panel-type", change.type);
+          if (change.url) await input("#panel-url", change.url);
+          else await input("#panel-userContextId", "1");
+          await button("Save");
+          await until(
+            () => !document.querySelector("#panel-type"),
+            "identity edit saved",
+          );
+          const expected = {
+            ...original,
+            ...change,
+            loadAtStartupForBadges: false,
+            badgeStartupIdentity: undefined,
+          };
+          assertEquals(
+            JSON.stringify(panels()),
+            JSON.stringify([expected, other]),
+            "only edited destination loses consent",
+          );
+          await open();
+          assertEquals(
+            element<HTMLSelectElement>("#panel-type").value,
+            expected.type,
+            "reloaded type",
+          );
+          assertEquals(
+            element<HTMLInputElement>("#panel-url").value,
+            expected.url,
+            "reloaded URL",
+          );
+          if (expected.type === "web") {
+            assertEquals(
+              element<HTMLSelectElement>("#panel-userContextId").value,
+              String(expected.userContextId),
+              "reloaded container",
+            );
+          }
+          await button("Cancel");
+        }
+      } finally {
+        if (previous === undefined) prefs.delete(key);
+        else prefs.set(key, previous);
+      }
+    },
+  }, {
+    name:
       "Mounted stale editor and delete confirmation explain conflicts and preserve replacement",
     fn: async () => {
       const key = "floorp.panelSidebar.data", previous = prefs.get(key);

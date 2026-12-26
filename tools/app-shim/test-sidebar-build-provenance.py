@@ -96,10 +96,13 @@ class ProvenanceTests(unittest.TestCase):
                 require_same_build(app, report)
                 (app/target).write_bytes(b'rebuilt')
                 record_build(app, 'reviewed', 'pr-chrome-overlay')
-                with self.assertRaises(RuntimeError):
-                    require_same_build(app, report)
-                functional_success(report)
-                self.assertEqual(report['status'], 'unverified')
+                for completed in (False, True):
+                    attempt = dict(report, functional_status="not_run")
+                    with self.assertRaises(SystemExit) as exit_info:
+                        require_same_build(app, attempt, completed=completed)
+                    self.assertEqual(exit_info.exception.code, 2)
+                    self.assertEqual(attempt['status'], 'unverified')
+                    self.assertEqual(attempt['functional_status'], 'passed' if completed else 'not_run')
 
     def test_untracked_unicode_and_newline_names_change_source_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:

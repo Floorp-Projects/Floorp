@@ -154,7 +154,7 @@ try:
         client.script('window.__migrationControl.close()')
         report['migration_and_router_control']=True
 
-    require_same_build(app, report)
+    require_same_build(app, report, completed=True)
     functional_success(report)
     report.update(hub_deletion_unloads=True, initial_about_blank_and_opener=True, popup=geometry, opener_handshake=True, normal_sidebar_preserved=sidebar_preserved, normal_sidebar_geometry=sidebar_state)
 except Exception as error:
