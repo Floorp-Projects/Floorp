@@ -16,11 +16,35 @@ import tempfile
 import cycle
 import fortnight as release
 import full_mar
+import update_feed
 from check import PINS, REPO, require
 
 CERT = Path(__file__).resolve().parents[1] / "patches/floorp-runtime/daylight/floorp-daylight-primary.der"
 METADATA = "candidate-metadata.json"
 REQUEST = "daylight-request-id"
+
+RECORD_SCHEMA = "floorp-daylight-delivery-record-v1"
+
+
+def plan_record(plan, feed):
+    require(type(plan) is dict and type(feed) is dict, "Invalid delivery record input")
+    return {
+        "schema": RECORD_SCHEMA,
+        "release_plan": plan,
+        "update_feed": feed,
+    }
+
+
+def split_plan_record(record):
+    require(type(record) is dict, "Invalid delivery record")
+    if record.get("schema") != RECORD_SCHEMA:
+        require(type(record.get("release")) is int, "Invalid delivery record")
+        return record, None
+    require(set(record) == {"schema", "release_plan", "update_feed"} and
+            type(record["release_plan"]) is dict and type(record["update_feed"]) is dict and
+            record["update_feed"].get("schema") == update_feed.SCHEMA,
+            "Invalid delivery record")
+    return record["release_plan"], record["update_feed"]
 
 
 def sha(data):
@@ -117,8 +141,9 @@ def prepare(tmp):
 
 
 def release_notes(key, commit, files):
-    return ("Experimental Daylight build. Manual downloads only. Apple platform passkeys "
-             "are temporarily unavailable on macOS.\n\nDaylight approval `" + key + "` for `" + commit + "`\n\n" +
+    return ("Experimental Daylight build. Update offers are limited to platforms with verified "
+             "compatible signed MARs. Apple platform passkeys are temporarily unavailable on macOS.\n\n" +
+             "Daylight approval `" + key + "` for `" + commit + "`\n\n" +
              "\n".join(f"- `{name}` {digest}" for name, (_, digest) in sorted(files.items())))
 
 
@@ -142,27 +167,38 @@ def reconcile(tmp, last):
         artifact = cycle.exact(run, {name: item}, name)
         folder = tmp / ("review-" + str(artifact["id"]))
         full_mar.extract(artifact, run, {"plan.json"}, folder)
-        plan = json.loads((folder / "plan.json").read_bytes())
-        require(plan["release"] == last["id"] and (not verified or verified == plan),
+        record = json.loads((folder / "plan.json").read_bytes())
+        plan, _feed = split_plan_record(record)
+        require(plan["release"] == last["id"] and (not verified or verified == record),
                 "Conflicting delivery records")
-        verified = plan
+        verified = record
     if verified:
-        prior = release.api(f"releases/{int(verified['previous'])}")
+        plan, _feed = split_plan_record(verified)
+        prior = release.api(f"releases/{int(plan['previous'])}")
         require(prior["prerelease"] and prior["immutable"] and
-                release.proposal(prior, last, published=True) == verified,
+                release.proposal(prior, last, published=True) == plan,
                 "Published release differs from the delivery record")
-        release.check_public(prior, verified)
+        release.check_public(prior, plan)
         require(release.stable()[0] != last["id"], "Daylight became Latest")
     elif "Daylight approval `" in (last.get("body") or ""):
         raise ValueError("Missing delivery record during recovery window")
+    return verified
 
 
 def lookup(tmp):
     last, due = release.previous()
     now = datetime.now(timezone.utc)
+    record = None
     if now < due - timedelta(days=13):
-        reconcile(tmp, last)
+        record = reconcile(tmp, last)
     if now < due:
+        if record:
+            _plan, feed = split_plan_record(record)
+            if feed is not None:
+                try:
+                    update_feed.verify_public(feed, attempts=1)
+                except TimeoutError:
+                    return "update-recovery"
         return
     run = cycle.previous_build(due)
     if not run or run["status"] != "completed":
@@ -216,7 +252,9 @@ def stage(last, tag, commit, key, root):
 
 
 def prepare_draft(tmp):
-    last, run, artifact, key = lookup(tmp)
+    found = lookup(tmp)
+    require(type(found) is tuple, "No approved Daylight candidate is due")
+    last, run, artifact, key = found
     require(key == os.environ["REQUEST_ID"] and not json.loads(release.APPROVAL.read_bytes()),
             "Changed request or manual plan")
     receipt = json.loads((tmp / "receipt.json").read_bytes())
@@ -233,9 +271,46 @@ def prepare_draft(tmp):
         path.write_bytes(assemble(preimage(path.read_bytes()), signature))
     head = os.environ["GITHUB_SHA"]
     release.preflight(head, dict(commit=run["head_sha"], tag=tag))
+    feed = update_feed.build(json.loads((root / METADATA).read_bytes()), tag, root)
     plan = stage(last, tag, run["head_sha"], key, root)
-    (tmp / "plan.json").write_bytes(canonical(plan))
+    (tmp / "plan.json").write_bytes(canonical(plan_record(plan, feed)))
     cycle.emit(release=plan["release"])
+
+
+def feed_preflight():
+    expected = dict(
+        GITHUB_REPOSITORY=REPO,
+        GITHUB_REPOSITORY_ID="437505831",
+        GITHUB_REF="refs/heads/main",
+        GITHUB_REF_PROTECTED="true",
+        GITHUB_EVENT_NAME="schedule",
+        GITHUB_RUN_ATTEMPT="1",
+        GITHUB_WORKFLOW_REF=REPO + "/.github/workflows/daylight-deliver.yml@refs/heads/main",
+    )
+    require(all(os.getenv(key) == value for key, value in expected.items()),
+            "Protected schedule only")
+    head = os.environ.get("GITHUB_SHA", "")
+    require(re.fullmatch("[0-9a-f]{40}", head), "Missing workflow revision")
+    require(release.api("branches/main")["commit"]["sha"] == head, "Stale workflow revision")
+    for workflow in ("package_and_publish_release.yml", "publish_release.yml", "package.yml"):
+        runs = release.api(f"actions/workflows/{workflow}/runs?exclude_pull_requests=true&per_page=100")
+        require(all(row["status"] == "completed" for row in runs["workflow_runs"]),
+                "Stable has priority")
+
+
+def publish_feed(tmp):
+    last, due = release.previous()
+    require(datetime.now(timezone.utc) < due - timedelta(days=13),
+            "Outside the Daylight update-feed recovery window")
+    record = reconcile(tmp, last)
+    require(record, "Missing approved delivery record")
+    _plan, feed = split_plan_record(record)
+    require(feed is not None, "Approved delivery record has no update feed")
+    token = os.environ.get("DAYLIGHT_UPDATES_WRITE_TOKEN", "")
+    require(token, "DAYLIGHT_UPDATES_WRITE_TOKEN is required")
+    feed_preflight()
+    update_feed.validate(feed)
+    update_feed.deliver(feed, token, tmp / "updates-work")
 
 
 if __name__ == "__main__":
@@ -245,8 +320,12 @@ if __name__ == "__main__":
         prepare(tmp)
     elif task == "lookup":
         found = lookup(tmp)
-        if found:
-            cycle.emit(request=found[-1])
+        if found == "update-recovery":
+            cycle.emit(update_recovery="true")
+        elif found:
+            cycle.emit(request=found[-1], update_recovery="false")
+        else:
+            cycle.emit(update_recovery="false")
     elif task == "receipt":
         result = cycle.receipt(os.environ["REQUEST_ID"])
         if result:
@@ -257,8 +336,12 @@ if __name__ == "__main__":
     elif task == "stage":
         prepare_draft(tmp)
     elif task == "publish":
-        plan = json.loads((tmp / "plan.json").read_bytes())
+        record = json.loads((tmp / "plan.json").read_bytes())
+        plan, _feed = split_plan_record(record)
         require(not json.loads(release.APPROVAL.read_bytes()), "Manual plan present")
         release.run(datetime.now(timezone.utc), plan, os.environ["GITHUB_SHA"], True)
+        cycle.emit(published="true")
+    elif task == "feed":
+        publish_feed(tmp)
     else:
         raise SystemExit("Unknown task")

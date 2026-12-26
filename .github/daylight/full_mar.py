@@ -14,6 +14,7 @@ import zipfile
 from pathlib import Path
 
 from check import REPO, candidate, ini, require, validate_product, verify_input
+import update_feed
 
 FILES = {
     "linux": ("daylight-linux-unsigned", "floorp-daylight-linux-x86_64.tar.xz"),
@@ -211,13 +212,20 @@ def version(app):
     require(
         meta["flavor"] == "daylight"
         and meta["geckoVersion"] == "163.0"
-        and re.fullmatch(
-            r"[0-9]+\.[0-9]+\.[0-9]+-daylight\.[1-9][0-9]*", meta["machineVersion"]
-        )
+        and update_feed.validate_display(meta.get("displayVersion"))
+        and update_feed.machine_parts(meta["machineVersion"])
         and meta["machineVersion"].endswith("." + meta["snapshotSequence"]),
         "Wrong snapshot",
     )
-    return meta["machineVersion"], config["BuildID"]
+    buildid2 = (app / "browser/buildid2").read_text()
+    require(update_feed.UUIDV7.fullmatch(buildid2), "Wrong Daylight buildID2")
+    return (
+        meta["machineVersion"],
+        config["BuildID"],
+        meta["geckoVersion"],
+        meta["displayVersion"],
+        buildid2,
+    )
 
 
 def verify_header(header, size):
@@ -252,8 +260,14 @@ def pack(root, *, scheduled_pin=None):
     versions = set()
     for target, folder in products.items():
         app = folder / "Contents/Resources" if target == "mac" else folder
-        machine, build = version(app)
-        metadata[target].update(machineVersion=machine, buildID=build)
+        machine, build, gecko, display, buildid2 = version(app)
+        metadata[target].update(
+            machineVersion=machine,
+            buildID=build,
+            geckoVersion=gecko,
+            displayVersion=display,
+            buildID2=buildid2,
+        )
         require(
             machine.endswith("-daylight." + os.environ["SEQUENCE"]),
             "Unexpected sequence",

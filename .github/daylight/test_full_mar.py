@@ -64,14 +64,33 @@ class FullUpdate(unittest.TestCase):
             meta = {
                 "flavor": "daylight",
                 "geckoVersion": "163.0",
+                "displayVersion": "Floorp Daylight Snapshot 2026-12-16",
                 "machineVersion": "12.21.6-daylight.3",
                 "snapshotSequence": "3",
             }
             version = root / "daylight-version.json"
             version.write_text(json.dumps(meta))
+            browser = root / "browser"
+            browser.mkdir()
+            (browser / "buildid2").write_text("019afa12-3456-7123-8123-0123456789ab")
             self.assertEqual(
-                full_mar.version(root), ("12.21.6-daylight.3", "20261216100000")
+                full_mar.version(root),
+                (
+                    "12.21.6-daylight.3",
+                    "20261216100000",
+                    "163.0",
+                    "Floorp Daylight Snapshot 2026-12-16",
+                    "019afa12-3456-7123-8123-0123456789ab",
+                ),
             )
+            (browser / "buildid2").write_text("not-a-uuid")
+            self.assertRaises(ValueError, full_mar.version, root)
+            (browser / "buildid2").write_text("019afa12-3456-7123-8123-0123456789ab")
+            version.write_text(json.dumps({**meta, "displayVersion": "Floorp Daylight Snapshot 2026-02-30"}))
+            self.assertRaises(ValueError, full_mar.version, root)
+            version.write_text(json.dumps({**meta, "machineVersion": "12.21.6-daylight.65536",
+                                           "snapshotSequence": "65536"}))
+            self.assertRaises(ValueError, full_mar.version, root)
             version.write_text(json.dumps({**meta, "snapshotSequence": "4"}))
             self.assertRaises(ValueError, full_mar.version, root)
             file.write_text(ini.replace("Floorp-Daylight", "Floorp"))

@@ -21,6 +21,7 @@ jobs:
       contents: read
     outputs:
       request: ${{ steps.lookup.outputs.request }}
+      update_recovery: ${{ steps.lookup.outputs.update_recovery }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -33,6 +34,8 @@ jobs:
   publish:
     needs: lookup
     if: needs.lookup.outputs.request != '' && vars.DAYLIGHT_CYCLE_EXECUTOR != ''
+    outputs:
+      published: ${{ steps.publish_release.outputs.published }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: daylight-receipts
@@ -78,7 +81,56 @@ jobs:
           path: ${{ runner.temp }}/plan.json
           retention-days: 2
           if-no-files-found: error
-      - if: steps.record.outputs.artifact-id != ''
+      - id: publish_release
+        if: steps.record.outputs.artifact-id != ''
         run: python3 -B .github/daylight/delivery.py publish
         env:
           GH_TOKEN: ${{ github.token }}
+
+  feed_check:
+    needs: [lookup, publish]
+    if: >-
+      always() && vars.DAYLIGHT_CYCLE_EXECUTOR != '' &&
+      (needs.lookup.outputs.update_recovery == 'true' || needs.publish.outputs.published == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/daylight
+
+  publish_updates:
+    needs: [lookup, publish, feed_check]
+    if: >-
+      always() && vars.DAYLIGHT_CYCLE_EXECUTOR != '' &&
+      needs.feed_check.result == 'success' &&
+      (needs.lookup.outputs.update_recovery == 'true' || needs.publish.outputs.published == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: daylight-update-feed
+    permissions:
+      id-token: write
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Check dedicated writer configuration
+        env:
+          CLIENT: ${{ secrets.DAYLIGHT_UPDATES_CLIENT_ID }}
+        run: '[[ -n "$CLIENT" ]]'
+      - id: updates_writer
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
+        with:
+          client-id: ${{ secrets.DAYLIGHT_UPDATES_CLIENT_ID }}
+          owner: Floorp-Projects
+          repositories: Floorp-Updates
+          permission-contents: write
+      - run: python3 -B .github/daylight/delivery.py feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DAYLIGHT_UPDATES_WRITE_TOKEN: ${{ steps.updates_writer.outputs.token }}
