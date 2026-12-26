@@ -20,6 +20,60 @@ CHANGE = dict(filename="ui.ts", status="modified", additions=1, deletions=1,
 CHANGES = [CHANGE]
 
 
+def actual_no_newline_fixture_patch():
+    """Return the exact GitHub patch for the pinned single-line fixture."""
+    import zlib
+    encoded = (
+        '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'
+    )
+    return zlib.decompress(base64.b64decode(encoded)).decode()
+
+
+def automation_rows():
+    import daylight_scope as day
+    rows = []
+    for path, (status, _base_mode, _base, _head_mode, _head) in day._DAYLIGHT_AUTOMATION.items():
+        if path == ".github/daylight/fixtures/daylight-update-feed.json":
+            rows.append(dict(filename=path, status="added", additions=1, deletions=0, changes=1,
+                             sha="0beb8f60c034dab42a83f35c722eafd129810ebe",
+                             patch=actual_no_newline_fixture_patch()))
+        elif status == "added":
+            rows.append(dict(filename=path, status="added", additions=1, deletions=0,
+                             patch="@@ -0,0 +1 @@\n+new"))
+        else:
+            rows.append(dict(filename=path, status="modified", additions=1, deletions=1,
+                             patch="@@ -1 +1 @@\n-old\n+new"))
+    return rows
+
+
+def automation_trees():
+    import daylight_scope as day
+    base, head = dict(tree=[], truncated=False), dict(tree=[], truncated=False)
+    for path, (_status, base_mode, base_blob, head_mode, head_blob) in day._DAYLIGHT_AUTOMATION.items():
+        if base_blob:
+            base["tree"].append(dict(path=path, mode=base_mode, type="blob", sha=base_blob))
+        head["tree"].append(dict(path=path, mode=head_mode, type="blob", sha=head_blob))
+    return base, head
+
+
 class DesignFailureTest(unittest.TestCase):
     def test_only_known_design_failures_are_disclosed(self):
         for reason in ("design-unexpressible", "design-invalid-diff-anchor", "design-coverage",
@@ -672,6 +726,243 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(schema.offline_plan(rows + [dict(rows[0], filename=path)]))
             self.assertIsNone(schema.offline_plan([rows[0], rows[1], rows[1]]))
 
+    def test_daylight_automation_pin_inventory_is_closed_and_regular(self):
+        import hashlib
+        import json
+        import daylight_scope as day
+        self.assertEqual(len(day._DAYLIGHT_AUTOMATION), 33)
+        encoded = json.dumps(day._DAYLIGHT_AUTOMATION, sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(hashlib.sha256(encoded).hexdigest(),
+                         "c1c2b55bd0e17560f45cbf7906853754acf02c0f5ce378c0eeeabab2120b4899")
+        import re
+        readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
+        count = re.search(r"(\d+)-file release-automation migration", readme)
+        self.assertTrue(count)
+        self.assertEqual(int(count.group(1)), len(day._DAYLIGHT_AUTOMATION))
+        self.assertNotIn("tools/agentic_qa/test_daylight_scope.py", day._DAYLIGHT_AUTOMATION)
+        for path, (status, base_mode, base_blob, head_mode, head_blob) in day._DAYLIGHT_AUTOMATION.items():
+            self.assertNotIn("/_qa/", path)
+            self.assertFalse(path.startswith(("tools/agentic_qa/", "browser-features/", "noraneko/")))
+            self.assertIn(status, ("modified", "added"))
+            self.assertIn(head_mode, ("100644", "100755"))
+            self.assertRegex(head_blob, r"^[0-9a-f]{40}$")
+            self.assertNotEqual(head_blob, "0" * 40)
+            if status == "added":
+                self.assertIsNone(base_mode)
+                self.assertIsNone(base_blob)
+            else:
+                self.assertIn(base_mode, ("100644", "100755"))
+                self.assertRegex(base_blob, r"^[0-9a-f]{40}$")
+                self.assertNotEqual(base_blob, "0" * 40)
+
+    def test_daylight_automation_protocol_requires_exact_complete_migration(self):
+        import daylight_scope as day
+        import design_schema as schema
+        rows = automation_rows()
+        plan = dict(scope="daylight-tests", protocol="migration", infrastructure=list(schema.INFRASTRUCTURE))
+        self.assertEqual(schema.offline_plan(rows[::-1]), plan)
+        self.assertEqual(day.automation_protocol(rows), "migration")
+        policy = audit.policy_for(rows)
+        self.assertIn("cryptographically pinned Daylight automation migration", policy)
+        self.assertIn("citations, execution, final, format", policy)
+        self.assertIn("signed_scope, stale", policy)
+        base, head = automation_trees()
+        self.assertTrue(day.automation_tree_valid("migration", rows, base, head))
+        for index, row in enumerate(rows):
+            others = rows[:index] + rows[index + 1:]
+            with self.subTest(missing=row["filename"]):
+                self.assertIsNone(schema.offline_plan(others))
+            incomplete = others + [dict(row, patch=None)]
+            self.assertIsNone(schema.offline_plan(incomplete))
+            self.assertEqual(audit.policy_for(incomplete), policy)
+            for edit in (dict(status="removed"), dict(status="renamed", previous_filename="old"),
+                         dict(previous_filename="old"), dict(patch=None), dict(deletions=2),
+                         dict(filename=".github/daylight/_qa/cases.yaml"),
+                         dict(filename="tools/agentic_qa/controller.py")):
+                altered = others + [dict(row, **edit)]
+                self.assertIsNone(schema.offline_plan(altered), (row["filename"], edit))
+        self.assertIsNone(schema.offline_plan(rows + [dict(rows[0], filename="browser-features/ui.ts")]))
+        self.assertIsNone(schema.offline_plan(rows + [rows[0]]))
+        old = [row for row in rows if not row["filename"].endswith(("check.py", "test_admission.py"))]
+        self.assertIsNone(schema.offline_plan(old))
+        self.assertFalse(day.automation_tree_valid("migration", old, base, head))
+
+    def real_no_newline_fixture_row(self):
+        return dict(filename=".github/daylight/fixtures/daylight-update-feed.json",
+                    status="added", additions=1, deletions=0, changes=1,
+                    sha="0beb8f60c034dab42a83f35c722eafd129810ebe",
+                    patch=actual_no_newline_fixture_patch())
+
+    def test_real_no_newline_fixture_patch_is_bound_to_the_exact_pinned_blob(self):
+        import daylight_scope as day
+        import design_schema as schema
+        fixture = self.real_no_newline_fixture_row()
+        rows = [fixture if row["filename"] == fixture["filename"] else row
+                for row in automation_rows()]
+        self.assertEqual(len(fixture["patch"]), 4851)
+        self.assertTrue(fixture["patch"].endswith("\n\\ No newline at end of file"))
+        self.assertFalse(day._complete(fixture, scan=False, product=True))
+        self.assertTrue(day._complete_pinned_no_newline_fixture(fixture))
+        self.assertEqual(day.automation_protocol(rows), "migration")
+        plan = schema.offline_plan(rows[::-1])
+        self.assertEqual(plan["protocol"], "migration")
+        schema.validate_design(plan, rows)
+        base, head = automation_trees()
+        self.assertTrue(day.automation_tree_valid("migration", rows, base, head))
+
+        sentinel = "\n\\ No newline at end of file"
+        original = fixture["patch"]
+
+        def with_fixture(patch=None, **edit):
+            replacement = dict(fixture, **edit)
+            if patch is not None:
+                replacement["patch"] = patch
+            return schema.offline_plan([replacement if row["filename"] == fixture["filename"] else row
+                                        for row in rows])
+        for label, patch in (
+            ("missing-sentinel", original.replace(sentinel, "", 1)),
+            ("duplicate-sentinel", original + sentinel),
+            ("trailing-content", original + "\n+extra"),
+            ("trailing-newline", original + "\n"),
+            ("extra-added-line", original.replace(sentinel, "\n+extra" + sentinel, 1)),
+            ("wrong-hunk", original.replace("@@ -0,0 +1 @@", "@@ -0,0 +1,2 @@", 1)),
+            ("altered-content", original.replace('"commit":"aaaaaaaa', '"commit":"baaaaaaa', 1)),
+        ):
+            with self.subTest(label=label):
+                self.assertIsNone(with_fixture(patch=patch))
+        for edit in (dict(status="modified"), dict(additions=2), dict(deletions=1),
+                     dict(changes=2), dict(previous_filename="fixture.old")):
+            with self.subTest(edit=edit):
+                self.assertIsNone(with_fixture(**edit))
+        other = ".github/daylight/beta.json"
+        self.assertIsNone(schema.offline_plan([
+            dict(row, patch=original) if row["filename"] == other else row for row in rows]))
+
+    async def test_missing_no_newline_fixture_patch_cannot_be_recovered(self):
+        row = self.real_no_newline_fixture_row()
+        path = row.pop("filename")
+        row["filename"] = path
+        blob = row.pop("sha")
+        row.pop("patch")
+        get = AsyncMock()
+        with self.assertRaisesRegex(worker.AuditError, "unsupported-gap"):
+            await worker.restore_patch(get, [row], BASE, HEAD, {path: blob})
+        get.assert_not_called()
+
+    def test_daylight_automation_tree_pins_reject_substitution_and_bad_modes(self):
+        import daylight_scope as day
+        rows = automation_rows()
+        base, head = automation_trees()
+        path = ".github/workflows/daylight-os-tests.yml"
+        head_node = next(node for node in head["tree"] if node["path"] == path)
+        base_node = next(node for node in base["tree"] if node["path"] == path)
+        for tree, node, edit in (
+            (head, head_node, dict(sha="0" * 40)), (head, head_node, dict(mode="100755")),
+            (head, head_node, dict(type="symlink", mode="120000")),
+            (base, base_node, dict(sha="0" * 40)), (base, base_node, dict(mode="000000")),
+        ):
+            with self.subTest(edit=edit):
+                original = {key: node.get(key) for key in edit}
+                node.update(edit)
+                self.assertFalse(day.automation_tree_valid("migration", rows, base, head))
+                for key, value in original.items():
+                    if value is None:
+                        node.pop(key, None)
+                    else:
+                        node[key] = value
+        for current_base, current_head in (
+            (dict(base, truncated=True), head), (base, dict(head, truncated=True)),
+            (dict(base, tree=base["tree"] + [base["tree"][0]]), head),
+            (base, dict(head, tree=[n for n in head["tree"] if n["path"] != path])),
+        ):
+            self.assertFalse(day.automation_tree_valid("migration", rows, current_base, current_head))
+
+    def test_standalone_beta_lock_requires_pinned_verification_workflow(self):
+        import daylight_scope as day
+        import design_schema as schema
+        beta = ".github/daylight/beta.json"
+        row = dict(filename=beta, status="modified", additions=5, deletions=5,
+                   patch="@@ -1,5 +1,5 @@\n-old\n+new\n-old2\n+new2\n-old3\n+new3\n-old4\n+new4\n-old5\n+new5")
+        plan = dict(scope="daylight-tests", protocol="beta-update", infrastructure=list(schema.INFRASTRUCTURE))
+        self.assertEqual(schema.offline_plan([row]), plan)
+        workflow = ".github/workflows/daylight-os-tests.yml"
+        _status, _base_mode, _base_blob, mode, blob = day._DAYLIGHT_AUTOMATION[workflow]
+        base = dict(truncated=False, tree=[dict(path=beta, mode="100644", type="blob", sha="1" * 40),
+                                           dict(path=workflow, mode=mode, type="blob", sha=blob)])
+        head = dict(truncated=False, tree=[dict(path=beta, mode="100644", type="blob", sha="2" * 40),
+                                           dict(path=workflow, mode=mode, type="blob", sha=blob)])
+        self.assertTrue(day.automation_tree_valid("beta-update", [row], base, head))
+        self.assertIsNone(schema.offline_plan([dict(row, patch=None)]))
+        self.assertEqual(audit.policy_for([dict(row, patch=None)]), audit.policy_for([row]))
+        for edit in (dict(status="added"), dict(status="removed"), dict(previous_filename="beta.old"),
+                     dict(patch=None), dict(additions=81)):
+            self.assertIsNone(schema.offline_plan([dict(row, **edit)]))
+        for tree, index, edit in ((base, 1, dict(sha="0" * 40)), (head, 1, dict(sha="0" * 40)),
+                                  (head, 1, dict(mode="120000", type="symlink")),
+                                  (head, 0, dict(mode="120000", type="symlink"))):
+            original = dict(tree["tree"][index])
+            tree["tree"][index].update(edit)
+            self.assertFalse(day.automation_tree_valid("beta-update", [row], base, head))
+            tree["tree"][index].update(original)
+        for mixed in (".github/workflows/daylight-os-tests.yml", "tools/agentic_qa/controller.py",
+                      ".github/daylight/_qa/cases.yaml", "native/signing.cc"):
+            self.assertIsNone(schema.offline_plan([row, dict(row, filename=mixed)]))
+
+    def test_automation_pin_literal_uses_exact_git_objects_and_rejects_drift(self):
+        import ast
+        import daylight_scope as day
+        base, head = "c" * 40, "d" * 40
+        raw = "".join(
+            ":{} {} {} {} {}\t{}\n".format(
+                base_mode or "000000", head_mode,
+                base_blob or "0" * 40, head_blob, "A" if status == "added" else "M", path)
+            for path, (status, base_mode, base_blob, head_mode, head_blob) in day._DAYLIGHT_AUTOMATION.items())
+        calls = []
+        def run(args, **_kwargs):
+            calls.append(args)
+            if args[:3] == ["git", "cat-file", "-e"]:
+                return b""
+            if args == ["git", "merge-base", base, head]:
+                return (base + "\n").encode()
+            self.assertEqual(args, ["git", "diff", "--raw", "--no-abbrev", "--no-renames", base, head, "--"])
+            return raw.encode()
+        text = day.automation_pin_literal(base, head, run=run)
+        self.assertEqual(ast.literal_eval(text.split("=", 1)[1]), day._DAYLIGHT_AUTOMATION)
+        self.assertEqual(calls[0][:3], ["git", "cat-file", "-e"])
+        self.assertIn(["git", "merge-base", base, head], calls)
+        broken = raw.replace("M\t.github/daylight/README.md", "D\t.github/daylight/README.md", 1)
+        added_line = next(line for line in raw.splitlines() if line.endswith("A\t.github/daylight/beta.json"))
+        modified_line = next(line for line in raw.splitlines() if line.endswith("M\t.github/daylight/README.md"))
+        bad_added = raw.replace(added_line, added_line.replace("0" * 40, "3" * 40, 1), 1)
+        bad_zero = raw.replace(modified_line, modified_line.replace("03e3675c8b81a57a077664fb994a32a550d2b2a2", "0" * 40), 1)
+        readme_head = day._DAYLIGHT_AUTOMATION[".github/daylight/README.md"][4]
+        wrong_status = raw.replace(modified_line,
+            ":000000 100644 " + "0" * 40 + " " + readme_head + " A\t.github/daylight/README.md", 1)
+        for data, reason in ((broken, "status"), (wrong_status, "status-drift"),
+                             (raw + broken.splitlines()[0] + "\n", "path set"),
+                             (raw.replace("100644", "120000", 1), "mode"),
+                             (raw.replace("653c1ad2ee53056622911ba4ae8a1f46203044a9", "653c1ad", 1), "blob"),
+                             (bad_added, "added-base"), (bad_zero, "zero-head")):
+            def bad_run(args, **_kwargs):
+                if args[:3] == ["git", "cat-file", "-e"]:
+                    return b""
+                if args == ["git", "merge-base", base, head]:
+                    return (base + "\n").encode()
+                return data.encode()
+            with self.subTest(reason=reason), self.assertRaises(ValueError):
+                day.automation_pin_literal(base, head, run=bad_run)
+        def wrong_base_run(args, **_kwargs):
+            if args[:3] == ["git", "cat-file", "-e"]:
+                return b""
+            if args == ["git", "merge-base", base, head]:
+                return ("e" * 40 + "\n").encode()
+            return raw.encode()
+        with self.assertRaisesRegex(ValueError, "merge base"):
+            day.automation_pin_literal(base, head, run=wrong_base_run)
+        for invalid in ("x" * 40, head[:-1] + "g"):
+            with self.assertRaises(ValueError):
+                day.automation_pin_literal(invalid, head, run=run)
+
     async def test_signed_offline_scope(self):
         import design_schema
         row = dict(filename="tools/agentic_qa/controller.py", status="modified",
@@ -698,6 +989,65 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         verified = await asyncio.to_thread(audit.signed_design, receipt, 9, BASE, HEAD, self.files, self.pr, None)
         self.assertEqual(verified["scope"], "offline-qa")
         self.assertEqual(verified, check.await_args.kwargs["proposal"])
+
+    async def test_daylight_reviewer_prompt_does_not_claim_device_unaffectedness(self):
+        import design_schema
+        rows = automation_rows()
+        proposal = design_schema.offline_plan(rows)
+        llm = AsyncMock()
+        reviewed = [f"1.{index}" for index in range(1, len(rows) + 1)]
+        llm.complete_with_tools.return_value = json.dumps(dict(
+            verdict="Passed", report="beta.py and daylight-os-tests.yml: pinned deterministic automation reviewed",
+            reviewed=reviewed))
+        verdict, _ = await worker.assess(llm, rows, {"_qa/cases.yaml": "matrix"}, BASE, HEAD, proposal=proposal)
+        self.assertEqual(verdict, "Passed")
+        system = llm.complete_with_tools.call_args.args[0][0]["content"]
+        self.assertIn("cryptographically pinned Daylight automation migration", system)
+        self.assertIn("Deterministic workflow evidence is the measurement", system)
+        self.assertIn("do not claim browser or device unaffectedness", system)
+        self.assertNotIn("confirm no shipping or device impact", system)
+
+    async def test_signed_daylight_automation_scope_uses_honest_automation_marker(self):
+        beta = dict(filename=".github/daylight/beta.json", status="modified", additions=1,
+                    deletions=1, patch="@@ -1 +1 @@\n-old\n+new")
+        for rows, protocol in ((automation_rows(), "migration"), ([beta], "beta-update")):
+            self.rows.clear()
+            self.files = rows
+            self.pr.update(changed_files=len(rows), additions=sum(r["additions"] for r in rows),
+                           deletions=sum(r["deletions"] for r in rows))
+            with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                    patch("design.generate", side_effect=AssertionError("unexpected generation")), \
+                    patch.object(worker, "text_blob", AsyncMock(return_value=(HEAD, ["assertion"]))), \
+                    patch.object(worker, "daylight_assessment", side_effect=AssertionError("unexpected assessment")), \
+                    patch.object(worker, "assess", AsyncMock(return_value=("Passed", "pinned deterministic evidence"))) as check:
+                await worker.review(*self.args)
+                receipt, = self.rows
+                self.assertIn("DAYLIGHT_SCOPE=AUTOMATION\n<pre>", receipt["body"])
+                self.assertNotIn("DAYLIGHT_SCOPE=UNAFFECTED\n<pre>", receipt["body"])
+                verified = await asyncio.to_thread(audit.signed_design, receipt, 9, BASE, HEAD, rows, self.pr, None)
+                self.assertEqual(verified["scope"], "daylight-tests")
+                self.assertEqual(verified["protocol"], protocol)
+                self.assertEqual(verified, check.await_args.kwargs["proposal"])
+                # An unchanged redelivery reuses the signed automation evidence.
+                await worker.review(*self.args)
+                self.assertEqual((len(self.rows), check.await_count), (1, 1))
+                # A changed description requires a fresh audit.
+                self.pr["title"] = "reworded"
+                await worker.review(*self.args)
+                self.assertEqual((len(self.rows), check.await_count), (2, 2))
+                # Wrong-protocol signed evidence is never reused even with a valid signature.
+                import design_schema as schema
+                plan = schema.offline_plan(rows)
+                other = "beta-update" if plan["protocol"] == "migration" else "migration"
+                payload = json.dumps(dict(design=dict(plan, protocol=other), description=hashlib.sha256(
+                    audit.description(self.pr).encode()).hexdigest()), ensure_ascii=False, separators=(",", ":"))
+                body = (self.rows[-1]["body"].split("\nQA_DESIGN_V1=")[0] + "\nQA_DESIGN_V1="
+                        + base64.b64encode(payload.encode()).decode() + "</pre>")
+                self.rows[-1]["body"] = body + audit.MARK + self.sign(body.encode()).hex() + " -->"
+                self.assertEqual(audit.receipt_verdict(self.rows[-1], 9, BASE, HEAD, rows), "Passed")
+                await worker.review(*self.args)
+                self.assertEqual((len(self.rows), check.await_count), (3, 3))
+                self.pr.pop("title")
 
     async def test_signed_fixed_scope_requires_independent_audit(self):
         from test_flexible import CHANGE, CHOICE, DESIGN

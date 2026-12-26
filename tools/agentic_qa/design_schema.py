@@ -108,7 +108,10 @@ def fixed_probe(items, selection):
 
 
 def offline_plan(changes):
-    from daylight_scope import offline_only
+    from daylight_scope import automation_protocol, offline_only
+    protocol = automation_protocol(changes)
+    if protocol:
+        return dict(scope="daylight-tests", protocol=protocol, infrastructure=list(INFRASTRUCTURE))
     if offline_only(changes):
         return dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE))
 

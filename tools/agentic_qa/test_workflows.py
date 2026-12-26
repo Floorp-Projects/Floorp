@@ -43,7 +43,7 @@ class Workflows(unittest.TestCase):
         qa = workflow("agentic_qa")
         job = qa["jobs"]["offline"]
         self.assertEqual(job["needs"], "plan")
-        self.assertIn("needs.plan.outputs.mode == 'offline-qa'", job["if"])
+        self.assertIn("needs.plan.outputs.mode == 'offline-qa' || needs.plan.outputs.mode == 'daylight-tests'", job["if"])
         self.assertIn("inputs.bundle == ''", job["if"])
         self.assertNotIn("secrets.", str(job))
         self.assertEqual(job["steps"][0]["with"]["ref"], "${{ github.sha }}")
@@ -235,6 +235,9 @@ class Workflows(unittest.TestCase):
         self.assertIn("Floorp / Agentic QA", script)
         self.assertNotIn("independent-review", trigger["jobs"])
         self.assertIn("needs.qa.result == 'success'", writer["steps"][0]["env"]["VERIFIED"])
+        self.assertIn("needs.qa.outputs.verdict == 'daylight-tests'", writer["steps"][0]["env"]["VERIFIED"])
+        self.assertIn('["pass", "offline-qa", "daylight-tests"].includes(VERDICT)', writer["steps"][0]["with"]["script"])
+        self.assertIn('VERDICT === "daylight-tests" ? "Signed Daylight deterministic tests verified"', writer["steps"][0]["with"]["script"])
 
     def test_queue_tree_corresponds_to_the_packaged_pr_head(self):
         candidate, = (job for job in workflow("pr_qa_candidate")["jobs"].values()
@@ -319,6 +322,10 @@ class Workflows(unittest.TestCase):
           await check("success", main, "");
           await check("success", main, "", merge, "true", "success", "enforce");
           await check("success", main, "", merge, "true", "success", "enforce", "Original", {VERDICT:"offline-qa"});
+          await check("success", main, "", merge, "true", "success", "enforce", "Original", {VERDICT:"daylight-tests"});
+          await check("failure", main, "", merge, "true", "success", "enforce", "Edited", {VERDICT:"daylight-tests"});
+          await check("failure", main, "", merge, "true", "success", "enforce", "Original",
+                      {VERDICT:"daylight-tests", VERDICT_ID:""});
           await check("failure", main, "", merge, "true", "success", "enforce", "Edited", {VERDICT:"offline-qa"});
           await check("failure", main, "", merge, "true", "success", "enforce", "Original",
                       {VERDICT:"offline-qa", VERDICT_ID:""});
@@ -339,6 +346,16 @@ class Workflows(unittest.TestCase):
         """
         script = "async function report(context, github, core, process) {\n" + step["with"]["script"] + "}"
         subprocess.run(["node", "-e", script + harness], check=True, timeout=15)
+
+    def test_daylight_tests_only_documentation_binds_limits_and_pin_update(self):
+        docs = " ".join((ROOT / "tools/agentic_qa/README.md").read_text(encoding="utf8").split())
+        for required in (
+            "print-automation-pins", "6bbe0046f654465207e52dabd9950d92a017618c",
+            "1940d3594c2188c7873643f7fd77aff19a597018",
+            "`workflow_dispatch` is not `pull_request` evidence", "merge_group",
+            "deno task test:host", "does not approve Daylight for release",
+            "remaining maintainer review"):
+            self.assertIn(required, docs)
 
     def test_no_obsolete_manual_helper_in_current_documentation(self):
         docs = (ROOT / "tools/agentic_qa/README.md").read_text(encoding="utf8")

@@ -337,10 +337,326 @@ class Controller(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "evidence changed"):
                 verify()
             collect.return_value = proof
-            for marker in ("REVIEW", "AFFECTED:branding", "FULL"):
+            for marker in ("REVIEW", "AFFECTED:branding", "FULL", "AUTOMATION"):
                 with self.assertRaises(ValueError):
                     verify()
             self.ask.assert_not_called()
+
+    def automation_evidence_fixture(self, event="pull_request", sha=HEAD):
+        workflow = ".github/workflows/daylight-os-tests.yml"
+        run = dict(id=456, run_attempt=1, path=workflow, event=event, status="completed",
+                   conclusion="success",
+                   repository=dict(id=1, full_name=ci.pr_build.REPOSITORY),
+                   head_repository=dict(id=2), head_sha=sha, head_branch="work",
+                   pull_requests=[deepcopy(self.pr.pr)], referenced_workflows=[])
+        jobs = dict(total_count=2, jobs=[
+            dict(id=501, run_id=456, name="check", run_attempt=1, status="completed", conclusion="success",
+                 steps=[dict(number=1, name="checkout", status="completed", conclusion="success")]),
+            dict(id=502, run_id=456, name="beta-review", run_attempt=1, status="completed", conclusion="success",
+                 steps=[dict(number=1, name="reproduce", status="completed", conclusion="success")]),
+        ])
+        smoke = dict(total_count=1, jobs=[
+            dict(id=301, run_id=123, name="smoke", run_attempt=2, status="completed", conclusion="success",
+                 steps=[dict(number=1, name="Checkout", status="completed", conclusion="success"),
+                        dict(number=7, name="Run host tool tests", status="completed", conclusion="success")]),
+        ])
+        endpoint = f"actions/workflows/daylight-os-tests.yml/runs?event={event}&head_sha={sha}&per_page=100"
+        responses = {
+            endpoint: dict(total_count=1, workflow_runs=[run]),
+            "actions/runs/456/attempts/1/jobs?per_page=100": jobs,
+            "actions/runs/123/attempts/2/jobs?per_page=100": smoke,
+        }
+        trusted = (ci.pr_build.ROOT / ".github/workflows/colocated_runner_test.yml").read_bytes()
+        for ref in (MAIN, HEAD):
+            self.pr.sources[f"contents/.github/workflows/colocated_runner_test.yml?ref={ref}"] = trusted
+        return run, responses
+
+    def automation_evidence(self, responses, wait=False, clock=None, delay=0, **kwargs):
+        def get(endpoint, **_options):
+            if clock:
+                clock[0] += delay
+            if endpoint in responses:
+                return responses[endpoint]
+            return self.get(endpoint)
+        with patch.object(ci, "github_api", side_effect=get), \
+                patch.object(ci.infra_evidence, "github_api", side_effect=get):
+            return ci.collect_daylight_tests(9, MAIN, HEAD, self.pr.pr,
+                                             dict(run=123, attempt=2, tree="f" * 40, artifact=77), wait=wait, **kwargs)
+
+    def test_daylight_test_evidence_waits_only_for_the_same_current_pending_run(self):
+        queue = "d" * 40
+        clock = [1000.0]
+
+        def scenario(effects, *, event="pull_request", sha=HEAD, delay=0):
+            branch = "gh-readonly-queue/main/pr-9-" + MAIN if event == "merge_group" else "work"
+            run, responses = self.automation_evidence_fixture(event=event, sha=sha)
+            older = deepcopy(run)
+            older["id"] = 455
+            run.update(status="in_progress", conclusion=None, head_branch=branch)
+            ep = f"actions/workflows/daylight-os-tests.yml/runs?event={event}&head_sha={sha}&per_page=100"
+            rows = responses[ep]["workflow_runs"]
+            rows.append(older)
+            responses[ep]["total_count"] = 2
+            ticks = [0]
+
+            def sleep(seconds):
+                clock[0] += seconds
+                ticks[0] += 1
+                if ticks[0] in effects:
+                    effects[ticks[0]](run)
+            kwargs = dict(wait=True)
+            if event == "merge_group":
+                run.update(head_repository=dict(id=1, full_name=ci.pr_build.REPOSITORY), pull_requests=[])
+                kwargs.update(event=event, queue_sha=sha, queue_branch=branch)
+            with patch.object(ci.time, "sleep", sleep):
+                return self.automation_evidence(responses, clock=clock, delay=delay, **kwargs)
+
+        with patch.object(ci.time, "monotonic", lambda: clock[0]):
+            done = lambda run: run.update(status="completed", conclusion="success")
+            # Only the same validated run is awaited; the older success behind it is never accepted.
+            self.assertEqual(scenario({2: done})["run"], 456)
+
+            with self.assertRaisesRegex(ValueError, "replaced"):
+                scenario({1: lambda run: run.update(id=457)})
+            with self.assertRaisesRegex(ValueError, "does not qualify"):
+                scenario({1: lambda run: run.update(status="completed", conclusion="failure")})
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                scenario({})
+            # Only a delayed completion landing before the deadline is accepted.
+            for event, sha, budget in (("pull_request", HEAD, 720), ("merge_group", queue, 240)):
+                for extra, accepted in ((-1, True), (0, False), (1, False)):
+                    try:
+                        evidence = scenario({1: done}, event=event, sha=sha, delay=(budget + extra - 15) / 2)
+                        self.assertEqual((accepted, evidence["run"]), (True, 456))
+                    except ValueError as error:
+                        self.assertEqual((accepted, str(error)), (False, "Daylight test wait timed out"))
+
+    def test_daylight_test_evidence_requires_exact_successful_bound_jobs(self):
+        run, responses = self.automation_evidence_fixture()
+        evidence = self.automation_evidence(responses)
+        self.assertEqual(evidence, dict(
+            schema=1, workflow=".github/workflows/daylight-os-tests.yml", event="pull_request",
+            run=456, attempt=1, tree="f" * 40, jobs={"check": 501, "beta-review": 502},
+            host=dict(run=123, attempt=2, tree="f" * 40, job=301, step=7)))
+        for obj, edit in (
+            (run, dict(path=".github/workflows/other.yml")), (run, dict(event="push")),
+            (run, dict(event="workflow_dispatch")),
+            (run, dict(conclusion="failure")), (run, dict(status="in_progress")),
+            (run, dict(head_sha="0" * 40)), (run, dict(head_branch="other")),
+            (run, dict(pull_requests=[])), (run, dict(pull_requests=run["pull_requests"] * 2)),
+            (run, dict(pull_requests=[dict(run["pull_requests"][0], number=10)])),
+            (run["repository"], dict(full_name="other/repo")),
+        ):
+            with self.subTest(edit=edit), patch.dict(obj, edit):
+                with self.assertRaises(ValueError):
+                    self.automation_evidence(responses)
+        stale = "0" * 40
+        with patch.dict(self.pr.pr["base"], sha=stale), \
+                patch.dict(run["pull_requests"][0]["base"], sha=stale), \
+                self.assertRaisesRegex(ValueError, "current PR base"):
+            self.automation_evidence(responses)
+        endpoint = "actions/workflows/daylight-os-tests.yml/runs?event=pull_request&head_sha=" + HEAD + "&per_page=100"
+        original_inventory = responses[endpoint]
+        responses[endpoint] = dict(total_count=0, workflow_runs=[])
+        with self.assertRaises(ValueError):
+            self.automation_evidence(responses)
+        responses[endpoint] = original_inventory
+        jobs_endpoint = "actions/runs/456/attempts/1/jobs?per_page=100"
+        for index, edit in ((0, dict(conclusion="failure")), (1, dict(status="in_progress")),
+                            (0, dict(name="other")), (1, dict(steps=[])), (0, dict(run_id=999)),
+                            (0, dict(steps=[dict(number=1, name="checkout", status="completed", conclusion="skipped")]))):
+            with self.subTest(job=index, edit=edit):
+                original = dict(responses[jobs_endpoint]["jobs"][index])
+                responses[jobs_endpoint]["jobs"][index].update(edit)
+                with self.assertRaises(ValueError):
+                    self.automation_evidence(responses)
+                responses[jobs_endpoint]["jobs"][index].update(original)
+        smoke_job = responses["actions/runs/123/attempts/2/jobs?per_page=100"]["jobs"][0]
+        original_steps = smoke_job["steps"]
+        smoke_job["steps"] = [original_steps[0]]
+        with self.assertRaisesRegex(ValueError, "host tool"):
+            self.automation_evidence(responses)
+        smoke_job["steps"] = original_steps
+        with patch.dict(smoke_job, run_id=999), self.assertRaises(ValueError):
+            self.automation_evidence(responses)
+        with patch.dict(smoke_job, name="other"), self.assertRaisesRegex(ValueError, "smoke job"):
+            self.automation_evidence(responses)
+        smoke_endpoint = "actions/runs/123/attempts/2/jobs?per_page=100"
+        original_smoke_page = responses[smoke_endpoint]
+        responses[smoke_endpoint] = dict(total_count=2, jobs=[smoke_job, dict(smoke_job, id=302)])
+        with self.assertRaisesRegex(ValueError, "exactly one protected smoke"):
+            self.automation_evidence(responses)
+        responses[smoke_endpoint] = original_smoke_page
+
+    def test_daylight_test_evidence_rejects_stale_replacement_run(self):
+        run, responses = self.automation_evidence_fixture()
+        endpoint = "actions/workflows/daylight-os-tests.yml/runs?event=pull_request&head_sha=" + HEAD + "&per_page=100"
+        original = responses[endpoint]
+        calls = []
+        def get(path, **_options):
+            if path == endpoint:
+                calls.append(path)
+                if len(calls) == 2:
+                    return dict(total_count=1, workflow_runs=[dict(run, id=457)])
+                return original
+            if path in responses:
+                return responses[path]
+            return self.get(path)
+        with patch.object(ci, "github_api", side_effect=get), \
+                patch.object(ci.infra_evidence, "github_api", side_effect=get), \
+                self.assertRaisesRegex(ValueError, "changed"):
+            ci.collect_daylight_tests(9, MAIN, HEAD, self.pr.pr,
+                                      dict(run=123, attempt=2, tree="f" * 40, artifact=77))
+
+    def test_daylight_test_evidence_rechecks_exact_merge_group_tree(self):
+        queue = "d" * 40
+        branch = "gh-readonly-queue/main/pr-9-" + MAIN
+        run, responses = self.automation_evidence_fixture(event="merge_group", sha=queue)
+        run.update(head_branch=branch, head_repository=dict(id=1, full_name=ci.pr_build.REPOSITORY), pull_requests=[])
+        def get(path, **_options):
+            if path in responses:
+                return responses[path]
+            return self.get(path)
+        with patch.object(ci, "github_api", side_effect=get), \
+                patch.object(ci.infra_evidence, "github_api", side_effect=get):
+            evidence = ci.collect_daylight_tests(
+                9, MAIN, HEAD, self.pr.pr, dict(run=123, attempt=2, tree="f" * 40, artifact=0),
+                event="merge_group", queue_sha=queue, queue_branch=branch)
+        self.assertEqual(evidence["event"], "merge_group")
+        self.assertEqual(evidence["host"], dict(run=123, attempt=2, tree="f" * 40, job=301, step=7))
+        for edit in (dict(head_branch="gh-readonly-queue/main/pr-8-" + MAIN),
+                     dict(event="workflow_dispatch"), dict(event="pull_request")):
+            with self.subTest(edit=edit), patch.dict(run, edit), \
+                    patch.object(ci, "github_api", side_effect=get), \
+                    patch.object(ci.infra_evidence, "github_api", side_effect=get), self.assertRaises(ValueError):
+                ci.collect_daylight_tests(9, MAIN, HEAD, self.pr.pr,
+                                          dict(run=123, attempt=2, tree="f" * 40, artifact=0),
+                                          event="merge_group", queue_sha=queue, queue_branch=branch)
+
+    def test_daylight_migration_requires_exact_pins_scope_marker_and_test_evidence(self):
+        from test_mira_worker import automation_rows, automation_trees
+        self.changes = automation_rows()
+        self.pr.pr.update(changed_files=len(self.changes),
+                          additions=sum(row["additions"] for row in self.changes),
+                          deletions=sum(row["deletions"] for row in self.changes))
+        signed = ci.design_schema.offline_plan(self.changes)
+        self.assertEqual(signed["scope"], "daylight-tests")
+        proof = dict(run=123, attempt=1, tree="f" * 40, artifact=42)
+        automation = dict(schema=1, workflow=".github/workflows/daylight-os-tests.yml", event="pull_request",
+                          run=456, attempt=1, tree="f" * 40, jobs={"check": 501, "beta-review": 502},
+                          host=dict(run=123, attempt=1, tree="f" * 40, job=301, step=7))
+        base_nodes, head_nodes = (tree["tree"] for tree in automation_trees())
+        original_get = self.get
+        def get(endpoint):
+            if endpoint == f"git/trees/{MAIN}?recursive=1":
+                return dict(tree=deepcopy(base_nodes), truncated=False)
+            if endpoint == f"git/trees/{HEAD}?recursive=1":
+                data = deepcopy(original_get(endpoint))
+                pinned = {node["path"] for node in head_nodes}
+                data["tree"] = [node for node in data["tree"] if node.get("path") not in pinned]
+                data["tree"].extend(deepcopy(head_nodes))
+                return data
+            if endpoint == "pulls/9/reviews/111":
+                header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
+                return dict(id=111, body=header + "DAYLIGHT_SCOPE=" + marker + "\n<pre>review</pre>")
+            return original_get(endpoint)
+        self.github.side_effect = get
+        self.pr.sources[f"contents/tools/agentic_qa/infra_checks.py?ref={HEAD}"] = \
+            ci.Path(ci.__file__).with_name("infra_checks.py").read_bytes()
+        with patch("controller.inventory", return_value=list(TRACKED.values())), \
+                patch("cases.local", return_value=list(TRACKED.values())), \
+                patch("mira_audit.receipt_verdict", return_value="Passed"), \
+                patch("mira_audit.signed_design", return_value=signed), \
+                patch("infra_evidence.collect", return_value=proof), \
+                patch.object(ci, "collect_daylight_tests", return_value=automation) as tests:
+            marker = "UNAFFECTED"
+            with self.assertRaisesRegex(ValueError, "manual review"):
+                self.pr_input()
+            marker = "AUTOMATION"
+            record = self.pr_input()
+            self.assertEqual(record["mode"], "daylight-tests")
+            self.assertEqual(record["design"], signed)
+            self.assertEqual(record["automation"], automation)
+            self.assertEqual(record["measurement"], proof)
+            tests.assert_called_with(9, MAIN, HEAD, self.pr.pr, proof, wait=True)
+            def verify():
+                return ci.verify_offline(record, RUN, ATTEMPT, MAIN, 42, "7", digest(record))
+            self.assertEqual(verify(), f"7:{digest(record)}:{HEAD}")
+            tests.return_value = dict(automation, run=457)
+            with self.assertRaisesRegex(ValueError, "evidence changed"):
+                verify()
+            tests.return_value = automation
+            for marker in ("UNAFFECTED", "REVIEW", "FULL"):
+                with self.assertRaises(ValueError):
+                    verify()
+        workflow = ".github/workflows/daylight-os-tests.yml"
+        node = next(n for n in head_nodes if n["path"] == workflow)
+        node["sha"] = "0" * 40
+        with patch("controller.inventory", return_value=list(TRACKED.values())), \
+                patch("cases.local", return_value=list(TRACKED.values())), \
+                patch("mira_audit.receipt_verdict", return_value="Passed"), \
+                patch("mira_audit.signed_design", return_value=signed), \
+                patch("infra_evidence.collect", return_value=proof), \
+                patch.object(ci, "collect_daylight_tests", return_value=automation):
+            marker = "AUTOMATION"
+            with self.assertRaisesRegex(ValueError, "blob"):
+                self.pr_input()
+        self.ask.assert_not_called()
+
+    def test_standalone_beta_lock_end_to_end_requires_pinned_workflow(self):
+        beta = ".github/daylight/beta.json"
+        row = dict(filename=beta, status="modified", additions=5, deletions=5,
+                   patch="@@ -1,5 +1,5 @@\n-old\n+new\n-old2\n+new2\n-old3\n+new3\n-old4\n+new4\n-old5\n+new5")
+        self.changes = [row]
+        self.pr.pr.update(changed_files=1, additions=5, deletions=5)
+        signed = ci.design_schema.offline_plan(self.changes)
+        self.assertEqual((signed["scope"], signed["protocol"]), ("daylight-tests", "beta-update"))
+        workflow = ".github/workflows/daylight-os-tests.yml"
+        _status, _base_mode, _base_blob, mode, blob = ci.daylight_scope._DAYLIGHT_AUTOMATION[workflow]
+        base_nodes = [dict(path=beta, mode="100644", type="blob", sha="1" * 40),
+                      dict(path=workflow, mode=mode, type="blob", sha=blob)]
+        head_nodes = [dict(path=beta, mode="100644", type="blob", sha="2" * 40),
+                      dict(path=workflow, mode=mode, type="blob", sha=blob)]
+        proof = dict(run=123, attempt=1, tree="f" * 40, artifact=42)
+        automation = dict(schema=1, workflow=workflow, event="pull_request", run=456, attempt=1,
+                          tree="f" * 40, jobs={"check": 501, "beta-review": 502},
+                          host=dict(run=123, attempt=1, tree="f" * 40, job=301, step=7))
+        original_get = self.get
+        def get(endpoint):
+            if endpoint == f"git/trees/{MAIN}?recursive=1":
+                return dict(tree=deepcopy(base_nodes), truncated=False)
+            if endpoint == f"git/trees/{HEAD}?recursive=1":
+                data = deepcopy(original_get(endpoint))
+                pinned = {node["path"] for node in head_nodes}
+                data["tree"] = [node for node in data["tree"] if node.get("path") not in pinned]
+                data["tree"].extend(deepcopy(head_nodes))
+                return data
+            if endpoint == "pulls/9/reviews/111":
+                header = ci.mira_audit.header(9, MAIN, HEAD, self.changes, "Passed")
+                return dict(id=111, body=header + "DAYLIGHT_SCOPE=AUTOMATION\n<pre>review</pre>")
+            return original_get(endpoint)
+        self.github.side_effect = get
+        self.pr.sources[f"contents/tools/agentic_qa/infra_checks.py?ref={HEAD}"] = \
+            ci.Path(ci.__file__).with_name("infra_checks.py").read_bytes()
+        with patch("controller.inventory", return_value=list(TRACKED.values())), \
+                patch("cases.local", return_value=list(TRACKED.values())), \
+                patch("mira_audit.receipt_verdict", return_value="Passed"), \
+                patch("mira_audit.signed_design", return_value=signed), \
+                patch("infra_evidence.collect", return_value=proof), \
+                patch.object(ci, "collect_daylight_tests", return_value=automation):
+            record = self.pr_input()
+            self.assertEqual(record["mode"], "daylight-tests")
+            self.assertEqual(record["design"]["protocol"], "beta-update")
+            self.assertEqual(record["automation"], automation)
+        base_nodes[1]["sha"] = "0" * 40
+        with patch("controller.inventory", return_value=list(TRACKED.values())), \
+                patch("cases.local", return_value=list(TRACKED.values())), \
+                patch("mira_audit.receipt_verdict", return_value="Passed"), \
+                patch("mira_audit.signed_design", return_value=signed), \
+                patch("infra_evidence.collect", return_value=proof), \
+                patch.object(ci, "collect_daylight_tests", return_value=automation):
+            with self.assertRaisesRegex(ValueError, "blob"):
+                self.pr_input()
 
     def test_only_initial_intake_can_defer_verified_integration(self):
         from infra_checks import PROBES
@@ -367,6 +683,21 @@ class Controller(unittest.TestCase):
             select.side_effect = ValueError("invalid run")
             with self.assertRaisesRegex(ValueError, "invalid run"):
                 ci.pending_integration(9, MAIN, HEAD)
+
+    def test_verify_offline_command_emits_the_actual_machine_verdict(self):
+        record = dict(mode="daylight-tests", head=HEAD)
+        (ci.ARTIFACT / "offline.json").write_bytes(ci.canonical(record))
+        expected = digest(record)
+        with patch.dict(os.environ, GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT=str(ATTEMPT),
+                        GITHUB_SHA=MAIN, SOURCE_RUN="42", QA_VERDICT_ID="7",
+                        QA_PLAN_SHA=expected), patch.object(ci.sys, "argv", ["controller.py", "verify-offline"]), \
+                patch.object(ci, "verify_offline", return_value=f"7:{expected}:{HEAD}") as check:
+            ci.main()
+        check.assert_called_once_with(record, RUN, ATTEMPT, MAIN, 42, "7", expected)
+        emitted = (self.work / "outputs").read_text()
+        self.assertIn("verdict=daylight-tests", emitted)
+        self.assertNotIn("verdict=offline-qa\n", emitted)
+        self.assertIn(f"verified_binding=7:{expected}:{HEAD}", emitted)
 
     def test_infrastructure_measurement_is_rechecked(self):
         from infra_checks import PROBES

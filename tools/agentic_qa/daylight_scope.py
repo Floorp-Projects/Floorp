@@ -13,6 +13,8 @@ the loaders before adding paths. Neither a directory nor a suffix is enough.
 import hashlib
 import posixpath
 import re
+import subprocess
+import sys
 
 
 _ISOLATED = frozenset("browser-features/chrome/common/" + name for name in (
@@ -272,6 +274,257 @@ _FIXTURE_PROTOCOL = {
 }
 
 
+# Complete, separately reviewed Daylight release-automation migration. Each
+# tuple is (status, base mode, base blob, head mode, head blob). Git blob IDs
+# are content pins, not names or digests of a rendering; absent entries are
+# null because the file is added. Keep this list exact: a mixed, renamed,
+# removed, symbolic-link, QA-control or unknown-path change is not eligible.
+_DAYLIGHT_AUTOMATION = {
+    '.github/daylight/README.md': ('modified', '100644', '653c1ad2ee53056622911ba4ae8a1f46203044a9', '100644', '03e3675c8b81a57a077664fb994a32a550d2b2a2'),
+    '.github/daylight/beta.json': ('added', None, None, '100644', '0210713652c294c49fdcd8afa179104d0110c157'),
+    '.github/daylight/beta.py': ('added', None, None, '100644', '8d391675b3ed89a62473c3e7ea02df102b0a3a7f'),
+    '.github/daylight/beta_pin.py': ('added', None, None, '100644', 'ea4b721877393252dbdb0848f946444643485e0d'),
+    '.github/daylight/build.sh': ('modified', '100644', '1925e3c9d536b3f45815c08caaa2b1e98f472ddd', '100644', 'a2bd8d0888c713782545f21bc1d57680ede10876'),
+    '.github/daylight/check.py': ('modified', '100644', 'd8670eb088d8e0d5ba3ee6e6a5f28d31e4ea0595', '100644', '21cb72c5f66da37198b74fefc190b0359acd69d6'),
+    '.github/daylight/delivery.py': ('modified', '100644', 'bcc4af2c17ba68ed48a77275efbd324b05bc7df9', '100644', 'a0382cfb1d4eb14d2c8b5fcebd7c0fe4dc222e82'),
+    '.github/daylight/fixtures/daylight-update-feed.json': ('added', None, None, '100644', '0beb8f60c034dab42a83f35c722eafd129810ebe'),
+    '.github/daylight/fortnight.py': ('modified', '100644', '201d61f2577c030d9ceaaec32ac9f37c694080fd', '100644', '37a4e0d10c00551142478a48cd8ea3d9aed43756'),
+    '.github/daylight/full_mar.py': ('modified', '100644', '13be17cdab68b90a564373963ab6223c1c4c7b73', '100644', '7cb5191888f2d7a4c59cb220b7e6877171dc1806'),
+    '.github/daylight/native.py': ('modified', '100644', '6afde61da5589eb6e4c9f6fa2fa00fbc73d96c1d', '100644', 'a6778cecacf8900720038a07dd444c5d8833e882'),
+    '.github/daylight/release_feed.py': ('added', None, None, '100644', '57ed95f7691d97c1a890bc4831fc1d9d2d12dcbc'),
+    '.github/daylight/test_admission.py': ('modified', '100644', '9037b931c08453432685018be1398f6ab495881d', '100644', 'a3a19178af9ffbb03573ccd875c0b2a1c32f2ef6'),
+    '.github/daylight/test_beta.py': ('added', None, None, '100644', '4d5d5b063c7c679ab162bccbe18ea76dca4bcea3'),
+    '.github/daylight/test_cycle.py': ('modified', '100644', '9d3766c5ac9a2d2a69e3643b8694db0f288271ce', '100644', 'db30a1587315d789b3e4dc7070cdf6eaca79d0d2'),
+    '.github/daylight/test_delivery_proof.py': ('added', None, None, '100644', '6303906db818e5d42bb9ebc1645a5bcbe8c0fcdc'),
+    '.github/daylight/test_fortnight.py': ('modified', '100644', '11e23d69ec7c96c9d531c8ed35a73fa1ae636905', '100644', '20a0ff9e1518f6b6a174f553fe24ba4da46c442c'),
+    '.github/daylight/test_full_mar.py': ('modified', '100644', '5e3a5bec8e9bd097797a3e84d2dfbe24faae402e', '100644', '4dc848a05c6ce167de31041ba577549bac2a3b73'),
+    '.github/daylight/test_native.py': ('modified', '100644', '14556b372430800df5b0b0e8725f54958767e145', '100644', '1dcf740331e5a5dd5b9cc4dfa3346c23a2f051ba'),
+    '.github/daylight/test_release_feed.py': ('added', None, None, '100644', '85a831627bf201ce0fc60a568e7f8f10d15d684c'),
+    '.github/daylight/test_universal.sh': ('modified', '100644', '8289e111c273583a4cee1a1d7aeab638c3d9362c', '100644', 'b7063b9055467d9b343fcf9b2410c73f3b12c887'),
+    '.github/daylight/test_update_feed.py': ('added', None, None, '100644', '1be39b4efac102bb76b2b32b9384245d79be2ba0'),
+    '.github/daylight/universal.sh': ('modified', '100644', 'dfcc2500c6985b8b878b99a461b22ae6637c1125', '100644', '8b12dc7e546c229647c3190d01656bdfa633a8a1'),
+    '.github/daylight/update_feed.py': ('added', None, None, '100644', '8504a6a15cc2a25137e11d1b267f4be0631b2f02'),
+    '.github/workflows/daylight-beta.yml': ('added', None, None, '100644', '38b2d84fc0f20d2e0ec3f3d931a2d2bd17149e38'),
+    '.github/workflows/daylight-deliver.yml': ('modified', '100644', '6616fa0a1398a0df405ef8fc510ccc60ca95e975', '100644', '1b33961bc1b64e4ce27ef0c83ab1fac83ea81016'),
+    '.github/workflows/daylight-feed-signal.yml': ('added', None, None, '100644', 'e17093d9ecb088d591e68551c4c2bafa282ef8cf'),
+    '.github/workflows/daylight-os-tests.yml': ('modified', '100644', 'be50e7c18ad967a33d8578d974f0552cbe6a01f5', '100644', '205b01c32ccd67a9ee2657cc4b53a7faa9d7f9df'),
+    'docs/development/architecture-overview.mdx': ('modified', '100644', '29966b257a2a439210c0ca9ccb244999a8dd2fa7', '100644', '2d27394315ce03b9ce6ccbac5becc0243a44b5fd'),
+    'docs/development/reference/source-inventory.mdx': ('modified', '100644', '54bbae7bda4fba576427d354594bdbe10862252a', '100644', '50efdf7ec99ef59cb7032514167ca54758b72273'),
+    'tools/experimental-candidate.ts': ('modified', '100644', 'e65264894170db47e5b957496dbed79379c90c84', '100644', '0bf0efb60181a137403dd9d6e909166bc7a5c644'),
+    'tools/src/experimental_candidate.test.ts': ('modified', '100644', '19c26bcf06f5a5616933a11d21193d56182af95b', '100644', '1dfca6fda07b2b6c5f08195b69a6f6d6fd225e4f'),
+    'tools/src/experimental_candidate.ts': ('modified', '100644', 'fb8a37109eb4c8a308e6ceaacb09b3b68ccd4fb0', '100644', '84d4793fe953c667d3f8fa515932c7efef92a255'),
+}
+
+DAYLIGHT_TEST_WORKFLOW = ".github/workflows/daylight-os-tests.yml"
+_DAYLIGHT_BETA = ".github/daylight/beta.json"
+_DAYLIGHT_NO_NEWLINE_FIXTURE = ".github/daylight/fixtures/daylight-update-feed.json"
+_NO_NEWLINE_SENTINEL = "\n\\ No newline at end of file"
+_AUTOMATION_PATCH_LIMIT = 256 * 1024
+_BETA_PATCH_LIMIT = 8192
+_BETA_LINE_LIMIT = 80
+GIT_BLOB = r"[0-9a-f]{40}"
+
+
+def _blob_sha(data):
+    return hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+
+
+def _complete_pinned_no_newline_fixture(row):
+    """Accept only the exact pinned one-line added fixture sentinel form."""
+    path = row.get("filename")
+    pin = _DAYLIGHT_AUTOMATION.get(_DAYLIGHT_NO_NEWLINE_FIXTURE)
+    if (path != _DAYLIGHT_NO_NEWLINE_FIXTURE or pin is None
+            or row.get("status") != "added" or row.get("previous_filename") is not None
+            or row.get("additions") != 1 or row.get("deletions") != 0
+            or row.get("changes", 1) != 1):
+        return False
+    patch = row.get("patch")
+    if (not isinstance(patch, str) or patch.count(_NO_NEWLINE_SENTINEL) != 1
+            or not patch.endswith(_NO_NEWLINE_SENTINEL)
+            or any(c in patch for c in "\x00\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")):
+        return False
+    lines = patch[:-len(_NO_NEWLINE_SENTINEL)].split("\n")
+    if len(lines) != 2 or lines[0] != "@@ -0,0 +1 @@" or not lines[1].startswith("+"):
+        return False
+    data = lines[1][1:].encode()
+    return _blob_sha(data) == pin[4]
+
+
+def _complete_automation_row(row):
+    if type(row) is dict and row.get("filename") == _DAYLIGHT_NO_NEWLINE_FIXTURE:
+        return _complete_pinned_no_newline_fixture(row)
+    return _complete(row, scan=False, product=True)
+
+
+def _complete_change_rows(changes):
+    if type(changes) is not list or not changes:
+        return None
+    seen = set()
+    for row in changes:
+        path = type(row) is dict and row.get("filename")
+        if (type(path) is not str or path in seen or row.get("previous_filename") is not None
+                or row.get("status") not in ("modified", "added")
+                or not _complete_automation_row(row)):
+            return None
+        seen.add(path)
+    return seen
+
+
+def automation_shape(changes):
+    """Select the audit policy by path shape before bounded patch recovery.
+
+    This is only receipt-policy selection. It does not make incomplete,
+    truncated or oversized data eligible for a machine plan.
+    """
+    if type(changes) is not list or not changes:
+        return None
+    seen = set()
+    rows = {}
+    for row in changes:
+        path = type(row) is dict and row.get("filename")
+        if (type(path) is not str or path in seen or row.get("previous_filename") is not None
+                or row.get("status") not in ("modified", "added")):
+            return None
+        seen.add(path)
+        rows[path] = row
+    if len(changes) == 1 and seen == {_DAYLIGHT_BETA} and rows[_DAYLIGHT_BETA]["status"] == "modified":
+        return "beta-update"
+    if seen == set(_DAYLIGHT_AUTOMATION) and len(changes) == len(_DAYLIGHT_AUTOMATION) and all(
+            row["status"] == _DAYLIGHT_AUTOMATION[row["filename"]][0] for row in changes):
+        return "migration"
+    return None
+
+
+def automation_protocol(changes):
+    """Nominate only the pinned migration or a standalone Beta lock update.
+
+    The result never approves the change. The protected controller must still
+    bind the same paths to immutable Git trees and successful CI evidence.
+    """
+    shape = automation_shape(changes)
+    if shape is None or _complete_change_rows(changes) is None:
+        return None
+    if shape == "beta-update":
+        row = changes[0]
+        if (row["additions"] + row["deletions"] <= _BETA_LINE_LIMIT
+                and len(row["patch"].encode()) <= _BETA_PATCH_LIMIT):
+            return "beta-update"
+        return None
+    if sum(len(row["patch"].encode()) for row in changes) > _AUTOMATION_PATCH_LIMIT:
+        return None
+    return "migration"
+
+
+def _tree_entries(tree):
+    if type(tree) is not dict or tree.get("truncated") is not False or type(tree.get("tree")) is not list:
+        return None
+    entries = {}
+    for node in tree["tree"]:
+        if type(node) is not dict or type(node.get("path")) is not str or node["path"] in entries:
+            return None
+        entries[node["path"]] = node
+    return entries
+
+
+def _pinned_node(entries, path, mode, blob):
+    node = entries.get(path)
+    return (type(node) is dict and node.get("type") == "blob" and node.get("mode") == mode
+            and mode in ("100644", "100755") and type(node.get("sha")) is str
+            and node["sha"] == blob and re.fullmatch(GIT_BLOB, node["sha"]))
+
+
+def automation_tree_valid(protocol, changes, base_tree, head_tree):
+    """Bind a nominated change to exact immutable base/head blobs and modes."""
+    if automation_protocol(changes) != protocol:
+        return False
+    base, head = _tree_entries(base_tree), _tree_entries(head_tree)
+    if base is None or head is None:
+        return False
+    if protocol == "migration":
+        for path, (_status, base_mode, base_blob, head_mode, head_blob) in _DAYLIGHT_AUTOMATION.items():
+            if base_blob is None:
+                if path in base:
+                    return False
+            elif not _pinned_node(base, path, base_mode, base_blob):
+                return False
+            if not _pinned_node(head, path, head_mode, head_blob):
+                return False
+        return True
+    if protocol != "beta-update":
+        return False
+    workflow_pin = _DAYLIGHT_AUTOMATION[DAYLIGHT_TEST_WORKFLOW]
+    workflow_mode, workflow_blob = workflow_pin[3], workflow_pin[4]
+    for entries in (base, head):
+        if not _pinned_node(entries, DAYLIGHT_TEST_WORKFLOW, workflow_mode, workflow_blob):
+            return False
+    base_beta, head_beta = base.get(_DAYLIGHT_BETA), head.get(_DAYLIGHT_BETA)
+    return (type(base_beta) is dict and type(head_beta) is dict
+            and base_beta.get("type") == head_beta.get("type") == "blob"
+            and base_beta.get("mode") == head_beta.get("mode") == "100644"
+            and type(base_beta.get("sha")) is str and type(head_beta.get("sha")) is str
+            and re.fullmatch(GIT_BLOB, base_beta["sha"]) and re.fullmatch(GIT_BLOB, head_beta["sha"])
+            and base_beta["sha"] != head_beta["sha"])
+
+
+def automation_pin_literal(base, head, *, run=subprocess.check_output):
+    """Render replacement pins for the same reviewed migration path set.
+
+    This is a maintainer helper only. It reads immutable Git revisions and
+    never derives trust from the working tree. It rejects renamed, removed,
+    unexpected, missing, abbreviated or non-regular-file rows instead of
+    widening the migration.
+    """
+    if not (type(base) is type(head) is str and re.fullmatch(GIT_BLOB, base)
+            and re.fullmatch(GIT_BLOB, head) and base != head):
+        raise ValueError("Expected distinct full Git commit IDs")
+    for revision in (base, head):
+        run(["git", "cat-file", "-e", revision + "^{commit}"], stderr=subprocess.DEVNULL)
+    merge_base = run(["git", "merge-base", base, head], stderr=subprocess.DEVNULL)
+    if type(merge_base) is bytes:
+        merge_base = merge_base.decode()
+    if merge_base.strip() != base:
+        raise ValueError("Daylight pin base is not the exact merge base")
+    raw = run(["git", "diff", "--raw", "--no-abbrev", "--no-renames", base, head, "--"],
+              stderr=subprocess.DEVNULL)
+    if type(raw) is bytes:
+        raw = raw.decode()
+    rows = {}
+    for line in raw.splitlines():
+        try:
+            meta, path = line.split("\t", 1)
+            old_mode, new_mode, old_blob, new_blob, status = meta[1:].split()
+        except ValueError as error:
+            raise ValueError("Malformed Daylight pin diff row") from error
+        if path in rows or path not in _DAYLIGHT_AUTOMATION:
+            raise ValueError("Daylight automation path set changed")
+        if status == "M":
+            row_status = "modified"
+        elif status == "A":
+            row_status = "added"
+        else:
+            raise ValueError("Daylight automation migration may only modify or add pinned files")
+        if row_status != _DAYLIGHT_AUTOMATION[path][0]:
+            raise ValueError("Daylight automation migration file status changed")
+        if row_status == "added":
+            if old_mode != "000000" or old_blob != "0" * 40:
+                raise ValueError("Added Daylight pin has a base object")
+            old_mode = old_blob = None
+        for mode in (old_mode, new_mode):
+            if mode is not None and mode not in ("100644", "100755"):
+                raise ValueError("Daylight automation pins accept only regular file modes")
+        for blob in (old_blob, new_blob):
+            if (blob is not None and (not re.fullmatch(GIT_BLOB, blob) or blob == "0" * 40)):
+                raise ValueError("Daylight automation pin is not a full Git blob ID")
+        rows[path] = (row_status, old_mode, old_blob, new_mode, new_blob)
+    if set(rows) != set(_DAYLIGHT_AUTOMATION) or len(rows) != len(_DAYLIGHT_AUTOMATION):
+        raise ValueError("Daylight automation path set changed")
+    lines = ["_DAYLIGHT_AUTOMATION = {"]
+    for path in _DAYLIGHT_AUTOMATION:
+        lines.append(f"    {path!r}: {rows[path]!r},")
+    lines.append("}")
+    return "\n".join(lines)
+
+
 def fixture_protocol(changes):
     return (type(changes) is list and len(changes) == len(_FIXTURE_PROTOCOL)
             and all(type(r) is dict and type(r.get("filename")) is str
@@ -358,3 +611,9 @@ def selected(marker):
     if areas != sorted(set(areas)) or not set(areas) <= IMPACT.keys():
         raise ValueError("Invalid Daylight impact: manual review required")
     return set().union(*(IMPACT[area] for area in areas))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4 or sys.argv[1] != "print-automation-pins":
+        raise SystemExit("usage: daylight_scope.py print-automation-pins <base-commit> <head-commit>")
+    print(automation_pin_literal(sys.argv[2], sys.argv[3]))
