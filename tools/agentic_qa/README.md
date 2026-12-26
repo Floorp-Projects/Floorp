@@ -226,11 +226,12 @@ Missing signatures or exhausted budgets block publication of a pass.
 Treat descriptions, paths, patches, specifications, model answers and pixels
 as untrusted data. A scenario contains 2–12 operations with at most two
 restarts. The [operation schema](dynamic_schema.py) allows loopback navigation,
-tab and window changes, private windows, sidebar and vertical tab changes,
-and restart. Each step predicts every field for that operation. There is
-no interface for supplying scripts, shell arguments, arbitrary URLs or
-selectors. A change outside this vocabulary needs a reviewed adapter or
-schema extension before it can receive coverage.
+tab and window changes, private windows, sidebar, panel and vertical tab
+changes, fixed design/preference probes, and restart. Each step predicts every
+field for that operation. There is no interface for supplying scripts, shell
+arguments, arbitrary URLs or selectors. Even probe operations have fixed
+targets and fixtures. A change outside this vocabulary needs a reviewed adapter
+or schema extension before it can receive coverage.
 
 ### Execution and decision
 
@@ -269,6 +270,14 @@ Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md)
   `inspect_accessibility` queries Gecko's accessibility tree for the selected
   tab's name, selected state, tab role and enclosing tab list after local
   navigation. DOM attributes cannot substitute for these measurements.
+  `inspect_window_controls` reads menu-bar visibility and the fixed tab-strip
+  control container through computed layout. `inspect_panel_chrome` is paired
+  with the deterministic `panel_web_fixture` and reads only that fixed panel's
+  selection, localized accessible names, fixed SVG icon and transparent chrome
+  surfaces. `inspect_content_surface` reads persisted lepton/fully-dark state
+  and computed transparency on fixed content surfaces, while
+  `content_pendingpaint` explicitly applies the native pendingpaint state as a
+  probe. None of these operations accepts a selector, URL or script.
 - **Verify.** [The contract](contract.py) checks the returned target set,
   case bindings, action logs, package identity, shutdown, observations and
   PNGs. [Verification policy](verification.py) derives the expected values,

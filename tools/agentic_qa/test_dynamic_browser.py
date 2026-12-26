@@ -43,12 +43,14 @@ class BrowserScenarios(unittest.TestCase):
         ctx = SimpleNamespace(pages=SimpleNamespace(first="first", last="last"))
         style = step("inspect_tab_style", tabbarStyle="multirow", vertical=False, revamp=True)
         active = step("inspect_active", page="last", label="Last")
-        for probe in (style, active, step("inspect_sidebar"), step("inspect_accessibility")):
+        for probe in (style, active, step("inspect_sidebar"), step("inspect_accessibility"),
+                      step("inspect_window_controls"), step("inspect_panel_chrome"),
+                      step("inspect_content_surface")):
             op, expected = probe["op"], probe["expect"]
             client.script.return_value = expected
             self.assertEqual(browser.state(ctx, client, op), expected)
             for field in expected:
-                for value in (None, 1, "unknown"):
+                for value in (None, 1, "invalid"):
                     client.script.return_value = expected | {field: value}
                     with self.assertRaisesRegex(Mismatch, "unsupported-" + op):
                         browser.state(ctx, client, op)
@@ -180,6 +182,231 @@ class BrowserScenarios(unittest.TestCase):
                 del short["expect"][field]
                 with self.assertRaises(ValueError):
                     browser.validate([step("navigate_first"), short])
+
+    def test_chrome_surface_probes_use_fixed_dom_and_preserve_preferences(self):
+        js = """
+        const assert = require("node:assert/strict");
+        const [OBSERVE, ACT] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+        function makeEl(attrs={}, style={}) {
+            const e = {
+                attrs:{...attrs},
+                style:{display:"flex", visibility:"visible",
+                       backgroundColor:"rgba(0, 0, 0, 0)", backgroundImage:"none", ...style},
+                isConnected:true, hidden:false, closing:false, children:[], img:null,
+                checkVisibility:()=>e.visible !== false,
+                getBoundingClientRect:()=>({width:e.width ?? 10, height:e.height ?? 10}),
+                getAttribute:key=>Object.hasOwn(e.attrs,key) ? e.attrs[key] : null,
+                hasAttribute:key=>Object.hasOwn(e.attrs,key),
+                setAttribute:(key,value)=>{ e.attrs[key] = String(value); },
+                removeAttribute:key=>{ delete e.attrs[key]; },
+                contains:node=>e.children.includes(node),
+                querySelector:selector=>selector === "img" ? e.img : null,
+                click:()=>{}
+            };
+            return e;
+        }
+        const elements = {};
+        const add = (id, attrs={}, style={}) => elements[id] = makeEl(attrs, style);
+        const menu = add("PanelUI-menu-button", {"aria-label":"Menu"});
+        const menubar = add("toolbar-menubar");
+        menubar.visible = false;
+        add("TabsToolbar");
+        const controls = makeEl({}, {display:"none"});
+        const rail = add("panel-sidebar-select-box");
+        const panelBox = add("panel-sidebar-box");
+        const sidebarBox = add("sidebar-box");
+        sidebarBox.visible = false;
+        const tabbox = add("tabbrowser-tabbox", {}, {backgroundColor:"rgb(255, 255, 255)"});
+        const panels = add("tabbrowser-tabpanels", {}, {backgroundColor:"rgb(255, 255, 255)"});
+        const container = makeEl({}, {backgroundColor:"rgb(32, 32, 32)"});
+        for (const id of ["panel-sidebar-back", "panel-sidebar-forward", "panel-sidebar-reload",
+                "panel-sidebar-go-index", "panel-sidebar-float", "panel-sidebar-open-in-main-window",
+                "panel-sidebar-close"])
+            add(id, {tooltiptext:id + " label", "aria-label":id + " label"});
+        const doc = {
+            readyState:"complete",
+            getElementById:key=>elements[key] || null,
+            querySelector:selector=>selector === "#TabsToolbar > .titlebar-buttonbox-container" ? controls :
+                selector === ".browserContainer" ? container : null
+        };
+        const browserObj = {
+            currentURI:{spec:"about:blank"}, webProgress:{isLoadingDocument:false},
+            browsingContext:{isActive:true, currentWindowGlobal:{}},
+            contentTitle:"", docShellIsActive:true, documentURI:{spec:"about:blank"}
+        };
+        const tab = makeEl({selected:"", "aria-label":"Tab"});
+        tab.linkedBrowser = browserObj;
+        tab.linkedPanel = "panel";
+        tab.label = "";
+        const strip = makeEl({"aria-multiselectable":"true"});
+        strip.verticalMode = false;
+        const g = {selectedTab:tab, selectedBrowser:browserObj, tabContainer:strip, tabs:[tab]};
+        const intervals = [];
+        const w = {
+            closed:false, gBrowser:g, document:doc, browsingContext:{id:1},
+            gBrowserInit:{delayedStartupFinished:true},
+            SidebarController:{isOpen:false, currentID:""},
+            getComputedStyle:el=>el.style,
+            setInterval:fn=>{ intervals.push(fn); return intervals.length; },
+            clearInterval:()=>{},
+            CustomizableUI:{setToolbarVisibility:(id,value)=>{ assert.equal(id,"toolbar-menubar"); menubar.visible = value; }}
+        };
+        const types = {
+            "floorp.panelSidebar.enabled":"bool", "sidebar.verticalTabs":"bool", "sidebar.revamp":"bool",
+            "userChrome.theme.fully_dark":"bool", "floorp.design.configs":"string",
+            "floorp.panelSidebar.data":"string", "ui.systemUsesDarkTheme":"int"
+        };
+        const values = {
+            "floorp.panelSidebar.enabled":true, "sidebar.verticalTabs":false, "sidebar.revamp":true,
+            "floorp.design.configs":JSON.stringify({
+                globalConfigs:{userInterface:"proton", faviconColor:false},
+                tabbar:{tabbarStyle:"horizontal", multiRowTabBar:{maxRowEnabled:true, maxRow:2}},
+                other:{keep:true}
+            }),
+            "floorp.panelSidebar.data":JSON.stringify({data:[
+                {id:"existing-panel", type:"static", url:"floorp//bookmarks", width:0}
+            ]})
+        };
+        function syncFixture() {
+            let parsed;
+            try { parsed = JSON.parse(values["floorp.panelSidebar.data"]); } catch { return; }
+            const row = parsed.data.find(panel => panel.id === "floorp-qa-web-panel");
+            if (!row || elements[row.id]) return;
+            const fixture = makeEl({"data-checked":"false", "aria-expanded":"false"});
+            fixture.img = {src:row.icon};
+            fixture.click = ()=>{
+                fixture.attrs["data-checked"] = "true";
+                fixture.attrs["aria-expanded"] = "true";
+            };
+            elements[row.id] = fixture;
+        }
+        const prefs = {
+            PREF_BOOL:32, PREF_STRING:128, PREF_INT:64,
+            getPrefType:key=>Object.hasOwn(values,key) ?
+                ({bool:32, string:128, int:64})[types[key]] : 0,
+            prefHasUserValue:key=>Object.hasOwn(values,key),
+            getBoolPref:(key,fallback)=>Object.hasOwn(values,key) ? values[key] : fallback,
+            getStringPref:(key,fallback)=>Object.hasOwn(values,key) ? values[key] : fallback,
+            setBoolPref:(key,value)=>{ values[key] = value; },
+            setIntPref:(key,value)=>{ values[key] = value; },
+            setStringPref:(key,value)=>{ values[key] = value; syncFixture(); }
+        };
+        const Services = {wm:{getEnumerator:()=>[w]}, prefs};
+        const ChromeUtils = {importESModule:()=>({PrivateBrowsingUtils:{isWindowPrivate:win=>!!win.private}})};
+        const accessService = {
+            missing:false,
+            getAccessibleFor(el) { return this.missing ? null : {name:el.getAttribute("aria-label")}; }
+        };
+        const Cc = {"@mozilla.org/accessibilityService;1":{getService:()=>accessService}};
+        const Ci = {nsIAccessibilityService:{}};
+        function compile(source) {
+            return Function("window", "Services", "ChromeUtils", "Cc", "Ci", "return function(){"+source+"}")(
+                {wrappedJSObject:w}, Services, ChromeUtils, Cc, Ci);
+        }
+        const observe = compile(OBSERVE), act = compile(ACT);
+        const read = op=>observe("first", "last", op);
+
+        let state = read("inspect_window_controls");
+        assert.equal(state.menubar, false);
+        assert.equal(state.controlsPresent, true);
+        assert.equal(state.controlsDisplayed, false);
+        menubar.visible = true;
+        state = read("menubar_on");
+        assert.equal(state.menubar, true);
+        assert.equal(Object.hasOwn(state, "controlsPresent"), false);
+        controls.style.display = "flex";
+        assert.equal(read("inspect_window_controls").controlsDisplayed, true);
+        delete elements["toolbar-menubar"];
+        assert.deepEqual(read("inspect_window_controls"), {unsupported:true});
+        elements["toolbar-menubar"] = menubar;
+
+        state = read("inspect_panel_chrome");
+        assert.equal(state.panelFixture, false);
+        assert.equal(state.panelSelected, false);
+        assert.equal(state.customIcon, false);
+        assert.equal(act("panel_web_fixture"), true);
+        assert.equal(intervals.length, 1);
+        intervals.shift()();
+        const panelData = JSON.parse(values["floorp.panelSidebar.data"]).data;
+        assert.equal(panelData.length, 2);
+        assert.equal(panelData[0].id, "existing-panel");
+        const fixtureRow = panelData[1];
+        assert.equal(fixtureRow.id, "floorp-qa-web-panel");
+        assert.equal(fixtureRow.type, "web");
+        assert.equal(fixtureRow.url, "about:blank");
+        assert(fixtureRow.icon.startsWith("data:image/svg+xml;base64,"));
+        state = read("panel_web_fixture");
+        assert.equal(state.panelFixture, true);
+        assert.equal(state.panelSelected, true);
+        state = read("inspect_panel_chrome");
+        for (const key of ["labels", "customIcon", "railTransparent", "panelTransparent"])
+            assert.equal(state[key], true, key);
+        elements["panel-sidebar-back"].attrs.tooltiptext = "panelSidebar.header.back";
+        assert.equal(read("inspect_panel_chrome").labels, false);
+        elements["panel-sidebar-back"].attrs.tooltiptext = "panel-sidebar-back label";
+        accessService.missing = true;
+        assert.equal(read("inspect_panel_chrome"), null);
+        accessService.missing = false;
+        const iconImage = elements["floorp-qa-web-panel"].img;
+        elements["floorp-qa-web-panel"].img = null;
+        assert.equal(read("inspect_panel_chrome"), null);
+        elements["floorp-qa-web-panel"].img = iconImage;
+        elements["floorp-qa-web-panel"].img.src = "data:image/svg+xml;base64,wrong";
+        assert.equal(read("inspect_panel_chrome").customIcon, false);
+        elements["floorp-qa-web-panel"].img.src = fixtureRow.icon;
+        rail.style.backgroundColor = "rgb(255, 255, 255)";
+        assert.equal(read("inspect_panel_chrome").railTransparent, false);
+        rail.style.backgroundColor = "rgba(0, 0, 0, 0)";
+        panelBox.style.backgroundColor = "rgb(255, 255, 255)";
+        assert.equal(read("inspect_panel_chrome").panelTransparent, false);
+        panelBox.style.backgroundColor = "rgba(0, 0, 0, 0)";
+
+        assert.equal(act("tabbar_multirow"), true);
+        let design = JSON.parse(values["floorp.design.configs"]);
+        assert.equal(design.tabbar.tabbarStyle, "multirow");
+        assert.equal(design.tabbar.multiRowTabBar.maxRow, 2);
+        assert.deepEqual(design.other, {keep:true});
+        assert.equal(design.globalConfigs.userInterface, "proton");
+        assert.equal(read("inspect_tab_style").tabbarStyle, "multirow");
+
+        assert.equal(act("lepton_fully_dark"), true);
+        design = JSON.parse(values["floorp.design.configs"]);
+        assert.equal(design.globalConfigs.userInterface, "lepton");
+        assert.equal(design.globalConfigs.faviconColor, false);
+        assert.equal(design.tabbar.tabbarStyle, "multirow");
+        assert.deepEqual(design.other, {keep:true});
+        assert.equal(values["ui.systemUsesDarkTheme"], 1);
+        assert.equal(values["userChrome.theme.fully_dark"], true);
+        state = read("lepton_fully_dark");
+        assert.equal(state.design, "lepton");
+        assert.equal(state.fullyDark, true);
+        assert.equal(state.pendingPaint, false);
+
+        state = read("inspect_content_surface");
+        assert.equal(state.tabboxTransparent, false);
+        assert.equal(state.panelsTransparent, false);
+        assert.equal(state.containerOpaque, true);
+        tabbox.style.backgroundColor = "rgba(0, 0, 0, 0)";
+        panels.style.backgroundColor = "rgba(0, 0, 0, 0)";
+        assert.equal(act("content_pendingpaint"), true);
+        panels.style.backgroundImage = 'url("chrome://global/skin/icons/pendingpaint.png")';
+        state = read("inspect_content_surface");
+        for (const key of ["tabboxTransparent", "panelsTransparent", "containerOpaque", "pendingPaintImage"])
+            assert.equal(state[key], true, key);
+        container.style.backgroundColor = "rgba(32, 32, 32, 0.5)";
+        assert.equal(read("inspect_content_surface").containerOpaque, false);
+        container.style.backgroundColor = "rgb(32, 32, 32)";
+        panels.style.backgroundImage = "none";
+        assert.equal(read("inspect_content_surface").pendingPaintImage, false);
+
+        values["floorp.design.configs"] = "not-json";
+        assert.equal(act("tabbar_multirow"), false);
+        assert.equal(values["floorp.design.configs"], "not-json");
+        delete values["floorp.design.configs"];
+        assert.equal(act("lepton_fully_dark"), false);
+        """
+        subprocess.run(["node", "-e", js], input=json.dumps([browser.OBSERVE, browser.ACT]),
+                       text=True, check=True, timeout=10)
 
     def test_capture_each_measured_step_and_never_apply_defaults_after_restart(self):
         events = []
