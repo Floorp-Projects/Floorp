@@ -119,16 +119,24 @@ class VerificationTests(unittest.TestCase):
 
     def test_fixed_chrome_surface_inspections_have_visual_and_machine_contracts(self):
         steps = [dict(op=op, expect={name: allowed[0] for name, allowed in SCHEMA[op].items()})
-                 for op in ("inspect_window_controls", "inspect_panel_chrome", "inspect_content_surface")]
+                 for op in ("inspect_window_controls", "inspect_panel_chrome", "inspect_content_surface",
+                            "inspect_rounded_page", "inspect_oneliner_layout", "inspect_close_hover",
+                            "inspect_scrollbar_nodrag")]
         item = dict(key="generated.chrome", automation="generated", steps=steps)
-        self.assertEqual(set(qualitative(item)), {"s0", "s1", "s2"})
+        self.assertEqual(set(qualitative(item)), {"s0", "s1", "s2", "s3", "s4", "s5", "s6"})
         proof = verification(item)
         self.assertEqual([row["op"] for row in proof["assertions"]],
-                         ["inspect_window_controls", "inspect_panel_chrome", "inspect_content_surface"])
+                         ["inspect_window_controls", "inspect_panel_chrome", "inspect_content_surface",
+                          "inspect_rounded_page", "inspect_oneliner_layout", "inspect_close_hover",
+                          "inspect_scrollbar_nodrag"])
         methods = [row["method"] for row in proof["assertions"]]
         self.assertIn("computed menu-bar layout", methods[0])
         self.assertIn("accessibility names", methods[1])
         self.assertIn("content-surface computed style", methods[2])
+        self.assertIn("rounded-page computed geometry", methods[3])
+        self.assertIn("urlbar geometry", methods[4])
+        self.assertIn("close-button visibility", methods[5])
+        self.assertIn("bare no-drag rule", methods[6])
 
 
 class FormatTests(unittest.IsolatedAsyncioTestCase):

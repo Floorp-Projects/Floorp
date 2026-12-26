@@ -45,18 +45,24 @@ class BrowserScenarios(unittest.TestCase):
         active = step("inspect_active", page="last", label="Last")
         for probe in (style, active, step("inspect_sidebar"), step("inspect_accessibility"),
                       step("inspect_window_controls"), step("inspect_panel_chrome"),
-                      step("inspect_content_surface")):
+                      step("inspect_content_surface"), step("inspect_rounded_page"), step("inspect_close_hover"),
+                      step("inspect_scrollbar_nodrag")):
             op, expected = probe["op"], probe["expect"]
             client.script.return_value = expected
             self.assertEqual(browser.state(ctx, client, op), expected)
             for field in expected:
                 for value in (None, 1, "invalid"):
+                    if value is None and None in SCHEMA[op][field]:
+                        continue
                     client.script.return_value = expected | {field: value}
                     with self.assertRaisesRegex(Mismatch, "unsupported-" + op):
                         browser.state(ctx, client, op)
             client.script.return_value = {"unsupported": True}
             with self.assertRaisesRegex(Mismatch, "unsupported-" + op):
                 browser.state(ctx, client, op)
+        unmeasured = step("inspect_close_hover")["expect"] | {"closeStable": None}
+        client.script.return_value = unmeasured
+        self.assertEqual(browser.state(ctx, client, "inspect_close_hover"), unmeasured)
         # An actual inconsistency remains in the trace for the verifier.
         for op, observed in [
             ("inspect_tab_style", style["expect"] | {"vertical": True, "revamp": False}),
@@ -188,13 +194,21 @@ class BrowserScenarios(unittest.TestCase):
         const assert = require("node:assert/strict");
         const [OBSERVE, ACT] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
         function makeEl(attrs={}, style={}) {
+            const computed = {display:"flex", visibility:"visible",
+                              backgroundColor:"rgba(0, 0, 0, 0)", backgroundImage:"none", ...style};
+            computed.getPropertyValue = key => computed[key] ??
+                computed[key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] ?? "";
+            const classes = new Set(String(attrs.class || "").split(/\s+/).filter(Boolean));
             const e = {
                 attrs:{...attrs},
-                style:{display:"flex", visibility:"visible",
-                       backgroundColor:"rgba(0, 0, 0, 0)", backgroundImage:"none", ...style},
-                isConnected:true, hidden:false, closing:false, children:[], img:null,
+                style:computed,
+                isConnected:true, hidden:false, closing:false, children:[], img:null, parentElement:null,
                 checkVisibility:()=>e.visible !== false,
-                getBoundingClientRect:()=>({width:e.width ?? 10, height:e.height ?? 10}),
+                getBoundingClientRect:()=>{
+                    const left = e.left ?? 0, top = e.top ?? 0,
+                        width = e.width ?? 10, height = e.height ?? 10;
+                    return {left, top, width, height, right:left + width, bottom:top + height};
+                },
                 getAttribute:key=>Object.hasOwn(e.attrs,key) ? e.attrs[key] : null,
                 hasAttribute:key=>Object.hasOwn(e.attrs,key),
                 setAttribute:(key,value)=>{ e.attrs[key] = String(value); },
@@ -203,6 +217,11 @@ class BrowserScenarios(unittest.TestCase):
                 querySelector:selector=>selector === "img" ? e.img : null,
                 click:()=>{}
             };
+            e.classList = {
+                contains:name=>classes.has(name),
+                add:name=>classes.add(name),
+                remove:name=>classes.delete(name)
+            };
             return e;
         }
         const elements = {};
@@ -210,7 +229,17 @@ class BrowserScenarios(unittest.TestCase):
         const menu = add("PanelUI-menu-button", {"aria-label":"Menu"});
         const menubar = add("toolbar-menubar");
         menubar.visible = false;
-        add("TabsToolbar");
+        const tabsToolbar = add("TabsToolbar");
+        const nav = add("nav-bar");
+        nav.width = 500;
+        nav.height = 35;
+        const urlbar = add("urlbar-container");
+        urlbar.width = 300;
+        urlbar.height = 20;
+        tabsToolbar.left = 0;
+        tabsToolbar.top = 35;
+        tabsToolbar.width = 800;
+        tabsToolbar.height = 35;
         const controls = makeEl({}, {display:"none"});
         const rail = add("panel-sidebar-select-box");
         const panelBox = add("panel-sidebar-box");
@@ -220,10 +249,51 @@ class BrowserScenarios(unittest.TestCase):
         const panels = add("tabbrowser-tabpanels", {}, {backgroundColor:"rgb(255, 255, 255)"});
         const inactiveContainer = makeEl({}, {backgroundColor:"rgba(0, 0, 0, 0)"});
         const container = makeEl({}, {backgroundColor:"rgb(32, 32, 32)"});
+        const innerBrowser = makeEl({});
+        const normalParent = makeEl({class:"browserSidebarContainer"});
+        container.parentElement = normalParent;
+        container.querySelector = selector=>selector === ".browserStack > browser" ? innerBrowser : null;
+        const setBorder = (el, radius, widths, overflow, shadow) => {
+            for (const side of ["top-left", "top-right", "bottom-right", "bottom-left"])
+                el.style["border-" + side + "-radius"] = radius;
+            for (const [side, width] of Object.entries(widths))
+                el.style["border-" + side + "-width"] = width;
+            if (overflow !== null) {
+                el.style["overflow-x"] = overflow;
+                el.style["overflow-y"] = overflow;
+            }
+            if (shadow !== null) el.style["box-shadow"] = shadow;
+        };
+        const applyRoundedGeometry = enabled => {
+            setBorder(container, enabled ? "15px" : "0px",
+                      {top:enabled ? "0px" : "0px", right:enabled ? "5px" : "0px",
+                       bottom:enabled ? "5px" : "0px", left:enabled ? "5px" : "0px"},
+                      enabled ? "clip" : "visible", enabled ? "none" : "0px 0px 4px rgb(0, 0, 0)");
+            setBorder(innerBrowser, enabled ? "10px" : "0px",
+                      {top:enabled ? "1px" : "0px", right:enabled ? "1px" : "0px",
+                       bottom:enabled ? "1px" : "0px", left:enabled ? "1px" : "0px"},
+                      null, null);
+        };
+        applyRoundedGeometry(false);
         for (const id of ["panel-sidebar-back", "panel-sidebar-forward", "panel-sidebar-reload",
                 "panel-sidebar-go-index", "panel-sidebar-float", "panel-sidebar-open-in-main-window",
                 "panel-sidebar-close"])
             add(id, {tooltiptext:id + " label", "aria-label":id + " label"});
+        const floatButton = elements["panel-sidebar-float"];
+        const setFloatText = floating => {
+            const text = floating ? "Dock panel" : "Float panel";
+            floatButton.attrs.tooltiptext = text;
+            floatButton.attrs["aria-label"] = text;
+        };
+        setFloatText(false);
+        floatButton.click = ()=>{
+            const floating = panelBox.attrs["data-floating"] === "true";
+            if (floating) panelBox.attrs["data-floating"] = "false";
+            else panelBox.attrs["data-floating"] = "true";
+            setFloatText(!floating);
+            syncPanelConfig();
+        };
+        syncPanelConfig();
         const doc = {
             readyState:"complete",
             getElementById:key=>elements[key] || null,
@@ -240,9 +310,16 @@ class BrowserScenarios(unittest.TestCase):
         tab.linkedBrowser = browserObj;
         tab.linkedPanel = "panel";
         tab.label = "";
-        const strip = makeEl({"aria-multiselectable":"true"});
+        const strip = makeEl({"aria-multiselectable":"true", closebuttons:"activetab"});
         strip.verticalMode = false;
+        elements["tabbrowser-tabs"] = strip;
         const g = {selectedTab:tab, selectedBrowser:browserObj, tabContainer:strip, tabs:[tab]};
+        g.addTabSplitView = splitTabs=>{
+            normalParent.classList.add("split-view-panel");
+            g.activeSplitView = {tabs:splitTabs};
+            syncDesign();
+            return g.activeSplitView;
+        };
         const intervals = [];
         const w = {
             closed:false, gBrowser:g, document:doc, browsingContext:{id:1},
@@ -256,15 +333,18 @@ class BrowserScenarios(unittest.TestCase):
         const types = {
             "floorp.panelSidebar.enabled":"bool", "sidebar.verticalTabs":"bool", "sidebar.revamp":"bool",
             "userChrome.theme.fully_dark":"bool", "floorp.design.configs":"string",
-            "floorp.panelSidebar.data":"string", "ui.systemUsesDarkTheme":"int"
+            "floorp.panelSidebar.data":"string", "floorp.panelSidebar.config":"string",
+            "ui.systemUsesDarkTheme":"int"
         };
         const values = {
             "floorp.panelSidebar.enabled":true, "sidebar.verticalTabs":false, "sidebar.revamp":true,
             "floorp.design.configs":JSON.stringify({
                 globalConfigs:{userInterface:"proton", faviconColor:false},
                 tabbar:{tabbarStyle:"horizontal", multiRowTabBar:{maxRowEnabled:true, maxRow:2}},
+                uiCustomization:{display:{deleteBrowserBorder:false}, chromeExtras:{clippedTabCloseButtonOnHover:false, hiddenTabCloseButton:false, tabbarOneLiner:false}, other:{keep:true}},
                 other:{keep:true}
             }),
+            "floorp.panelSidebar.config":JSON.stringify({overlay:false, position_start:true}),
             "floorp.panelSidebar.data":JSON.stringify({data:[
                 {id:"existing-panel", type:"static", url:"floorp//bookmarks", width:0}
             ]})
@@ -283,6 +363,55 @@ class BrowserScenarios(unittest.TestCase):
             };
             elements[row.id] = fixture;
         }
+        function syncPanelConfig() {
+            let config = {};
+            try { config = JSON.parse(values["floorp.panelSidebar.config"]); } catch {}
+            const floating = panelBox.attrs["data-floating"] === "true";
+            const overlay = config.overlay === true && !floating;
+            panelBox.attrs["data-overlay"] = overlay ? "true" : "false";
+            panelBox.style.backgroundColor = overlay || floating ? "rgb(32, 32, 32)" : "rgba(0, 0, 0, 0)";
+            panelBox.style.backgroundImage = "none";
+        }
+        const hoverLocks = new Set();
+        let closeButton = null, closeButtonOwner = null;
+        const syncChromeExtras = ()=>{
+            let design = {};
+            try { design = JSON.parse(values["floorp.design.configs"]); } catch {}
+            const enabled = design.uiCustomization?.chromeExtras?.clippedTabCloseButtonOnHover === true;
+            const oneLiner = design.uiCustomization?.chromeExtras?.tabbarOneLiner === true;
+            const extras = elements["floorp-chrome-extras"] || (elements["floorp-chrome-extras"] = makeEl({}));
+            const rules = [];
+            if (enabled) rules.push({selectorText:
+                '#TabsToolbar:not([multibar]) #tabbrowser-tabs[closebuttons="activetab"] .tab-close-button'});
+            if (oneLiner) rules.push({cssText:
+                ':root{--uc-oneliner-toolbar-reserve:240px;--uc-navbar-width:max(40vw, calc(275px + var(--uc-oneliner-toolbar-reserve)))}'});
+            extras.sheet = {cssRules:rules};
+            tabsToolbar.left = oneLiner ? 500 : 0;
+            tabsToolbar.top = oneLiner ? 0 : 35;
+            const eligible = strip.attrs.closebuttons === "activetab" && strip.attrs.orient !== "vertical" &&
+                !Object.hasOwn(strip.attrs, "movingtab") && !Object.hasOwn(strip.attrs, "floorp-icon-only-tabs") &&
+                !Object.hasOwn(elements.TabsToolbar.attrs, "multibar");
+            if (closeButton) {
+                closeButton.style.display = enabled && eligible ? "inline-flex" : "none";
+                closeButton.style.visibility = enabled && eligible && hoverLocks.has(closeButtonOwner) ? "visible" : "collapse";
+                closeButton.style.opacity = enabled && eligible && hoverLocks.has(closeButtonOwner) ? "1" : "0";
+            }
+        };
+        function syncDesign() {
+            let design;
+            try { design = JSON.parse(values["floorp.design.configs"]); } catch { return; }
+            const enabled = design.uiCustomization?.display?.deleteBrowserBorder === true;
+            if (enabled) {
+                if (!elements["floorp-DB"]) elements["floorp-DB"] = makeEl({});
+            } else delete elements["floorp-DB"];
+            applyRoundedGeometry(enabled && !normalParent.classList.contains("split-view-panel"));
+            syncChromeExtras();
+        }
+        function syncPrefs(key) {
+            if (key === "floorp.panelSidebar.data") syncFixture();
+            if (key === "floorp.panelSidebar.config") syncPanelConfig();
+            if (key === "floorp.design.configs") syncDesign();
+        }
         const prefs = {
             PREF_BOOL:32, PREF_STRING:128, PREF_INT:64,
             getPrefType:key=>Object.hasOwn(values,key) ?
@@ -292,7 +421,7 @@ class BrowserScenarios(unittest.TestCase):
             getStringPref:(key,fallback)=>Object.hasOwn(values,key) ? values[key] : fallback,
             setBoolPref:(key,value)=>{ values[key] = value; },
             setIntPref:(key,value)=>{ values[key] = value; },
-            setStringPref:(key,value)=>{ values[key] = value; syncFixture(); }
+            setStringPref:(key,value)=>{ values[key] = value; syncPrefs(key); }
         };
         const Services = {wm:{getEnumerator:()=>[w]}, prefs};
         const ChromeUtils = {importESModule:()=>({PrivateBrowsingUtils:{isWindowPrivate:win=>!!win.private}})};
@@ -302,12 +431,37 @@ class BrowserScenarios(unittest.TestCase):
         };
         const Cc = {"@mozilla.org/accessibilityService;1":{getService:()=>accessService}};
         const Ci = {nsIAccessibilityService:{}};
+        const noDragNewline = String.fromCharCode(10);
+        const noDragSource = noDragNewline + "scrollbar {" + noDragNewline +
+            "  -moz-window-dragging: no-drag !important;" + noDragNewline + "}" + noDragNewline;
+        const noDragUri = "data:text/css;charset=utf-8," + encodeURIComponent(noDragSource);
+        const noDragRule = {selectorText:"scrollbar", style:{
+            getPropertyValue:key=>key === "-moz-window-dragging" ? "no-drag" : "",
+            getPropertyPriority:key=>key === "-moz-window-dragging" ? "important" : ""
+        }};
+        const noDragSheet = {href:noDragUri, cssRules:[noDragRule]};
+        const inspectorSheets = [noDragSheet];
+        const InspectorUtils = {
+            getAllStyleSheets:()=>inspectorSheets,
+            addPseudoClassLock:(el, pseudo)=>{
+                assert.equal(pseudo, ":hover");
+                hoverLocks.add(el);
+                syncChromeExtras();
+            },
+            removePseudoClassLock:(el, pseudo)=>{
+                assert.equal(pseudo, ":hover");
+                hoverLocks.delete(el);
+                syncChromeExtras();
+            }
+        };
         function compile(source) {
-            return Function("window", "Services", "ChromeUtils", "Cc", "Ci", "return function(){"+source+"}")(
-                {wrappedJSObject:w}, Services, ChromeUtils, Cc, Ci);
+            return Function("window", "Services", "ChromeUtils", "Cc", "Ci", "InspectorUtils",
+                "return function(){"+source+"}")(
+                {wrappedJSObject:w}, Services, ChromeUtils, Cc, Ci, InspectorUtils);
         }
         const observe = compile(OBSERVE), act = compile(ACT);
         const read = op=>observe("first", "last", op);
+        syncChromeExtras();
 
         let state = read("inspect_window_controls");
         assert.equal(state.menubar, false);
@@ -369,6 +523,204 @@ class BrowserScenarios(unittest.TestCase):
         panelBox.style.backgroundColor = "rgb(255, 255, 255)";
         assert.equal(read("inspect_panel_chrome").panelTransparent, false);
         panelBox.style.backgroundColor = "rgba(0, 0, 0, 0)";
+        state = read("inspect_panel_chrome");
+        assert.equal(state.panelOverlay, false);
+        assert.equal(state.panelFloating, false);
+        assert.equal(state.panelOpaque, false);
+        assert.equal(Object.hasOwn(state, "floatLabelDynamic"), false);
+        delete elements["panel-sidebar-box"];
+        assert.deepEqual(read("inspect_panel_chrome"), {unsupported:true});
+        elements["panel-sidebar-box"] = panelBox;
+
+        assert.equal(act("panel_overlay_on"), true);
+        assert.equal(JSON.parse(values["floorp.panelSidebar.config"]).overlay, true);
+        assert.equal(JSON.parse(values["floorp.panelSidebar.config"]).position_start, true);
+        state = read("panel_overlay_on");
+        assert.equal(state.panelOverlay, true);
+        state = read("inspect_panel_chrome");
+        assert.equal(state.panelOverlay, true);
+        assert.equal(state.panelOpaque, true);
+        assert.equal(state.panelTransparent, false);
+        assert.equal(act("panel_overlay_off"), true);
+        state = read("panel_overlay_off");
+        assert.equal(state.panelOverlay, false);
+        assert.equal(read("inspect_panel_chrome").panelTransparent, true);
+
+        assert.equal(act("panel_float_on"), true);
+        state = read("panel_float_on");
+        assert.equal(state.panelFloating, true);
+        assert.equal(state.floatLabelDynamic, true);
+        state = read("inspect_panel_chrome");
+        assert.equal(state.labels, true);
+        assert.equal(state.panelOpaque, true);
+        assert.equal(state.panelTransparent, false);
+        assert.equal(act("panel_float_off"), true);
+        state = read("panel_float_off");
+        assert.equal(state.panelFloating, false);
+        assert.equal(state.floatLabelDynamic, true);
+        state = read("inspect_panel_chrome");
+        assert.equal(state.labels, true);
+        assert.equal(state.panelTransparent, true);
+        values["floorp.panelSidebar.config"] = "not-json";
+        assert.equal(act("panel_overlay_on"), false);
+        values["floorp.panelSidebar.config"] = JSON.stringify({overlay:false, position_start:true});
+
+        state = read("inspect_oneliner_layout");
+        assert.equal(state.oneLinerEnabled, false);
+        assert.equal(state.oneLinerRule, false);
+        assert.equal(state.oneLinerSameRow, false);
+        assert.equal(state.oneLinerOverlap, false);
+        assert.equal(state.urlbarVisible, true);
+        assert.equal(state.urlbarUsable, true);
+        assert.equal(act("oneliner_on"), true);
+        let oneLinerDesign = JSON.parse(values["floorp.design.configs"]);
+        assert.equal(oneLinerDesign.uiCustomization.chromeExtras.tabbarOneLiner, true);
+        assert.deepEqual(oneLinerDesign.uiCustomization.other, {keep:true});
+        state = read("oneliner_on");
+        assert.equal(state.oneLinerEnabled, true);
+        assert.equal(state.oneLinerRule, true);
+        state = read("inspect_oneliner_layout");
+        assert.equal(state.oneLinerSameRow, true);
+        assert.equal(state.oneLinerOverlap, false);
+        tabsToolbar.left = 0;
+        assert.equal(read("inspect_oneliner_layout").oneLinerOverlap, true);
+        tabsToolbar.left = 500;
+        urlbar.width = 100;
+        assert.equal(read("inspect_oneliner_layout").urlbarUsable, false);
+        urlbar.width = 300;
+        urlbar.style.opacity = "0";
+        state = read("inspect_oneliner_layout");
+        assert.equal(state.urlbarVisible, false);
+        assert.equal(state.urlbarUsable, false);
+        delete urlbar.style.opacity;
+        assert.equal(read("inspect_oneliner_layout").urlbarVisible, true);
+        elements["floorp-chrome-extras"].sheet = {cssRules:[{cssText:':root{--uc-navbar-width:40vw}'}]};
+        assert.equal(read("inspect_oneliner_layout").oneLinerRule, false);
+        syncChromeExtras();
+        assert.equal(read("inspect_oneliner_layout").oneLinerRule, true);
+        delete elements["floorp-chrome-extras"].sheet;
+        assert.equal(read("inspect_oneliner_layout").unsupported, true);
+        elements["floorp-chrome-extras"].sheet = {get cssRules() { throw new Error("denied"); }};
+        assert.equal(read("inspect_oneliner_layout").unsupported, true);
+        syncChromeExtras();
+        assert.equal(act("oneliner_off"), true);
+        state = read("oneliner_off");
+        assert.equal(state.oneLinerEnabled, false);
+        assert.equal(state.oneLinerRule, false);
+        assert.equal(read("inspect_oneliner_layout").oneLinerSameRow, false);
+
+        const pinnedTab = makeEl({selected:null, "aria-label":"Pinned"});
+        pinnedTab.pinned = true;
+        pinnedTab.linkedPanel = "pinned-panel";
+        const pinnedButton = makeEl({}, {display:"none", visibility:"collapse", opacity:"0"});
+        pinnedTab.querySelector = selector=>selector === ".tab-close-button" ? pinnedButton : null;
+        g.tabs.push(pinnedTab);
+        const backgroundTab = makeEl({selected:null, "aria-label":"Background"});
+        closeButton = makeEl({}, {display:"none", visibility:"collapse", opacity:"0"});
+        backgroundTab.querySelector = selector=>selector === ".tab-close-button" ? closeButton : null;
+        backgroundTab.pinned = false;
+        backgroundTab.linkedPanel = "background-panel";
+        closeButtonOwner = backgroundTab;
+        g.tabs.push(backgroundTab);
+        syncChromeExtras();
+        state = read("inspect_close_hover");
+        assert.equal(state.closeEnabled, false);
+        assert.equal(state.closeRule, false);
+        assert.equal(state.closeEligible, true);
+        assert.equal(state.closeTarget, true);
+        assert.equal(state.closeDisplay, false);
+        assert.equal(state.closeStable, null);
+        assert.equal(act("close_hover_on"), true);
+        const closeDesign = JSON.parse(values["floorp.design.configs"]);
+        assert.equal(closeDesign.uiCustomization.chromeExtras.clippedTabCloseButtonOnHover, true);
+        assert.equal(closeDesign.uiCustomization.chromeExtras.hiddenTabCloseButton, false);
+        assert.deepEqual(closeDesign.uiCustomization.other, {keep:true});
+        state = read("close_hover_on");
+        assert.equal(state.closeEnabled, true);
+        assert.equal(state.closeRule, true);
+        state = read("inspect_close_hover");
+        assert.equal(state.closeDisplay, true);
+        assert.equal(state.closeHidden, true);
+        assert.equal(state.closeShown, false);
+        assert.equal(act("close_hover_probe"), true);
+        assert.equal(hoverLocks.has(backgroundTab), true);
+        assert.equal(hoverLocks.has(pinnedTab), false);
+        assert.equal(hoverLocks.has(g.selectedTab), false);
+        state = read("close_hover_probe");
+        for (const key of ["closeEligible", "closeTarget", "closeDisplay", "closeShown",
+                "closeWithin", "closeStable"])
+            assert.equal(state[key], true, key);
+        closeButton.left = 20;
+        assert.equal(read("inspect_close_hover").closeWithin, false);
+        closeButton.left = 0;
+        backgroundTab.height = 30;
+        assert.equal(read("inspect_close_hover").closeStable, false);
+        backgroundTab.height = 10;
+        backgroundTab.top = 25;
+        assert.equal(read("inspect_close_hover").closeStable, false);
+        backgroundTab.top = 0;
+        assert.equal(read("inspect_close_hover").closeStable, true);
+        const probeSecondTab = makeEl({selected:null, "aria-label":"Second"});
+        const secondButton = makeEl({}, {display:"none", visibility:"collapse", opacity:"0"});
+        probeSecondTab.querySelector = selector=>selector === ".tab-close-button" ? secondButton : null;
+        probeSecondTab.pinned = false;
+        probeSecondTab.linkedPanel = "second-panel";
+        g.tabs.push(probeSecondTab);
+        backgroundTab.pinned = true;
+        assert.equal(act("close_hover_probe"), true);
+        assert.equal(hoverLocks.has(probeSecondTab), true);
+        assert.equal(hoverLocks.has(backgroundTab), false);
+        hoverLocks.clear();
+        syncChromeExtras();
+        backgroundTab.pinned = false;
+        g.tabs.splice(g.tabs.indexOf(probeSecondTab), 1);
+        delete w.__floorpQACloseProbe;
+        assert.equal(act("close_hover_probe"), true);
+        state = read("close_hover_probe");
+        assert.equal(state.closeShown, true);
+        assert.equal(act("close_hover_clear"), true);
+        assert.equal(hoverLocks.has(backgroundTab), false);
+        state = read("close_hover_clear");
+        assert.equal(state.closeTarget, true);
+        assert.equal(state.closeHidden, true);
+        assert.equal(state.closeShown, false);
+        assert.equal(state.closeStable, true);
+        g.tabs.splice(g.tabs.indexOf(backgroundTab), 1);
+        state = read("inspect_close_hover");
+        assert.equal(state.closeStable, null);
+        g.tabs.push(backgroundTab);
+        strip.attrs.orient = "vertical";
+        syncChromeExtras();
+        state = read("inspect_close_hover");
+        assert.equal(state.closeEligible, false);
+        assert.equal(state.closeDisplay, false);
+        delete strip.attrs.orient;
+        syncChromeExtras();
+        assert.equal(act("close_hover_off"), true);
+        state = read("close_hover_off");
+        assert.equal(state.closeEnabled, false);
+        assert.equal(state.closeRule, false);
+        g.tabs.splice(g.tabs.indexOf(backgroundTab), 1);
+        g.tabs.splice(g.tabs.indexOf(pinnedTab), 1);
+        closeButton = null;
+        closeButtonOwner = null;
+        delete w.__floorpQACloseProbe;
+
+        state = read("inspect_scrollbar_nodrag");
+        for (const key of ["sheetRegistered", "sheetUnique", "ruleBare", "ruleNoDrag"])
+            assert.equal(state[key], true, key);
+        inspectorSheets.push(noDragSheet);
+        state = read("inspect_scrollbar_nodrag");
+        assert.equal(state.sheetRegistered, true);
+        assert.equal(state.sheetUnique, false);
+        inspectorSheets.length = 0;
+        state = read("inspect_scrollbar_nodrag");
+        assert.equal(state.sheetRegistered, false);
+        assert.equal(state.sheetUnique, false);
+        inspectorSheets.push({href:noDragUri, get cssRules() { throw new Error("denied"); }});
+        assert.equal(read("inspect_scrollbar_nodrag").unsupported, true);
+        inspectorSheets.length = 0;
+        inspectorSheets.push(noDragSheet);
 
         assert.equal(act("tabbar_multirow"), true);
         let design = JSON.parse(values["floorp.design.configs"]);
@@ -390,6 +742,68 @@ class BrowserScenarios(unittest.TestCase):
         assert.equal(state.design, "lepton");
         assert.equal(state.fullyDark, true);
         assert.equal(state.pendingPaint, false);
+
+        state = read("inspect_rounded_page");
+        assert.equal(state.roundedEnabled, false);
+        assert.equal(state.sheetLoaded, false);
+        assert.equal(state.containerRounded, false);
+        assert.equal(state.legacyTransparent, false);
+        assert.equal(act("rounded_page_on"), true);
+        design = JSON.parse(values["floorp.design.configs"]);
+        assert.equal(design.uiCustomization.display.deleteBrowserBorder, true);
+        assert.deepEqual(design.uiCustomization.other, {keep:true});
+        assert.equal(design.globalConfigs.userInterface, "lepton");
+        assert.equal(design.tabbar.tabbarStyle, "multirow");
+        state = read("rounded_page_on");
+        assert.equal(state.roundedEnabled, true);
+        assert.equal(state.sheetLoaded, true);
+        tabbox.style.backgroundColor = "rgba(0, 0, 0, 0)";
+        panels.style.backgroundColor = "rgba(0, 0, 0, 0)";
+        state = read("inspect_rounded_page");
+        for (const key of ["roundedEnabled", "sheetLoaded", "containerRounded", "containerClipped",
+                "containerFramed", "containerShadowless", "innerRounded", "innerSeparated", "legacyTransparent"])
+            assert.equal(state[key], true, key);
+        assert.equal(state.splitView, false);
+        container.style["border-top-left-radius"] = "14px";
+        assert.equal(read("inspect_rounded_page").containerRounded, false);
+        container.style["overflow-x"] = "visible";
+        assert.equal(read("inspect_rounded_page").containerClipped, false);
+        container.style["border-right-width"] = "4px";
+        assert.equal(read("inspect_rounded_page").containerFramed, false);
+        container.style["box-shadow"] = "0px 0px 4px rgb(0, 0, 0)";
+        assert.equal(read("inspect_rounded_page").containerShadowless, false);
+        innerBrowser.style["border-top-left-radius"] = "9px";
+        assert.equal(read("inspect_rounded_page").innerRounded, false);
+        innerBrowser.style["border-top-width"] = "0px";
+        assert.equal(read("inspect_rounded_page").innerSeparated, false);
+        normalParent.classList.add("split-view-panel");
+        assert.equal(read("inspect_rounded_page").splitView, true);
+        normalParent.classList.remove("split-view-panel");
+        applyRoundedGeometry(true);
+        const secondTab = makeEl({selected:"", "aria-label":"Second"});
+        g.tabs.push(secondTab);
+        assert.equal(act("split_view_fixture"), true);
+        state = read("split_view_fixture");
+        assert.equal(state.splitView, true);
+        state = read("inspect_rounded_page");
+        assert.equal(state.splitView, true);
+        for (const key of ["containerRounded", "containerClipped", "containerFramed",
+                "containerShadowless", "innerRounded", "innerSeparated"])
+            assert.equal(state[key], false, key);
+        normalParent.classList.remove("split-view-panel");
+        delete g.activeSplitView;
+        g.tabs.pop();
+        applyRoundedGeometry(true);
+        assert.equal(act("rounded_page_off"), true);
+        state = read("rounded_page_off");
+        assert.equal(state.roundedEnabled, false);
+        assert.equal(state.sheetLoaded, false);
+        state = read("inspect_rounded_page");
+        for (const key of ["containerRounded", "containerClipped", "containerFramed",
+                "containerShadowless", "innerRounded", "innerSeparated"])
+            assert.equal(state[key], false, key);
+        tabbox.style.backgroundColor = "rgb(255, 255, 255)";
+        panels.style.backgroundColor = "rgb(255, 255, 255)";
 
         state = read("inspect_content_surface");
         assert.equal(state.tabboxTransparent, false);
