@@ -69,77 +69,67 @@ this route. No browser or device pass is inferred from these measurements.
 
 ### Pinned Daylight automation tests-only evidence
 
-A second machine-verifiable scope, `daylight-tests`, is intentionally narrow
-and not a global Daylight exemption. It admits either the exact reviewed
-31-file release-automation migration pinned in `_DAYLIGHT_AUTOMATION` — 21
-direct `.github/daylight` files plus the nested
-`fixtures/daylight-update-feed.json`, 4 workflows, 2 documents under `docs/`
-and 3 files under `tools/`, with a regression test asserting this count
-matches the pin table — or, after that migration is on protected main, a
-single complete modification of `.github/daylight/beta.json`. Mixed product,
-browser, Runtime, signing, QA-control, unknown, renamed, deleted, duplicate,
-truncated, incomplete or non-regular-file changes never qualify, and pin
-membership never approves code. Patches are bounded at 256 KiB across the
-migration and 8 KiB/80 lines for a Beta lock; larger inputs use the normal
-policy.
+`daylight-tests` is narrow, not a global Daylight exemption. It admits only
+the exact reviewed 33-file release-automation migration pinned in
+`_DAYLIGHT_AUTOMATION` (23 direct `.github/daylight` files, nested
+`fixtures/daylight-update-feed.json`, 4 workflows, 2 `docs/` documents and 3
+`tools/` files, with a regression test asserting the count) or, after that
+migration reaches protected main, one complete modification of
+`.github/daylight/beta.json`. Mixed product, browser, Runtime, signing,
+QA-control, unknown, renamed, deleted, duplicate, truncated, incomplete or
+non-regular-file changes never qualify; pin membership never approves code.
+Limits are 256 KiB across migration patches and 8 KiB/80 lines for a Beta
+lock; larger inputs use normal policy.
 
-The protected controller compares every migration path with the immutable
-base and head Git blob IDs and modes, and never executes, interprets or
-trusts candidate content in the privileged controller. Mira must
-independently review the complete migration and sign the exact design; the
-`AUTOMATION` scope states only that deterministic automation tests, not
-browser or device cases, are the applicable measurement. For these two scopes
-the reviewed exception substitutes those deterministic tests for the Agentic
-common browser and device observations: no browser or device pass is claimed,
-regular platform CI and signing are unchanged, and the policy behavior itself
-is covered by the Python suites rather than new `_qa` cases. Human,
-implementation-PR, release and remaining maintainer review stay mandatory,
-and the evidence does not approve Daylight for release or prove update
-correctness beyond the tests that ran. A repeated delivery reuses a signed
-`AUTOMATION` receipt only while its machine design, including the protocol,
-still matches the recovered comparison and current description; anything
-stale, malformed or wrong-protocol is never reused.
+The controller compares every path with immutable base/head Git blob IDs and
+modes; it never executes, interprets or trusts candidate content. Mira must
+independently review the complete migration and sign the exact design.
+`AUTOMATION` means deterministic automation tests, not browser or device
+cases, measure the change. Only for these scopes do those tests replace common
+browser and device observations. No browser or device pass is claimed,
+platform CI and signing are unchanged, and Python suites rather than new `_qa`
+cases cover the policy. Human, implementation-PR, release and remaining
+maintainer review stay mandatory. The evidence does not approve Daylight for
+release or prove update correctness beyond the tests that ran. Signed
+`AUTOMATION` receipts are reused only while their machine design and protocol
+match the recovered comparison and current description; stale, malformed or
+wrong-protocol evidence is never reused.
 
-The pin table was generated directly from Git objects
+The pins were generated directly from Git objects
 `6bbe0046f654465207e52dabd9950d92a017618c` and
-`b21b1c53a6c8e43515cd73753272371af6aa4c84`; no synthetic snapshot or copied
+`46965e63f9ee7aa487bd1ccaf6d527c77ee4ce42`; no synthetic snapshot or copied
 worktree is evidence. If the implementation head moves before publication,
-regenerate the table from the final merge base and head with
+regenerate them from the final merge base and head with
 `python3 tools/agentic_qa/daylight_scope.py print-automation-pins <base> <head>`
 and update the fingerprint assertion in `test_mira_worker.py` in the same
-reviewed edit; the helper validates the exact comparison, rejects any
-substitution and never edits the repository.
+reviewed edit. The helper validates the exact comparison, rejects substitution
+and never edits the repository.
 
-One patch-syntax exception is pinned exactly: the nested fixture is one
-4808-byte JSON line without a trailing newline, so its patch ends with the
-literal
-`\ No newline at end of file` sentinel that strict completeness rejects
-everywhere else. The controller accepts it only for this exact path and
-status, one addition, zero deletions, the exact hunk `@@ -0,0 +1 @@`, the
-sentinel as sole final line, and the added line hashing as a Git blob object
-to the pinned blob. No marker is stripped and no partial or
-reconstructed patch is ever accepted.
+The sole patch-syntax exception is exact: the nested fixture is one 4808-byte
+JSON line without a trailing newline, so its patch ends with the literal
+`\ No newline at end of file` sentinel rejected everywhere else. Acceptance
+requires the exact path and status, one addition, zero deletions, hunk
+`@@ -0,0 +1 @@`, the sentinel as sole final line, and the added line hashing
+as a Git blob object to the pinned blob. No marker is stripped and no partial
+or reconstructed patch is accepted.
 
-CI evidence is bounded and event-exact: a successful pinned-workflow run with
-genuine `pull_request` or `merge_group` event, exact repository, head or
-queue SHA, branch, PR association and attempt, exactly the `check` and
-`beta-review` jobs with every step successful, plus the protected colocated
-smoke job's successful `Run host tool tests` step from the same verified
-integration tree. `workflow_dispatch` is not `pull_request` evidence; a token-created
-Beta proposal or stale-base run stays blocked. Because the pinned workflow
-can finish after the
-colocated integration, initial preparation and the queue check wait for that
-same fully validated pending run on a monotonic deadline of 720 seconds, or
-240 inside the merge-queue job; anything late, replaced, failed, absent,
-mismatched, ambiguous or older fails closed, and revalidating completed
-stored proof never waits. The shared offline infrastructure
-measurement and byte-identical probe runner still apply.
+CI evidence requires a successful pinned-workflow run with genuine
+`pull_request` or `merge_group` event, exact repository, head or queue SHA,
+branch, PR association and attempt, exactly the `check` and `beta-review`
+jobs with every step successful, plus the protected colocated smoke job's
+successful `Run host tool tests` step from the same verified integration tree.
+`workflow_dispatch` is not `pull_request` evidence; token-created Beta
+proposals and stale-base runs stay blocked. Initial preparation and the queue
+check wait for the same fully validated pending run on a monotonic deadline of
+720 seconds, or 240 inside the merge-queue job. Anything late, replaced,
+failed, absent, mismatched, ambiguous or older fails closed; revalidating
+completed stored proof never waits. Shared offline infrastructure measurement
+and the byte-identical probe runner still apply.
 
-For a future standalone Beta lock update, the reviewed
-`daylight-os-tests.yml` blob must already be present unchanged on both sides
-of the PR, the only standalone dynamic-input shape accepted. The lock
-contents remain untrusted inputs reviewed by Mira and tested by the pinned
-workflow, never instructions to the controller.
+For a future standalone Beta lock, the reviewed `daylight-os-tests.yml` blob
+must be unchanged on both sides, the only standalone dynamic input accepted.
+The lock remains an untrusted input reviewed by Mira and tested by the pinned
+workflow, never controller instructions.
 
 Each new PR head starts a fresh comparison. The design service proposes tests
 for the change, Mira challenges the plan, and packaged Floorp runs both the

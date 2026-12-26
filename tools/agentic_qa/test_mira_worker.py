@@ -47,6 +47,33 @@ def actual_no_newline_fixture_patch():
     return zlib.decompress(base64.b64decode(encoded)).decode()
 
 
+def automation_rows():
+    import daylight_scope as day
+    rows = []
+    for path, (status, _base_mode, _base, _head_mode, _head) in day._DAYLIGHT_AUTOMATION.items():
+        if path == ".github/daylight/fixtures/daylight-update-feed.json":
+            rows.append(dict(filename=path, status="added", additions=1, deletions=0, changes=1,
+                             sha="0beb8f60c034dab42a83f35c722eafd129810ebe",
+                             patch=actual_no_newline_fixture_patch()))
+        elif status == "added":
+            rows.append(dict(filename=path, status="added", additions=1, deletions=0,
+                             patch="@@ -0,0 +1 @@\n+new"))
+        else:
+            rows.append(dict(filename=path, status="modified", additions=1, deletions=1,
+                             patch="@@ -1 +1 @@\n-old\n+new"))
+    return rows
+
+
+def automation_trees():
+    import daylight_scope as day
+    base, head = dict(tree=[], truncated=False), dict(tree=[], truncated=False)
+    for path, (_status, base_mode, base_blob, head_mode, head_blob) in day._DAYLIGHT_AUTOMATION.items():
+        if base_blob:
+            base["tree"].append(dict(path=path, mode=base_mode, type="blob", sha=base_blob))
+        head["tree"].append(dict(path=path, mode=head_mode, type="blob", sha=head_blob))
+    return base, head
+
+
 class DesignFailureTest(unittest.TestCase):
     def test_only_known_design_failures_are_disclosed(self):
         for reason in ("design-unexpressible", "design-invalid-diff-anchor", "design-coverage",
@@ -699,37 +726,14 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(schema.offline_plan(rows + [dict(rows[0], filename=path)]))
             self.assertIsNone(schema.offline_plan([rows[0], rows[1], rows[1]]))
 
-    def automation_rows(self):
-        import daylight_scope as day
-        rows = []
-        for path, (status, _base_mode, _base, _head_mode, _head) in day._DAYLIGHT_AUTOMATION.items():
-            if path == ".github/daylight/fixtures/daylight-update-feed.json":
-                rows.append(self.real_no_newline_fixture_row())
-            elif status == "added":
-                rows.append(dict(filename=path, status="added", additions=1, deletions=0,
-                                 patch="@@ -0,0 +1 @@\n+new"))
-            else:
-                rows.append(dict(filename=path, status="modified", additions=1, deletions=1,
-                                 patch="@@ -1 +1 @@\n-old\n+new"))
-        return rows
-
-    def automation_trees(self):
-        import daylight_scope as day
-        base, head = dict(tree=[], truncated=False), dict(tree=[], truncated=False)
-        for path, (_status, base_mode, base_blob, head_mode, head_blob) in day._DAYLIGHT_AUTOMATION.items():
-            if base_blob:
-                base["tree"].append(dict(path=path, mode=base_mode, type="blob", sha=base_blob))
-            head["tree"].append(dict(path=path, mode=head_mode, type="blob", sha=head_blob))
-        return base, head
-
     def test_daylight_automation_pin_inventory_is_closed_and_regular(self):
         import hashlib
         import json
         import daylight_scope as day
-        self.assertEqual(len(day._DAYLIGHT_AUTOMATION), 31)
+        self.assertEqual(len(day._DAYLIGHT_AUTOMATION), 33)
         encoded = json.dumps(day._DAYLIGHT_AUTOMATION, sort_keys=True, separators=(",", ":")).encode()
         self.assertEqual(hashlib.sha256(encoded).hexdigest(),
-                         "815fadf02ff736b3e7c12d06f676baf3f7e1fe9fc70f3881ab70d090812565e7")
+                         "7fa6559aa1f4ec3fa08c0acced9cfba013b1038d934c20284e8e49f8506c6c0a")
         import re
         readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
         count = re.search(r"(\d+)-file release-automation migration", readme)
@@ -754,7 +758,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
     def test_daylight_automation_protocol_requires_exact_complete_migration(self):
         import daylight_scope as day
         import design_schema as schema
-        rows = self.automation_rows()
+        rows = automation_rows()
         plan = dict(scope="daylight-tests", protocol="migration", infrastructure=list(schema.INFRASTRUCTURE))
         self.assertEqual(schema.offline_plan(rows[::-1]), plan)
         self.assertEqual(day.automation_protocol(rows), "migration")
@@ -762,7 +766,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertIn("cryptographically pinned Daylight automation migration", policy)
         self.assertIn("citations, execution, final, format", policy)
         self.assertIn("signed_scope, stale", policy)
-        base, head = self.automation_trees()
+        base, head = automation_trees()
         self.assertTrue(day.automation_tree_valid("migration", rows, base, head))
         for index, row in enumerate(rows):
             others = rows[:index] + rows[index + 1:]
@@ -779,7 +783,9 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(schema.offline_plan(altered), (row["filename"], edit))
         self.assertIsNone(schema.offline_plan(rows + [dict(rows[0], filename="browser-features/ui.ts")]))
         self.assertIsNone(schema.offline_plan(rows + [rows[0]]))
-
+        old = [row for row in rows if not row["filename"].endswith(("check.py", "test_admission.py"))]
+        self.assertIsNone(schema.offline_plan(old))
+        self.assertFalse(day.automation_tree_valid("migration", old, base, head))
 
     def real_no_newline_fixture_row(self):
         return dict(filename=".github/daylight/fixtures/daylight-update-feed.json",
@@ -792,7 +798,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         import design_schema as schema
         fixture = self.real_no_newline_fixture_row()
         rows = [fixture if row["filename"] == fixture["filename"] else row
-                for row in self.automation_rows()]
+                for row in automation_rows()]
         self.assertEqual(len(fixture["patch"]), 4851)
         self.assertTrue(fixture["patch"].endswith("\n\\ No newline at end of file"))
         self.assertFalse(day._complete(fixture, scan=False, product=True))
@@ -801,7 +807,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         plan = schema.offline_plan(rows[::-1])
         self.assertEqual(plan["protocol"], "migration")
         schema.validate_design(plan, rows)
-        base, head = self.automation_trees()
+        base, head = automation_trees()
         self.assertTrue(day.automation_tree_valid("migration", rows, base, head))
 
         sentinel = "\n\\ No newline at end of file"
@@ -845,8 +851,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
 
     def test_daylight_automation_tree_pins_reject_substitution_and_bad_modes(self):
         import daylight_scope as day
-        rows = self.automation_rows()
-        base, head = self.automation_trees()
+        rows = automation_rows()
+        base, head = automation_trees()
         path = ".github/workflows/daylight-os-tests.yml"
         head_node = next(node for node in head["tree"] if node["path"] == path)
         base_node = next(node for node in base["tree"] if node["path"] == path)
@@ -986,7 +992,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
 
     async def test_daylight_reviewer_prompt_does_not_claim_device_unaffectedness(self):
         import design_schema
-        rows = self.automation_rows()
+        rows = automation_rows()
         proposal = design_schema.offline_plan(rows)
         llm = AsyncMock()
         reviewed = [f"1.{index}" for index in range(1, len(rows) + 1)]
@@ -1004,7 +1010,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
     async def test_signed_daylight_automation_scope_uses_honest_automation_marker(self):
         beta = dict(filename=".github/daylight/beta.json", status="modified", additions=1,
                     deletions=1, patch="@@ -1 +1 @@\n-old\n+new")
-        for rows, protocol in ((self.automation_rows(), "migration"), ([beta], "beta-update")):
+        for rows, protocol in ((automation_rows(), "migration"), ([beta], "beta-update")):
             self.rows.clear()
             self.files = rows
             self.pr.update(changed_files=len(rows), additions=sum(r["additions"] for r in rows),

@@ -533,31 +533,9 @@ class Controller(unittest.TestCase):
                                           dict(run=123, attempt=2, tree="f" * 40, artifact=0),
                                           event="merge_group", queue_sha=queue, queue_branch=branch)
 
-    def daylight_migration_rows(self):
-        rows = []
-        for path, (status, _base_mode, _base, _head_mode, _head) in ci.daylight_scope._DAYLIGHT_AUTOMATION.items():
-            if path == ".github/daylight/fixtures/daylight-update-feed.json":
-                from test_mira_worker import actual_no_newline_fixture_patch
-                rows.append(dict(filename=path, status="added", additions=1, deletions=0, changes=1,
-                                 patch=actual_no_newline_fixture_patch()))
-            elif status == "added":
-                rows.append(dict(filename=path, status="added", additions=1, deletions=0,
-                                 patch="@@ -0,0 +1 @@\n+new"))
-            else:
-                rows.append(dict(filename=path, status="modified", additions=1, deletions=1,
-                                 patch="@@ -1 +1 @@\n-old\n+new"))
-        return rows
-
-    def daylight_migration_trees(self):
-        base_nodes, head_nodes = [], []
-        for path, (_status, base_mode, base_blob, head_mode, head_blob) in ci.daylight_scope._DAYLIGHT_AUTOMATION.items():
-            if base_blob:
-                base_nodes.append(dict(path=path, mode=base_mode, type="blob", sha=base_blob))
-            head_nodes.append(dict(path=path, mode=head_mode, type="blob", sha=head_blob))
-        return base_nodes, head_nodes
-
     def test_daylight_migration_requires_exact_pins_scope_marker_and_test_evidence(self):
-        self.changes = self.daylight_migration_rows()
+        from test_mira_worker import automation_rows, automation_trees
+        self.changes = automation_rows()
         self.pr.pr.update(changed_files=len(self.changes),
                           additions=sum(row["additions"] for row in self.changes),
                           deletions=sum(row["deletions"] for row in self.changes))
@@ -567,7 +545,7 @@ class Controller(unittest.TestCase):
         automation = dict(schema=1, workflow=".github/workflows/daylight-os-tests.yml", event="pull_request",
                           run=456, attempt=1, tree="f" * 40, jobs={"check": 501, "beta-review": 502},
                           host=dict(run=123, attempt=1, tree="f" * 40, job=301, step=7))
-        base_nodes, head_nodes = self.daylight_migration_trees()
+        base_nodes, head_nodes = (tree["tree"] for tree in automation_trees())
         original_get = self.get
         def get(endpoint):
             if endpoint == f"git/trees/{MAIN}?recursive=1":
