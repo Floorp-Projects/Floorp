@@ -115,6 +115,8 @@ def build(metadata, tag, root):
     versions = {row["machineVersion"] for row in rows.values()}
     require(len(versions) == 1 and "v" + next(iter(versions)) == tag,
             "All platforms must use the same Daylight version as the tag")
+    require(len({row["geckoVersion"] for row in rows.values()}) == 1,
+            "All platforms must use the same Gecko version")
     endpoints = {}
     for target, (asset, paths) in TARGETS.items():
         path = Path(root) / asset
@@ -223,6 +225,7 @@ def validate(feed):
     require(type(feed["endpoints"]) is dict and set(feed["endpoints"]) == set(ENDPOINTS),
             "Daylight feed must cover exactly the verified endpoint set")
     version = feed["tag"][1:]
+    offers = {}
     for path, entry in feed["endpoints"].items():
         require(type(entry) is dict and set(entry) == {"target", "asset", "version", "xml", "sha256"},
                 f"Invalid endpoint record for {path}")
@@ -247,4 +250,10 @@ def validate(feed):
         except (TypeError, ValueError):
             valid = False
         require(bool(offer and valid), f"Endpoint XML mismatch for {path}")
+        offers[path] = offer
+    require(len({offer["appVersion"] for offer in offers.values()}) == 1,
+            "Inconsistent per-platform Gecko version")
+    mac_paths = TARGETS["mac"][1]
+    require(len({feed["endpoints"][path]["xml"] for path in mac_paths}) == 1,
+            "Mismatched macOS universal endpoint data")
     return feed

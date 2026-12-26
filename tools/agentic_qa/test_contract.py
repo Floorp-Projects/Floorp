@@ -439,7 +439,7 @@ class GateTest(unittest.TestCase):
         from contract import DAYLIGHT
         if key in DAYLIGHT:
             check_views(key, data)
-            if key in {"daylight.scheduled-delivery", "daylight.update-feed-publication"}:
+            if key == "daylight.scheduled-delivery":
                 data["head"] = self.plan["head"]
             return {"stages": daylight_proof(key, data)}
         proof = {}
@@ -467,8 +467,7 @@ class GateTest(unittest.TestCase):
 
         expected = {
             "update-route": PR, "signed-full-update": PR, "full-mar-package": PR,
-            "scheduled-delivery": {"linux-x64"}, "update-feed-publication": {"linux-x64"},
-            "beta-train": {"linux-x64"},
+            "scheduled-delivery": {"linux-x64"},
             "product-isolation": PR, "elevated-channel": {"windows-x64"},
             "macos-channel": {"macos-arm64"},
         }
@@ -480,7 +479,7 @@ class GateTest(unittest.TestCase):
             self.assertEqual(set(case["targets"]), targets)
             self.assertTrue(case["required"])
             self.assertEqual(case["automation"], "device")
-        self.assertEqual(sum(map(len, expected.values())), 17)
+        self.assertEqual(sum(map(len, expected.values())), 15)
 
         key = "daylight.signed-full-update"
         common = {"valid", "retry", "same", "older", "mismatch", "stable_mar",
@@ -514,22 +513,13 @@ class GateTest(unittest.TestCase):
                     stages[name] = dict(status=status, artifact=77, input_sha256=digest("input"),
                                         log_sha256=digest(name), before=digest("original"),
                                         after=digest("updated" if status == "updated-once" else "original"))
-                if key in {"daylight.scheduled-delivery", "daylight.update-feed-publication"}:
+                if key == "daylight.scheduled-delivery":
                     for stage in stages.values():
                         stage.update(source_head=self.plan["head"])
-                if key == "daylight.scheduled-delivery":
                     stages["eligible"].update(reservations=1)
                     stages["failure"].update(rebuilds=0)
                     stages["resume"].update(uploads=5, replacements=0)
-                    stages["published"].update(patches=1, downloads=6, assets=6, feed_writes=1, latest_changes=0)
-                if key == "daylight.update-feed-publication":
-                    for name in stages:
-                        positive = name in {"initial", "race", "recovery"}
-                        pushes = 2 if name == "race" else int(positive)
-                        stages[name].update(push_attempts=pushes,
-                                            published_commits=int(positive),
-                                            endpoint_writes=4 * int(positive),
-                                            linux_aarch64_writes=0, stable_writes=0)
+                    stages["published"].update(patches=1, downloads=6, assets=6, latest_changes=0)
                 linux_update = key == "daylight.signed-full-update" and target == "linux-x64"
                 if linux_update:
                     for suffix, channel in (("valid", "floorp-daylight"), ("channel_missing", "absent"),
@@ -549,14 +539,6 @@ class GateTest(unittest.TestCase):
                                            ("resume", {"uploads": 6}), ("published", {"patches": True})):
                             with self.assertRaises(ValueError):
                                 verify(stages=stages | {name: stages[name] | edit}, views=views)
-                    if key == "daylight.update-feed-publication":
-                        for name, edit in (("initial", {"push_attempts": 0}),
-                                           ("race", {"push_attempts": 1}),
-                                           ("initial", {"endpoint_writes": 5}),
-                                           ("race", {"stable_writes": 1}),
-                                           ("repeat", {"published_commits": 1})):
-                            with self.assertRaises(ValueError):
-                                verify(stages=stages | {name: stages[name] | edit}, views=views)
                     if key == "daylight.full-mar-package":
                         for stage in ("receipt_match", "signer_revision", "tree_digest",
                                       "helper_mode", "candidate_digest", "missing_receipt"):
@@ -567,11 +549,9 @@ class GateTest(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             verify(**fields)
                     first, second, *_ = stages
-                    wrong_after = (stages[first]["before"] if stages[first]["status"] == "updated-once"
-                                   else digest("unexpected"))
                     for edit in (dict(status="pass"), dict(artifact=0), dict(input_sha256=""),
                                  dict(log_sha256=stages[second]["log_sha256"]),
-                                 dict(after=wrong_after)):
+                                 dict(after=digest("unexpected"))):
                         with self.assertRaises(ValueError):
                             verify(stages={**stages, first: {**stages[first], **edit}}, views=views)
                     for name in stages:

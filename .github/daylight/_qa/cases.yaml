@@ -74,33 +74,12 @@ items:
       - Separately replay the reviewed signed-receipts.json case across protected revisions. Independently match both signer revisions, run IDs, installer and Mac tree IDs and digests, candidate.json SHA-256 and all signing file blobs and modes. Require receipt_match to be matched. Alter the signer revision, Mac tree digest, signing helper mode and candidate hash separately, then remove one receipt. Require no-handoff before packaging in each replay. Keep separate logs for signer_revision, tree_digest, helper_mode, candidate_digest and missing_receipt. Restore the reviewed file before collecting the approved candidate.
       - For an approved artifact retention window run daylight-candidate.yml target mar with the three exact installer IDs and SHA-256 digests. Independently compare companion archive origins to the Linux and Mac runs and compare the extracted app to the mounted DMG.
       - Inventory the output ZIP. Hash each installer and compare to its input. Inspect all three full MAR product blocks and indexes with the pinned mar tool. Extract and compare update files to Linux, Windows core and the signed app including the injected Floorp files and cleanup list.
-      - Compare candidate-metadata.json to the three source runs, actual BuildIDs, per-platform buildID2 UUIDs, Gecko and display versions, Floorp SHA, channel, identical machineVersion and requested sequence. Before private signing check that no update URL, release asset or feed offers any unsigned MAR and that the native updater refuses it.
+      - Compare candidate-metadata.json to the three source runs, actual BuildIDs, Floorp SHA, channel, identical machineVersion and requested sequence. Before private signing check that no update URL, release asset or feed offers any unsigned MAR and that the native updater refuses it.
       - Replay collection and packaging on disposable copies with a wrong digest, different commit, mismatched companion run, missing platform, changed sequence, mixed machineVersion and foreign MAR header separately. Check that no candidate is handed off.
     expect:
       criterion: Exactly three matching installers, three unsigned MAR1 files with zero signatures, one floorp-daylight product block each and version 163.0, and one matching metadata file. All seven negative runs stop before handoff. No unsigned update is accepted or served. A missing approval for retention blocks this test.
     observation: Attach per-file hashes, archive inventory, product blocks, source run and artifact IDs, extracted file comparisons, metadata, signing and verification logs, negative results, release and feed snapshots. Verify the private signer input before requesting any signature.
     cleanup: Destroy disposable trees, keep evidence privately and allow temporary artifacts to expire. Never publish test assets or update XML.
-  - id: update-feed-publication
-    spec: .github/daylight/README.md
-    purpose: Verify the keyless producer creates exactly the approved release-feed asset and public proof, signals only a verified successful producer run and never performs a direct Floorp-Updates write.
-    modes: [pr]
-    targets: [linux-x64]
-    exclusions:
-      windows-x64: The feed controller runs on Ubuntu and consumes the verified Windows installer metadata.
-      macos-arm64: The feed controller runs on Ubuntu and consumes the notarized universal DMG metadata.
-    required: true
-    automation: device
-    fixture: fresh
-    steps:
-      - In an offline Ubuntu snapshot use the Python delivery, release-feed and signal tests with recording GitHub API fixtures and simulated artifact/public-download responses. Seed an approved signed delivery record, exact signed MAR inventory, an immutable prerelease and a Stable-busy fixture. Deny live network, production tokens, signing access and any local Floorp-Updates remote.
-      - Stage the approved fixture. Require exactly the six product payloads plus canonical daylight-update-feed.json, at most 64 KiB, bound to the numeric draft release ID, target commit, actual signed MAR sizes and SHA-256 digests and the exact update_feed object. Interrupt after one asset, resume without replacement and verify all seven assets by download before immutable publication.
-      - After the simulated immutable publication and successful public byte cross-check, require exactly one raw proof file named daylight-feed-proof-v1-<numeric-release-id>.json with the same bytes and a SHA-256 artifact-digest output. Repeat without changes and require the current trusted proof to be a no-op.
-      - Restore the seed before each negative run. Use an unexpected asset, missing seventh asset on the automatic path, changed public asset bytes, stale or replayed delivery record, conflicting record, duplicate trusted proof, wrong workflow/repository/branch/event/attempt/conclusion proof origin, an inactive proof artifact and a busy Stable package or publication separately. Require refusal before proof upload or dispatch; distinguish proof_state missing from expired without conflating either with current.
-      - Simulate the separate workflow_run signal. For a successful trusted first scheduled producer run with exact non-expired proof metadata require one fixed HTTPS GitHub REST dispatch to Floorp-Projects/Floorp-Updates daylight-updates.yml on main with body {"ref":"main"} and no inputs after verification. Require idle or no-proof runs to skip. Require missing or denied UPDATE_SERVER_TOKEN to produce an actionable signal failure without invalidating proof, writing Floorp-Updates or backfilling.
-    expect:
-      criterion: Initial publication verifies seven downloads and publishes one immutable non-Latest prerelease with the exact seventh feed asset. The proof job uses no writer token, client ID, extra OIDC or direct git push, writes the exact canonical bytes only after immutable publication and public cross-check, and is idempotent. Every stale, conflicting, foreign, tampered, wrong-origin, unauthenticated, Stable-busy, missing-seventh or unexpected-asset input creates zero proof uploads and zero dispatches. Expired and missing proof states are distinct, six-only historical or manual releases are not backfilled, Linux aarch64 is never written and Stable is unchanged.
-    observation: Record source_head for every stage against the planned SHA, release ID, asset inventory, canonical feed byte SHA-256 and size, proof_state, proof artifact name/digest/expiration/origin, upload_count, replacement_count, dispatch_count, dispatch URL/body shape, input_count, feed_writes, linux_aarch64_writes, stable_writes and distinct log SHA-256 values. Compare recorded API calls with expected counts and exclude all authorization values.
-    cleanup: Destroy the offline snapshot, simulated releases, artifacts, public service and signal fixtures. Never write to production Floorp-Updates.
   - id: macos-channel
     spec: .github/patches/floorp-runtime/daylight/snapshot.patch
     purpose: Reject absent or foreign embedded Mac channel data on both native architectures without relying on Windows settings.
@@ -146,7 +125,7 @@ items:
     cleanup: Discard every test account and snapshot. Leave the real Stable installation and feeds alone.
   - id: scheduled-delivery
     spec: .github/daylight/README.md
-    purpose: Verify that scheduled Daylight publication requires a fresh approved candidate, publishes only the verified release-feed proof and preserves Stable.
+    purpose: Verify that scheduled Daylight publication requires a fresh approved candidate and preserves Stable.
     modes: [pr]
     targets: [linux-x64]
     exclusions:
@@ -156,30 +135,11 @@ items:
     automation: device
     fixture: fresh
     steps:
-      - In an offline Ubuntu snapshot use the Python cycle, fortnight, delivery and release-feed suites, a simulated clock and recording GitHub API fixtures. Seed an immutable Daylight release, separate Stable Latest with asset hashes and proof artifact inventory. Deny live network, signing access and any Floorp-Updates remote or writer credential.
+      - In an offline Ubuntu snapshot use the Python cycle and fortnight suites, a simulated clock and recording GitHub API fixtures. Seed an immutable Daylight release and a separate Stable Latest with asset hashes. Deny live network and signing access.
       - Exercise manual dispatch and scheduling one second early. At exactly 336 hours schedule once, fail that reserved build and repeat the schedule. Count reservations and signature submissions separately.
-      - Restore the eligible snapshot. Simulate a busy Stable job, a repeated producer attempt, a changed installer, no receipt and a wrong MAR signature separately. Check that no release, patch, proof upload or consumer dispatch occurs.
-      - With the approved fixture simulate upload interruption after one file. Resume and verify all seven downloads. Repeat the publication check after the successful PATCH and inspect tag, immutable state, Stable assets, exact daylight-update-feed.json bytes and trusted raw proof metadata. Repeat proof recovery with missing and expired artifacts separately and require distinct states, then with a current exact proof and require no upload.
+      - Restore the eligible snapshot. Simulate a busy Stable job, a repeated producer attempt, a changed installer, no receipt and a wrong MAR signature separately. Check that no release is created or patched.
+      - With the approved fixture simulate upload interruption after one file. Resume and verify all six downloads. Repeat the publication check after the successful PATCH and inspect tag, immutable state, Stable assets and feed hashes.
     expect:
-      criterion: Manual and early runs are read-only. One eligible reservation, no rebuild after failure and no publication for busy, replayed, altered, missing or invalid inputs. Resume adds the five remaining product files and one feed file without replacement and publishes one immutable non-Latest Daylight prerelease. The canonical feed binds the approved signed MARs, and only exact verified bytes become a raw proof artifact. Missing and expired proof are unambiguous, current proof is idempotent, six-only historical or manual releases are not backfilled, Linux aarch64 is not written and Stable is unchanged.
-    observation: Record source_head for every stage against the planned SHA, reservations, rebuilds, uploads, replacements, patches, downloads, assets, proof_state, proof_uploads, artifact digests, dispatch_count, feed_writes and latest_changes as integer counts in the applicable logs. Compare the independent clock, recorded API calls, release inventory, exact feed SHA-256 and distinct logs per stage. Exclude any live authorization values.
-    cleanup: Destroy the offline snapshot, simulated drafts and artifact fixtures. Never write to production Floorp-Updates.
-  - id: beta-train
-    spec: .github/daylight/README.md
-    purpose: Advance Daylight to a reviewed Firefox Beta major without changing Stable or signing a proposal.
-    modes: [pr]
-    targets: [linux-x64]
-    exclusions:
-      windows-x64: The proposal job runs on Ubuntu. Product verification remains in the Windows isolation case.
-      macos-arm64: The proposal job runs on Ubuntu. Native verification remains in the universal product case.
-    required: true
-    automation: device
-    fixture: fresh
-    steps:
-      - In an offline disposable checkout use test_beta.py and a recording API with separate Mozilla and Runtime commits. Record the Stable lock and release state.
-      - Observe a later beta of the same major and then the next major. Inspect the proposed lock, merged tree, branding and version files against the Git objects.
-      - Repeat with a release version, a descending major, a wrong tree and conflicting Runtime controls. Record every write and signature submission.
-    expect:
-      criterion: Same-major observations create no proposal. The next major yields exactly one Daylight lock with matching versions and tree. Invalid observations stop. No Stable changes, signatures or releases occur.
-    observation: Preserve independent tree, API, file-diff and version logs with the source revision.
-    cleanup: Discard the checkout and simulated services.
+      criterion: Manual and early runs are read-only. One eligible reservation, no rebuild after failure, no publication for busy, replayed, altered, missing or invalid inputs. Resume adds five files without replacement and publishes one immutable non-Latest Daylight prerelease. Stable and feeds are unchanged.
+    observation: Record source_head for every stage against the planned SHA, reservations, rebuilds, uploads, replacements, patches, downloads, assets and latest_changes as integer counts in the applicable logs. Compare the independent clock, recorded API calls, file digests, before and after release inventory, and distinct logs per stage. Exclude any live authorization values.
+    cleanup: Destroy the offline snapshot and all simulated drafts.

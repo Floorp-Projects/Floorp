@@ -137,6 +137,9 @@ class UpdateFeed(unittest.TestCase):
         bad_gecko = candidate_metadata()
         bad_gecko["sources"]["linux"]["geckoVersion"] = "not a version"
         cases.append((bad_gecko, "geckoVersion"))
+        mixed_gecko = candidate_metadata()
+        mixed_gecko["sources"]["linux"]["geckoVersion"] = "164.0"
+        cases.append((mixed_gecko, "same Gecko version"))
         for metadata, message in cases:
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 update_feed.build(metadata, TAG, self.root)

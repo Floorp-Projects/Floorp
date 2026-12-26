@@ -1,7 +1,7 @@
 ---
 title: "Architecture Overview"
 sidebar_label: "Architecture"
-floorp_commit: "7cc914b20a23649218f508232582830531adc11f"
+floorp_commit: "a97195da4b28984431b36722ef44263782a0e588"
 generated: true
 ---
 # Architecture Overview
@@ -143,9 +143,10 @@ CI workflows recorded in the docs inventory:
 - `.github/workflows/daylight-candidate.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/daylight-cycle.yml` - triggers: `schedule`, `workflow_dispatch`
 - `.github/workflows/daylight-deliver.yml` - triggers: `schedule`
+- `.github/workflows/daylight-feed-signal.yml` - triggers: `workflow_run`
 - `.github/workflows/daylight-fortnight.yml` - triggers: `schedule`, `workflow_dispatch`
 - `.github/workflows/daylight-os-signing.yml` - triggers: `workflow_call`, `workflow_dispatch`
-- `.github/workflows/daylight-os-tests.yml` - triggers: `pull_request`, `workflow_dispatch`
+- `.github/workflows/daylight-os-tests.yml` - triggers: `merge_group`, `pull_request`, `workflow_dispatch`
 - `.github/workflows/daylight-route.yml` - triggers: `pull_request`, `workflow_dispatch`
 - `.github/workflows/docs_pipeline.yml` - triggers: `pull_request`, `push`, `schedule`, `workflow_dispatch`
 - `.github/workflows/firefox_product_gate.yml` - triggers: `merge_group`, `pull_request`, `workflow_dispatch`

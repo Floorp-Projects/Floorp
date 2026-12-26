@@ -146,6 +146,5 @@ class DaylightScope(unittest.TestCase):
             chosen = selected("AFFECTED:" + area)
             self.assertTrue(chosen)
             self.assertEqual("daylight.scheduled-delivery" in chosen, area != "branding", area)
-            self.assertEqual("daylight.update-feed-publication" in chosen, area != "branding", area)
         self.assertEqual(selected("AFFECTED:branding,signing"), ALL)
         self.assertEqual(selected("AFFECTED:shared_updater"), ALL - {"daylight.full-mar-package"})

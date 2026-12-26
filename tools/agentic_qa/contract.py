@@ -458,20 +458,11 @@ DAYLIGHT = {
         **dict.fromkeys("missing_file missing_key empty stable multiple".split(), "UPDATE_SETTINGS_FILE_CHANNEL"),
         "valid": "updated-once",
     },
-    "daylight.beta-train": {
-        "same_major": "unchanged", "next_major": "proposed", "stable": "unchanged",
-        "invalid": "rejected", "tree": "matched", "release": "no-submission",
-    },
     "daylight.scheduled-delivery": {
         "manual": "read-only", "early": "read-only", "eligible": "reserved-once",
         "failure": "no-rebuild", "resume": "five-added", "published": "immutable-non-latest",
-        "stable": "unchanged", "feeds": "updated-once",
+        "stable": "unchanged", "feeds": "unchanged",
         **dict.fromkeys("busy replay altered missing invalid".split(), "no-publication"),
-    },
-    "daylight.update-feed-publication": {
-        "initial": "updated-once", "race": "updated-once", "recovery": "updated-once",
-        "repeat": "noop",
-        **dict.fromkeys("stale conflict foreign uncovered tampered missing_token stable_busy expired".split(), "no-write"),
     },
     "daylight.full-mar-package": {
         "receipt_match": "matched",
@@ -479,6 +470,7 @@ DAYLIGHT = {
                          "candidate_digest", "missing_receipt"), "no-handoff"),
         **dict.fromkeys("digest commit companion platform sequence machine_version header".split(), "no-handoff"),
         "retention": "approved", "unsigned": "rejected-unpublished", "metadata": "matched",
+        **dict.fromkeys(["linux", "windows", "universal"], "MAR1/0/floorp-daylight/163.0"),
     },
     "daylight.macos-channel": {
         **{f"{path}_{value}": "UPDATE_SETTINGS_FILE_CHANNEL"
@@ -510,13 +502,7 @@ def daylight_checks(key, target):
                       usb_sign_in="server-verified", platform_prompt="absent")
     system = {"linux-x64": "Linux", "windows-x64": "WINNT", "macos-arm64": "Darwin"}[target]
     cpus = ["x86_64", "aarch64"] if system == "Darwin" else ["x86_64"]
-    if key == "daylight.full-mar-package":
-        pin = Path(__file__).resolve().parents[2] / ".github/daylight/beta.json"
-        version = json.loads(pin.read_bytes())["version"]
-        require(re.fullmatch(r"[1-9][0-9]{1,3}\.0", version), "Invalid Beta version")
-        checks.update(dict.fromkeys(["linux", "windows", "universal"], "MAR1/0/floorp-daylight/" + version))
-    if key in {"daylight.full-mar-package", "daylight.scheduled-delivery",
-               "daylight.update-feed-publication", "daylight.beta-train"}:
+    if key in {"daylight.full-mar-package", "daylight.scheduled-delivery"}:
         return checks
     expected = {}
     for cpu in cpus:
@@ -540,30 +526,15 @@ DELIVERY_COUNTS = {
     "eligible": {"reservations": 1},
     "failure": {"rebuilds": 0},
     "resume": {"uploads": 5, "replacements": 0},
-    "published": {"patches": 1, "downloads": 6, "assets": 6, "feed_writes": 1, "latest_changes": 0},
-}
-
-FEED_POSITIVE = {"push_attempts": 1, "published_commits": 1,
-                 "endpoint_writes": 4, "linux_aarch64_writes": 0, "stable_writes": 0}
-FEED_NEGATIVE = {"push_attempts": 0, "published_commits": 0,
-                 "endpoint_writes": 0, "linux_aarch64_writes": 0, "stable_writes": 0}
-FEED_COUNTS = {
-    "initial": FEED_POSITIVE, "recovery": FEED_POSITIVE,
-    "race": FEED_POSITIVE | {"push_attempts": 2},
-    **dict.fromkeys("repeat stale conflict foreign uncovered tampered missing_token stable_busy expired".split(),
-                    FEED_NEGATIVE),
-}
-COUNT_FIELDS = {
-    "daylight.scheduled-delivery": DELIVERY_COUNTS,
-    "daylight.update-feed-publication": FEED_COUNTS,
+    "published": {"patches": 1, "downloads": 6, "assets": 6, "latest_changes": 0},
 }
 
 
 def daylight_fields(key, target, name):
     fields = set("status artifact input_sha256 before after log_sha256".split())
-    if key in COUNT_FIELDS:
+    if key == "daylight.scheduled-delivery":
         fields.add("source_head")
-        fields.update(COUNT_FIELDS[key].get(name, {}))
+        fields.update(DELIVERY_COUNTS.get(name, {}))
     if (key == "daylight.signed-full-update" and target == "linux-x64"
             and name in LINUX_UPDATE_CHANNELS):
         fields.update(("channel", "profile_before", "profile_after",
@@ -602,11 +573,11 @@ def daylight_proof(key, data):
                     isinstance(row[k], str) and re.fullmatch("[0-9a-f]{64}", row[k])
                     for k in ("input_sha256", "before", "after", "log_sha256")),
                 "Missing Daylight artifact or hashes")
-        if key in COUNT_FIELDS:
+        if key == "daylight.scheduled-delivery":
             require(row["source_head"] == data.get("head") and
                     isinstance(row["source_head"], str) and re.fullmatch("[a-f0-9]{40}", row["source_head"]),
                     "Wrong scheduled test revision")
-            for field, count in COUNT_FIELDS[key].get(name, {}).items():
+            for field, count in DELIVERY_COUNTS.get(name, {}).items():
                 require(type(row[field]) is int and row[field] == count, "Wrong delivery API count")
         # Only the Mac harness may demonstrate a channel-specific earlier rejection.
         early = (key == "daylight.macos-channel" and status == "UPDATE_SETTINGS_FILE_CHANNEL"

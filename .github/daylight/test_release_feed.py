@@ -32,8 +32,13 @@ MAR_BYTES = {
 
 def payload_files():
     files = {}
+    mar_names = {
+        "floorp-daylight-linux-full.mar": "linux",
+        "floorp-daylight-windows-full.mar": "windows",
+        "floorp-daylight-mac-full.mar": "mac",
+    }
     for name in sorted(release.FILES):
-        raw = b"approved public payload: " + name.encode() + b"\n"
+        raw = MAR_BYTES[mar_names[name]] if name in mar_names else b"approved public payload: " + name.encode() + b"\n"
         files[name] = [len(raw), "sha256:" + hashlib.sha256(raw).hexdigest()]
     return files
 
@@ -148,6 +153,67 @@ class ReleaseFeed(unittest.TestCase):
                 release_feed.validate(raw)
         with self.assertRaises(ValueError):
             release_feed.validate(b" " * (64 * 1024 + 1))
+
+    def changed_feed(self, endpoint, old, new):
+        feed = json.loads(json.dumps(self.feed))
+        entry = feed["endpoints"][endpoint]
+        entry["xml"] = entry["xml"].replace(old, new, 1)
+        entry["sha256"] = "sha256:" + hashlib.sha256(entry["xml"].encode()).hexdigest()
+        return feed
+
+    def release_feed_bytes_with_feed(self, feed):
+        document = json.loads(self.raw)
+        document["update_feed"] = feed
+        return json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+    def assert_build_and_validate_reject_feed(self, feed, message):
+        with self.assertRaisesRegex(ValueError, message):
+            release_feed.build(RELEASE_ID, COMMIT, self.files, feed)
+        with self.assertRaisesRegex(ValueError, message):
+            release_feed.validate(self.release_feed_bytes_with_feed(feed))
+
+    def test_build_and_validate_reject_xml_size_that_differs_from_public_inventory(self):
+        endpoint = "browser/daylight/WINNT/x86_64/update.xml"
+        size = str(len(MAR_BYTES["windows"]))
+        changed = self.changed_feed(endpoint, f'size="{size}"', f'size="{int(size) + 1}"')
+        self.assert_build_and_validate_reject_feed(changed, "size")
+
+    def test_build_and_validate_reject_mismatched_mac_universal_endpoint_data(self):
+        endpoint = "browser/daylight/Darwin/x86_64/update.xml"
+        changed = self.changed_feed(
+            endpoint,
+            'buildID="' + BUILD_IDS["mac"] + '"',
+            'buildID="20261219060300"',
+        )
+        self.assert_build_and_validate_reject_feed(changed, "universal")
+
+    def test_build_and_validate_reject_inconsistent_per_platform_gecko(self):
+        endpoint = "browser/daylight/Linux/x86_64/update.xml"
+        changed = self.changed_feed(
+            endpoint,
+            'appVersion="163.0" platformVersion="163.0"',
+            'appVersion="164.0" platformVersion="164.0"',
+        )
+        self.assert_build_and_validate_reject_feed(changed, "Gecko")
+
+    def test_file_inventory_uses_the_same_mar_bytes_as_update_xml(self):
+        names = {
+            "linux": "floorp-daylight-linux-full.mar",
+            "windows": "floorp-daylight-windows-full.mar",
+            "mac": "floorp-daylight-mac-full.mar",
+        }
+        endpoints = {
+            "linux": "browser/daylight/Linux/x86_64/update.xml",
+            "windows": "browser/daylight/WINNT/x86_64/update.xml",
+            "mac": "browser/daylight/Darwin/x86_64/update.xml",
+        }
+        for target, name in names.items():
+            with self.subTest(target=target):
+                data = MAR_BYTES[target]
+                self.assertEqual(self.files[name], [len(data), "sha256:" + hashlib.sha256(data).hexdigest()])
+                offer = update_feed.parse_offer(self.feed["endpoints"][endpoints[target]]["xml"].encode())
+                self.assertEqual(offer["patchSize"], str(len(data)))
+                self.assertEqual(offer["patchHash"], hashlib.sha512(data).hexdigest())
 
     def test_proof_name_is_exact_and_numeric(self):
         self.assertEqual(

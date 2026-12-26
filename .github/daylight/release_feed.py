@@ -48,16 +48,25 @@ def product_files(files):
     return rows
 
 
+def require_endpoint_sizes(files, feed):
+    for path, entry in feed["endpoints"].items():
+        offer = update_feed.parse_offer(entry["xml"].encode())
+        require(int(offer["patchSize"]) == files[entry["asset"]][0],
+                f"Endpoint XML size differs from public file inventory for {path}")
+
+
 def build(release_id, commit, files, feed):
     require(type(release_id) is int and release_id > 0, "Invalid release ID")
     require(type(commit) is str and re.fullmatch(r"[0-9a-f]{40}", commit),
             "Release feed commit must be a full SHA")
+    rows = product_files(files)
     update_feed.validate(feed)
+    require_endpoint_sizes(rows, feed)
     value = {
         "schema": SCHEMA,
         "release": release_id,
         "commit": commit,
-        "files": product_files(files),
+        "files": rows,
         "update_feed": feed,
     }
     raw = canonical(value)
@@ -81,6 +90,7 @@ def validate(raw):
             "Release feed commit must be a full SHA")
     require(product_files(value["files"]) == value["files"], "Invalid release feed file inventory")
     update_feed.validate(value["update_feed"])
+    require_endpoint_sizes(value["files"], value["update_feed"])
     require(canonical(value) == raw, "Release feed is not canonical sorted compact JSON")
     return value
 

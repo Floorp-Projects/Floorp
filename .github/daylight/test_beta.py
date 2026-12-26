@@ -168,6 +168,15 @@ class Beta(unittest.TestCase):
                 beta.verify_proposal(path)
             api.assert_not_called()
 
+    def test_review_accepts_an_unchanged_lock_before_network_or_composition(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "previous.json"
+        path.write_text(json.dumps(self.current))
+        with patch.object(beta, "PIN", self.current), patch.object(beta, "api") as api, \
+                patch.object(beta, "combined_tree") as compose:
+            beta.verify_proposal(path)
+        api.assert_not_called()
+        compose.assert_not_called()
+
     def test_bootstrap_baseline_identity(self):
         baseline = dict(version="163.0", display="163.0b5", commit=beta.BASE, tree=beta.BASE_TREE)
         pin = dict(baseline, combined=beta.TREE)

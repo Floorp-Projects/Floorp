@@ -213,7 +213,7 @@ class Controller(unittest.TestCase):
                 payload = self.pr_input()
                 partial = payload["context"]
             # Count tracked targets before instructions adds generated.navigate.
-            check_counts(partial["cases"], 38)
+            check_counts(partial["cases"], 36)
             expected = [i["key"] for i in partial["cases"]] + ["generated.navigate"]
             sealed = ci.instructions(payload)
             self.ask.assert_not_called()
@@ -270,7 +270,7 @@ class Controller(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "manual review"):
                 self.pr_input()
             receipt("DAYLIGHT_SCOPE=FULL\n<pre>")
-            check_counts(self.pr_input()["context"]["cases"], 41)
+            check_counts(self.pr_input()["context"]["cases"], 39)
             with self.assertRaises(ValueError):
                 ci.recheck(plan)
 
