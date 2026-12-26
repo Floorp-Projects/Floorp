@@ -205,14 +205,11 @@ export class SsbPageAction {
       void this.updatePanelInstallState(selectedBrowser, tabContainerId);
     }
 
-    const icon = await this.pwaService.getIcon(selectedBrowser as Browser);
-    if (this.disposed || window.closed) return;
-    this.icon[1](icon);
-
     const manifest = await this.pwaService.getManifest(
       selectedBrowser as Browser,
     );
     if (this.disposed || window.closed) return;
+    this.icon[1](manifest?.icon ?? "");
     this.title[1](
       manifest?.name ?? selectedBrowser.currentURI?.spec ?? "",
     );
