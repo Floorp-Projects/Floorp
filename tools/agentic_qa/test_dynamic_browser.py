@@ -407,6 +407,24 @@ class BrowserScenarios(unittest.TestCase):
         container.style.backgroundColor = "rgb(32, 32, 32)";
         panels.style.backgroundImage = "none";
         assert.equal(read("inspect_content_surface").pendingPaintImage, false);
+        const expectColor = (color, transparent, opaque) => {
+            panels.style.backgroundColor = color;
+            container.style.backgroundColor = color;
+            state = read("inspect_content_surface");
+            assert.equal(state.panelsTransparent, transparent, color + " transparent");
+            assert.equal(state.containerOpaque, opaque, color + " opaque");
+        };
+        for (const color of ["rgba(255, 255, 255, 0)", "rgb(32 32 32 / 0)",
+                "hsla(120, 50%, 50%, 0)", "color(srgb 1 1 1 / 0)",
+                "color(srgb 0 0 0 / 0%)", "#ff000000", "#f000"])
+            expectColor(color, true, false);
+        for (const color of ["rgba(255, 255, 255, 0.5)", "rgb(32 32 32 / 0.5)",
+                "hsla(120, 50%, 50%, 50%)", "color(srgb 1 1 1 / 50%)", "#ffffff80"])
+            expectColor(color, false, false);
+        for (const color of ["rgb(32 32 32 / 1)", "rgb(32, 32, 32)",
+                "hsl(120, 50%, 50%)", "hsla(120, 50%, 50%, 1)",
+                "color(srgb 1 1 1)", "color(srgb 1 1 1 / 100%)", "#fff", "#ffffffff"])
+            expectColor(color, false, true);
 
         values["floorp.design.configs"] = "not-json";
         assert.equal(act("tabbar_multirow"), false);

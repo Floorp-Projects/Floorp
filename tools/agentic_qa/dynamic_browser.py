@@ -50,20 +50,45 @@ const windows = Array.from(Services.wm.getEnumerator("navigator:browser"));
 const id = win => String(win.browsingContext.id);
 const visible = el => !!el?.checkVisibility({visibilityProperty:true,opacityProperty:true}) &&
     el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
-const transparentColor = value => {
+const colorAlpha = value => {
     const color = (value || "").trim().toLowerCase();
-    return color === "transparent" || color === "rgba(0, 0, 0, 0)" ||
-        /^rgba\(0,\s*0,\s*0,\s*0\)$/.test(color) ||
-        /^color\(\s*srgb\s+0\s+0\s+0\s*\/\s*0(?:\.0+)?\s*\)$/.test(color);
+    if (!color) return null;
+    if (color === "transparent") return 0;
+    const hex = color.match(/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/);
+    if (hex) {
+        const digits = hex[1];
+        if (digits.length === 4) return parseInt(digits[3] + digits[3], 16) / 255;
+        if (digits.length === 8) return parseInt(digits.slice(6), 16) / 255;
+        return 1;
+    }
+    const alpha = token => {
+        if (token === undefined) return 1;
+        const text = token.trim();
+        if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?$/.test(text)) return null;
+        const number = parseFloat(text);
+        return text.endsWith("%") ? number / 100 : number;
+    };
+    const functional = color.match(/^(rgba?|hsla?|color)\((.*)\)$/);
+    if (!functional) return null;
+    const kind = functional[1], body = functional[2].trim();
+    if (kind === "color") {
+        const srgb = body.match(/^srgb\s+([^/]+?)(?:\s*\/\s*([^/]+))?$/);
+        if (!srgb || srgb[1].trim().split(/\s+/).length !== 3) return null;
+        return alpha(srgb[2]);
+    }
+    if (body.includes(",")) {
+        const parts = body.split(",").map(part => part.trim());
+        if (![3, 4].includes(parts.length)) return null;
+        return parts.length === 3 ? 1 : alpha(parts[3]);
+    }
+    const slash = body.split("/");
+    if (slash.length > 2 || slash[0].trim().split(/\s+/).filter(Boolean).length !== 3) return null;
+    return alpha(slash[1]);
 };
+const transparentColor = value => colorAlpha(value) === 0;
 const opaqueColor = value => {
-    const color = (value || "").trim().toLowerCase();
-    if (!color || transparentColor(color)) return false;
-    if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/.test(color) || /^rgb\(/.test(color)) return true;
-    const rgba = color.match(/^rgba\(.*[,/]\s*([\d.]+)\s*\)$/);
-    if (rgba) return parseFloat(rgba[1]) >= 1;
-    const srgb = color.match(/^color\(\s*srgb\s+[^/)]+(?:\/\s*([\d.]+))?\s*\)$/);
-    return !!srgb && (srgb[1] === undefined || parseFloat(srgb[1]) >= 1);
+    const alpha = colorAlpha(value);
+    return alpha !== null && alpha >= 1;
 };
 const {PrivateBrowsingUtils:pbu} = ChromeUtils.importESModule(
     "resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
