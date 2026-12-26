@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from sidebar_build_provenance import record_build, verify_build, functional_success, receipt_path, source_revision
+from sidebar_build_provenance import require_same_build, record_build, verify_build, functional_success, receipt_path, source_revision
 
 class ProvenanceTests(unittest.TestCase):
     def fixture(self, folder):
@@ -86,6 +86,20 @@ class ProvenanceTests(unittest.TestCase):
                 receipt.write_text(bad)
                 rejection();receipt.write_bytes(valid)
                 self.assertEqual(self.status(app),'passed')
+
+    def test_replacement_between_launches_invalidates_run(self):
+        for target in ('Contents/MacOS/floorp', 'Contents/Resources/omni.ja'):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
+                app = self.fixture(folder)
+                record_build(app, 'reviewed', 'pr-chrome-overlay')
+                report = verify_build(app, 'reviewed')
+                require_same_build(app, report)
+                (app/target).write_bytes(b'rebuilt')
+                record_build(app, 'reviewed', 'pr-chrome-overlay')
+                with self.assertRaises(RuntimeError):
+                    require_same_build(app, report)
+                functional_success(report)
+                self.assertEqual(report['status'], 'unverified')
 
     def test_untracked_unicode_and_newline_names_change_source_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:

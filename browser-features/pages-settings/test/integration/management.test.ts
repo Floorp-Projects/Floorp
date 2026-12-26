@@ -24,6 +24,33 @@ import { buildSsbKey } from "../../../../libs/pwa/ssbKeyUtils.ts";
 import type { Panel } from "../../../chrome/common/panel-sidebar/utils/type.ts";
 import { route } from "./settings.test.ts";
 import { management } from "./management-bridge.ts";
+import {
+  hasBadgeStartupConsent,
+  panelLoadIdentity,
+} from "../../../chrome/common/panel-sidebar/utils/panel-load.ts";
+
+function approvedFixture(panel: Panel): Panel {
+  return {
+    ...panel,
+    loadAtStartupForBadges: true,
+    badgeStartupIdentity: panelLoadIdentity(panel),
+  };
+}
+function checkApprovals(expected: Panel[]) {
+  const actual = panels();
+  assertEquals(
+    JSON.stringify(actual),
+    JSON.stringify(expected),
+    "all panel fields persisted",
+  );
+  for (const panel of actual) {
+    assertEquals(
+      hasBadgeStartupConsent(panel),
+      panel.loadAtStartupForBadges === true,
+      "consent matches persisted identity",
+    );
+  }
+}
 const panels = () => json("floorp.panelSidebar.data").data as Panel[];
 export async function runManagementTests() {
   await until(
@@ -303,7 +330,10 @@ export async function runManagementTests() {
         zoomLevel: null,
         userAgent: null,
         extensionId: null,
-        loadAtStartupForBadges: true,
+        loadAtStartupForBadges: id !== "B",
+        badgeStartupIdentity: id === "B"
+          ? undefined
+          : JSON.stringify(["web", "https://web.whatsapp.com/", 0]),
       });
       const a = make("A"),
         b = { ...make("B"), loadAtStartupForBadges: false },
@@ -330,6 +360,7 @@ export async function runManagementTests() {
             JSON.stringify(expected),
             "complete ordered panel records and mixed consent are preserved",
           );
+          checkApprovals(expected);
         }
         const before = String(prefs.get(key));
         faults.write = key;
@@ -379,6 +410,9 @@ export async function runManagementTests() {
         userAgent: null,
         extensionId: null,
         loadAtStartupForBadges: id !== "B",
+        badgeStartupIdentity: id === "B"
+          ? undefined
+          : JSON.stringify(["web", `https://web.whatsapp.com/${id}`, 0]),
       });
       const a = make("A"), b = make("B"), c = make("C"), d = make("D");
       const conflict = async (
@@ -390,6 +424,7 @@ export async function runManagementTests() {
         const before = rejected, pending = operation();
         prefs.set(key, JSON.stringify({ data: concurrent }));
         await pending;
+        checkApprovals(expected);
         assert(
           rejected > before,
           "a failed compare-and-set attempt was observed",
@@ -440,9 +475,49 @@ export async function runManagementTests() {
           JSON.stringify([a, winner]),
           "winner preserved",
         );
+        for (const action of ["edit", "delete"]) {
+          for (const race of [false, true]) {
+            const duplicate = {
+              ...a,
+              url: "https://chat.google.com/",
+              loadAtStartupForBadges: false,
+              badgeStartupIdentity: undefined,
+            };
+            const ambiguous = [a, b, duplicate, c];
+            const unique = [a, b, c];
+            const save = (items: Panel[]) =>
+              prefs.set(key, JSON.stringify({ data: items }));
+            const edit = { ...a, width: 444 };
+            const run = () =>
+              action === "edit"
+                ? data.updatePanel(edit, a)
+                : data.deletePanel(a);
+            save(race ? unique : ambiguous);
+            const before = rejected;
+            const pending = run();
+            if (race) save(ambiguous);
+            let denied = false;
+            try {
+              await pending;
+            } catch (error) {
+              denied = error instanceof data.PanelTargetChangedError;
+            }
+            assert(denied, "ambiguous target must be rejected");
+            if (race) {
+              assert(
+                rejected > before,
+                "duplicate introduced during compare-and-set",
+              );
+            }
+            checkApprovals(ambiguous);
+            save(unique);
+            await run();
+            checkApprovals(action === "edit" ? [edit, b, c] : [b, c]);
+          }
+        }
         const editedB = { ...b, width: 410 };
         await conflict(() => data.addPanel(d), [a, editedB], [a, editedB, d]);
-        const consentB = { ...b, loadAtStartupForBadges: true };
+        const consentB = approvedFixture(b);
         await conflict(() => data.updatePanel({ ...a, width: 777 }, a), [
           a,
           consentB,
@@ -479,6 +554,9 @@ export async function runManagementTests() {
         userAgent: null,
         extensionId: null,
         loadAtStartupForBadges: id !== "B",
+        badgeStartupIdentity: id === "B"
+          ? undefined
+          : JSON.stringify(["web", `https://web.whatsapp.com/${id}`, 0]),
       });
       const a = make("A"), b = make("B"), c = make("C");
       const handles = () => [
@@ -625,12 +703,14 @@ export async function runManagementTests() {
             handles().every((handle) => handle.tabIndex === 0),
             "drag controls remain keyboard accessible",
           );
+          checkApprovals([b, a, c]);
           faults.write = "";
           await gesture(mode, () => undefined);
           await until(
             () => JSON.stringify(panels()) === JSON.stringify([a, b, c]),
             "retry did not persist complete reordered records",
           );
+          checkApprovals([a, b, c]);
           await until(
             () =>
               JSON.stringify(order()) ===
@@ -645,6 +725,7 @@ export async function runManagementTests() {
                 JSON.stringify(expectedOrder([a, b, c])),
             "reorder did not survive remount",
           );
+          checkApprovals([a, b, c]);
         }
       } finally {
         faults.write = "";

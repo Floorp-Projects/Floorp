@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Account-free popup regression against the packaged candidate, never Shop."""
-from sidebar_build_provenance import verify_build, functional_success
+from sidebar_build_provenance import verify_build, functional_success, require_same_build
 from pathlib import Path
 import argparse, platform, subprocess
 import http.server, importlib.util, json, socket, sys, tempfile, threading, time
@@ -90,6 +90,7 @@ try:
         report['status']='unverified'
         raise SystemExit(2)
     log = (run/'browser.log').open('w')
+    require_same_build(app, report)
     host = h.HostProcess(app, app/'Contents/MacOS/floorp', profile, run, log)
     report['native_started']=True
     def connect():
@@ -101,6 +102,7 @@ try:
             return None
     client = h.wait_for('candidate test connection', connect, 45)
     host.verify_session(client.session)
+    require_same_build(app, report)
     client.context('chrome')
     h.wait_for('normal-window panel preload', lambda: client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 1, 30)
     if expected_panel_count == 0:
@@ -152,6 +154,7 @@ try:
         client.script('window.__migrationControl.close()')
         report['migration_and_router_control']=True
 
+    require_same_build(app, report)
     functional_success(report)
     report.update(hub_deletion_unloads=True, initial_about_blank_and_opener=True, popup=geometry, opener_handshake=True, normal_sidebar_preserved=sidebar_preserved, normal_sidebar_geometry=sidebar_state)
 except Exception as error:

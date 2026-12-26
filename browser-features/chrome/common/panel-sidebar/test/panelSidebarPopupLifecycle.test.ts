@@ -1668,6 +1668,177 @@ async function testExplicitOpenLaterPreviewIdentityEdit(): Promise<void> {
   }
 }
 
+async function testLiveApprovalRemoval() {
+  const data = "floorp.panelSidebar.data",
+    config = "floorp.panelSidebar.config",
+    enabled = "floorp.panelSidebar.enabled";
+  const backup = [data, config, enabled].map((name) => ({
+    name,
+    owned: Services.prefs.prefHasUserValue(name),
+    value: name === enabled
+      ? Services.prefs.getBoolPref(name, true)
+      : Services.prefs.getStringPref(name, "{}"),
+  }));
+  const offline = Services.io.offline,
+    managed = Services.io.manageOfflineStatus;
+  const windows: PopupWindow[] = [];
+  try {
+    Services.io.manageOfflineStatus = false;
+    Services.io.offline = true;
+    Services.prefs.setBoolPref(enabled, true);
+    Services.prefs.setStringPref(
+      config,
+      JSON.stringify({
+        ...JSON.parse(Services.prefs.getStringPref(config, "{}")),
+        autoUnload: true,
+        openOnHover: false,
+      }),
+    );
+    const url = "https://web.whatsapp.com/";
+    const ids = [
+      "startup-missing",
+      "startup-wrong",
+      "closed-missing",
+      "closed-wrong",
+      "foreground",
+    ];
+    const panels = ids.map((id) => ({
+      id,
+      type: "web",
+      url,
+      width: 300,
+      userContextId: 0,
+      icon: null,
+      zoomLevel: null,
+      userAgent: null,
+      extensionId: null,
+      loadAtStartupForBadges: true,
+      badgeStartupIdentity: JSON.stringify(["web", url, 0]),
+    }));
+    Services.prefs.setStringPref(data, JSON.stringify({ data: panels }));
+    const targets: {
+      owner: PopupWindow;
+      host: Element;
+      browser: XULBrowserElement;
+      panel: PopupWindow;
+    }[] = [];
+    const controls: {
+      owner: PopupWindow;
+      browser: XULBrowserElement;
+      page: WindowGlobalParent | null;
+    }[] = [];
+    for (let n = 0; n < 2; n++) {
+      const w = Services.ww.openWindow(
+        window as unknown as mozIDOMWindowProxy,
+        "chrome://browser/content/browser.xhtml",
+        "_blank",
+        "chrome,dialog=no,all=yes,toolbar=yes,menubar=yes,location=yes,width=700,height=600",
+        null as unknown as nsISupports,
+      ) as PopupWindow;
+      windows.push(w);
+      const owner = ChromeUtils.waiveXrays(w) as PopupWindow;
+      owner.focus();
+      for (const id of ids) {
+        const key = "sidebar-panel-" + id;
+        const { browser, panel } = await initializedPanelContent(owner, key);
+        const host = owner.document.getElementById(key)!;
+        if (!id.startsWith("startup")) {
+          owner.document.getElementById(id)!.dispatchEvent(
+            new MouseEvent("click", { bubbles: true }),
+          );
+          await waitFor(
+            () => owner.gFloorpPanelSidebarCurrentPanel === id,
+            "explicit open",
+          );
+          if (id === "foreground") {
+            browser.loadURI(
+              Services.io.newURI(
+                "data:text/html," +
+                  encodeURIComponent(
+                    "<script>document.title='control-'+Math.random()</script>",
+                  ),
+              ),
+              {
+                triggeringPrincipal: Services.scriptSecurityManager
+                  .getSystemPrincipal(),
+              },
+            );
+            await waitFor(
+              () =>
+                !!browser.browsingContext?.currentWindowGlobal?.documentTitle
+                  .startsWith("control-"),
+              "foreground control loads",
+            );
+            controls.push({
+              owner,
+              browser,
+              page: browser.browsingContext!.currentWindowGlobal,
+            });
+            continue;
+          }
+          owner.document.getElementById("panel-sidebar-close")!.dispatchEvent(
+            new Event("command"),
+          );
+          await waitFor(
+            () => owner.gFloorpPanelSidebarCurrentPanel === null,
+            "explicit close",
+          );
+        }
+        assert(
+          host.isConnected && browser.isConnected &&
+            host.getAttribute("data-panel-background-only") === "true",
+          "initialized host depends on approval",
+        );
+        targets.push({ owner, host, browser, panel });
+      }
+    }
+    Services.prefs.setStringPref(
+      data,
+      JSON.stringify({
+        data: panels.map((p) => ({
+          ...p,
+          badgeStartupIdentity: p.id.endsWith("missing") ? undefined : "wrong",
+        })),
+      }),
+    );
+    await waitFor(
+      () =>
+        targets.every((t) =>
+          !t.host.isConnected && t.panel.closed && !t.browser.browsingContext
+        ),
+      "startup and auto-unloaded hosts retire in both windows",
+    );
+    for (const { owner, host } of targets) {
+      assert(
+        !owner.document.getElementById(host.id),
+        "revoked host has no replacement",
+      );
+    }
+    for (const { owner, browser, page } of controls) {
+      assertEquals(
+        owner.gFloorpPanelSidebarCurrentPanel,
+        "foreground",
+        "manual selection retained",
+      );
+      assert(
+        browser.isConnected &&
+          browser.browsingContext?.currentWindowGlobal === page,
+        "manual document retained",
+      );
+    }
+  } finally {
+    for (const w of windows) w.close();
+    for (const { name, owned, value } of backup) {
+      if (!owned) Services.prefs.clearUserPref(name);
+      else if (typeof value === "boolean") {
+        Services.prefs.setBoolPref(name, value);
+      } else Services.prefs.setStringPref(name, value);
+    }
+    Services.io.offline = offline;
+    Services.io.manageOfflineStatus = managed;
+  }
+}
+
 async function testStartupHoverRevocation(): Promise<void> {
   const key = "floorp.panelSidebar.config",
     dataKey = "floorp.panelSidebar.data";
@@ -1824,6 +1995,9 @@ export async function runAllTests(): Promise<void> {
     name:
       "startup hover revocation stays isolated from explicit identity edits",
     fn: testStartupHoverRevocation,
+  }, {
+    name: "approval alone controls live background hosts in two windows",
+    fn: testLiveApprovalRemoval,
   }, {
     name: "native payment popup does not preload messaging panels",
     fn: testPaymentPopupDoesNotPreloadSidebar,

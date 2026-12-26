@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Account-free mounted badge regression using an isolated HTTPS fixture."""
-from sidebar_build_provenance import verify_build, functional_success
+from sidebar_build_provenance import verify_build, functional_success, require_same_build
 from pathlib import Path
 import argparse, http.server, importlib.util, json, platform
 import shutil, socket, ssl, subprocess, tempfile, threading, time
@@ -110,6 +110,7 @@ with (run/'browser.log').open('w') as log:
         if 'bundle_sha256' not in report:
             report['status']='unverified'
             raise SystemExit(2)
+        require_same_build(app, report)
         host = h.HostProcess(app, app/'Contents/MacOS/floorp', profile, run, log)
         report['native_started']=True
         def connect():
@@ -117,6 +118,7 @@ with (run/'browser.log').open('w') as log:
             except OSError: return None
         client = h.wait_for('browser',connect,40)
         host.verify_session(client.session)
+        require_same_build(app, report)
         client.context('chrome')
         badge = lambda: client.script('return document.getElementById("live-fixture")?.querySelector(".panel-sidebar-unread-badge")?.textContent ?? ""')
         h.wait_for('mounted live badge',lambda:badge()=='3',30)
@@ -236,9 +238,11 @@ with (run/'browser.log').open('w') as log:
         client = None
         host.close()
         signal['count'] = None
+        require_same_build(app, report)
         host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
         client = h.wait_for('restarted browser',connect,40)
         host.verify_session(client.session)
+        require_same_build(app, report)
         client.context('chrome')
         def presentation():
             return client.script('const b=document.getElementById("live-fixture"),s=b?.querySelector(".panel-sidebar-unread-badge");return {count:s?.textContent,restored:s?.getAttribute("data-restored"),label:b?.getAttribute("aria-label")};')
@@ -259,9 +263,11 @@ with (run/'browser.log').open('w') as log:
         client = None
         host.close()
         signal['count'] = None
+        require_same_build(app, report)
         host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
         client = h.wait_for('second restarted browser',connect,40)
         host.verify_session(client.session)
+        require_same_build(app, report)
         client.context('chrome')
         h.wait_for('second restored count',lambda:presentation().get('count')=='3' and presentation().get('restored')=='true',30)
         client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true}));')
@@ -281,9 +287,11 @@ with (run/'browser.log').open('w') as log:
         client.script('Services.prefs.savePrefFile(null);')
         client.close(); client = None; host.close()
         signal['count'] = None
+        require_same_build(app, report)
         host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
         client = h.wait_for('neutral restored browser',connect,40)
-        host.verify_session(client.session); client.context('chrome')
+        host.verify_session(client.session)
+        require_same_build(app, report); client.context('chrome')
         h.wait_for('separate restored 3',lambda:presentation().get('count')=='3' and presentation().get('restored')=='true',30)
         client.script('document.getElementById("live-fixture").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true}));')
         h.wait_for('separate restored clear menu',lambda:client.script('return !!document.querySelector(\'[data-floorp-context-menu-key="floorp.webpanel.clear-badge"]\')'),10)
@@ -291,9 +299,11 @@ with (run/'browser.log').open('w') as log:
         h.wait_for('clear before neutral restart',lambda:badge()=='',10)
         client.script('Services.prefs.savePrefFile(null);')
         client.close(); client = None; host.close()
+        require_same_build(app, report)
         host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
         client = h.wait_for('restart after clearing restored count',connect,40)
-        host.verify_session(client.session); client.context('chrome')
+        host.verify_session(client.session)
+        require_same_build(app, report); client.context('chrome')
         h.wait_for('neutral panel after cleared restart',lambda:client.script('const b=ChromeUtils.waiveXrays(document.getElementById("sidebar-panel-live-fixture")?.contentWindow)?.floorpWebPanelContentBrowser;return b?.browsingContext.currentWindowGlobal?.documentTitle')=='Google Messages for web: Conversations',30)
         assert badge()=='' and client.script('return !Services.prefs.prefHasUserValue(arguments[0])',saved), 'restored count returned after clear and restart'
         signal['count']=4
@@ -418,9 +428,11 @@ with (run/'browser.log').open('w') as log:
         client=None
         h.wait_for('clean browser shutdown',lambda:host.poll() is not None,30)
         host.close()
+        require_same_build(app, report)
         host=h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
         client=h.wait_for('session restart',connect,40)
         host.verify_session(client.session)
+        require_same_build(app, report)
         client.context('chrome')
         h.wait_for('vertical session and opted-in panel restored',lambda:session_state()==wanted and mounted()[0]==2,30)
         assert not badge() and not mounted()[2]
@@ -432,6 +444,7 @@ with (run/'browser.log').open('w') as log:
         client.script('SessionStore.undoCloseTab(window,arguments[0])',index)
         h.wait_for('recovered tab selected at original position',lambda:session_state()==[['about:robots','about:mozilla','about:license'],'about:license',True],20)
         report.update(closed_tab_recovered=True,vertical_session_restored=True,explicit_view_clear_survives_restart=True)
+        require_same_build(app, report)
         functional_success(report)
         report.update(unsupported_route_is_window_local=True,mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=5,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
     finally:

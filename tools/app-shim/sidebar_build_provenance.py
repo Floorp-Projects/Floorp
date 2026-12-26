@@ -85,6 +85,16 @@ def verify_build(app, expected_revision, expected_kind='pr-chrome-overlay'):
         result['provenance_reason'] = str(error)
     return result
 
+def require_same_build(app, report):
+    """Compare each launch against the original bytes, even if the receipt changed too."""
+    current = verify_build(app, report['expected_source_revision'], report['expected_build_kind'])
+    fields = ('bundle_sha256', 'native_runtime', 'build_provenance', 'build_kind', 'app_source_revision')
+    if any(current.get(key) != report.get(key) for key in fields):
+        report.update(build_provenance='unverified', status='unverified',
+                      provenance_reason='Candidate or receipt changed during the run')
+        raise RuntimeError(report['provenance_reason'])
+
+
 def functional_success(report):
     report['functional_status'] = 'passed'
     report['status'] = 'passed' if report.get('build_provenance') == 'verified' else 'unverified'
