@@ -21,6 +21,7 @@ import {
   valueAt,
 } from "../../../../libs/ui/test/page-fixture.ts";
 import { route, toggle } from "./settings.test.ts";
+import { openBrowserPageInTab } from "../../src/lib/open-browser-page.ts";
 const GESTURE = "floorp.mousegesture.config";
 const SHORTCUT = "floorp.keyboardshortcut.config";
 const DESIGN = "floorp.design.configs";
@@ -595,20 +596,47 @@ export async function runAdvancedTests() {
     },
   });
   tests.push({
+    name: "Browser page links preserve modified click behavior",
+    fn: () => {
+      const countAddTabCalls = () =>
+        calls.filter((call) => call.method === "NRAddTab").length;
+      const before = countAddTabCalls();
+      const normalClick = new MouseEvent("click", { cancelable: true });
+      openBrowserPageInTab(normalClick, "about:addons");
+      assert(normalClick.defaultPrevented, "Normal click was not intercepted");
+      assertEquals(countAddTabCalls(), before + 1, "Normal click did not open");
+
+      const modifiedClick = new MouseEvent("click", {
+        cancelable: true,
+        ctrlKey: true,
+      });
+      openBrowserPageInTab(modifiedClick, "about:addons");
+      assert(
+        !modifiedClick.defaultPrevented,
+        "Modified click should use native behavior",
+      );
+      assertEquals(
+        countAddTabCalls(),
+        before + 1,
+        "Modified click called NRAddTab",
+      );
+    },
+  });
+  tests.push({
     name: "Account sync and profile manager links call browser actions",
     fn: async () => {
       const actions = [[
-        "Manage Firefox Feature Sync",
+        "Open sync settings",
         "about:preferences#sync",
       ], ["Open Profile Manager", "about:profiles"]] as const;
       const folderText = "Open Profile Save Location";
       const findLink = (text: string) =>
-        [...document.querySelectorAll<HTMLAnchorElement>("main a")]
+        [...document.querySelectorAll<HTMLElement>("main a, main button")]
           .find((link) => link.textContent?.trim() === text);
       try {
         await route(
           "features/accounts",
-          'main a[href="https://accounts.firefox.com/signin"]',
+          'main a[href="https://accounts.firefox.com/settings"]',
         );
         await until(
           () =>
