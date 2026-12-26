@@ -526,7 +526,7 @@ export async function runHubPanelMenuM3eRestartRecovery(
         check(same(terminal, query), "durable terminal query differs");
         evidence.terminal = JSON.stringify(query);
         evidence.reverification = enabled
-          ? "Fresh-process trusted reopen calls M3cSignedPackageProvider.load -> cache.read -> verifySignedFeaturePackage before evaluation/publication"
+          ? "Fresh-process trusted reopen calls SignedFeaturePackageProvider.load -> cache.read -> verifySignedFeaturePackage before evaluation/publication"
           : "Disabled reopen does not evaluate; the selected cached bytes are then reverified through public verification-only stage without changing the journal";
         if (caseId === "reopen-corrupt-with-verified-rollback" || quarantine) {
           evidence.cleanup = JSON.stringify(await close());

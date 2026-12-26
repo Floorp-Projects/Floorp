@@ -25,7 +25,10 @@ import {
 } from "./FeatureHost.sys.mts";
 import { FINDBAR_PLACEMENT_FEATURE_ID } from "../../../packages/findbar-placement/identity.ts";
 import { decode as decodeFindbarTrialData } from "./FindbarTrialData.ts";
-import type { M0PackageProvider } from "./M0FeatureHostAdapters.types.ts";
+import {
+  SignedFeaturePackageCandidateUnavailable,
+  SignedFeaturePackageProvider,
+} from "./SignedFeaturePackageProvider.ts";
 import {
   M3C_SIGNED_PACKAGE_LIMIT,
   M3cIdentityCatalog,
@@ -407,23 +410,7 @@ function metadataFromVerified(
   });
 }
 
-class CandidateUnavailable extends Error {}
-
-function providerFailure(error: unknown): Error {
-  let code = "unexpected";
-  try {
-    if (error instanceof FeaturePackageCacheError) {
-      code = error.code;
-    }
-    if (error instanceof FeaturePackageError) code = error.code;
-  } catch {
-    code = "unexpected";
-  }
-  const result = classifyM3cProviderFailure(code);
-  return result.kind === "candidate-unavailable"
-    ? new CandidateUnavailable("package-unavailable")
-    : new M0ProviderInfrastructureFailure(result.reason);
-}
+const CandidateUnavailable = SignedFeaturePackageCandidateUnavailable;
 
 // This trial accepts only an exact existing child policy, in addition to
 // signature, sequence, capability and current Core/Runtime verification.
@@ -464,99 +451,6 @@ async function checkFindbarData(
         ? "incompatible-data"
         : "corrupt-data",
     );
-  }
-}
-
-class M3cSignedPackageProvider implements M0PackageProvider {
-  readonly checkCurrentData?: (version: string) => Promise<void>;
-  readonly #cache: FeaturePackageCache;
-  readonly #policy: FeaturePackagePolicy;
-  readonly #catalog: M3cIdentityCatalog;
-  readonly #featureId: string;
-
-  constructor(
-    cache: FeaturePackageCache,
-    policy: FeaturePackagePolicy,
-    catalog: M3cIdentityCatalog,
-    featureId: string,
-    readonly isolated: boolean,
-    readFindbarData: M3cSignedTestHooks["readFindbarDataForTests"],
-  ) {
-    this.#cache = cache;
-    this.#policy = policy;
-    this.#catalog = catalog;
-    this.#featureId = featureId;
-    if (readFindbarData) {
-      this.checkCurrentData = (version) => {
-        const metadata = this.#catalog.get(version);
-        if (!metadata || metadata.packageSha256 !== version) {
-          throw new CandidateUnavailable("package-unavailable");
-        }
-        return checkFindbarData(readFindbarData, metadata.sourceSha256);
-      };
-    }
-  }
-
-  async ensure(version: string, beforeRead?: () => void) {
-    return await this.#load(version, version, beforeRead);
-  }
-
-  async load(digest: string, version: string, beforeRead?: () => void) {
-    return await this.#load(digest, version, beforeRead);
-  }
-
-  async #load(digest: string, version: string, beforeRead?: () => void) {
-    const metadata = this.#catalog.get(version);
-    if (
-      !metadata || digest !== version ||
-      digest !== metadata.packageSha256
-    ) throw new CandidateUnavailable("package-unavailable");
-    // Keep the engine's refusal local. The cache only sees permission to
-    // continue and sanitizes storage failures independently of that refusal.
-    let stopped: { error: unknown } | undefined;
-    const isCurrent = () => {
-      try {
-        beforeRead?.();
-        return true;
-      } catch (error) {
-        stopped = { error };
-        return false;
-      }
-    };
-    let verified: VerifiedFeaturePackage;
-    try {
-      verified = await this.#cache.read(digest, this.#policy, isCurrent);
-    } catch (error) {
-      if (stopped) throw stopped.error;
-      throw providerFailure(error);
-    }
-    if (
-      verified.packageSha256 !== metadata.packageSha256 ||
-      verified.manifest.featureId !== this.#featureId ||
-      verified.manifest.sourceSha256 !== metadata.sourceSha256 ||
-      verified.manifest.version !== metadata.version ||
-      verified.manifest.releaseSequence !== metadata.releaseSequence ||
-      !m0SignedCapabilitiesAllowedForTests(
-        this.#featureId,
-        verified.manifest.compatibility.capabilities,
-      )
-    ) throw new CandidateUnavailable("package-unavailable");
-    if (this.isolated) requireIsolatedPin(verified);
-    if (this.checkCurrentData) {
-      beforeRead?.();
-      await this.checkCurrentData(version);
-    }
-    return Object.freeze({
-      version: metadata.packageSha256,
-      digest: metadata.packageSha256,
-      source: verified.source,
-      compatibility: Object.freeze({
-        hostSchema: verified.manifest.compatibility.hostSchema,
-        hostBuildId: verified.manifest.compatibility.hostBuildId,
-        runtimeBuildIds: verified.manifest.compatibility.runtimeBuildIds,
-        capabilities: verified.manifest.compatibility.capabilities,
-      }),
-    });
   }
 }
 
@@ -1173,13 +1067,19 @@ function openSigned(
         testId,
         (directory) => createdCacheDirectories.push(directory),
       );
-      const packageProvider = new M3cSignedPackageProvider(
+      const packageProvider = new SignedFeaturePackageProvider(
         cache,
         policy,
         catalog,
         featureId,
-        hooks.isolated,
-        hooks.readFindbarData,
+        {
+          capabilitiesAllowed: m0SignedCapabilitiesAllowedForTests,
+          validateVerified: hooks.isolated ? requireIsolatedPin : undefined,
+          checkVersionData: hooks.readFindbarData
+            ? (_version, sourceSha256) =>
+              checkFindbarData(hooks.readFindbarData!, sourceSha256)
+            : undefined,
+        },
       );
       const options: M0SignedHostOpenOptions = {
         recoveryDeadline,

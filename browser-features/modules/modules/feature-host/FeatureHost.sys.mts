@@ -76,6 +76,19 @@ import type {
   PinnedFixture,
 } from "./FeatureHostTypes.ts";
 import { M0RecordCommitFailure } from "./M0FeatureHostAdapters.ts";
+import { createM0EmptySignedRecord } from "./M0SignedRecord.ts";
+import { featurePackagePolicyFingerprint } from "./FeaturePackagePolicyFingerprint.ts";
+import { evaluateStarlightHubPanelMenuRuntimeGate } from "./FeatureHostRuntimeGate.sys.mts";
+import { SignedFeaturePackageProvider } from "./SignedFeaturePackageProvider.ts";
+import { starlightHubPanelMenuCapabilitiesAllowed } from "./StarlightHubPanelMenuCapabilities.ts";
+import type { FeaturePackageCache } from "./package/types.ts";
+import { M3cIdentityCatalog } from "./M3cSignedJournal.ts";
+import {
+  type M0ProviderBlockReason,
+  M0ProviderInfrastructureFailure,
+} from "./M0ProviderFailure.ts";
+export { M0ProviderInfrastructureFailure } from "./M0ProviderFailure.ts";
+export type { M0ProviderBlockReason } from "./M0ProviderFailure.ts";
 import type {
   M0IdentityCatalog,
   M0PackageProvider,
@@ -179,6 +192,8 @@ const PLACEMENT_CAPABILITIES = new Map<
 // compiled host's build mode even when the caller is served separately.
 export const FEATURE_HOST_TEST_BUILD = import.meta.env.MODE === "dev" ||
   import.meta.env.MODE === "test";
+const FEATURE_HOST_STARLIGHT_BUILD =
+  import.meta.env.NORA_FEATURE_HOST_STARLIGHT === "true";
 
 // The recovery clock can be injected to test deadlines. Sampling it for
 // diagnostics would change the behavior being measured.
@@ -204,6 +219,11 @@ const ROOT = PathUtils.join(PathUtils.profileDir, "floorp-hotfix-m0");
 const HUB_PANEL_MENU_ROOT = PathUtils.join(
   PathUtils.profileDir,
   "floorp-feature-hub-panel-menu",
+);
+export const STARLIGHT_SIGNED_HUB_PANEL_MENU_ROOT = PathUtils.join(
+  PathUtils.profileDir,
+  "floorp-starlight-feature-host-v1",
+  HUB_PANEL_MENU_FEATURE_ID,
 );
 const TEST_ROOT = PathUtils.join(
   PathUtils.profileDir,
@@ -379,12 +399,12 @@ export interface M0FeatureHostTestOptions {
   appMenuPublicationTimeoutMsForTests?: number;
 }
 
-export interface M0SignedHostOpenOptions {
+interface M0SignedExecutionOpenOptions {
   readonly recoveryDeadline?: number;
   readonly activationAllowed?: () => boolean;
   readonly onActiveQuarantine?: () => void;
   readonly isolatedWindowPolicyForTests?: boolean;
-  readonly testId: string;
+  readonly testId?: string;
   readonly definitionFingerprint: string;
   readonly identityCatalog: M0IdentityCatalog;
   readonly packageProvider: M0PackageProvider;
@@ -394,6 +414,25 @@ export interface M0SignedHostOpenOptions {
   readonly onEngineCreated?: (host: M0FeatureHost) => void;
   readonly onOpeningDrain?: (drain: Promise<void>) => void;
   readonly failAfterRecoveryForTests?: boolean;
+}
+
+export interface M0SignedHostOpenOptions extends M0SignedExecutionOpenOptions {
+  readonly testId: string;
+}
+
+// Production signed opening deliberately has no test hooks, no caller policy
+// and no caller source. Core derives the verifying provider from the embedded
+// gate policy itself; M0 still performs its own root, feature, compile-time
+// product, startup activation and journal validation.
+export interface M0ProductionSignedHostOpenOptions {
+  readonly activationAllowed: () => boolean;
+  readonly onActiveQuarantine?: () => void;
+  readonly rootPath: string;
+  readonly definitionFingerprint: string;
+  readonly identityCatalog: M3cIdentityCatalog;
+  readonly packageCache: FeaturePackageCache;
+  readonly recordStore: M0RecordStoreAdapter;
+  readonly initializeJournal?: (check: () => void) => Promise<void>;
 }
 
 export interface M0QuiescenceResult {
@@ -448,23 +487,9 @@ class StorageFailure extends Error {
   }
 }
 
-export type M0ProviderBlockReason =
-  | "cache-io"
-  | "unsafe-layout"
-  | "cache-contract"
-  | "unsupported-crypto"
-  | "unexpected";
-
 // Losing the trial grant during recovery says nothing about the eligibility
 // of the selected package or its fallback. Leave the reservation resumable.
 export class M0RecoveryPermissionLost extends Error {}
-
-export class M0ProviderInfrastructureFailure extends Error {
-  constructor(readonly reason: M0ProviderBlockReason) {
-    super("provider_blocked");
-    this.name = "M0ProviderInfrastructureFailure";
-  }
-}
 
 function pinnedIdentityCatalog(
   definition: FeatureDefinition,
@@ -1774,6 +1799,80 @@ export class M0FeatureHost {
     );
   }
 
+  static async openStarlightSignedHubPanelMenu(
+    input: M0ProductionSignedHostOpenOptions,
+  ): Promise<M0FeatureHost> {
+    if (!FEATURE_HOST_STARLIGHT_BUILD) throw new Error("not starlight build");
+    if (
+      typeof input !== "object" || input === null ||
+      input.identityCatalog?.featureId !== HUB_PANEL_MENU_FEATURE_ID ||
+      typeof input.activationAllowed !== "function" ||
+      input.rootPath !== STARLIGHT_SIGNED_HUB_PANEL_MENU_ROOT ||
+      typeof input.definitionFingerprint !== "string" ||
+      !(input.identityCatalog instanceof M3cIdentityCatalog) ||
+      typeof input.packageCache !== "object" ||
+      input.packageCache === null ||
+      typeof input.packageCache.put !== "function" ||
+      typeof input.packageCache.read !== "function" ||
+      typeof input.packageCache.close !== "function" ||
+      typeof input.recordStore !== "object" || input.recordStore === null ||
+      typeof input.recordStore.read !== "function" ||
+      typeof input.recordStore.prepare !== "function"
+    ) throw new Error("invalid signed production host input");
+    const currentGate = evaluateStarlightHubPanelMenuRuntimeGate(
+      featureRecovery.blocked,
+    );
+    const policy = currentGate.signedBundle.policy;
+    if (
+      currentGate.signedBundle.eligible !== true || policy === null ||
+      featurePackagePolicyFingerprint(policy) !== input.definitionFingerprint
+    ) throw new Error("invalid-policy");
+    const activationAllowed = () => {
+      const gate = evaluateStarlightHubPanelMenuRuntimeGate(
+        featureRecovery.blocked,
+      );
+      const currentPolicy = gate.signedBundle.policy;
+      return gate.signedBundle.eligible === true && currentPolicy !== null &&
+        featurePackagePolicyFingerprint(currentPolicy) ===
+          input.definitionFingerprint &&
+        input.activationAllowed();
+    };
+    if (!activationAllowed()) throw new Error("invalid-policy");
+    const packageProvider = new SignedFeaturePackageProvider(
+      input.packageCache,
+      policy,
+      input.identityCatalog,
+      HUB_PANEL_MENU_FEATURE_ID,
+      { capabilitiesAllowed: starlightHubPanelMenuCapabilitiesAllowed },
+    );
+    const signedOptions: M0SignedExecutionOpenOptions = Object.freeze({
+      activationAllowed,
+      onActiveQuarantine: input.onActiveQuarantine,
+      definitionFingerprint: input.definitionFingerprint,
+      identityCatalog: input.identityCatalog,
+      packageProvider,
+      recordStore: input.recordStore,
+      initializeJournal: input.initializeJournal,
+    });
+    const definition = Object.freeze({
+      featureId: HUB_PANEL_MENU_FEATURE_ID,
+      fixtures: Object.freeze(Object.create(null)) as FeatureDefinition[
+        "fixtures"
+      ],
+    });
+    return await this.#openWithDefinition(
+      STARLIGHT_SIGNED_HUB_PANEL_MENU_ROOT,
+      true,
+      false,
+      false,
+      undefined,
+      undefined,
+      definition,
+      "production-signed",
+      signedOptions,
+    );
+  }
+
   static async #openWithDefinition(
     root: string,
     experimentalOptIn: boolean,
@@ -1782,8 +1881,8 @@ export class M0FeatureHost {
     initialWriteFaultForTests: WriteFaultPlan | undefined,
     testOptions: M0FeatureHostTestOptions | undefined,
     definition: FeatureDefinition,
-    testRootPrefix: "m0" | "feature" | "signed",
-    signedOptions?: M0SignedHostOpenOptions,
+    testRootPrefix: "m0" | "feature" | "signed" | "production-signed",
+    signedOptions?: M0SignedExecutionOpenOptions,
   ): Promise<M0FeatureHost> {
     if (featureRecovery.blocked) {
       throw new Error("FeatureHost disabled at startup");
@@ -1806,22 +1905,32 @@ export class M0FeatureHost {
       BUILT_IN_WINDOW_POLICIES.some((policy) =>
         root === policy.root && definitionFingerprint === policy.fingerprint
       );
+    const signedTestId = signedOptions?.testId;
     const validTestRoot = testRootPrefix === "signed"
-      ? signedOptions !== undefined &&
+      ? signedOptions !== undefined && typeof signedTestId === "string" &&
         root === PathUtils.join(
             SIGNED_TEST_ROOT,
-            signedOptions.testId,
+            signedTestId,
             definition.featureId,
           )
       : PathUtils.parent(root) === TEST_ROOT &&
         testRootPattern.test(PathUtils.filename(root));
+    const productionSigned = testRootPrefix === "production-signed";
+    const validProductionSignedRoot = productionSigned &&
+      root === STARLIGHT_SIGNED_HUB_PANEL_MENU_ROOT &&
+      definition.featureId === HUB_PANEL_MENU_FEATURE_ID;
     if (
       // The signed QA host verifies production acquisition denial in an
       // isolated test root. A runtime pref cannot opt a built-in host in.
-      (testRootPrefix !== "signed" && !FEATURE_HOST_TEST_BUILD) ||
-      (mode !== "dev" && mode !== "test") ||
+      (!productionSigned && testRootPrefix !== "signed" &&
+        !FEATURE_HOST_TEST_BUILD) ||
+      (!productionSigned && mode !== "dev" && mode !== "test") ||
       !experimentalOptIn ||
-      (testRoot ? !validTestRoot : !approvedBuiltIn)
+      (testRoot
+        ? !validTestRoot
+        : productionSigned
+        ? !validProductionSignedRoot
+        : !approvedBuiltIn)
     ) throw new Error("M0 host is dev/test opt-in only");
     const opening = openingHosts.get(root);
     if (opening) {
@@ -1915,7 +2024,10 @@ export class M0FeatureHost {
           );
           // A release build can open an inert, empty QA probe for testing
           // acquisition denial. No persisted selection may enter recovery.
-          if (!FEATURE_HOST_TEST_BUILD && signedOptions) {
+          if (
+            !FEATURE_HOST_TEST_BUILD && signedOptions &&
+            testRootPrefix === "signed"
+          ) {
             if (
               host.#record.stateRevision !== 0 ||
               host.#record.selectedVersion ||
@@ -5705,13 +5817,7 @@ export function createSignedTestPresentation(featureId: string, owner: symbol) {
 }
 
 export function createM0EmptyRecordForSignedTests(featureId: string): unknown {
-  if (!isHubIdentifier(featureId)) throw new Error("invalid signed feature ID");
-  return defaultRecord({
-    featureId,
-    fixtures: Object.freeze(Object.create(null)) as FeatureDefinition[
-      "fixtures"
-    ],
-  });
+  return createM0EmptySignedRecord(featureId);
 }
 
 export function m0SignedPolicyBindingForTests(): Readonly<{

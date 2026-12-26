@@ -7,27 +7,14 @@ import {
   type AppMenuAdapterConnection,
   getSharedAppMenuRegistry,
 } from "./AppMenuRegistry.sys.mts";
-import {
-  HUB_MENU_FEATURE_PREF_DEFAULT,
-  HUB_MENU_MANUAL_HOST_PREF_DEFAULT,
-} from "./HubPanelMenuStartupSelection.ts";
-import {
-  FEATURE_HOST_STARLIGHT_HUB_PANEL_MENU_DISABLE_PREF,
-} from "./FeatureHostRuntimeGate.ts";
-import { evaluateCurrentFeatureHostRuntimeGate } from "./FeatureHostRuntimeGate.sys.mts";
+import { evaluateStarlightHubPanelMenuRuntimeGate } from "./FeatureHostRuntimeGate.sys.mts";
 import { isCandidateFeatureWindow } from "./WindowIdentity.sys.mts";
-import { HUB_PANEL_MENU_FEATURE_ID } from "./HubPanelMenuCommand.ts";
 
-const STARTUP_GATE = evaluateCurrentFeatureHostRuntimeGate({
-  featureId: HUB_PANEL_MENU_FEATURE_ID,
-  featureEnabledPref: "nora.dev.hub_menu_feature",
-  featureEnabledDefault: HUB_MENU_FEATURE_PREF_DEFAULT,
-  manualHostPref: "nora.dev.hub_menu_manual_host",
-  manualHostDefault: HUB_MENU_MANUAL_HOST_PREF_DEFAULT,
-  starlightDisabledPref: FEATURE_HOST_STARLIGHT_HUB_PANEL_MENU_DISABLE_PREF,
-  recoveryBlocked: featureRecovery.blocked,
-});
+const STARTUP_GATE = evaluateStarlightHubPanelMenuRuntimeGate(
+  featureRecovery.blocked,
+);
 const STARTUP_SELECTION = STARTUP_GATE.startupSelection;
+const STARTUP_SIGNED_BUNDLE_ELIGIBLE = STARTUP_GATE.signedBundle.eligible;
 
 let hostStartup: Promise<M0FeatureHost> | null = null;
 
@@ -37,15 +24,29 @@ export function hubPanelMenuStartupSelectionForTests() {
 
 export function initializeHubPanelMenuFeature() {
   if (STARTUP_SELECTION === "manual") return "manual";
-  if (STARTUP_SELECTION !== "pinned") return null;
-  const { M0FeatureHost } = ChromeUtils.importESModule(
-    "resource://noraneko/modules/feature-host/FeatureHost.sys.mjs",
-  ) as typeof import("./FeatureHost.sys.mts");
-  return hostStartup ??= M0FeatureHost.openHubPanelMenu(true);
+  if (STARTUP_SELECTION === "pinned") {
+    const { M0FeatureHost } = ChromeUtils.importESModule(
+      "resource://noraneko/modules/feature-host/FeatureHost.sys.mjs",
+    ) as typeof import("./FeatureHost.sys.mts");
+    return hostStartup ??= M0FeatureHost.openHubPanelMenu(true);
+  }
+  if (!STARTUP_SIGNED_BUNDLE_ELIGIBLE) return null;
+  const signedStartup = ChromeUtils.importESModule(
+    "resource://noraneko/modules/feature-host/StarlightSignedHubPanelMenu.sys.mjs",
+  ) as typeof import("./StarlightSignedHubPanelMenu.sys.mts");
+  const opened = signedStartup.startStarlightSignedHubPanelMenu();
+  return opened === null ? null : hostStartup ??= opened;
 }
 
 export function usesExperimentalHubPanelMenu(window: Window): boolean {
-  return (STARTUP_SELECTION === "pinned" || STARTUP_SELECTION === "manual") &&
+  // Positive startup authority remains frozen at module load. The negative
+  // control is reread here only so a user-disabled signed menu cannot keep
+  // replacing the conventional menu in newly controlled windows.
+  const signedBundleEligible = STARTUP_SIGNED_BUNDLE_ELIGIBLE &&
+    evaluateStarlightHubPanelMenuRuntimeGate(featureRecovery.blocked)
+      .signedBundle.eligible;
+  return (STARTUP_SELECTION === "pinned" || STARTUP_SELECTION === "manual" ||
+    signedBundleEligible) &&
     isCandidateFeatureWindow(window);
 }
 

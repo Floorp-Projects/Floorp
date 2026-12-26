@@ -18,6 +18,7 @@ function createCache(
   featureId: string,
   testId?: string,
   onDirectoryCreated?: (directory: nsIFile) => void,
+  rootName?: string,
 ): Promise<FeaturePackageCache> {
   if (!isValidFeaturePackageId(featureId)) {
     throw new FeaturePackageCacheError("cache-invalid-feature-id");
@@ -27,6 +28,7 @@ function createCache(
       featureId,
       testId,
       onDirectoryCreated,
+      rootName,
     );
     return openFeaturePackageCache(featureId, ownerKey, storage);
   } catch (error: unknown) {
@@ -39,6 +41,17 @@ export function openProfileFeaturePackageCache(
   featureId: string,
 ): Promise<FeaturePackageCache> {
   return createCache(featureId);
+}
+
+export function openStarlightProfileFeaturePackageCache(
+  featureId: string,
+): Promise<FeaturePackageCache> {
+  return createCache(
+    featureId,
+    undefined,
+    undefined,
+    "floorp-starlight-signed-package-cache-v1",
+  );
 }
 
 export function openTestProfileFeaturePackageCache(

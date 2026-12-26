@@ -23,6 +23,14 @@ import type {
 const NAMESPACE = "floorp-hotfix-signed-tests-v1";
 const RECORD_NAME = "state.json";
 const TEMP_NAME = "state.json.tmp";
+const namespacePattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export interface M3cSignedJournalLayout {
+  readonly namespaceName?: string;
+  // Null means the feature root is directly below the product namespace.
+  // Existing signed tests keep their UUID owner segment by omitting this.
+  readonly ownerName?: string | null;
+}
 
 function child(parent: nsIFile, name: string): nsIFile {
   const file = parent.clone();
@@ -90,7 +98,16 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     testId: string,
     featureId: string,
     catalog: M3cIdentityCatalog,
+    layout: M3cSignedJournalLayout = {},
   ) {
+    const namespaceName = layout.namespaceName ?? NAMESPACE;
+    const ownerName = layout.ownerName === undefined
+      ? testId
+      : layout.ownerName;
+    if (
+      !namespacePattern.test(namespaceName) ||
+      (ownerName !== null && !namespacePattern.test(ownerName))
+    ) throw new M3cJournalError("invalid-journal");
     this.#testId = testId;
     this.#featureId = featureId;
     this.#catalog = catalog;
@@ -98,8 +115,10 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
       "ProfD",
       Components.interfaces.nsIFile,
     );
-    this.#namespace = child(this.#profile, NAMESPACE);
-    this.#testRoot = child(this.#namespace, testId);
+    this.#namespace = child(this.#profile, namespaceName);
+    this.#testRoot = ownerName === null
+      ? this.#namespace
+      : child(this.#namespace, ownerName);
     this.#root = child(this.#testRoot, featureId);
     this.#recordPath = child(this.#root, RECORD_NAME).path;
     this.#tempPath = child(this.#root, TEMP_NAME).path;

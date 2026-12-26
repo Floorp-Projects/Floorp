@@ -130,15 +130,17 @@ export function createProfileFeaturePackageCacheStorage(
   featureId: string,
   testId?: string,
   onDirectoryCreated?: (directory: nsIFile) => void,
+  rootName = ROOT_NAME,
 ): {
   readonly storage: GeckoFeaturePackageCacheStorage;
   readonly ownerKey: string;
 } {
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(rootName)) failUnsafe();
   const profile = Services.dirsvc.get(
     "ProfD",
     Components.interfaces.nsIFile,
   );
-  const namespace = child(profile, ROOT_NAME);
+  const namespace = child(profile, rootName);
   const category = child(namespace, testId ? "tests" : "features");
   const testRoot = testId ? child(category, testId) : undefined;
   const root = child(testRoot ?? category, featureId);
@@ -150,7 +152,7 @@ export function createProfileFeaturePackageCacheStorage(
   ];
   const normalized = [
     profile.path.replaceAll("\\", "/"),
-    ROOT_NAME,
+    rootName,
     testId ? "tests" : "features",
     ...(testId ? [testId] : []),
     featureId,

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
+import {
+  HOST_BUILD_ID,
+  HOST_SCHEMA,
+} from "../../browser-features/modules/modules/feature-host/FeatureHostBuild.ts";
 
 const REPOSITORY_ROOT = new URL("../../", import.meta.url).pathname;
 const MODULES_SOURCE = join(
@@ -31,6 +35,7 @@ interface BootOptions {
   readonly safeMode?: boolean;
   readonly privateWindow?: boolean;
   readonly omitAppConstants?: boolean;
+  readonly trustPoliciesJson?: string;
 }
 
 interface BootContext {
@@ -67,7 +72,15 @@ async function boot(options: BootOptions): Promise<BootContext> {
     "import.meta.env.NORA_FEATURE_HOST_STARLIGHT",
     JSON.stringify(options.compileTarget),
   );
-  await Deno.writeTextFile(gatePath, gateSource);
+  if (options.trustPoliciesJson !== undefined) {
+    gateSource = gateSource.replace(
+      "Object.freeze(\n  [],\n);",
+      `Object.freeze(\n  ${options.trustPoliciesJson},\n);`,
+    );
+    await Deno.writeTextFile(gatePath, gateSource);
+  } else {
+    await Deno.writeTextFile(gatePath, gateSource);
+  }
 
   const prefs = { ...options.prefs };
   const events: string[] = [];
@@ -127,6 +140,18 @@ async function boot(options: BootOptions): Promise<BootContext> {
           return {
             PrivateBrowsingUtils: {
               isWindowPrivate: () => privateWindow,
+            },
+          };
+        }
+        if (
+          uri ===
+            "resource://noraneko/modules/feature-host/StarlightSignedHubPanelMenu.sys.mjs"
+        ) {
+          events.push("importStarlightSignedHubPanelMenu");
+          return {
+            startStarlightSignedHubPanelMenu() {
+              events.push("startStarlightSignedHubPanelMenu");
+              return Promise.resolve({ signedHost: true });
             },
           };
         }
@@ -371,6 +396,83 @@ Deno.test("private windows remain outside the experimental startup path", async 
     assertEquals(context.module.usesExperimentalHubPanelMenu(window), false);
     context.setPrivateWindow(false);
     assertEquals(context.module.usesExperimentalHubPanelMenu(window), true);
+  } finally {
+    context.restore();
+  }
+});
+
+function starlightTrustPoliciesJson(): string {
+  const publicKey = btoa(String.fromCharCode(...new Array(32).fill(1)))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+  return JSON.stringify([{
+    featureId: "hub-panel-menu",
+    hostSchema: HOST_SCHEMA,
+    hostBuildId: HOST_BUILD_ID,
+    runtimeBuildId: "runtime-build",
+    allowedCapabilities: ["app-menu"],
+    minimumReleaseSequence: 1,
+    trustedKeys: [{ keyId: "bootstrap-test", publicKey }],
+  }]);
+}
+
+Deno.test("eligible Starlight signed bundle lazy-loads its dedicated startup instead of the unsigned pinned host", async () => {
+  const context = await boot({
+    buildMode: "production",
+    compileTarget: "true",
+    updateChannel: "starlight",
+    trustPoliciesJson: starlightTrustPoliciesJson(),
+    prefs: {
+      "nora.startup.mode": "test",
+      "nora.dev.hub_menu_feature": true,
+    },
+  });
+  try {
+    assertEquals(
+      context.module.hubPanelMenuStartupSelectionForTests(),
+      "legacy",
+    );
+    const opened = context.module.initializeHubPanelMenuFeature();
+    assert(opened instanceof Promise);
+    assertEquals(await opened, { signedHost: true });
+    assertEquals(context.events, [
+      "importStarlightSignedHubPanelMenu",
+      "startStarlightSignedHubPanelMenu",
+    ]);
+    assertEquals(
+      context.module.usesExperimentalHubPanelMenu(browserWindow()),
+      true,
+    );
+    context.prefs["nora.featurehost.starlight.hub-panel-menu.disabled"] = true;
+    assertEquals(
+      context.module.usesExperimentalHubPanelMenu(browserWindow()),
+      false,
+    );
+  } finally {
+    context.restore();
+  }
+});
+
+Deno.test("Starlight negative control prevents even the lazy signed startup import", async () => {
+  const context = await boot({
+    buildMode: "production",
+    compileTarget: "true",
+    updateChannel: "starlight",
+    trustPoliciesJson: starlightTrustPoliciesJson(),
+    prefs: {
+      "nora.startup.mode": "test",
+      "nora.dev.hub_menu_feature": true,
+      "nora.featurehost.starlight.hub-panel-menu.disabled": true,
+    },
+  });
+  try {
+    assertEquals(context.module.initializeHubPanelMenuFeature(), null);
+    assertEquals(context.events, []);
+    assertEquals(
+      context.module.usesExperimentalHubPanelMenu(browserWindow()),
+      false,
+    );
   } finally {
     context.restore();
   }

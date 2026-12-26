@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { HOST_BUILD_ID, HOST_SCHEMA } from "./FeatureHostBuild.ts";
-import { evaluateFeatureHostRuntimeGate } from "./FeatureHostRuntimeGate.ts";
+import { HUB_PANEL_MENU_FEATURE_ID } from "../../../packages/hub-panel-menu/identity.ts";
+import {
+  evaluateFeatureHostRuntimeGate,
+  FEATURE_HOST_STARLIGHT_HUB_PANEL_MENU_DISABLE_PREF,
+} from "./FeatureHostRuntimeGate.ts";
+import {
+  HUB_MENU_FEATURE_PREF_DEFAULT,
+  HUB_MENU_MANUAL_HOST_PREF_DEFAULT,
+} from "./HubPanelMenuStartupSelection.ts";
 import type { FeaturePackagePolicy } from "./package/types.ts";
 
 const STARLIGHT_TRUST_POLICIES: readonly FeaturePackagePolicy[] = Object.freeze(
@@ -110,5 +118,19 @@ export function evaluateCurrentFeatureHostRuntimeGate(
       true,
     ),
     trustedPolicies: STARLIGHT_TRUST_POLICIES,
+  });
+}
+
+export function evaluateStarlightHubPanelMenuRuntimeGate(
+  recoveryBlocked: boolean,
+) {
+  return evaluateCurrentFeatureHostRuntimeGate({
+    featureId: HUB_PANEL_MENU_FEATURE_ID,
+    featureEnabledPref: "nora.dev.hub_menu_feature",
+    featureEnabledDefault: HUB_MENU_FEATURE_PREF_DEFAULT,
+    manualHostPref: "nora.dev.hub_menu_manual_host",
+    manualHostDefault: HUB_MENU_MANUAL_HOST_PREF_DEFAULT,
+    starlightDisabledPref: FEATURE_HOST_STARLIGHT_HUB_PANEL_MENU_DISABLE_PREF,
+    recoveryBlocked,
   });
 }
