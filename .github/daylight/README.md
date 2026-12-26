@@ -55,16 +55,17 @@ checks, injected Daylight metadata, MAR product version strings and MAR header
 validation. Native compilation, OS signing, full-MAR approval, channel gates,
 health checks and publication review remain mandatory.
 
-The private signer interface is intentionally stable: `candidate.json`, the
-candidate-metadata object shape and the files enumerated by `SIGNING_FILES`
-keep their existing schema and baseline semantics. The Beta lock is already
-bound through the reviewed product commit. No verifier re-pin is required for
-the files in `SIGNING_FILES` because this change does not edit them. A private
-verifier with its own digest allowlist for build or packaging helpers must
-re-pin those helpers once when integrating this automation, and thereafter
-whenever a reviewed helper changes. A verifier that parses MAR product text
-must accept the exact Gecko version in the reviewed `beta.json` instead of
-hard-coding `163.0`; that is a data re-pin, not a signer schema change.
+The private signer interface keeps the existing `candidate.json` contract and
+the `floorp-daylight-mar-v1` approval envelope. The files enumerated by
+`SIGNING_FILES` are unchanged, but the candidate-metadata object is not: each
+source entry in `candidate-metadata.json` now also carries `geckoVersion`,
+`displayVersion` and `buildID2`. Those fields are part of the metadata bytes
+whose digest is bound into the approval request. Before activation, check any
+private verifier that requires exact metadata fields or pins build or packaging
+helpers, and re-pin it where necessary. Do not assume verifier compatibility
+from the unchanged signing files. A verifier that parses MAR product text must
+accept the exact Gecko version in the reviewed `beta.json` instead of
+hard-coding `163.0`.
 
 Production builds use the reviewed commit and tree, never the moving beta
 branch or a `daily-N` Runtime release. Git 2.38 or newer is required for the
