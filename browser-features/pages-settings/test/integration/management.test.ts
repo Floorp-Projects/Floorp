@@ -389,6 +389,29 @@ export async function runManagementTests() {
         );
       };
       try {
+        for (const remaining of [[a, b], [b, c]]) {
+          await conflict(
+            async () => {
+              const result = await data.reorderPanel("C", "A");
+              assertEquals(
+                JSON.stringify(result),
+                JSON.stringify(remaining),
+                "deleted endpoint cancels the move",
+              );
+            },
+            remaining,
+            remaining,
+          );
+          const [first, last] = remaining;
+          const next = await data.reorderPanel(last.id, first.id);
+          for (const list of [next, panels()]) {
+            assertEquals(
+              JSON.stringify(list),
+              JSON.stringify([last, first]),
+              "subsequent valid reorder succeeds",
+            );
+          }
+        }
         const editedB = { ...b, width: 410 };
         await conflict(() => data.addPanel(d), [a, editedB], [a, editedB, d]);
         const consentB = { ...b, loadAtStartupForBadges: true };

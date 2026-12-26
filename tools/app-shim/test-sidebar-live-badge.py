@@ -379,8 +379,51 @@ with (run/'browser.log').open('w') as log:
         h.wait_for('approved container two live count',lambda:badge()=='8' and mounted()[0]==2 and mounted()[2].endswith(',2]:8'),20)
         assert mounted()[1]!=marker
         report['container_replacement_isolated']=True
+        # Explicit viewing of a count-free page retires the last-seen value.
+        assert client.script('return window.gFloorpPanelSidebarCurrentPanel==="live-fixture"')
+        client.script('document.getElementById("panel-sidebar-close").dispatchEvent(new Event("command"))')
+        signal['count']=None
+        h.wait_for('neutral hidden title',lambda:client.script('return document.getElementById("sidebar-panel-live-fixture").browsingContext.associatedWindow.floorpWebPanelContentBrowser.browsingContext.currentWindowGlobal.documentTitle==="Google Messages for web: Conversations"'),15)
+        assert mounted()[2].endswith(',2]:8')
+        client.script('document.getElementById("live-fixture").click()')
+        h.wait_for('explicit neutral view retires saved count',lambda:not mounted()[2],10)
+        client.script("""
+          document.getElementById("panel-sidebar-close").dispatchEvent(new Event("command"));
+          Services.prefs.setBoolPref("sidebar.verticalTabs",true);
+          Services.prefs.setBoolPref("sidebar.revamp",true);
+          Services.prefs.setIntPref("browser.startup.page",3);
+          const old=[...gBrowser.tabs];
+          const tabs=["about:robots","about:mozilla","about:license"].map(url=>gBrowser.addTrustedTab(url));
+          gBrowser.selectedTab=tabs[1];
+          for(const tab of [...old,tabs[2]]) gBrowser.removeTab(tab,{animate:false});
+        """)
+        def session_state():
+            return client.script("""return [Array.from(gBrowser.tabs,t=>t.linkedBrowser.currentURI.spec),
+                gBrowser.selectedTab.linkedBrowser.currentURI.spec,gBrowser.tabContainer.verticalMode]""")
+        wanted=[['about:robots','about:mozilla'],'about:mozilla',True]
+        h.wait_for('seeded vertical session',lambda:session_state()==wanted,15)
+        with (profile/'user.js').open('a') as settings:
+            settings.write('user_pref("browser.startup.page", 3);\n')
+        # Allow the browser to persist the edited panel instead of reseeding it.
+        user=profile/'user.js'
+        user.write_text(''.join(line for line in user.read_text().splitlines(True) if 'floorp.panelSidebar.data' not in line))
+        client.script('window.setTimeout(()=>Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit),250)')
+        client.close()
+        client=None
+        h.wait_for('clean browser shutdown',lambda:host.poll() is not None,30)
+        host.close()
+        host=h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
+        client=h.wait_for('session restart',connect,40)
+        host.verify_session(client.session)
+        client.context('chrome')
+        h.wait_for('vertical session and opted-in panel restored',lambda:session_state()==wanted and mounted()[0]==2,30)
+        assert not badge() and not mounted()[2]
+        assert client.script('return JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data")).data[0].loadAtStartupForBadges')
+        signal['count']=9
+        h.wait_for('live count after session restore',lambda:badge()=='9',15)
+        report.update(vertical_session_restored=True,explicit_view_clear_survives_restart=True)
         functional_success(report)
-        report.update(unsupported_route_is_window_local=True,mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=4,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
+        report.update(unsupported_route_is_window_local=True,mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=5,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
     finally:
         if client: client.close()
         if host: host.close()

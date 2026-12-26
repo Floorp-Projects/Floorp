@@ -1329,6 +1329,24 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
           globalThis.setTimeout(resolve, 50)
         );
       }
+      if (mode === "disabled") {
+        Services.prefs.setBoolPref(enabledName, true);
+        const { browser } = await initializedPanelContent(
+          owner,
+          "sidebar-panel-privacy-fixture",
+        );
+        assert(browser.isConnected, "enabling starts the opted-in panel");
+        assertEquals(
+          owner.document.querySelectorAll(".sidebar-panel-browser").length,
+          1,
+          "only one panel starts",
+        );
+        assertEquals(
+          owner.gFloorpPanelSidebarCurrentPanel,
+          null,
+          "enablement leaves panel hidden",
+        );
+      }
       child.close();
       child = null;
     }
@@ -1347,7 +1365,7 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
   }
 }
 
-async function initializedHoverContent(owner: PopupWindow, id: string) {
+async function initializedPanelContent(owner: PopupWindow, id: string) {
   const host = () =>
     owner.document.getElementById(id) as XULBrowserElement | null;
   const child = () =>
@@ -1356,7 +1374,7 @@ async function initializedHoverContent(owner: PopupWindow, id: string) {
     () =>
       !!owner.gBrowserInit?.delayedStartupFinished &&
       !!host()?.contentWindow && !!child()?.floorpWebPanelInitialization,
-    "native startup and hover child initialization",
+    "native startup and panel child initialization",
   );
   const panel = child();
   assertEquals(
@@ -1420,7 +1438,7 @@ async function testExplicitOpenLaterPreviewIdentityEdit(): Promise<void> {
     ) as PopupWindow;
     const owner = ChromeUtils.waiveXrays(child) as PopupWindow;
     owner.focus();
-    const initialized = await initializedHoverContent(
+    const initialized = await initializedPanelContent(
       owner,
       "sidebar-panel-hover-consent",
     );
@@ -1601,7 +1619,7 @@ async function testStartupHoverRevocation(): Promise<void> {
     ) as PopupWindow;
     const owner = ChromeUtils.waiveXrays(child) as PopupWindow;
     owner.focus();
-    const initialized = await initializedHoverContent(
+    const initialized = await initializedPanelContent(
       owner,
       "sidebar-panel-hover-revoke",
     );

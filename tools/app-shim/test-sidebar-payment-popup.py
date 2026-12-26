@@ -102,6 +102,13 @@ try:
     host.verify_session(client.session)
     client.context('chrome')
     h.wait_for('normal-window panel preload', lambda: client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 1, 30)
+    if expected_panel_count == 0:
+        legacy='floorp.browser.sidebar2.data'
+        client.script('Services.prefs.setStringPref(arguments[0],arguments[1])',legacy,json.dumps({'data':{'qa':{'url':'https://example.invalid/'}},'index':['qa']}))
+        def migration_state():
+            return client.script('return [arguments[0],"floorp.panelSidebar.data","floorp.panelSidebar.config"].map(k=>Services.prefs.getStringPref(k,""))',legacy)
+        original_state=migration_state()
+        assert client.script('return !!window.floorpWebPanelPopupNotifications')
     client.context('content')
     client.navigate(f'http://127.0.0.1:{server.server_port}/merchant')
     handle = client.command('WebDriver:GetWindowHandle')
@@ -116,6 +123,9 @@ try:
     h.wait_for('popup startup', lambda: client.script('return !!window.gBrowser?.selectedBrowser && !!window.gBrowserInit?.delayedStartupFinished'), 20)
     # Delayed feature mounting has an opportunity to run before inspection.
     time.sleep(1)
+    if expected_panel_count==0:
+        assert migration_state()==original_state, 'popup changed sidebar preferences'
+        assert client.script('return !window.floorpWebPanelPopupNotifications')
     geometry = client.script('return {toolbar:window.toolbar.visible, panels:document.querySelectorAll(".sidebar-panel-browser").length}')
     assert geometry == {'toolbar': False, 'panels': expected_panel_count}, geometry
     client.context('content')
@@ -130,6 +140,12 @@ try:
     assert client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 1
     client.script("Services.prefs.setStringPref(\"floorp.panelSidebar.data\", JSON.stringify({data:[]}));")
     h.wait_for('Hub deletion unload', lambda: client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 0, 15)
+    if expected_panel_count == 0:
+        client.script('window.__migrationControl=Services.ww.openWindow(window,"chrome://browser/content/browser.xhtml","_blank","chrome,dialog=no,all=yes,toolbar=yes",null)')
+        h.wait_for('normal migration and router',lambda:client.script('return !!window.__migrationControl.floorpWebPanelPopupNotifications') and not migration_state()[0] and json.loads(migration_state()[1])['data'][0]['id']=='qa',20)
+        client.script('window.__migrationControl.close()')
+        report['migration_and_router_control']=True
+
     # With no selected panel the content box intentionally collapses. Its
     # connected container and the visible rail must still remain in the window.
     sidebar_state=client.script('const box=document.getElementById("panel-sidebar-box"),rail=document.getElementById("panel-sidebar-select-box"),rect=rail?.getBoundingClientRect();return {box_exists:!!box&&box.isConnected,rail_visible:!!rail&&rail.isConnected&&getComputedStyle(rail).display!=="none"&&rect.width>0&&rect.height>0,rail_width:rect?.width,rail_height:rect?.height};')
