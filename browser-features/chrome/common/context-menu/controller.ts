@@ -62,6 +62,15 @@ const NATIVE_MUTATION_ATTRIBUTES = [
   FLOORP_CONTEXT_MENU_KEY_ATTRIBUTE,
 ];
 
+const STRUCTURAL_MUTATION_NODE_LOCAL_NAMES = new Set([
+  "menu",
+  "menuitem",
+  "menugroup",
+  "menuseparator",
+]);
+
+const MAX_MUTATION_RECONCILES_PER_OPENING = 20;
+
 export class ContextMenuController {
   readonly #window: Window;
   readonly #document: Document;
@@ -75,6 +84,8 @@ export class ContextMenuController {
   readonly #transactions = new Map<Element, ContextMenuTransaction[]>();
   readonly #mutationObservers = new Map<Element, MutationObserver>();
   readonly #generations = new WeakMap<Element, number>();
+  readonly #mutationReconcileCounts = new WeakMap<Element, number>();
+  readonly #completedOpeningReconciles = new WeakSet<Element>();
   #unsubscribeConfig: (() => void) | null = null;
   #attached = false;
   #destroyed = false;
@@ -107,8 +118,10 @@ export class ContextMenuController {
     if (!popup) return;
     if (!this.#registry.resolvePopup(popup, this.#window)) return;
 
-    // Some Firefox builders await asynchronous data during popupshowing. A
-    // popupshown pass captures their final DOM and replaces the early overlay.
+    // popupshown is only a fallback for an opening pass that did not complete.
+    // Once reconciliation has installed the observer, subsequent asynchronous
+    // native mutations are captured without rolling back an unchanged overlay.
+    if (this.#completedOpeningReconciles.has(popup)) return;
     this.scheduleReconcile(popup);
   };
 
@@ -314,21 +327,29 @@ export class ContextMenuController {
       if (this.#generations.get(popup) !== generation) return;
       if (!isPopupActive(popup)) return;
 
-      // Always return to native DOM before observing or reapplying. This makes
-      // popupshown reconciliation independent from the early microtask pass.
+      // Always return to native DOM before observing or reapplying so every
+      // reconciliation starts from the current native builder output.
       this.stopObservingPopup(popup);
       let shouldObserve = false;
+      let completed = false;
       try {
         this.rollbackPopup(popup);
         const surface = this.#registry.resolvePopup(popup, this.#window);
         if (!surface) return;
         shouldObserve = true;
 
-        const catalog = this.#catalogBuilder.record(surface);
-        this.#catalogReporter.report(this.#ownerId, catalog);
+        if (this.#catalogBuilder.capture(surface)) {
+          this.#catalogReporter.report(
+            this.#ownerId,
+            this.#catalogBuilder.snapshot(),
+          );
+        }
 
         const snapshot = this.#configStore.getSnapshot();
-        if (!hasEffectiveChanges(snapshot)) return;
+        if (!hasEffectiveChanges(snapshot)) {
+          completed = true;
+          return;
+        }
 
         const applied: ContextMenuTransaction[] = [];
         for (
@@ -359,9 +380,11 @@ export class ContextMenuController {
           else transaction.rollback();
         }
         if (applied.length > 0) this.#transactions.set(popup, applied);
+        completed = true;
       } finally {
         if (shouldObserve && !this.#destroyed && isPopupActive(popup)) {
           this.observePopup(popup);
+          if (completed) this.#completedOpeningReconciles.add(popup);
         }
       }
     };
@@ -391,8 +414,17 @@ export class ContextMenuController {
           this.rollbackPopup(popup);
           return;
         }
+        const reconcileCount = (this.#mutationReconcileCounts.get(popup) ?? 0) +
+          1;
+        this.#mutationReconcileCounts.set(popup, reconcileCount);
         this.stopObservingPopup(popup);
         this.rollbackPopup(popup);
+        if (reconcileCount >= MAX_MUTATION_RECONCILES_PER_OPENING) {
+          console.error(
+            "[ContextMenuCustomizer] Mutation reconciliation circuit breaker tripped; keeping the native menu for this popup opening",
+          );
+          return;
+        }
         this.scheduleReconcile(popup);
       },
     );
@@ -413,6 +445,12 @@ export class ContextMenuController {
     const seenAttributes = new Map<Element, Set<string>>();
     for (const record of records) {
       if (!this.isMutationInPopupLevel(popup, record)) continue;
+      if (
+        record.type === "childList" &&
+        !this.isStructuralMenuMutation(popup, record)
+      ) {
+        continue;
+      }
       if (record.type !== "attributes") return true;
       const name = record.attributeName;
       if (!name) continue;
@@ -429,6 +467,26 @@ export class ContextMenuController {
       if (record.oldValue !== element.getAttribute(name)) return true;
     }
     return false;
+  }
+
+  private isStructuralMenuMutation(
+    popup: Element,
+    record: MutationRecord,
+  ): boolean {
+    const target = record.target;
+    if (target.nodeType !== 1) return false;
+    const targetElement = target as Element;
+    if (targetElement !== popup && targetElement.localName !== "menugroup") {
+      return false;
+    }
+    return [
+      ...Array.from(record.addedNodes),
+      ...Array.from(record.removedNodes),
+    ].some((node) =>
+      node !== null &&
+      node.nodeType === 1 &&
+      STRUCTURAL_MUTATION_NODE_LOCAL_NAMES.has((node as Element).localName)
+    );
   }
 
   private isMutationInPopupLevel(
@@ -468,6 +526,8 @@ export class ContextMenuController {
     for (const popup of popups) {
       if (popup !== rootPopup && !rootPopup.contains(popup)) continue;
       this.#generations.set(popup, (this.#generations.get(popup) ?? 0) + 1);
+      this.#mutationReconcileCounts.delete(popup);
+      this.#completedOpeningReconciles.delete(popup);
       this.stopObservingPopup(popup);
       this.rollbackPopup(popup);
     }
@@ -481,6 +541,8 @@ export class ContextMenuController {
     for (const popup of popups) {
       if (popup.isConnected) continue;
       this.#generations.set(popup, (this.#generations.get(popup) ?? 0) + 1);
+      this.#mutationReconcileCounts.delete(popup);
+      this.#completedOpeningReconciles.delete(popup);
       this.stopObservingPopup(popup);
       this.rollbackPopup(popup);
     }

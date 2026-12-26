@@ -116,6 +116,57 @@ function testLatestOwnerWinsPerSurface(): void {
   );
 }
 
+function testUnchangedOwnerReportDoesNotAdvanceRevision(): void {
+  const store = new ContextMenuCatalogStore();
+  const surface = makeSurface("browser.content", "Content A");
+  store.report("window-a", makeSnapshot("en-US", [surface]));
+  assertEquals(store.getRevision(), 1, "the initial report advances revision");
+
+  store.report("window-a", makeSnapshot("en-US", [surface], 2));
+  assertEquals(
+    store.getRevision(),
+    1,
+    "an unchanged owner report is ignored even when the owner-local revision advanced",
+  );
+
+  const changed = makeSurface("browser.content", "Content A");
+  changed.profiles[0].containers[0].items[0].label = "Changed item";
+  store.report("window-a", makeSnapshot("en-US", [changed], 3));
+  assertEquals(
+    store.getRevision(),
+    2,
+    "a semantic catalog change still advances revision",
+  );
+  assertEquals(
+    store.getSnapshot().surfaces[0].profiles[0].containers[0].items[0].label,
+    "Changed item",
+    "the changed report is retained",
+  );
+}
+
+function testUnchangedRepeatDoesNotReageOwner(): void {
+  const store = new ContextMenuCatalogStore();
+  const contentA = makeSurface("browser.content", "Content");
+  contentA.profiles[0].containers[0].items[0].label = "Content from A";
+  const contentB = makeSurface("browser.content", "Content");
+  contentB.profiles[0].containers[0].items[0].label = "Content from B";
+
+  store.report("window-a", makeSnapshot("en-US", [contentA]));
+  store.report("window-b", makeSnapshot("en-US", [contentB]));
+  store.report("window-a", makeSnapshot("en-US", [contentA], 2));
+
+  assertEquals(
+    store.getRevision(),
+    2,
+    "the exact repeat report does not create a new owner generation",
+  );
+  assertEquals(
+    store.getSnapshot().surfaces[0].profiles[0].containers[0].items[0].label,
+    "Content from B",
+    "window B remains the newest source of the changed container",
+  );
+}
+
 function testOwnerReplacementAndRemoval(): void {
   const store = new ContextMenuCatalogStore();
   store.report(
@@ -364,6 +415,14 @@ export async function runAllTests(): Promise<void> {
     {
       name: "latest owner wins per surface",
       fn: testLatestOwnerWinsPerSurface,
+    },
+    {
+      name: "unchanged owner report does not advance revision",
+      fn: testUnchangedOwnerReportDoesNotAdvanceRevision,
+    },
+    {
+      name: "unchanged repeat report does not re-age owner",
+      fn: testUnchangedRepeatDoesNotReageOwner,
     },
     {
       name: "owner replacement and removal",

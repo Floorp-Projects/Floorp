@@ -9,8 +9,8 @@ import { createRootHMR } from "@nora/solid-xul";
 import { onCleanup } from "solid-js";
 import { getLiveTabIndex } from "#features-chrome/utils/tab-identity.ts";
 import {
-  getWorkspaceMenuAccessKey,
   observeMenuAccessKeySiblingChanges,
+  updateMenuAccessKey,
 } from "#features-chrome/common/workspaces/utils/menu-accesskey.ts";
 
 export class FloorpPrivateContainer {
@@ -31,19 +31,12 @@ export class FloorpPrivateContainer {
     if (item.hidden !== openLink.hidden) {
       item.hidden = openLink.hidden;
     }
-    const accessKey = getWorkspaceMenuAccessKey(item, "v", [
+    updateMenuAccessKey(item, "v", [
       "C",
       "a",
       "t",
       "q",
     ]);
-    if (accessKey) {
-      if (item.getAttribute("accesskey") !== accessKey) {
-        item.setAttribute("accesskey", accessKey);
-      }
-    } else if (item.hasAttribute("accesskey")) {
-      item.removeAttribute("accesskey");
-    }
   }
 
   private updateContextMenuItemAfterGecko(): void {
