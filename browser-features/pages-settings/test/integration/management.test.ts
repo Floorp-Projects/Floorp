@@ -19,6 +19,7 @@ import {
   runFixture,
   until,
 } from "../../../../libs/ui/test/page-fixture.ts";
+import { buildSsbKey } from "../../../../libs/pwa/ssbKeyUtils.ts";
 import type { Panel } from "../../../chrome/common/panel-sidebar/utils/type.ts";
 import { route } from "./settings.test.ts";
 import { management } from "./management-bridge.ts";
@@ -311,6 +312,284 @@ export async function runManagementTests() {
         () => count() === before + 1,
         "Initialization did not reach actor",
       );
+    },
+  });
+  const app = {
+    id: "one",
+    name: "First app",
+    start_url: "https://example.invalid/one",
+    icon: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E",
+    userContextId: 0,
+  };
+  const listed = (name: string) => document.body.textContent!.includes(name);
+  const dialogClosed = () => !document.querySelector("[role=dialog]");
+  for (const edit of ["rename", "container"]) {
+    tests.push({
+      name: `Unconfirmed PWA ${edit} leaves the original app and allows retry`,
+      fn: async () => {
+        const method = edit === "rename" ? "NRRenameSsb" : "NRSetSsbContainer";
+        const original =
+          Object.getOwnPropertyDescriptor(globalThis, method)!.value;
+        const previous = management.apps;
+        management.apps = { [app.id]: { ...app } };
+        try {
+          expose(method, () => Promise.resolve(undefined));
+          await route("features/webapps", "#enable-pwa");
+          await until(() => listed(app.name), "PWA missing");
+          if (edit === "rename") {
+            await button("Rename App");
+            await input("[role=dialog] input", "Updated app");
+            await button("Rename");
+          } else {
+            await button("Container");
+            await input("[role=dialog] select", "1");
+            await button("Save");
+          }
+          await until(
+            () =>
+              document.querySelector("[role=dialog] [role=alert]") ||
+              dialogClosed(),
+            "Edit response missing",
+          );
+          assert(!dialogClosed(), "Missing confirmation treated as success");
+          await button("Cancel");
+          await until(dialogClosed, "Edit not cancelled");
+          assert(listed(app.name), "Unconfirmed edit hid original app");
+          assert(
+            !listed(edit === "rename" ? "Updated app" : "Test container"),
+            "Unconfirmed edit appeared",
+          );
+        } finally {
+          expose(method, original);
+          management.apps = previous;
+        }
+      },
+    });
+    tests.push({
+      name: `Confirmed PWA ${edit} appears when the dialog closes`,
+      fn: async () => {
+        const previous = management.apps;
+        management.apps = { [app.id]: { ...app } };
+        try {
+          await route("features/webapps", "#enable-pwa");
+          await until(() => listed(app.name), "PWA missing");
+          if (edit === "rename") {
+            await button("Rename App");
+            await input("[role=dialog] input", "Updated app");
+            await button("Rename");
+          } else {
+            await button("Container");
+            await input("[role=dialog] select", "1");
+            await button("Save");
+          }
+          await until(dialogClosed, "Edit dialog did not close");
+          assert(
+            listed(edit === "rename" ? "Updated app" : "Test container"),
+            "Confirmed edit missing before navigation",
+          );
+        } finally {
+          management.apps = previous;
+        }
+      },
+    });
+  }
+  tests.push({
+    name: "Completing a cancelled rename leaves the next app dialog intact",
+    fn: async () => {
+      const original =
+        Object.getOwnPropertyDescriptor(globalThis, "NRRenameSsb")!.value;
+      const previous = management.apps;
+      const keep = { ...app, id: "two", name: "Second app", userContextId: 1 };
+      const pending = Promise.withResolvers<void>();
+      management.apps = { [app.id]: { ...app }, [keep.id]: keep };
+      try {
+        expose("NRRenameSsb", async (id: string, name: string) => {
+          assertEquals(id, app.id, "Editing the first app");
+          await pending.promise;
+          management.apps[id] = { ...app, name };
+          return "ok";
+        });
+        await route("features/webapps", "#enable-pwa");
+        await until(() => listed(app.name) && listed(keep.name), "Both apps");
+        await button("Rename App");
+        await input("[role=dialog] input", "Ocean");
+        await button("Rename");
+        await button("Cancel");
+        await until(dialogClosed, "Rename cancelled");
+        const row = element('img[alt="Second app"]').parentElement;
+        const control = Array.from(row!.querySelectorAll("button")).find(
+          (node) => node.textContent?.trim() === "Container",
+        );
+        assert(control, "Container action on the second app");
+        control.click();
+        await until(
+          () => !!document.querySelector("[role=dialog] select"),
+          "Container dialog",
+        );
+        pending.resolve();
+        await until(() => listed("Ocean"), "Confirmed rename visible");
+        assertEquals(
+          element<HTMLSelectElement>("[role=dialog] select").value,
+          "1",
+          "Second dialog preserved",
+        );
+        await button("Cancel");
+      } finally {
+        pending.resolve();
+        await pause();
+        expose("NRRenameSsb", original);
+        management.apps = previous;
+      }
+    },
+  });
+  tests.push({
+    name: "A focus refresh during PWA rename cannot lose the confirmed app",
+    fn: async () => {
+      const original = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "NRRenameSsb",
+      )!.value;
+      const previous = management.apps;
+      const keep = {
+        ...app,
+        id: "two",
+        name: "Second app",
+        userContextId: 1,
+      };
+      const renamed = "Updated first app";
+      const reinstall = Promise.withResolvers<void>();
+      management.apps = { [app.id]: { ...app }, [keep.id]: keep };
+      try {
+        expose("NRRenameSsb", async (id: string, name: string) => {
+          assertEquals(id, app.id, "Rename the first app");
+          assertEquals(name, renamed, "Send the new name");
+          // Legacy macOS rename removes the record before reinstalling it.
+          delete management.apps[id];
+          await reinstall.promise;
+          management.apps[id] = { ...app, name };
+          return "ok";
+        });
+        await route("features/webapps", "#enable-pwa");
+        await until(() => listed(app.name) && listed(keep.name), "Both apps");
+        await button("Rename App");
+        await input("[role=dialog] input", renamed);
+        await button("Rename");
+        assert(!management.apps[app.id], "Reinstall is pending");
+        keep.name = "Updated second app";
+        document.documentElement.dispatchEvent(new Event("focus"));
+        await until(() => listed(keep.name), "Focus refresh did not arrive");
+        reinstall.resolve();
+        await until(dialogClosed, "Rename dialog did not close");
+        assertEquals(
+          document.querySelectorAll(`img[alt="${renamed}"]`).length,
+          1,
+          "Confirmed app missing or duplicated after a partial list read",
+        );
+        assert(listed(keep.name), "Other container lost its refreshed name");
+      } finally {
+        reinstall.resolve();
+        await reinstall.promise;
+        expose("NRRenameSsb", original);
+        management.apps = previous;
+      }
+    },
+  });
+  tests.push({
+    name: "An unconfirmed PWA removal keeps the app and offers a retry",
+    fn: async () => {
+      const original = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "NRUninstallSsb",
+      )!.value;
+      const previous = management.apps;
+      management.apps = { [app.id]: { ...app } };
+      try {
+        expose("NRUninstallSsb", () => Promise.resolve(undefined));
+        await route("features/webapps", "#enable-pwa");
+        await until(() => listed(app.name), "PWA missing");
+        await button("Uninstall App");
+        await button("Uninstall");
+        await until(
+          () =>
+            document.querySelector("[role=dialog] [role=alert]") ||
+            dialogClosed(),
+          "Uninstall response missing",
+        );
+        assert(!dialogClosed(), "Missing confirmation treated as success");
+        await button("Cancel");
+        assert(listed(app.name), "Unconfirmed removal hid an app");
+      } finally {
+        expose("NRUninstallSsb", original);
+        management.apps = previous;
+      }
+    },
+  });
+  tests.push({
+    name: "A stale list read cannot restore a confirmed PWA removal",
+    fn: async () => {
+      const originalList = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "NRGetInstalledApps",
+      )!.value;
+      const originalRemove = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "NRUninstallSsb",
+      )!.value;
+      // The real store keys a manifest by its start URL and container.
+      const keep = {
+        ...app,
+        id: "two",
+        name: "Second app",
+        userContextId: 1,
+      };
+      const key = buildSsbKey(app.start_url, app.userContextId);
+      const apps = new Map([
+        [key, app],
+        [buildSsbKey(keep.start_url, keep.userContextId), keep],
+      ]);
+      const snapshot = () => JSON.stringify(Object.fromEntries(apps));
+      try {
+        expose(
+          "NRGetInstalledApps",
+          (done: (value: string) => void) => done(snapshot()),
+        );
+        expose("NRUninstallSsb", (id: string) => {
+          assertEquals(id, app.id, "The first app was selected");
+          apps.delete(key);
+          return Promise.resolve("ok");
+        });
+        await route("features/webapps", "#enable-pwa");
+        await until(
+          () => listed(app.name) && listed(keep.name),
+          "Both apps listed",
+        );
+
+        const pending: Array<() => void> = [];
+        expose("NRGetInstalledApps", (done: (value: string) => void) => {
+          const previous = snapshot();
+          pending.push(() => done(previous));
+        });
+        document.documentElement.dispatchEvent(new Event("focus"));
+        assert(pending.length > 0, "Focus requested an app list");
+        await button("Uninstall App");
+        await button("Uninstall");
+        await until(dialogClosed, "Uninstall dialog did not close");
+        assert(!apps.has(key), "Selected store entry was not removed");
+        assert(!listed(app.name), "Removed PWA still listed before navigation");
+        for (const complete of pending) complete();
+        await pause();
+        assert(!listed(app.name), "A late reply restored the removed app");
+        assert(listed(keep.name), "App in the other container disappeared");
+        keep.name = "Updated app";
+        pending.length = 0;
+        document.documentElement.dispatchEvent(new Event("focus"));
+        for (const complete of pending) complete();
+        await until(() => listed(keep.name), "New list was ignored");
+        assert(!listed(app.name), "Removed app reappeared on refresh");
+      } finally {
+        expose("NRGetInstalledApps", originalList);
+        expose("NRUninstallSsb", originalRemove);
+      }
     },
   });
   await executeCases(tests);

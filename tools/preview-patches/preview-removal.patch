@@ -1,0 +1,84 @@
+--- a/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
++++ b/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
+@@ -8,6 +8,7 @@
+ const floorpRemovalOperations = new WeakMap();
+ let floorpDisableInProgress = null;
+ let floorpDisableRequested = false;
++const floorpDeletes = new Map();
+
+ async function notifyFloorpContainerRemoval(topic, operation, outcome) {
+   const detail = {
+@@ -490,6 +491,14 @@
+       consumed: false,
+       store: this._store,
+     };
++    if (reason === "delete") {
++      if (floorpDisableInProgress || floorpDeletes.has(normalizedUserContextId)) {
++        throw new Error("Container removal already in progress");
++      }
++      // Keep the store alive while the settings UI transfers history.
++      state.done = Promise.withResolvers();
++      floorpDeletes.set(normalizedUserContextId, state);
++    }
+     floorpRemovalOperations.set(operation, state);
+     try {
+       await notifyFloorpContainerRemoval(
+@@ -523,12 +532,25 @@
+     // completion fails or another observer is still processing it.
+     state.prepared = false;
+     state.consumed = true;
+-    await notifyFloorpContainerRemoval(
+-      "floorp-container-removal-finished",
+-      operation,
+-      outcome
+-    );
+     floorpRemovalOperations.delete(operation);
++    try {
++      await notifyFloorpContainerRemoval(
++        "floorp-container-removal-finished",
++        operation,
++        outcome
++      );
++    } catch (error) {
++      if (outcome !== "completed") {
++        throw error;
++      }
++      // Deletion has already committed. Report a journal failure separately.
++      console.error("[WorkspacesSync] Removal completion was not persisted", error);
++    } finally {
++      if (state.done) {
++        floorpDeletes.delete(operation.userContextId);
++        state.done.resolve();
++      }
++    }
+   },
+
+   isFloorpRemovalCurrent(operation, userContextId) {
+@@ -544,6 +566,7 @@
+       // receive another preflight after the current operation finishes.
+       floorpDisableInProgress = Promise.resolve().then(async () => {
+         try {
++          await Promise.all(Array.from(floorpDeletes.values(), s => s.done.promise));
+           while (floorpDisableRequested) {
+             floorpDisableRequested = false;
+             if (!Services.prefs.getBoolPref(CONTEXTUAL_IDENTITY_ENABLED_PREF)) {
+@@ -582,7 +605,9 @@
+     } catch (error) {
+       // Do not clear identities or data after failed durable preparation or a
+       // refused beforeunload. Restoring the pref does not reopen closed tabs.
+-      Services.prefs.setBoolPref(CONTEXTUAL_IDENTITY_ENABLED_PREF, true);
++      if (!floorpDisableRequested) {
++        Services.prefs.setBoolPref(CONTEXTUAL_IDENTITY_ENABLED_PREF, true);
++      }
+       console.error("[WorkspacesSync] Container disabling was cancelled", error);
+     } finally {
+       if (operation) {
+@@ -621,7 +646,7 @@
+       { wrappedJSObject: guard },
+       "floorp-container-removal-guard"
+     );
+-    if (guard.blocked) {
++    if (guard.blocked || (!prepared && floorpDeletes.has(normalizedUserContextId))) {
+       return false;
+     }
+     if (prepared) {

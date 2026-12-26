@@ -8,7 +8,7 @@ import v2 from "./v2.js.txt" with { type: "text" };
 const compatibility = Object.freeze({
   hostSchema: 2,
   hostBuildId: "m0-schema-2",
-  runtimeBuildIds: Object.freeze(["20261112140843"]),
+  runtimeBuildIds: Object.freeze(["20261216170733"]),
   capabilities: Object.freeze([TAB_STRIP_WHEEL_GUARD_FEATURE_ID]),
 });
 

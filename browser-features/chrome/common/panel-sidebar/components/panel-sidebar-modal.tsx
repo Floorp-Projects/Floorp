@@ -18,6 +18,7 @@ import type {
 import i18next from "i18next";
 import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 import { DEFAULT_PANEL_WIDTH, parsePanelWidth } from "../utils/panel-width.ts";
+import { createStaticPanelOptions } from "../utils/static-panel-options.ts";
 import {
   type ContainerLabelIdentity,
   resolveContainerLabel,
@@ -138,13 +139,7 @@ export class PanelSidebarAddModal {
   private createFormConfig(type: Panel["type"] = "web"): TForm {
     const extensions = getFirefoxSidebarPanels();
     const texts = this.texts();
-    const staticPanelOptions = Object.entries(STATIC_PANEL_DATA).map(
-      ([key, panel]) => ({
-        value: key,
-        label: panel.l10n,
-        icon: "",
-      }),
-    );
+    const staticPanelOptions = createStaticPanelOptions();
 
     const containerOptions = [
       {

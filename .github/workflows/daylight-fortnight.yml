@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Daylight fortnightly prerelease
+on:
+  schedule:
+    - cron: '37 6 * * *'
+  workflow_dispatch: {} # Always read-only.
+permissions: {}
+concurrency:
+  group: daylight-fortnight
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: vars.DAYLIGHT_CYCLE_EXECUTOR == '' && github.repository_id == '437505831' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/daylight -p test_fortnight.py
+      - id: plan
+        run: python3 -I .github/daylight/fortnight.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+    outputs:
+      ready: ${{ steps.plan.outputs.ready }}
+
+  publish:
+    needs: check
+    if: >-
+      github.event_name == 'schedule' && github.run_attempt == 1 &&
+      needs.check.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -I .github/daylight/fortnight.py --publish
+        env:
+          GH_TOKEN: ${{ github.token }}

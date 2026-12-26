@@ -842,7 +842,12 @@ export async function runSingleTest(
         mode = "runAllTests";
         const result = await withTimeout(
           Promise.resolve((runAllTests as () => unknown)()),
-          PER_TEST_TIMEOUT_MS,
+          // These suites open dozens of native windows per file. Keep the
+          // normal per-file deadline for other tests and for every import.
+          file.includes("/workspaces/test/workspacesBackupQa") &&
+            navigator.platform.startsWith("Mac")
+            ? 600_000
+            : PER_TEST_TIMEOUT_MS,
           currentSubtestTimeoutDetail,
         );
         if (result === false) {

@@ -157,15 +157,28 @@ function testInvalidTranslationDoesNotBecomeAnAccessKey(): void {
   });
 }
 
+function testAdditionalKeyIsUsedAfterPreferredFallbacks(): void {
+  withMenu((menu, popup) => {
+    for (const key of ["E", "x", "B", "r", "z"]) {
+      addCommand(popup, key);
+    }
+    assertEquals(
+      getWorkspaceMenuAccessKey(menu, "E", ["x", "B", "r", "z"]),
+      "a",
+      "an unused alphanumeric key must be assigned after preferred fallbacks",
+    );
+  });
+}
+
 function testExhaustedKeys(): void {
   withMenu((menu, popup) => {
-    for (const key of ["K", "w", "f"]) {
+    for (const key of [..."abcdefghijklmnopqrstuvwxyz", ..."0123456789"]) {
       addCommand(popup, key);
     }
     assertEquals(
       getWorkspaceMenuAccessKey(menu, "K"),
       "",
-      "no access key is safer than a duplicate when all fallbacks are taken",
+      "no access key is safer than a duplicate when every alphanumeric key is taken",
     );
   });
 }
@@ -345,6 +358,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "untranslated access key uses a valid fallback",
       fn: testInvalidTranslationDoesNotBecomeAnAccessKey,
+    },
+    {
+      name: "additional key is used after preferred fallbacks",
+      fn: testAdditionalKeyIsUsedAfterPreferredFallbacks,
     },
     { name: "exhausted keys do not create a collision", fn: testExhaustedKeys },
     {

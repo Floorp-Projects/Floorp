@@ -622,6 +622,59 @@ jobs:
             -Path $binaries[0].FullName `
             -Label 'floorp.exe'
 
+          if ($env:VALIDATION_ONLY -ne 'true') {
+            $installRoot = Join-Path $env:RUNNER_TEMP 'floorp-signature-check'
+            if (Test-Path -LiteralPath $installRoot) {
+              throw "Expected a clean installation directory: $installRoot"
+            }
+            $ini = Join-Path $env:RUNNER_TEMP 'floorp-signature-check.ini'
+            @(
+              '[Install]'
+              "InstallDirectoryPath=$installRoot"
+              'DesktopShortcut=false'
+              'StartMenuShortcuts=false'
+              'MaintenanceService=false'
+            ) | Set-Content -LiteralPath $ini -Encoding unicode
+
+            $installer = Start-Process -FilePath $package -ArgumentList "/INI=`"$ini`"" -PassThru
+            try {
+              if (-not $installer.WaitForExit(300000)) {
+                $installer.Kill($true)
+                throw 'Silent installation timed out'
+              }
+              if ($installer.ExitCode -ne 0) {
+                throw "Silent installation failed with exit code $($installer.ExitCode)"
+              }
+            } finally {
+              $installer.Dispose()
+            }
+
+            $installedMain = Join-Path $installRoot 'floorp.exe'
+            if ((Get-FileHash -LiteralPath $installedMain).Hash -ne
+                (Get-FileHash -LiteralPath $binaries[0].FullName).Hash) {
+              throw 'Installed floorp.exe differs from the verified package'
+            }
+            $report = @(
+              Get-ChildItem -LiteralPath $installRoot -File -Recurse -Force |
+                Where-Object { $_.Extension -in '.exe', '.dll' } |
+                Sort-Object FullName | ForEach-Object {
+                  $sig = Get-AuthenticodeSignature -LiteralPath $_.FullName
+                  [pscustomobject]@{
+                    Path = [IO.Path]::GetRelativePath($installRoot, $_.FullName)
+                    Status = $sig.Status.ToString()
+                    Signer = $sig.SignerCertificate.Subject
+                    SHA256 = (Get-FileHash -LiteralPath $_.FullName).Hash
+                  }
+                }
+            )
+            $report | ConvertTo-Csv -NoTypeInformation | Write-Host
+            $invalid = @($report | Where-Object { $_.Status -ne 'Valid' })
+            if ($report.Count -eq 0 -or $invalid.Count -ne 0) {
+              throw "Installed EXE/DLL signature check failed: $($invalid.Path -join ', ')"
+            }
+            Write-Host "Verified all $($report.Count) installed Windows EXE/DLL signatures"
+          }
+
           $buildId2 = Join-Path $binaries[0].DirectoryName 'browser/buildid2'
           if (-not (Test-Path -LiteralPath $buildId2 -PathType Leaf)) {
             throw "Final Floorp package is missing browser/buildid2"

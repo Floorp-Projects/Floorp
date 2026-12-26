@@ -1,8 +1,7 @@
 diff --git a/browser/components/preferences/tests/browser_browserIcon.js b/browser/components/preferences/tests/browser_browserIcon.js
-index 2684836f9ec..41951d97f1f 100644
 --- a/browser/components/preferences/tests/browser_browserIcon.js
 +++ b/browser/components/preferences/tests/browser_browserIcon.js
-@@ -11,11 +11,40 @@ const { CustomIconManager, ICON_CATALOG } = ChromeUtils.importESModule(
+@@ -11,11 +11,41 @@ const { CustomIconManager, ICON_CATALOG } = ChromeUtils.importESModule(
  );
 
  const PREF_ICON_ID = "browser.shell.customIcon.id";
@@ -11,6 +10,7 @@ index 2684836f9ec..41951d97f1f 100644
 -// task. The Bonus icons unlock only when both are true.
 -let gIsDefault = false;
 -let gIsPinned = false;
++const PREF_ENABLED = "browser.shell.customIcon.enabled";
 +const TEST_ICON_ID = "floorpFloorpleGradient";
 +const EXPECTED_ICON_IDS = [
 +  "default",
@@ -48,7 +48,73 @@ index 2684836f9ec..41951d97f1f 100644
 
  /**
   * Stub CustomIconManager.apply()/revert() so they only drive the icon pref
-@@ -97,219 +126,83 @@ add_task(async function test_appearance_readout_reflects_pref() {
+@@ -26,9 +56,15 @@ function stubCustomIconManager() {
+   sandbox.stub(CustomIconManager, "apply").callsFake(async id => {
+     Services.prefs.setStringPref(PREF_ICON_ID, id);
+   });
+-  sandbox.stub(CustomIconManager, "revert").callsFake(async () => {
+-    Services.prefs.clearUserPref(PREF_ICON_ID);
+-  });
++  sandbox.stub(CustomIconManager, "revert").callsFake(
++    async ({ preserveSelection = false } = {}) => {
++      if (!preserveSelection) {
++        Services.prefs.clearUserPref(PREF_ICON_ID);
++      }
++    }
++  );
++  sandbox.stub(CustomIconManager, "restoreSavedSelection").resolves();
++  sandbox.stub(CustomIconManager, "isTaskbarOverrideUnavailable").resolves(false);
+   return sandbox;
+ }
+
+@@ -49,16 +85,18 @@ async function selectPickerValue(control, value) {
+ }
+
+ /**
+- * Open about:preferences on the Appearance pane with the feature enabled and
+- * CustomIconManager stubbed, run a callback, then clean up.
++ * Open about:preferences on the Appearance pane with a chosen initial enabled
++ * state and CustomIconManager stubbed, run a callback, then clean up.
+  *
+  * @param {(ctx: {doc: Document, win: Window, sandbox: object}) => Promise<void>} fn
++ * @param {object} [options]
++ * @param {boolean} [options.enabled=true]
+  */
+-async function withBrowserIconUI(fn) {
+-  // Enable the feature before opening the page so preferences.js registers the
+-  // sub-pane during init.
++async function withBrowserIconUI(fn, { enabled = true } = {}) {
++  // Set the feature state before opening the page so preferences.js decides
++  // whether to register the sub-pane during init.
+   await SpecialPowers.pushPrefEnv({
+-    set: [["browser.shell.customIcon.enabled", true]],
++    set: [["browser.shell.customIcon.enabled", enabled]],
+   });
+   Services.prefs.clearUserPref(PREF_ICON_ID);
+   let sandbox = stubCustomIconManager();
+@@ -75,6 +113,21 @@ async function withBrowserIconUI(fn) {
+   }
+ }
+
++add_task(async function test_shortcut_warning_refreshes_when_pane_reopens() {
++  await withBrowserIconUI(async ({ win }) => {
++    let availability = CustomIconManager.isTaskbarOverrideUnavailable;
++    await maybeNavigateToPane("browserIcon", win);
++    availability.resetHistory();
++
++    await maybeNavigateToPane("appearance", win);
++    availability.resolves(true);
++    await maybeNavigateToPane("browserIcon", win);
++
++    ok(availability.called, "Reopening Browser icon checks the shortcut state");
++    await settingControlRenders("customIconShortcutWarning", win);
++  });
++});
++
+ // The Appearance readout reflects the active icon: its label and thumbnail
+ // follow the icon pref, and the default state uses the branding icon.
+ add_task(async function test_appearance_readout_reflects_pref() {
+@@ -97,219 +150,128 @@ add_task(async function test_appearance_readout_reflects_pref() {
        "Readout shows the default branding icon"
      );
 
@@ -71,10 +137,12 @@ index 2684836f9ec..41951d97f1f 100644
        readout.iconSrc,
 -      ICON_CATALOG.retro2004.preview,
 -      "Readout thumbnail is the Retro 2004 preview"
--    );
--  });
--});
--
++      ICON_CATALOG[TEST_ICON_ID].preview,
++      "Readout thumbnail is the selected Floorp icon preview"
+     );
+   });
+ });
+
 -// The Momo icon carries a description in its Fluent message; the readout
 -// moz-box-item should surface it (Fluent applies .description automatically
 -// because moz-box-item declares description as a localizable attribute).
@@ -95,12 +163,10 @@ index 2684836f9ec..41951d97f1f 100644
 -    ok(
 -      readout.description.includes("@heyheymomodraws"),
 -      "Readout shows Momo's author credit description"
-+      ICON_CATALOG[TEST_ICON_ID].preview,
-+      "Readout thumbnail is the selected Floorp icon preview"
-     );
-   });
- });
-
+-    );
+-  });
+-});
+-
 -// The sub-pane splits icons into Basic and Bonus pickers, and choosing an icon
 -// drives CustomIconManager.apply()/revert() with the right id.
 -add_task(async function test_subpane_pickers_apply_and_revert() {
@@ -146,11 +212,10 @@ index 2684836f9ec..41951d97f1f 100644
 -      bonusValues,
 -      ["kit", "pixelated", "momo"],
 -      "Bonus picker offers the gated icons"
--    );
 +      Object.keys(ICON_CATALOG),
 +      EXPECTED_ICON_IDS,
 +      "The shipped catalog contains the expected Floorp icon ids"
-+    );
+     );
 +    for (let item of items) {
 +      let entry = ICON_CATALOG[item.value];
 +      is(
@@ -174,21 +239,30 @@ index 2684836f9ec..41951d97f1f 100644
 -      "apply('retro2004') called when a Basic icon is chosen"
 +      () => CustomIconManager.apply.calledWith(TEST_ICON_ID),
 +      `apply('${TEST_ICON_ID}') called when a Floorp icon is chosen`
-     );
--
--    // Choosing the default reverts.
--    await selectPickerValue(basic, "default");
--    await TestUtils.waitForCondition(
--      () => CustomIconManager.revert.called,
--      "revert() called when the Default option is chosen"
++    );
 +    is(
 +      Services.prefs.getStringPref(PREF_ICON_ID),
 +      TEST_ICON_ID,
 +      "The selected Floorp icon becomes active"
      );
--  });
--});
--
+
+-    // Choosing the default reverts.
+-    await selectPickerValue(basic, "default");
++    await selectPickerValue(picker, "default");
+     await TestUtils.waitForCondition(
+-      () => CustomIconManager.revert.called,
+-      "revert() called when the Default option is chosen"
++      () =>
++        CustomIconManager.revert.called &&
++        !Services.prefs.prefHasUserValue(PREF_ICON_ID),
++      "Choosing Default clears the custom icon preference"
+     );
++    sinon.assert.calledOnce(CustomIconManager.apply);
++    sinon.assert.calledWithExactly(CustomIconManager.apply, TEST_ICON_ID);
++    sinon.assert.calledOnce(CustomIconManager.revert);
+   });
+ });
+
 -// The gated Bonus icons stay locked until the browser is both the default and
 -// pinned to the taskbar.
 -add_task(async function test_bonus_icons_unlock_on_default_and_pin() {
@@ -214,18 +288,29 @@ index 2684836f9ec..41951d97f1f 100644
 -    });
 -
 -    try {
--      let paneChange = waitForPaneChange("browserIcon", win);
--      doc.location.hash = "browserIcon";
--      await paneChange;
--
++// A regression-created or intentional unlocked false value must not hide the
++// recovery path. The sub-pane remains reachable, disables icon choices while
++// off, and its toggle persists re-enablement through the normal pref binding.
++add_task(async function test_disabled_state_keeps_recovery_toggle_reachable() {
++  await withBrowserIconUI(
++    async ({ doc, win }) => {
+       let paneChange = waitForPaneChange("browserIcon", win);
+       doc.location.hash = "browserIcon";
+       await paneChange;
+
 -      let bonusControl = await settingControlRenders(
 -        "customBrowserIconBonus",
--        win
--      );
++      let toggleControl = await settingControlRenders(
++        "customIconEnabled",
+         win
+       );
 -      let bonus = bonusControl.controlEl;
 -      let bonusItems = () => [
 -        ...bonus.querySelectorAll("moz-visual-picker-item"),
 -      ];
++      let toggle = toggleControl.querySelector("moz-toggle");
++      ok(toggle, "the recovery toggle is rendered while the feature is off");
++      ok(!toggle.pressed, "the toggle starts off");
 
 -      let promo = await settingControlRenders(
 -        "customBrowserIconRequirement",
@@ -237,8 +322,10 @@ index 2684836f9ec..41951d97f1f 100644
 -      );
 -      let setDefaultButton = await settingControlRenders(
 -        "browserIconSetDefaultButton",
--        win
--      );
++      let pickerControl = await settingControlRenders(
++        "customBrowserIconBasic",
+         win
+       );
 -      let pinButton = await settingControlRenders("browserIconPinButton", win);
 -
 -      // Locked: every Bonus option is disabled, the requirement promo shows,
@@ -285,11 +372,19 @@ index 2684836f9ec..41951d97f1f 100644
 -        !BrowserTestUtils.isHidden(promo),
 -        "Requirement promo still shown while not pinned"
 -      );
--      ok(
++      let items = [
++        ...pickerControl.controlEl.querySelectorAll(
++          "moz-visual-picker-item"
++        ),
++      ];
++      ok(items.length, "the disabled picker still renders the catalog");
+       ok(
 -        !BrowserTestUtils.isHidden(pinButton),
 -        "Pin button still shown while not pinned"
--      );
--
++        items.every(item => item.disabled),
++        "icon choices are disabled while the feature is off"
+       );
+
 -      // Pinning satisfies the last condition: the icons unlock and the promo
 -      // (with its buttons) goes away.
 -      await pinButton.controlEl.updateComplete;
@@ -299,10 +394,15 @@ index 2684836f9ec..41951d97f1f 100644
 -        "Bonus options enable once default and pinned"
 -      );
 -      ok(gIsPinned, "Clicking pin pinned the browser to the taskbar");
--      await TestUtils.waitForCondition(
++      let prefChanged = waitForPrefChange(PREF_ENABLED, true);
++      toggle.click();
++      await prefChanged;
+       await TestUtils.waitForCondition(
 -        () => BrowserTestUtils.isHidden(promo),
 -        "Requirement promo hidden once unlocked"
--      );
++        () => CustomIconManager.restoreSavedSelection.called,
++        "re-enabling restores the saved selection"
+       );
 -      ok(
 -        !BrowserTestUtils.isHidden(unlockedPromo),
 -        "Unlocked promo shown once unlocked"
@@ -310,23 +410,21 @@ index 2684836f9ec..41951d97f1f 100644
 -    } finally {
 -      sandbox.restore();
 -    }
-+    await selectPickerValue(picker, "default");
-+    await TestUtils.waitForCondition(
-+      () =>
-+        CustomIconManager.revert.called &&
-+        !Services.prefs.prefHasUserValue(PREF_ICON_ID),
-+      "Choosing Default clears the custom icon preference"
-+    );
-+    sinon.assert.calledOnce(CustomIconManager.apply);
-+    sinon.assert.calledWithExactly(CustomIconManager.apply, TEST_ICON_ID);
-+    sinon.assert.calledOnce(CustomIconManager.revert);
-   });
+-  });
++    },
++    { enabled: false }
++  );
  });
 diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/browser/components/shell/test/unit/test_customIconManager.js
-index 5e752dab52f..938d0e7ecf9 100644
 --- a/browser/components/shell/test/unit/test_customIconManager.js
 +++ b/browser/components/shell/test/unit/test_customIconManager.js
-@@ -9,27 +9,28 @@ const { MockRegistrar } = ChromeUtils.importESModule(
+@@ -6,38 +6,44 @@
+ const { MockRegistrar } = ChromeUtils.importESModule(
+   "resource://testing-common/MockRegistrar.sys.mjs"
+ );
++const { AppConstants } = ChromeUtils.importESModule(
++  "resource://gre/modules/AppConstants.sys.mjs"
++);
  const { sinon } = ChromeUtils.importESModule(
    "resource://testing-common/Sinon.sys.mjs"
  );
@@ -340,14 +438,11 @@ index 5e752dab52f..938d0e7ecf9 100644
  const { TestUtils } = ChromeUtils.importESModule(
    "resource://testing-common/TestUtils.sys.mjs"
  );
--const {
--  CustomIconManager,
--  ICON_CATALOG,
--  resolvePreview,
--  resolveResourceId,
--  OS_LIGHT,
--  OS_DARK,
--} = ChromeUtils.importESModule(
+-// Same situation as TestUtils above: predefined in the browser-test env eslint
+-// applies here, but not in xpcshell.
+-// eslint-disable-next-line mozilla/no-redeclare-with-import-autofix
+-const { AppConstants } = ChromeUtils.importESModule(
+-  "resource://gre/modules/AppConstants.sys.mjs"
 +const { PrivateBrowsingUtils: PrivateBrowsingUtilsModule } =
 +  ChromeUtils.importESModule(
 +    "resource://gre/modules/PrivateBrowsingUtils.sys.mjs"
@@ -358,7 +453,22 @@ index 5e752dab52f..938d0e7ecf9 100644
 +const { ShellService: ShellServiceModule } = ChromeUtils.importESModule(
 +  "moz-src:///browser/components/shell/ShellService.sys.mjs"
 +);
-+const { CustomIconManager, ICON_CATALOG } = ChromeUtils.importESModule(
++const { ctypes } = ChromeUtils.importESModule(
++  "resource://gre/modules/ctypes.sys.mjs"
+ );
+ const {
+   CustomIconManager,
+   ICON_CATALOG,
+-  resolvePreview,
+-  resolveResourceId,
+-  OS_LIGHT,
+-  OS_DARK,
+-  testOnlyShouldDisableCustomIcon,
++  testOnlyResetShortcutIconState,
+   testOnlyGoverningStartMenuShortcut,
++  testOnlyShouldDisableCustomIcon,
++  testOnlyParseShortcutIconLocation,
+ } = ChromeUtils.importESModule(
    "moz-src:///browser/components/shell/CustomIconManager.sys.mjs"
  );
 -// Importing this module constructs the toolkit profile service as a side effect,
@@ -370,15 +480,21 @@ index 5e752dab52f..938d0e7ecf9 100644
  const lazy = {};
  ChromeUtils.defineESModuleGetters(lazy, {
    SelectableProfileService:
-@@ -37,17 +38,24 @@ ChromeUtils.defineESModuleGetters(lazy, {
- });
-
- const PREF_ICON_ID = "browser.shell.customIcon.id";
+@@ -48,26 +54,35 @@ const PREF_ICON_ID = "browser.shell.customIcon.id";
+ const PREF_ENABLED = "browser.shell.customIcon.enabled";
+ const PREF_PER_USER_START_MENU_SHORTCUT_CREATED =
+   "browser.shell.customIcon.perUserStartMenuShortcutCreated";
 -const TEST_AUMID = "Test.Firefox.AUMID";
--const TEST_SHORTCUTS = ["C:\\fake\\Desktop\\Nightly.lnk"];
--const RETRO_RESOURCE_ID = ICON_CATALOG.retro2004.iconResourceId;
+-const DESKTOP_SHORTCUT = "C:\\fake\\Desktop\\Nightly.lnk";
 +const TEST_AUMID = "Test.Floorp.AUMID";
-+const TEST_SHORTCUTS = ["C:\\fake\\Desktop\\Floorp.lnk"];
++const DESKTOP_SHORTCUT = PathUtils.join(do_get_tempdir().path, "Floorp.lnk");
+ const DESKTOP_ENTRY = { path: DESKTOP_SHORTCUT, location: "Desktop" };
+ const COMMON_PROGRAMS_ENTRY = {
+-  path: "C:\\fake\\CommonPrograms\\Nightly.lnk",
++  path: "C:\\fake\\CommonPrograms\\Floorp.lnk",
+   location: "CommonPrograms",
+ };
++const TEST_SHORTCUTS = [DESKTOP_ENTRY];
 +const TEST_IMAGE = { name: "decoded Floorp icon" };
 +const IDS = {
 +  apply: "floorpAero",
@@ -390,8 +506,18 @@ index 5e752dab52f..938d0e7ecf9 100644
 +  earlyStartup: "floorpExplorer",
 +  startupReconcile: "floorpFloat",
 +  remoteReconcile: "floorpFloor",
++  shortcutUnavailable: "floorpHello",
++  partial: "floorpMetal",
++  startupDefault: "floorpMidnight",
++  creationRetry: "floorpObsidian",
++  startupIconFailure: "floorpPastel",
 +};
 
+-const TEST_SHORTCUTS = [DESKTOP_ENTRY, COMMON_PROGRAMS_ENTRY];
+-// The shortcut filename this install creates in the per-user Start Menu.
+-const BRAND_LNK = AppConstants.MOZ_APP_DISPLAYNAME_DO_NOT_USE + ".lnk";
+-const RETRO_RESOURCE_ID = ICON_CATALOG.retro2004.iconResourceId;
+-
 -// CustomIconManager.apply() refuses to run on MSIX (packaged) builds, so on the
 -// MSIX CI job every task except the MSIX-specific one (which fakes the
 -// condition itself and runs everywhere) is skipped.
@@ -403,16 +529,58 @@ index 5e752dab52f..938d0e7ecf9 100644
  function skipOnMsix() {
    return { skip_if: () => ON_MSIX };
  }
-@@ -56,14 +64,14 @@ function exePath() {
+@@ -76,35 +91,45 @@ function exePath() {
    return Services.dirsvc.get("XREExeF", Ci.nsIFile).path;
  }
 
+-// Run callback with the "Progs" directory service key pointed at a fresh temp
+-// directory, so the test controls what exists in the per-user Start Menu
+-// Programs folder.
++let gProgramsDirOverride = null;
+ async function withFakeProgramsDir(callback) {
+   let dir = do_get_tempdir().clone();
+   dir.append("fake-programs");
+   await IOUtils.makeDirectory(dir.path, { ignoreExisting: true });
+-  try {
+-    Services.dirsvc.undefine("Progs");
+-  } catch (ex) {
+-    // Not yet cached by the directory service; nothing to undefine.
+-  }
+-  Services.dirsvc.set("Progs", dir);
++  gProgramsDirOverride = dir;
++  useIsolatedProgramsDir();
+   try {
+     await callback(dir.path);
+   } finally {
+-    Services.dirsvc.undefine("Progs");
++    gProgramsDirOverride = null;
++    useIsolatedProgramsDir();
+     await IOUtils.remove(dir.path, { recursive: true });
+   }
+ }
+
 -let shellServiceMock = {
++let gIsolatedProgramsDir = null;
++function useIsolatedProgramsDir() {
++  if (!gIsolatedProgramsDir) {
++    gIsolatedProgramsDir = do_get_tempdir().clone();
++    gIsolatedProgramsDir.append("isolated-programs");
++    gIsolatedProgramsDir.createUnique(Ci.nsIFile.DIRECTORY_TYPE, 0o755);
++  }
++  try {
++    Services.dirsvc.undefine("Progs");
++  } catch (ex) {
++    // Not yet cached by the directory service.
++  }
++  Services.dirsvc.set("Progs", gProgramsDirOverride || gIsolatedProgramsDir);
++}
++
 +const shellServiceMock = {
    QueryInterface: ChromeUtils.generateQI([Ci.nsIWindowsShellService]),
    enumerateInstallShortcuts: sinon.stub(),
    setShortcutsIcon: sinon.stub(),
-   createShortcut: sinon.stub(),
+-  createShortcut: sinon.stub(),
++  createShortcutNoReplace: sinon.stub(),
  };
 
 -let winTaskbarMock = {
@@ -420,7 +588,7 @@ index 5e752dab52f..938d0e7ecf9 100644
    QueryInterface: ChromeUtils.generateQI([Ci.nsIWinTaskbar]),
    setAllWindowIcons: sinon.stub(),
    refreshTaskbarButtons: sinon.stub(),
-@@ -72,40 +80,17 @@ let winTaskbarMock = {
+@@ -113,56 +138,37 @@ let winTaskbarMock = {
    },
  };
 
@@ -428,10 +596,35 @@ index 5e752dab52f..938d0e7ecf9 100644
 -// path so the shared custom-icon pref can finish loading from the profiles
 -// database before it reconciles. We stub it here so these unit tests don't spin up
 -// the real profiles machinery.
--let spsInitStub;
--
--// Reset stub history + default behaviour, clear the pref, and drop any recorded
--// Glean values before each task.
++const windowsUIUtilsMock = {
++  QueryInterface: ChromeUtils.generateQI([Ci.nsIWindowsUIUtils]),
++  setWindowIcon: sinon.stub(),
++};
++
++let decodeImageStub;
++let isPrivateWindowStub;
++let isTaskbarTabWindowStub;
++let writeShortcutIconStub;
+ let spsInitStub;
+
+-// getInstallShortcutState() probes the real per-user Start Menu on disk, so it
+-// is stubbed to keep unrelated tests independent of the test machine. Its own
+-// tests call the real implementation through stub.wrappedMethod with a faked
+-// "Progs" directory.
+-let shortcutStateStub;
++function setupProfileService() {
++  let profD = do_get_profile();
+
+-// A policy snapshot in the shape getInstallShortcutState() resolves with.
+-function fakeState(locations, slotTakenByOtherInstall = false) {
+-  return { locations: new Set(locations), slotTakenByOtherInstall };
+-}
++  let dataHome = profD.clone();
++  dataHome.append("data");
++  dataHome.createUnique(Ci.nsIFile.DIRECTORY_TYPE, 0o755);
+
+-// Reset stub history + default behaviour, clear the prefs, and drop any
+-// recorded Glean values before each task.
 -function resetMocks() {
 -  shellServiceMock.enumerateInstallShortcuts.reset();
 -  shellServiceMock.enumerateInstallShortcuts.resolves(TEST_SHORTCUTS.slice());
@@ -443,13 +636,17 @@ index 5e752dab52f..938d0e7ecf9 100644
 -  winTaskbarMock.refreshTaskbarButtons.reset();
 -  spsInitStub.reset();
 -  spsInitStub.resolves();
+-  shortcutStateStub.reset();
+-  // Mirrors TEST_SHORTCUTS: the common Start Menu shortcut governs.
+-  shortcutStateStub.resolves(fakeState(["Desktop", "CommonPrograms"]));
 -  Services.prefs.clearUserPref(PREF_ICON_ID);
+-  Services.prefs.setBoolPref(PREF_ENABLED, true);
+-  Services.prefs.clearUserPref(PREF_PER_USER_START_MENU_SHORTCUT_CREATED);
 -  Services.fog.testResetFOG();
 -}
-+const windowsUIUtilsMock = {
-+  QueryInterface: ChromeUtils.generateQI([Ci.nsIWindowsUIUtils]),
-+  setWindowIcon: sinon.stub(),
-+};
++  let dataHomeLocal = profD.clone();
++  dataHomeLocal.append("local");
++  dataHomeLocal.createUnique(Ci.nsIFile.DIRECTORY_TYPE, 0o755);
 
 -// The single "changed" event recorded since the last reset, or undefined if
 -// none. Fails if more than one was recorded (each task exercises one change).
@@ -457,35 +654,21 @@ index 5e752dab52f..938d0e7ecf9 100644
 -  let events = Glean.customIcon.changed.testGetValue() ?? [];
 -  Assert.lessOrEqual(events.length, 1, "at most one changed event recorded");
 -  return events[0];
--}
-+let decodeImageStub;
-+let isPrivateWindowStub;
-+let isTaskbarTabWindowStub;
-+let writeShortcutIconStub;
-+let spsInitStub;
-
--// Since we're importing SelectableProfileService for this test, we lift some of
--// the setup from toolkit/profile/test/xpcshell/head.js which lets the service
--// be imported and executed in debug xpcshell tests.
- function setupProfileService() {
-   let profD = do_get_profile();
-
-@@ -117,11 +102,11 @@ function setupProfileService() {
-   dataHomeLocal.append("local");
-   dataHomeLocal.createUnique(Ci.nsIFile.DIRECTORY_TYPE, 0o755);
-
--  let xreDirProvider = Cc["@mozilla.org/xre/directory-provider;1"].getService(
 +  let provider = Cc["@mozilla.org/xre/directory-provider;1"].getService(
-     Ci.nsIXREDirProvider
-   );
--  xreDirProvider.setUserDataDirectory(dataHome, false);
--  xreDirProvider.setUserDataDirectory(dataHomeLocal, true);
++    Ci.nsIXREDirProvider
++  );
 +  provider.setUserDataDirectory(dataHome, false);
 +  provider.setUserDataDirectory(dataHomeLocal, true);
  }
 
  add_setup(function () {
-@@ -136,766 +121,553 @@ add_setup(function () {
+-  do_get_profile();
+-  Cc["@mozilla.org/xre/directory-provider;1"].getService(Ci.nsIXREDirProvider);
++  setupProfileService();
+   Services.fog.initializeFOG();
+
+   let shellCid = MockRegistrar.register(
+@@ -173,13 +179,24 @@ add_setup(function () {
      "@mozilla.org/windows-taskbar;1",
      winTaskbarMock
    );
@@ -495,6 +678,7 @@ index 5e752dab52f..938d0e7ecf9 100644
 +  );
 
 -  spsInitStub = sinon.stub(lazy.SelectableProfileService, "init").resolves();
+-  shortcutStateStub = sinon.stub(CustomIconManager, "getInstallShortcutState");
 +  decodeImageStub = sinon.stub(TaskbarTabsUtils, "_imageFromLocalURI");
 +  isTaskbarTabWindowStub = sinon.stub(TaskbarTabsUtils, "isTaskbarTabWindow");
 +  isPrivateWindowStub = sinon.stub(
@@ -506,30 +690,203 @@ index 5e752dab52f..938d0e7ecf9 100644
 
    registerCleanupFunction(() => {
 -    spsInitStub.restore();
+-    shortcutStateStub.restore();
 +    CustomIconManager.unregisterObservers();
 +    sinon.restore();
 +    MockRegistrar.unregister(windowsUIUtilsCid);
      MockRegistrar.unregister(taskbarCid);
      MockRegistrar.unregister(shellCid);
      Services.prefs.clearUserPref(PREF_ICON_ID);
+@@ -188,843 +205,2298 @@ add_setup(function () {
    });
  });
 
 -/**
 - * This test verifies that apply() enumerates shortcuts by the default AUMID,
 - * writes the catalog resource ID (positive, un-negated) and the executable
-- * path to the matching shortcuts, sets the runtime window icon, and records
-- * the pref.
+- * path to the matching shortcuts (excluding the unwritable common Start
+- * Menu shortcut), sets the runtime window icon, and records the pref.
 - */
-+function resetMocks() {
+-add_task(
+-  skipOnMsix(),
+-  async function test_apply_updates_shortcuts_pref_and_runtime() {
+-    resetMocks();
++function shortcutWriteFolder() {
++  let installId = TEST_AUMID.replace(/[^A-Za-z0-9._-]/g, "_");
++  let folder = Services.dirsvc.get("DefProfLRt", Ci.nsIFile).parent.clone();
++  folder.append(`floorp-custom-icons-${installId}`);
++  return folder;
++}
+
+-    await CustomIconManager.apply("retro2004");
++function shortcutWriteFilePath(filename) {
++  let file = shortcutWriteFolder();
++  file.append(filename);
++  return file.path;
++}
+
+-    Assert.ok(
+-      shellServiceMock.enumerateInstallShortcuts.calledOnceWithExactly(
+-        TEST_AUMID
+-      ),
+-      "enumerateInstallShortcuts called once with the default AUMID"
+-    );
++function shortcutWriteStatePath() {
++  return shortcutWriteFilePath("shortcut-write-state.json");
++}
+
+-    Assert.ok(
+-      shellServiceMock.setShortcutsIcon.calledOnce,
+-      "setShortcutsIcon called once"
+-    );
+-    let [shortcuts, iconPath, resourceId] =
+-      shellServiceMock.setShortcutsIcon.getCall(0).args;
+-    Assert.deepEqual(
+-      shortcuts,
+-      [DESKTOP_SHORTCUT],
+-      "passed the enumerated shortcuts through, minus the common one"
+-    );
+-    Assert.equal(iconPath, exePath(), "icon source is the running executable");
+-    Assert.equal(
+-      resourceId,
+-      RETRO_RESOURCE_ID,
+-      "passed the catalog resource ID as-is (negation happens in C++, not JS)"
+-    );
++function shellLinkStringByteLength(value, unicode) {
++  if (!unicode && value.bytes) {
++    return value.bytes.length;
++  }
++  return value.length * (unicode ? 2 : 1);
++}
+
+-    Assert.ok(
+-      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(RETRO_RESOURCE_ID),
+-      "runtime window icon set to the retro resource ID"
+-    );
+-    Assert.equal(
+-      Services.prefs.getStringPref(PREF_ICON_ID, ""),
+-      "retro2004",
+-      "pref records the applied id"
+-    );
++function writeShellLinkStringData(view, offset, value, unicode) {
++  view.setUint16(offset, value.length, true);
++  offset += 2;
++  if (!unicode && value.bytes) {
++    for (let byte of value.bytes) {
++      view.setUint8(offset, byte);
++      offset += 1;
++    }
++    return offset;
++  }
++  for (let index = 0; index < value.length; index++) {
++    if (unicode) {
++      view.setUint16(offset, value.charCodeAt(index), true);
++      offset += 2;
++    } else {
++      view.setUint8(offset, value.charCodeAt(index) & 0xff);
++      offset += 1;
++    }
++  }
++  return offset;
++}
+
+-    let event = singleChangedEvent();
+-    Assert.ok(event, "a changed event was recorded");
+-    Assert.equal(event.category, "custom_icon", "event category");
+-    Assert.equal(event.name, "changed", "event name");
+-    Assert.equal(
+-      event.extra.icon_id,
+-      "retro2004",
+-      "changed event carries the applied id"
+-    );
++function makeShellLinkBytes(
++  iconPath,
++  iconIndex,
++  { unicode = true, description = "Floorp" } = {}
++) {
++  let flags = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40;
++  if (unicode) {
++    flags |= 0x80;
+   }
+-);
++  let stringData = [description, "C:\\fake", "C:\\fake", "", iconPath];
++  let length = 0x4c + 2 + 2 + 0x1c;
++  for (let value of stringData) {
++    length += 2 + shellLinkStringByteLength(value, unicode);
++  }
++  let bytes = new Uint8Array(length);
++  let view = new DataView(bytes.buffer);
++  view.setUint32(0, 0x4c, true);
++  view.setUint32(0x14, flags, true);
++  view.setInt32(0x38, iconIndex, true);
++  let offset = 0x4c;
++  view.setUint16(offset, 2, true);
++  offset += 2;
++  offset += 2;
++  view.setUint32(offset, 0x1c, true);
++  offset += 0x1c;
++  for (let value of stringData) {
++    offset = writeShellLinkStringData(view, offset, value, unicode);
++  }
++  return bytes;
++}
+
+-/**
+- * This test verifies that apply() rejects when given an id absent from the
+- * catalog, without touching any shortcut or runtime state or the pref.
+- */
+-add_task(skipOnMsix(), async function test_apply_unknown_id_throws() {
+-  resetMocks();
++async function writeShortcutIconFixture(paths, iconPath, iconIndex) {
++  for (let path of paths) {
++    await IOUtils.write(path, makeShellLinkBytes(iconPath, iconIndex));
++  }
++}
+
+-  await Assert.rejects(
+-    CustomIconManager.apply("does-not-exist"),
+-    /Unknown icon id/,
+-    "apply rejects for an unknown catalog id"
++async function makeShortcutEntry(
++  filename,
++  location,
++  iconPath = exePath(),
++  iconIndex = 0
++) {
++  let path = PathUtils.join(do_get_tempdir().path, filename);
++  await writeShortcutIconFixture([path], iconPath, iconIndex);
++  return { path, location };
++}
++
++async function resetMocks() {
 +  CustomIconManager.unregisterObservers();
++  testOnlyResetShortcutIconState();
++  useIsolatedProgramsDir();
 +
 +  shellServiceMock.enumerateInstallShortcuts.reset();
 +  shellServiceMock.enumerateInstallShortcuts.resolves(TEST_SHORTCUTS.slice());
 +  shellServiceMock.setShortcutsIcon.reset();
-+  shellServiceMock.setShortcutsIcon.resolves();
-+  shellServiceMock.createShortcut.reset();
-+  shellServiceMock.createShortcut.resolves();
++  shellServiceMock.setShortcutsIcon.callsFake(writeShortcutIconFixture);
++  shellServiceMock.createShortcutNoReplace.reset();
++  shellServiceMock.createShortcutNoReplace.callsFake(
++    async (
++      exeFile,
++      args,
++      description,
++      iconFile,
++      iconIndex,
++      aumid,
++      folder,
++      name
++    ) => {
++      let programs = Services.dirsvc.get("Progs", Ci.nsIFile);
++      await writeShortcutIconFixture(
++        [PathUtils.join(programs.path, name)],
++        iconFile.path,
++        iconIndex
++      );
++    }
+   );
 +  winTaskbarMock.setAllWindowIcons.reset();
 +  winTaskbarMock.refreshTaskbarButtons.reset();
 +  windowsUIUtilsMock.setWindowIcon.reset();
@@ -541,31 +898,53 @@ index 5e752dab52f..938d0e7ecf9 100644
 +  isPrivateWindowStub.reset();
 +  isPrivateWindowStub.returns(false);
 +  writeShortcutIconStub.reset();
-+  writeShortcutIconStub.resolves();
++  writeShortcutIconStub.callsFake(async file => {
++    await IOUtils.write(file.path, new Uint8Array([0, 0, 1, 0]));
++  });
 +  spsInitStub.reset();
 +  spsInitStub.resolves();
 +
 +  Services.prefs.clearUserPref(PREF_ICON_ID);
++  Services.prefs.setBoolPref(PREF_ENABLED, true);
++  Services.prefs.clearUserPref(PREF_PER_USER_START_MENU_SHORTCUT_CREATED);
++  for (let path of [
++    shortcutWriteStatePath(),
++    shortcutWriteFilePath("shortcut-write-epoch.json"),
++    shortcutWriteFilePath("shortcut-write.lock"),
++    DESKTOP_SHORTCUT,
++  ]) {
++    try {
++      await IOUtils.remove(path);
++    } catch (ex) {
++      if (ex.result != Cr.NS_ERROR_FILE_NOT_FOUND) {
++        throw ex;
++      }
++    }
++  }
++  await IOUtils.write(DESKTOP_SHORTCUT, makeShellLinkBytes(exePath(), 0));
 +  Services.fog.testResetFOG();
 +}
-+
+
 +function assertNoPersistentIconIO(context) {
 +  Assert.ok(
 +    writeShortcutIconStub.notCalled,
 +    `${context}: no profile icon was written`
 +  );
-+  Assert.ok(
-+    shellServiceMock.enumerateInstallShortcuts.notCalled,
-+    `${context}: shortcuts were not enumerated`
-+  );
-+  Assert.ok(
-+    shellServiceMock.setShortcutsIcon.notCalled,
+   Assert.ok(
+     shellServiceMock.setShortcutsIcon.notCalled,
+-    "no shortcut work attempted for an unknown id"
 +    `${context}: shortcuts were not rewritten`
-+  );
-+  Assert.ok(
-+    shellServiceMock.createShortcut.notCalled,
+   );
+   Assert.ok(
+-    winTaskbarMock.setAllWindowIcons.notCalled,
+-    "no runtime work attempted for an unknown id"
++    shellServiceMock.createShortcutNoReplace.notCalled,
 +    `${context}: no shortcut was created`
-+  );
+   );
+-  Assert.equal(
+-    Services.prefs.getStringPref(PREF_ICON_ID, ""),
+-    "",
+-    "pref left untouched"
 +}
 +
 +function singleChangedEvent() {
@@ -573,6 +952,154 @@ index 5e752dab52f..938d0e7ecf9 100644
 +  Assert.equal(events.length, 1, "exactly one changed event was recorded");
 +  return events[0];
 +}
++
++add_task(function test_shell_link_parser_handles_realistic_unicode_layout() {
++  let path = "C:/fake/𠮷/custom.ico";
++  let parsed = testOnlyParseShortcutIconLocation(
++    makeShellLinkBytes(path, -1100)
+   );
++  Assert.equal(parsed.path, path, "unicode icon path survives surrogate pairs");
++  Assert.equal(parsed.iconIndex, -1100, "icon index survives realistic layout");
+ });
+
+-/**
+- * This test verifies that apply() throws on MSIX (packaged) builds, where the
+- * feature is unsupported, without touching shortcuts, the runtime icon, or the
+- * pref.
+- */
+-add_task(async function test_apply_throws_on_msix() {
+-  resetMocks();
++add_task(function test_shell_link_parser_rejects_overlong_icon_location() {
++  let path = "C:/fake/" + "x".repeat(300) + "/custom.ico";
++  Assert.strictEqual(
++    testOnlyParseShortcutIconLocation(makeShellLinkBytes(path, 0)),
++    null,
++    "an ICON_LOCATION over 260 characters fails closed"
++  );
++});
+
+-  // Fake an MSIX build by flipping the sysinfo property the manager checks.
+-  // nsSystemInfo is a writable property bag, so set it directly and restore it.
+-  let bag = Services.sysinfo.QueryInterface(Ci.nsIWritablePropertyBag2);
+-  let original = bag.getProperty("hasWinPackageId");
+-  bag.setPropertyAsBool("hasWinPackageId", true);
++add_task(function test_shell_link_parser_rejects_bad_linkinfo_boundary() {
++  let bytes = makeShellLinkBytes("C:/fake/custom.ico", 0);
++  new DataView(bytes.buffer).setUint32(0x50, 0, true);
++  Assert.strictEqual(
++    testOnlyParseShortcutIconLocation(bytes),
++    null,
++    "a zero-sized LinkInfo fails closed"
++  );
++});
++
++add_task(function test_shell_link_parser_handles_ansi_string_data_on_windows() {
++  if (AppConstants.platform != "win") {
++    return;
++  }
++  let path = "C:/fake/floorp.exe";
++  let parsed = testOnlyParseShortcutIconLocation(
++    makeShellLinkBytes(path, 3, { unicode: false })
++  );
++  Assert.equal(parsed.path, path, "ANSI icon path uses the system code page");
++  Assert.equal(parsed.iconIndex, 3, "ANSI icon index is preserved");
++});
++
++add_task(function test_shell_link_parser_preserves_environment_icon() {
++  let bytes = new Uint8Array(0x4c + 0x314 + 4);
++  let view = new DataView(bytes.buffer);
++  view.setUint32(0, 0x4c, true);
++  view.setUint32(0x14, 0x4000, true);
++  view.setUint32(0x4c, 0x314, true);
++  view.setUint32(0x50, 0xa0000007, true);
++  bytes.set(
++    new TextEncoder().encode("%SystemRoot%\\system32\\imageres.dll"),
++    0x54
++  );
++  Assert.strictEqual(
++    testOnlyParseShortcutIconLocation(bytes),
++    null,
++    "the ExtraData icon does not qualify as a default icon"
++  );
++});
+
++function systemAnsiCodePage() {
++  let kernel32 = ctypes.open("kernel32");
+   try {
+-    await Assert.rejects(
+-      CustomIconManager.apply("retro2004"),
+-      /MSIX/,
+-      "apply rejects on an MSIX build"
++    let getACP = kernel32.declare(
++      "GetACP",
++      ctypes.winapi_abi,
++      ctypes.unsigned_int
+     );
++    return getACP();
++  } finally {
++    kernel32.close();
++  }
++}
++
++function cp932Bytes(value) {
++  // The only non-ASCII character used by the fixture is U+7ADC, CP932 0x97 0xb3.
++  let bytes = [];
++  for (let ch of value) {
++    if (ch === "竜") {
++      bytes.push(0x97, 0xb3);
++    } else {
++      bytes.push(ch.charCodeAt(0));
++    }
++  }
++  return bytes;
++}
++
++add_task(function test_shell_link_parser_handles_cp932_dbcs_ansi_data() {
++  if (AppConstants.platform != "win" || systemAnsiCodePage() != 932) {
++    return;
++  }
++  let path = "C:/fake/竜";
++  let pathBytes = cp932Bytes(path);
++  let descriptionBytes = cp932Bytes("Floorp 竜");
++  let parsed = testOnlyParseShortcutIconLocation(
++    makeShellLinkBytes({ length: pathBytes.length, bytes: pathBytes }, 4, {
++      unicode: false,
++      description: { length: descriptionBytes.length, bytes: descriptionBytes },
++    })
++  );
++  Assert.equal(parsed.path, path, "DBCS ANSI icon path uses the system ANSI code page");
++  Assert.equal(parsed.iconIndex, 4, "DBCS ANSI icon index is preserved");
++});
++
++add_task(function test_shell_link_parser_rejects_truncated_cp932_dbcs_data() {
++  if (AppConstants.platform != "win" || systemAnsiCodePage() != 932) {
++    return;
++  }
++  let path = "C:/fake/竜";
++  let bytes = cp932Bytes(path);
++  bytes.splice(bytes.indexOf(0x97) + 1, 1);
++  let fixture = {
++    length: bytes.length,
++    bytes,
++  };
++  Assert.strictEqual(
++    testOnlyParseShortcutIconLocation(
++      makeShellLinkBytes(fixture, 4, { unicode: false })
++    ),
++    null,
++    "a truncated DBCS lead byte fails closed"
++  );
++});
++
++add_task(function test_shell_link_parser_rejects_unpaired_utf16_surrogate() {
++  let bytes = makeShellLinkBytes("C:/fake/custom.ico", 0);
++  new DataView(bytes.buffer).setUint16(bytes.length - 2, 0xd800, true);
++  Assert.strictEqual(
++    testOnlyParseShortcutIconLocation(bytes),
++    null,
++    "an unpaired UTF-16 surrogate fails closed"
++  );
++});
 +
 +add_task(function test_catalog_contains_floorp_png_icons() {
 +  let customEntries = Object.entries(ICON_CATALOG).filter(
@@ -585,15 +1112,13 @@ index 5e752dab52f..938d0e7ecf9 100644
 +  }
 +});
 +
- add_task(
-   skipOnMsix(),
--  async function test_apply_updates_shortcuts_pref_and_runtime() {
++add_task(
++  skipOnMsix(),
 +  async function test_apply_decodes_writes_and_updates_shortcuts() {
-     resetMocks();
++    await resetMocks();
 
--    await CustomIconManager.apply("retro2004");
 +    await CustomIconManager.apply(IDS.apply);
-
++
 +    Assert.ok(decodeImageStub.calledOnce, "the PNG was decoded once");
 +    Assert.equal(
 +      decodeImageStub.firstCall.args[0].spec,
@@ -601,181 +1126,99 @@ index 5e752dab52f..938d0e7ecf9 100644
 +      "the selected catalog image was decoded"
 +    );
 +    Assert.ok(writeShortcutIconStub.calledOnce, "an ICO was written");
-+    let [profileIcon, image] = writeShortcutIconStub.firstCall.args;
-+    Assert.equal(profileIcon.leafName, `${IDS.apply}.ico`, "correct filename");
++    let [temporaryIcon, image] = writeShortcutIconStub.firstCall.args;
++    let finalIconPath = shortcutWriteFilePath(`${IDS.apply}.ico`);
+     Assert.ok(
+-      shellServiceMock.setShortcutsIcon.notCalled,
+-      "no shortcut work attempted on MSIX"
++      temporaryIcon.leafName.startsWith(`${IDS.apply}.`) &&
++        temporaryIcon.leafName.endsWith(".tmp.ico"),
++      "the encoder writes a unique temporary ICO first"
++    );
++    Assert.notEqual(
++      temporaryIcon.path,
++      finalIconPath,
++      "the previous final ICO is not truncated in place"
++    );
 +    Assert.equal(
-+      profileIcon.parent.leafName,
-+      "floorp-custom-icons",
-+      "the ICO is profile-local"
++      temporaryIcon.parent.leafName,
++      `floorp-custom-icons-${TEST_AUMID.replace(/[^A-Za-z0-9._-]/g, "_")}`,
++      "the ICO is install-local rather than profile-local"
 +    );
 +    Assert.equal(image, TEST_IMAGE, "the decoded image was encoded");
-     Assert.ok(
-       shellServiceMock.enumerateInstallShortcuts.calledOnceWithExactly(
-         TEST_AUMID
-       ),
--      "enumerateInstallShortcuts called once with the default AUMID"
-+      "shortcuts were enumerated by AUMID"
++    Assert.equal(
++      shellServiceMock.enumerateInstallShortcuts.callCount,
++      2,
++      "creation policy and shortcut update each enumerate this install's shortcuts"
      );
--
      Assert.ok(
--      shellServiceMock.setShortcutsIcon.calledOnce,
--      "setShortcutsIcon called once"
--    );
--    let [shortcuts, iconPath, resourceId] =
--      shellServiceMock.setShortcutsIcon.getCall(0).args;
--    Assert.deepEqual(
--      shortcuts,
--      TEST_SHORTCUTS,
--      "passed the enumerated shortcuts through"
+-      winTaskbarMock.setAllWindowIcons.notCalled,
+-      "no runtime work attempted on MSIX"
 +      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
-+        TEST_SHORTCUTS,
-+        profileIcon.path,
++        [DESKTOP_SHORTCUT],
++        finalIconPath,
 +        0
 +      ),
 +      "shortcuts reference the profile ICO at index 0"
-     );
--    Assert.equal(iconPath, exePath(), "icon source is the running executable");
--    Assert.equal(
--      resourceId,
--      RETRO_RESOURCE_ID,
--      "passed the catalog resource ID as-is (negation happens in C++, not JS)"
++    );
 +    Assert.ok(
 +      decodeImageStub.calledBefore(writeShortcutIconStub),
 +      "decode precedes the ICO write"
-     );
--
-     Assert.ok(
--      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(RETRO_RESOURCE_ID),
--      "runtime window icon set to the retro resource ID"
++    );
++    Assert.ok(
 +      writeShortcutIconStub.calledBefore(shellServiceMock.setShortcutsIcon),
 +      "the ICO write precedes the shortcut update"
      );
      Assert.equal(
        Services.prefs.getStringPref(PREF_ICON_ID, ""),
--      "retro2004",
--      "pref records the applied id"
+-      "",
+-      "pref left untouched on MSIX"
 +      IDS.apply,
 +      "the selected id was persisted"
 +    );
 +    Assert.ok(
 +      winTaskbarMock.refreshTaskbarButtons.calledOnce,
 +      "taskbar buttons were refreshed"
-     );
--
--    let event = singleChangedEvent();
--    Assert.ok(event, "a changed event was recorded");
--    Assert.equal(event.category, "custom_icon", "event category");
--    Assert.equal(event.name, "changed", "event name");
-     Assert.equal(
--      event.extra.icon_id,
--      "retro2004",
--      "changed event carries the applied id"
++    );
++    Assert.equal(
 +      singleChangedEvent().extra.icon_id,
 +      IDS.apply,
 +      "telemetry records the selection"
      );
-   }
- );
-
--/**
-- * This test verifies that apply() rejects when given an id absent from the
-- * catalog, without touching any shortcut or runtime state or the pref.
-- */
--add_task(skipOnMsix(), async function test_apply_unknown_id_throws() {
--  resetMocks();
--
--  await Assert.rejects(
--    CustomIconManager.apply("does-not-exist"),
--    /Unknown icon id/,
--    "apply rejects for an unknown catalog id"
--  );
--
--  Assert.ok(
--    shellServiceMock.setShortcutsIcon.notCalled,
--    "no shortcut work attempted for an unknown id"
--  );
--  Assert.ok(
--    winTaskbarMock.setAllWindowIcons.notCalled,
--    "no runtime work attempted for an unknown id"
--  );
--  Assert.equal(
--    Services.prefs.getStringPref(PREF_ICON_ID, ""),
--    "",
--    "pref left untouched"
--  );
--});
--
--/**
-- * This test verifies that apply() throws on MSIX (packaged) builds, where the
-- * feature is unsupported, without touching shortcuts, the runtime icon, or the
-- * pref.
-- */
--add_task(async function test_apply_throws_on_msix() {
--  resetMocks();
--
--  // Fake an MSIX build by flipping the sysinfo property the manager checks.
--  // nsSystemInfo is a writable property bag, so set it directly and restore it.
--  let bag = Services.sysinfo.QueryInterface(Ci.nsIWritablePropertyBag2);
--  let original = bag.getProperty("hasWinPackageId");
--  bag.setPropertyAsBool("hasWinPackageId", true);
-+add_task(
-+  skipOnMsix(),
-+  async function test_decode_rejection_is_evicted_and_retried() {
-+    resetMocks();
-+    decodeImageStub.onFirstCall().rejects(new Error("mock decode failure"));
-
--  try {
-     await Assert.rejects(
--      CustomIconManager.apply("retro2004"),
--      /MSIX/,
--      "apply rejects on an MSIX build"
-+      CustomIconManager.apply(IDS.retry),
-+      /mock decode failure/,
-+      "the first decode failure reaches the caller"
-     );
--
-+    Assert.ok(writeShortcutIconStub.notCalled, "no ICO was written");
-     Assert.ok(
-       shellServiceMock.setShortcutsIcon.notCalled,
--      "no shortcut work attempted on MSIX"
-+      "no shortcut changed"
-     );
-     Assert.ok(
--      winTaskbarMock.setAllWindowIcons.notCalled,
--      "no runtime work attempted on MSIX"
--    );
--    Assert.equal(
--      Services.prefs.getStringPref(PREF_ICON_ID, ""),
--      "",
--      "pref left untouched on MSIX"
-+      !Services.prefs.prefHasUserValue(PREF_ICON_ID),
-+      "the failed selection was not persisted"
-     );
 -  } finally {
 -    bag.setPropertyAsBool("hasWinPackageId", original);
--  }
+   }
 -});
++);
 
 -/**
 - * This test verifies that revert() resets matching shortcuts to the
 - * executable's default icon (resource ID 0), clears the runtime override, and
 - * clears the pref.
 - */
--add_task(
--  skipOnMsix(),
+ add_task(
+   skipOnMsix(),
 -  async function test_revert_resets_shortcuts_pref_and_runtime() {
 -    resetMocks();
 -    Services.prefs.setStringPref(PREF_ICON_ID, "retro2004");
 -
 -    await CustomIconManager.revert();
-+    await CustomIconManager.apply(IDS.retry);
++  async function test_decode_rejection_is_evicted_and_retried() {
++    await resetMocks();
++    decodeImageStub.onFirstCall().rejects(new Error("mock decode failure"));
 
-+    Assert.equal(decodeImageStub.callCount, 2, "the decoder was retried");
-+    Assert.ok(writeShortcutIconStub.calledOnce, "the retry wrote the ICO");
++    await Assert.rejects(
++      CustomIconManager.apply(IDS.retry),
++      /mock decode failure/,
++      "the first decode failure reaches the caller"
++    );
++    Assert.ok(writeShortcutIconStub.notCalled, "no ICO was written");
      Assert.ok(
-       shellServiceMock.setShortcutsIcon.calledOnce,
+-      shellServiceMock.setShortcutsIcon.calledOnce,
 -      "setShortcutsIcon called once"
--    );
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "no shortcut changed"
+     );
 -    let [, iconPath, resourceId] =
 -      shellServiceMock.setShortcutsIcon.getCall(0).args;
 -    Assert.equal(iconPath, exePath(), "reverts using the executable path");
@@ -783,13 +1226,21 @@ index 5e752dab52f..938d0e7ecf9 100644
 -      resourceId,
 -      0,
 -      "resource ID 0 selects the executable's default icon"
-+      "the retry applied"
++    Assert.ok(
++      !Services.prefs.prefHasUserValue(PREF_ICON_ID),
++      "the failed selection was not persisted"
      );
--
--    Assert.ok(
+
++    await CustomIconManager.apply(IDS.retry);
++
++    Assert.equal(decodeImageStub.callCount, 2, "the decoder was retried");
++    Assert.ok(writeShortcutIconStub.calledOnce, "the retry wrote the ICO");
+     Assert.ok(
 -      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
 -      "runtime window icon cleared (0)"
--    );
++      shellServiceMock.setShortcutsIcon.calledOnce,
++      "the retry applied"
+     );
 -    Assert.ok(!Services.prefs.prefHasUserValue(PREF_ICON_ID), "pref cleared");
 -
 -    let event = singleChangedEvent();
@@ -811,8 +1262,9 @@ index 5e752dab52f..938d0e7ecf9 100644
 - * the running window updates even though no shortcut could be changed.
 - */
 -add_task(skipOnMsix(), async function test_apply_no_matching_shortcuts() {
+-  resetMocks();
 +add_task(skipOnMsix(), async function test_apply_without_matching_shortcuts() {
-   resetMocks();
++  await resetMocks();
    shellServiceMock.enumerateInstallShortcuts.resolves([]);
 
 -  // Must not throw even though nothing matched.
@@ -848,8 +1300,8 @@ index 5e752dab52f..938d0e7ecf9 100644
 - * swallows the failure rather than throwing, and still applies the runtime
 - * icon and pref.
 - */
--add_task(
--  skipOnMsix(),
+ add_task(
+   skipOnMsix(),
 -  async function test_apply_shortcut_write_failure_is_swallowed() {
 -    resetMocks();
 -    shellServiceMock.setShortcutsIcon.rejects(
@@ -857,55 +1309,180 @@ index 5e752dab52f..938d0e7ecf9 100644
 -        "mock setShortcutsIcon failure",
 -        Cr.NS_ERROR_NOT_AVAILABLE
 -      )
--    );
--
++  async function test_ico_rejection_is_not_persisted_and_retried() {
++    await resetMocks();
++    writeShortcutIconStub.onFirstCall().rejects(
++      Components.Exception("mock ICO failure", Cr.NS_ERROR_FAILURE)
+     );
+
 -    // A shortcut-write failure is logged, not thrown.
 -    await CustomIconManager.apply("retro2004");
 -
--    Assert.ok(
++    await Assert.rejects(
++      CustomIconManager.apply("floorpPowerUp"),
++      /mock ICO failure/,
++      "the first ICO failure reaches the caller"
++    );
+     Assert.ok(
 -      shellServiceMock.setShortcutsIcon.calledOnce,
 -      "setShortcutsIcon was attempted"
--    );
--    Assert.ok(
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "no shortcut changed"
+     );
+     Assert.ok(
 -      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(RETRO_RESOURCE_ID),
 -      "runtime icon still applied despite the shortcut-write failure"
--    );
++      !Services.prefs.prefHasUserValue(PREF_ICON_ID),
++      "the failed selection was not persisted"
+     );
 -    Assert.equal(
 -      Services.prefs.getStringPref(PREF_ICON_ID, ""),
 -      "retro2004",
 -      "pref still recorded"
--    );
--    Assert.equal(
++
++    await CustomIconManager.apply("floorpPowerUp");
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnce,
++      "the retry applied the shortcut icon"
+     );
+     Assert.equal(
 -      singleChangedEvent()?.extra.icon_id,
 -      "retro2004",
 -      "changed event still recorded despite the shortcut-write failure"
--    );
--  }
--);
--
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      "floorpPowerUp",
++      "the retry persisted the selection"
+     );
+   }
+ );
+
 -/**
 - * This test verifies that re-applying the icon that is already active (as the
 - * theme observer and startup reconcile do) records no changed event, so the
 - * probe only fires on a genuine change of icon.
 - */
 -add_task(skipOnMsix(), async function test_apply_same_id_records_no_change() {
-+add_task(skipOnMsix(), async function test_shortcut_failure_is_nonfatal() {
-   resetMocks();
-+  shellServiceMock.setShortcutsIcon.rejects(
-+    Components.Exception("mock update failure", Cr.NS_ERROR_NOT_AVAILABLE)
-+  );
-
+-  resetMocks();
+-
 -  await CustomIconManager.apply("retro2004");
 -  Assert.ok(singleChangedEvent(), "first apply records a change");
-+  await CustomIconManager.apply(IDS.shortcutFailure);
-
+-
 -  Services.fog.testResetFOG();
 -  await CustomIconManager.apply("retro2004");
-+  Assert.ok(shellServiceMock.setShortcutsIcon.calledOnce, "update attempted");
-   Assert.equal(
+-  Assert.equal(
 -    Glean.customIcon.changed.testGetValue(),
 -    undefined,
 -    "re-applying the same id records no changed event"
+-  );
+-});
+-
+-/**
+- * This test verifies that revert() over the already-default state (no custom
+- * icon active) records no changed event.
+- */
+ add_task(
+   skipOnMsix(),
+-  async function test_revert_when_default_records_nothing() {
+-    resetMocks();
++  async function test_interrupted_ico_rewrite_preserves_previous_icon() {
++    await resetMocks();
++    await CustomIconManager.apply(IDS.apply);
++    let finalIconPath = shortcutWriteFilePath(`${IDS.apply}.ico`);
++    let original = await IOUtils.read(finalIconPath);
++
++    writeShortcutIconStub.callsFake(async file => {
++      await IOUtils.write(file.path, new Uint8Array([0]));
++      throw Components.Exception("mock interrupted ICO write", Cr.NS_ERROR_FAILURE);
++    });
++    await Assert.rejects(
++      CustomIconManager.apply(IDS.apply),
++      /mock interrupted ICO write/,
++      "the interrupted rewrite reaches the caller"
++    );
+
+-    await CustomIconManager.revert();
++    Assert.deepEqual(
++      Array.from(await IOUtils.read(finalIconPath)),
++      Array.from(original),
++      "the previously valid ICO survived the interrupted rewrite"
++    );
++    let children = await IOUtils.getChildren(shortcutWriteFolder().path);
++    Assert.ok(
++      !children.some(path => path.endsWith(".tmp.ico")),
++      "the temporary partial ICO was cleaned up"
++    );
+
+-    Assert.equal(
+-      Glean.customIcon.changed.testGetValue(),
+-      undefined,
+-      "reverting when already default records no changed event"
++    writeShortcutIconStub.resetHistory();
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    await CustomIconManager.ensureAppliedOrRevert(true);
++    Assert.ok(
++      writeShortcutIconStub.notCalled,
++      "the unchanged pre-failure ICO was not rewritten unnecessarily"
++    );
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "unchanged shortcut coverage was not rewritten unnecessarily"
+     );
+   }
+ );
+
+-/**
+- * This test verifies that a rejected apply() (unknown id) records no changed
+- * event.
+- */
+-add_task(skipOnMsix(), async function test_unknown_id_records_no_change() {
+-  resetMocks();
++add_task(
++  skipOnMsix(),
++  async function test_ico_integrity_mismatch_is_repaired_once() {
++    await resetMocks();
++    await CustomIconManager.apply(IDS.apply);
++    let finalIconPath = shortcutWriteFilePath(`${IDS.apply}.ico`);
++    await IOUtils.write(finalIconPath, new Uint8Array([1, 2, 3]));
+
+-  await Assert.rejects(
+-    CustomIconManager.apply("does-not-exist"),
+-    /Unknown icon id/,
+-    "apply rejects for an unknown catalog id"
+-  );
++    writeShortcutIconStub.resetHistory();
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    await CustomIconManager.ensureAppliedOrRevert(true);
++    Assert.ok(writeShortcutIconStub.calledOnce, "the corrupt ICO was rewritten");
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnce,
++      "the integrity repair reconciled shortcuts"
++    );
+
++    writeShortcutIconStub.resetHistory();
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    await CustomIconManager.ensureAppliedOrRevert(true);
++    Assert.ok(
++      writeShortcutIconStub.notCalled,
++      "the ICO integrity repair converged in one pass"
++    );
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "the converged repair did not rewrite shortcuts again"
++    );
++  }
++);
++
++add_task(skipOnMsix(), async function test_shortcut_failure_is_nonfatal() {
++  await resetMocks();
++  shellServiceMock.setShortcutsIcon.rejects(
++    Components.Exception("mock update failure", Cr.NS_ERROR_NOT_AVAILABLE)
++  );
++
++  await CustomIconManager.apply(IDS.shortcutFailure);
++
++  Assert.ok(shellServiceMock.setShortcutsIcon.calledOnce, "update attempted");
++  Assert.equal(
 +    Services.prefs.getStringPref(PREF_ICON_ID, ""),
 +    IDS.shortcutFailure,
 +    "the runtime selection survives shortcut failure"
@@ -913,43 +1490,18 @@ index 5e752dab52f..938d0e7ecf9 100644
 +  Assert.ok(
 +    winTaskbarMock.refreshTaskbarButtons.calledOnce,
 +    "taskbar refreshed"
-   );
- });
-
--/**
-- * This test verifies that revert() over the already-default state (no custom
-- * icon active) records no changed event.
-- */
--add_task(
--  skipOnMsix(),
--  async function test_revert_when_default_records_nothing() {
--    resetMocks();
--
--    await CustomIconManager.revert();
--
--    Assert.equal(
--      Glean.customIcon.changed.testGetValue(),
--      undefined,
--      "reverting when already default records no changed event"
--    );
--  }
--);
--
--/**
-- * This test verifies that a rejected apply() (unknown id) records no changed
-- * event.
-- */
--add_task(skipOnMsix(), async function test_unknown_id_records_no_change() {
++  );
++});
++
 +add_task(skipOnMsix(), async function test_unknown_apply_is_side_effect_free() {
-   resetMocks();
-
-   await Assert.rejects(
-     CustomIconManager.apply("does-not-exist"),
-     /Unknown icon id/,
--    "apply rejects for an unknown catalog id"
++  await resetMocks();
++
++  await Assert.rejects(
++    CustomIconManager.apply("does-not-exist"),
++    /Unknown icon id/,
 +    "unknown ids are rejected"
-   );
-
++  );
++
 +  Assert.ok(decodeImageStub.notCalled, "no image was decoded");
 +  assertNoPersistentIconIO("unknown apply");
 +  Assert.ok(winTaskbarMock.refreshTaskbarButtons.notCalled, "no refresh");
@@ -966,45 +1518,248 @@ index 5e752dab52f..938d0e7ecf9 100644
 - * string metric once at startup: the active id for a known custom icon, and
 - * "default" when no custom icon is set.
 - */
--add_task(
--  skipOnMsix(),
--  async function test_ensureAppliedOrRevert_records_current() {
--    resetMocks();
--    Services.prefs.setStringPref(PREF_ICON_ID, "retro2004");
--
--    await CustomIconManager.ensureAppliedOrRevert();
--    Assert.equal(
--      Glean.customIcon.current.testGetValue(),
--      "retro2004",
--      "current records the active custom icon id"
--    );
 +add_task(async function test_msix_is_unsupported_and_side_effect_free() {
-+  resetMocks();
++  await resetMocks();
 +  let bag = Services.sysinfo.QueryInterface(Ci.nsIWritablePropertyBag2);
 +  let original = bag.getProperty("hasWinPackageId");
 +  bag.setPropertyAsBool("hasWinPackageId", true);
-
--    resetMocks();
--    await CustomIconManager.ensureAppliedOrRevert();
--    Assert.equal(
--      Glean.customIcon.current.testGetValue(),
--      "default",
--      "current records the default id when no custom icon is set"
++
 +  try {
 +    Assert.ok(!CustomIconManager.supported, "MSIX is unsupported");
 +    await Assert.rejects(
 +      CustomIconManager.apply(IDS.apply),
 +      /MSIX/,
 +      "apply rejects on MSIX"
-     );
-+    await CustomIconManager.ensureShortcutInPerUserStartMenu();
++    );
++    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
 +    Assert.ok(decodeImageStub.notCalled, "MSIX does not decode images");
 +    assertNoPersistentIconIO("MSIX");
 +  } finally {
 +    bag.setPropertyAsBool("hasWinPackageId", original);
-   }
--);
++  }
 +});
++
+ add_task(
+   skipOnMsix(),
+-  async function test_ensureAppliedOrRevert_records_current() {
+-    resetMocks();
+-    Services.prefs.setStringPref(PREF_ICON_ID, "retro2004");
++  async function test_revert_uses_executable_without_profile_write() {
++    await resetMocks();
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.revert);
++
++    await CustomIconManager.revert();
++
++    Assert.ok(decodeImageStub.notCalled, "revert does not decode an image");
++    Assert.ok(writeShortcutIconStub.notCalled, "revert writes no profile ICO");
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [DESKTOP_SHORTCUT],
++        exePath(),
++        0
++      ),
++      "shortcuts return to the executable's index-0 icon"
++    );
++    Assert.ok(
++      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
++      "live windows return to the default icon"
++    );
++    Assert.ok(
++      !Services.prefs.prefHasUserValue(PREF_ICON_ID),
++      "the custom icon pref was cleared"
++    );
++    Assert.equal(
++      singleChangedEvent().extra.icon_id,
++      "default",
++      "telemetry records a genuine revert"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_reapply_records_no_duplicate_change() {
++    await resetMocks();
++    await CustomIconManager.apply(IDS.same);
++    Assert.equal(singleChangedEvent().extra.icon_id, IDS.same, "first change");
++
++    Services.fog.testResetFOG();
++    await CustomIconManager.apply(IDS.same);
++    Assert.equal(
++      Glean.customIcon.changed.testGetValue(),
++      undefined,
++      "re-applying the active id records no change"
++    );
++  }
++);
++
++add_task(skipOnMsix(), async function test_revert_default_records_no_change() {
++  await resetMocks();
++  await CustomIconManager.revert();
++  Assert.equal(
++    Glean.customIcon.changed.testGetValue(),
++    undefined,
++    "reverting the default state records no change"
++  );
++});
++
++add_task(
++  skipOnMsix(),
++  async function test_early_startup_only_decodes_runtime_image() {
++    await resetMocks();
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.earlyStartup);
++
++    CustomIconManager.applyRuntimeOverrideForStartup();
++    await TestUtils.waitForCondition(
++      () => decodeImageStub.calledOnce,
++      "startup began decoding the selected image"
++    );
++    await TestUtils.waitForTick();
++
++    assertNoPersistentIconIO("early startup");
++    Assert.ok(
++      winTaskbarMock.setAllWindowIcons.notCalled,
++      "the PNG is not treated as an executable resource id"
++    );
++
++    windowsUIUtilsMock.setWindowIcon.resetHistory();
++    let fakeWindow = {
++      closed: false,
++      document: { documentElement: { hasAttribute: () => false } },
++    };
++    CustomIconManager.observe(fakeWindow, "browser-delayed-startup-finished");
++    await TestUtils.waitForCondition(
++      () => windowsUIUtilsMock.setWindowIcon.calledOnce,
++      "the decoded image was applied to the new window"
++    );
++    Assert.ok(
++      windowsUIUtilsMock.setWindowIcon.calledOnceWithExactly(
++        fakeWindow,
++        TEST_IMAGE,
++        TEST_IMAGE
++      ),
++      "the decoded image is used for both window icon sizes"
++    );
++    Assert.ok(decodeImageStub.calledOnce, "the cached decode was reused");
++    assertNoPersistentIconIO("delayed window startup");
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_startup_reconcile_repairs_shortcuts_after_restart() {
++    await resetMocks();
++    spsInitStub.callsFake(async () => {
++      await Promise.resolve();
++      Services.prefs.setStringPref(PREF_ICON_ID, IDS.startupReconcile);
++    });
+
+     await CustomIconManager.ensureAppliedOrRevert();
++
++    Assert.ok(spsInitStub.calledOnce, "startup waited for shared prefs");
++    Assert.ok(decodeImageStub.calledOnce, "the runtime image was decoded");
++    Assert.ok(
++      writeShortcutIconStub.calledOnce,
++      "unknown write state triggered the one-time install-local migration repair"
++    );
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [DESKTOP_SHORTCUT],
++        shellServiceMock.setShortcutsIcon.firstCall.args[1],
++        0
++      ),
++      "startup reconciliation repaired the shortcut write"
++    );
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.firstCall.args[1].endsWith(
++        `${IDS.startupReconcile}.ico`
++      ),
++      "the startup repair used the synced custom icon"
++    );
++    Assert.equal(
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      IDS.startupReconcile,
++      "the synced selection was retained"
++    );
+     Assert.equal(
+       Glean.customIcon.current.testGetValue(),
+-      "retro2004",
+-      "current records the active custom icon id"
++      IDS.startupReconcile,
++      "current telemetry records the startup selection"
+     );
++  }
++);
+
+-    resetMocks();
+-    await CustomIconManager.ensureAppliedOrRevert();
++add_task(
++  skipOnMsix(),
++  async function test_remote_reconcile_updates_runtime_only() {
++    await resetMocks();
++    await CustomIconManager.apply(IDS.remoteReconcile);
++    // Simulate the later process/session receiving only the remote-profile
++    // notification: the completed write state remains on disk, while the
++    // process-local decode cache is empty.
++    testOnlyResetShortcutIconState();
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    writeShortcutIconStub.resetHistory();
++    decodeImageStub.resetHistory();
++
++    await CustomIconManager.ensureAppliedOrRevert(true);
++
++    Assert.ok(
++      spsInitStub.notCalled,
++      "remote sync skips profile initialization"
++    );
++    Assert.ok(decodeImageStub.calledOnce, "the remote image was decoded");
++    assertNoPersistentIconIO("remote reconcile");
++    Assert.equal(
++      Glean.customIcon.current.testGetValue(),
++      IDS.remoteReconcile,
++      "current telemetry records the remote selection"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_remote_clear_resets_runtime_without_persistent_io() {
++    await resetMocks();
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.remoteReconcile);
++    CustomIconManager.applyRuntimeOverrideForStartup();
++    await TestUtils.waitForCondition(
++      () => decodeImageStub.calledOnce,
++      "the runtime-only cached icon was decoded"
++    );
++    await TestUtils.waitForTick();
++    Services.prefs.clearUserPref(PREF_ICON_ID);
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    writeShortcutIconStub.resetHistory();
++    decodeImageStub.resetHistory();
++    winTaskbarMock.setAllWindowIcons.resetHistory();
++    winTaskbarMock.refreshTaskbarButtons.resetHistory();
++
++    await CustomIconManager.ensureAppliedOrRevert(true);
++
++    Assert.ok(decodeImageStub.notCalled, "no custom image was decoded");
++    assertNoPersistentIconIO("remote clear");
++    Assert.ok(
++      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
++      "live windows return to their default icon"
++    );
++    Assert.ok(
++      winTaskbarMock.refreshTaskbarButtons.notCalled,
++      "runtime-only cleanup did not rebind taskbar buttons"
++    );
+     Assert.equal(
+       Glean.customIcon.current.testGetValue(),
+       "default",
+-      "current records the default id when no custom icon is set"
++      "current telemetry records the default state"
+     );
+   }
+ );
 
 -/**
 - * This test verifies that ensureAppliedOrRevert() with a pref naming a known
@@ -1014,43 +1769,51 @@ index 5e752dab52f..938d0e7ecf9 100644
  add_task(
    skipOnMsix(),
 -  async function test_ensureAppliedOrRevert_applies_known_id() {
-+  async function test_revert_uses_executable_without_profile_write() {
-     resetMocks();
+-    resetMocks();
 -    Services.prefs.setStringPref(PREF_ICON_ID, "retro2004");
-+    Services.prefs.setStringPref(PREF_ICON_ID, IDS.revert);
++  async function test_default_startup_has_no_taskbar_side_effects() {
++    await resetMocks();
 
 -    await CustomIconManager.ensureAppliedOrRevert();
-+    await CustomIconManager.revert();
++    await CustomIconManager.ensureAppliedOrRevert(false);
 
-+    Assert.ok(decodeImageStub.notCalled, "revert does not decode an image");
-+    Assert.ok(writeShortcutIconStub.notCalled, "revert writes no profile ICO");
      Assert.ok(
 -      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(RETRO_RESOURCE_ID),
 -      "runtime icon applied for a known id"
-+      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
-+        TEST_SHORTCUTS,
-+        exePath(),
-+        0
-+      ),
-+      "shortcuts return to the executable's index-0 icon"
-     );
-     Assert.ok(
--      shellServiceMock.setShortcutsIcon.notCalled,
--      "ensureAppliedOrRevert does not rewrite shortcuts for a known id"
-+      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
-+      "live windows return to the default icon"
++      winTaskbarMock.setAllWindowIcons.notCalled,
++      "ordinary Default startup did not reset a runtime icon that was never applied"
 +    );
 +    Assert.ok(
-+      !Services.prefs.prefHasUserValue(PREF_ICON_ID),
-+      "the custom icon pref was cleared"
++      winTaskbarMock.refreshTaskbarButtons.notCalled,
++      "ordinary Default startup did not rebind taskbar buttons"
      );
-     Assert.equal(
+     Assert.ok(
+       shellServiceMock.setShortcutsIcon.notCalled,
+-      "ensureAppliedOrRevert does not rewrite shortcuts for a known id"
++      "ordinary Default startup did not rewrite shortcuts"
+     );
+-    Assert.equal(
 -      Services.prefs.getStringPref(PREF_ICON_ID, ""),
 -      "retro2004",
 -      "pref retained"
-+      singleChangedEvent().extra.icon_id,
-+      "default",
-+      "telemetry records a genuine revert"
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_default_startup_restores_legacy_floorp_shortcut_without_write_record() {
++    await resetMocks();
++    await IOUtils.write(DESKTOP_SHORTCUT, makeShellLinkBytes(exePath(), -1100));
++
++    await CustomIconManager.ensureAppliedOrRevert(false);
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [DESKTOP_SHORTCUT],
++        exePath(),
++        0
++      ),
++      "a legacy Floorp resource shortcut is restored for authoritative Default"
      );
    }
  );
@@ -1063,37 +1826,275 @@ index 5e752dab52f..938d0e7ecf9 100644
  add_task(
    skipOnMsix(),
 -  async function test_ensureAppliedOrRevert_reverts_unknown_id() {
-+  async function test_reapply_records_no_duplicate_change() {
-     resetMocks();
--    Services.prefs.setStringPref(PREF_ICON_ID, "icon-from-a-newer-build");
--
--    await CustomIconManager.ensureAppliedOrRevert();
-+    await CustomIconManager.apply(IDS.same);
-+    Assert.equal(singleChangedEvent().extra.icon_id, IDS.same, "first change");
+-    resetMocks();
++  async function test_disabled_legacy_resource_shortcut_reverts_without_write_record() {
++    await resetMocks();
++    await IOUtils.write(DESKTOP_SHORTCUT, makeShellLinkBytes(exePath(), -1100));
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.revert);
++    Services.prefs.setBoolPref(PREF_ENABLED, false);
++
++    await CustomIconManager.ensureAppliedOrRevert(false);
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [DESKTOP_SHORTCUT],
++        exePath(),
++        0
++      ),
++      "a legacy Floorp resource shortcut is restored when the feature is disabled"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_unknown_negative_resource_index_is_preserved_as_foreign() {
++    await resetMocks();
++    await IOUtils.write(DESKTOP_SHORTCUT, makeShellLinkBytes(exePath(), -999));
++
++    await CustomIconManager.ensureAppliedOrRevert(false);
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "an unknown executable resource index is not treated as Floorp-owned"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_disabled_legacy_profile_icon_is_restored() {
++    await resetMocks();
++    let profile = Services.dirsvc.get("ProfD", Ci.nsIFile);
++    let legacy = PathUtils.join(
++      profile.path,
++      "floorp-custom-icons",
++      `${IDS.revert}.ico`
++    );
++    await IOUtils.write(DESKTOP_SHORTCUT, makeShellLinkBytes(legacy, 0));
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.revert);
++    Services.prefs.setBoolPref(PREF_ENABLED, false);
++
++    await CustomIconManager.ensureAppliedOrRevert(false);
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [DESKTOP_SHORTCUT],
++        exePath(),
++        0
++      ),
++      "a Floorp 12.21.4 profile icon is restored to Default while disabled"
++    );
++    Assert.equal(Services.prefs.getStringPref(PREF_ICON_ID), IDS.revert);
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_disabled_foreign_shortcut_customization_is_preserved() {
++    await resetMocks();
++    await IOUtils.write(
++      DESKTOP_SHORTCUT,
++      makeShellLinkBytes("C:\\Users\\test\\custom.ico", 0)
++    );
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.revert);
++    Services.prefs.setBoolPref(PREF_ENABLED, false);
++
++    await CustomIconManager.ensureAppliedOrRevert(false);
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "a visible foreign shortcut customization is preserved without a write record"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_default_coverage_repair_preserves_later_foreign_edit() {
++    await resetMocks();
++    await IOUtils.write(DESKTOP_SHORTCUT, makeShellLinkBytes(exePath(), -1100));
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.revert);
++    Services.prefs.setBoolPref(PREF_ENABLED, false);
++
++    await CustomIconManager.ensureAppliedOrRevert(false);
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnce,
++      "test setup performed legacy recovery"
++    );
++
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    await IOUtils.write(
++      DESKTOP_SHORTCUT,
++      makeShellLinkBytes("C:\\Users\\test\\custom.ico", 0)
++    );
++    await CustomIconManager.ensureAppliedOrRevert(false);
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "a later foreign icon edit was preserved during default coverage repair"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_explicit_icon_selection_replaces_foreign_shortcut_icon() {
++    await resetMocks();
++    await IOUtils.write(
++      DESKTOP_SHORTCUT,
++      makeShellLinkBytes("C:\\Users\\test\\custom.ico", 0)
++    );
++
++    await CustomIconManager.apply(IDS.apply);
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.getCalls().some(
++        call =>
++          call.args[0].length == 1 &&
++          call.args[0][0] == DESKTOP_SHORTCUT &&
++          call.args[1].endsWith(`${IDS.apply}.ico`)
++      ),
++      "explicit icon selection replaced a foreign shortcut icon"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_explicit_default_selection_replaces_foreign_shortcut_icon() {
++    await resetMocks();
++    await IOUtils.write(
++      DESKTOP_SHORTCUT,
++      makeShellLinkBytes("C:\\Users\\test\\custom.ico", 0)
++    );
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.revert);
++
++    await CustomIconManager.revert({ preserveSelection: false });
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [DESKTOP_SHORTCUT],
++        exePath(),
++        0
++      ),
++      "explicit Default selection replaced a foreign shortcut icon"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_disabled_reconcile_does_not_repeat_default_writes() {
++    await resetMocks();
++    await IOUtils.write(DESKTOP_SHORTCUT, makeShellLinkBytes(exePath(), -1100));
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.revert);
++    Services.prefs.setBoolPref(PREF_ENABLED, false);
++
++    await CustomIconManager.ensureAppliedOrRevert(true);
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnce,
++      "the first disabled reconciliation reverted the preserved selection"
++    );
++
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    winTaskbarMock.setAllWindowIcons.resetHistory();
++    winTaskbarMock.refreshTaskbarButtons.resetHistory();
++    await CustomIconManager.ensureAppliedOrRevert(true);
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "a repeated remote sync did not rewrite already-default shortcuts"
++    );
++    Assert.ok(
++      winTaskbarMock.refreshTaskbarButtons.notCalled,
++      "a repeated remote sync did not rebind taskbar buttons"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_unknown_saved_id_is_preserved_without_icon_io() {
++    await resetMocks();
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.startupReconcile);
++    CustomIconManager.applyRuntimeOverrideForStartup();
++    await TestUtils.waitForCondition(
++      () => decodeImageStub.calledOnce,
++      "the valid runtime-only cached icon was decoded"
++    );
++    await TestUtils.waitForTick();
+     Services.prefs.setStringPref(PREF_ICON_ID, "icon-from-a-newer-build");
++    decodeImageStub.resetHistory();
++    winTaskbarMock.setAllWindowIcons.resetHistory();
++    winTaskbarMock.refreshTaskbarButtons.resetHistory();
+
+     await CustomIconManager.ensureAppliedOrRevert();
 
 -    // Unknown id -> revert: shortcuts reset to default, runtime cleared, pref
 -    // cleared.
--    Assert.ok(
++    Assert.ok(decodeImageStub.notCalled, "the unknown id was not decoded");
+     Assert.ok(
 -      shellServiceMock.setShortcutsIcon.calledOnce,
 -      "revert rewrote shortcuts"
--    );
--    Assert.equal(
++      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
++      "open windows do not retain an icon this build cannot resolve"
++    );
++    Assert.ok(writeShortcutIconStub.notCalled, "no profile ICO was written");
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "unknown saved state is not destructively reverted"
+     );
+     Assert.equal(
 -      shellServiceMock.setShortcutsIcon.getCall(0).args[2],
 -      0,
 -      "shortcuts reset to the default icon"
--    );
--    Assert.ok(
--      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      "icon-from-a-newer-build",
++      "the unknown id is preserved for a newer build or rollback recovery"
++    );
++    Assert.equal(
++      Glean.customIcon.changed.testGetValue(),
++      undefined,
++      "startup reconciliation is not a user change"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_disabled_state_reverts_without_clearing_selection() {
++    await resetMocks();
++    await IOUtils.write(DESKTOP_SHORTCUT, makeShellLinkBytes(exePath(), -1100));
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.revert);
++    Services.prefs.setBoolPref(PREF_ENABLED, false);
++
++    await CustomIconManager.ensureAppliedOrRevert();
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [DESKTOP_SHORTCUT],
++        exePath(),
++        0
++      ),
++      "disabled state returns shortcuts to the executable icon"
+     );
+     Assert.ok(
+       winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
 -      "runtime icon cleared"
--    );
++      "disabled reconciliation restores live windows to the default icon"
++    );
++    Assert.equal(
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      IDS.revert,
++      "the saved selection survives explicit disablement"
+     );
 -    Assert.ok(!Services.prefs.prefHasUserValue(PREF_ICON_ID), "pref cleared");
-+    Services.fog.testResetFOG();
-+    await CustomIconManager.apply(IDS.same);
      Assert.equal(
        Glean.customIcon.changed.testGetValue(),
        undefined,
 -      "the startup reconcile of an unknown id is not a user change"
-+      "re-applying the active id records no change"
++      "temporary disablement is not a user icon change"
      );
    }
  );
@@ -1102,62 +2103,474 @@ index 5e752dab52f..938d0e7ecf9 100644
 - * This test verifies that ensureAppliedOrRevert() does nothing when no custom
 - * icon pref is set.
 - */
-+add_task(skipOnMsix(), async function test_revert_default_records_no_change() {
-+  resetMocks();
-+  await CustomIconManager.revert();
-+  Assert.equal(
-+    Glean.customIcon.changed.testGetValue(),
-+    undefined,
-+    "reverting the default state records no change"
-+  );
-+});
-+
  add_task(
    skipOnMsix(),
 -  async function test_ensureAppliedOrRevert_noop_without_pref() {
-+  async function test_early_startup_only_decodes_runtime_image() {
-     resetMocks();
-+    Services.prefs.setStringPref(PREF_ICON_ID, IDS.earlyStartup);
-
--    await CustomIconManager.ensureAppliedOrRevert();
--
--    Assert.ok(
--      shellServiceMock.setShortcutsIcon.notCalled,
--      "no shortcut work when no custom icon is recorded"
+-    resetMocks();
++  async function test_stale_repair_does_not_create_shortcut() {
++    await withFakeProgramsDir(async () => {
++      await resetMocks();
++      let entries = [DESKTOP_ENTRY, COMMON_PROGRAMS_ENTRY];
++      shellServiceMock.enumerateInstallShortcuts.callsFake(async () =>
++        entries.slice()
++      );
++      Services.prefs.setStringPref(PREF_ICON_ID, IDS.remoteReconcile);
++      Services.prefs.setBoolPref(PREF_ENABLED, false);
++      await CustomIconManager.ensureAppliedOrRevert(true);
++      shellServiceMock.enumerateInstallShortcuts.resetHistory();
++      shellServiceMock.setShortcutsIcon.resetHistory();
++      Services.prefs.setBoolPref(PREF_ENABLED, true);
++      let finishEnumeration;
++      shellServiceMock.enumerateInstallShortcuts.onSecondCall().callsFake(
++        async () => {
++          await new Promise(resolve => {
++            finishEnumeration = resolve;
++          });
++          return entries.slice();
++        }
++      );
++
++      let operation = CustomIconManager.ensureAppliedOrRevert(true);
++      await TestUtils.waitForCondition(
++        () => shellServiceMock.enumerateInstallShortcuts.callCount === 2,
++        "shortcut creation began discovery"
++      );
++      Services.prefs.setStringPref(PREF_ICON_ID, "futureBuildIcon");
++      finishEnumeration();
++      await operation;
++
++      Assert.equal(
++        Services.prefs.getStringPref(PREF_ICON_ID, ""),
++        "futureBuildIcon",
++        "the newer synced id was preserved"
++      );
++      Assert.ok(
++        shellServiceMock.createShortcutNoReplace.notCalled,
++        "stale repair did not create a shortcut"
++      );
++      Assert.ok(
++        shellServiceMock.setShortcutsIcon.notCalled,
++        "stale repair did not start a shortcut write"
++      );
++    });
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_stale_default_repair_does_not_write_shortcuts() {
++    await resetMocks();
++    Services.prefs.setBoolPref(PREF_ENABLED, true);
++    await CustomIconManager.apply(IDS.revert);
++    shellServiceMock.enumerateInstallShortcuts.resetHistory();
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    winTaskbarMock.setAllWindowIcons.resetHistory();
++    winTaskbarMock.refreshTaskbarButtons.resetHistory();
++    let finishEnumeration;
++    shellServiceMock.enumerateInstallShortcuts.onSecondCall().callsFake(
++      async () => {
++        await new Promise(resolve => {
++          finishEnumeration = resolve;
++        });
++        return [DESKTOP_ENTRY];
++      }
++    );
++    Services.prefs.clearUserPref(PREF_ICON_ID);
++
++    let operation = CustomIconManager.ensureAppliedOrRevert(true);
++    await TestUtils.waitForCondition(
++      () => shellServiceMock.enumerateInstallShortcuts.callCount === 2,
++      "automatic Default repair began discovery"
++    );
++    Services.prefs.setStringPref(PREF_ICON_ID, "futureBuildIcon");
++    finishEnumeration();
++    await operation;
++
++    Assert.equal(
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      "futureBuildIcon",
++      "the newer synced id was preserved"
++    );
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "stale Default repair did not overwrite shortcuts"
++    );
++    Assert.ok(
++      winTaskbarMock.setAllWindowIcons.notCalled,
++      "stale Default repair did not reset newer live window state"
++    );
++    Assert.ok(
++      winTaskbarMock.refreshTaskbarButtons.notCalled,
++      "stale Default repair did not refresh taskbar buttons"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_explicit_apply_is_stale_after_disablement() {
++    await resetMocks();
++    let finishDecode;
++    decodeImageStub.onFirstCall().callsFake(async () => {
++      await new Promise(resolve => {
++        finishDecode = resolve;
++      });
++      return TEST_IMAGE;
++    });
++
++    let operation = CustomIconManager.apply("floorpQuartz");
++    await TestUtils.waitForCondition(
++      () => decodeImageStub.callCount === 1,
++      "explicit apply began decoding"
++    );
++    Services.prefs.setBoolPref(PREF_ENABLED, false);
++    Services.prefs.setStringPref(PREF_ICON_ID, "futureBuildIcon");
++    finishDecode();
++    await operation;
++
++    Assert.equal(
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      "futureBuildIcon",
++      "the newer synced id was preserved"
++    );
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "stale explicit apply did not write shortcuts"
++    );
++    Assert.ok(
++      winTaskbarMock.refreshTaskbarButtons.notCalled,
++      "stale explicit apply did not refresh taskbar buttons"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_startup_repairs_partial_write_after_restart() {
++    await resetMocks();
++    await withFakeProgramsDir(async () => {
++      let userEntry = await makeShortcutEntry(
++        "Programs-Floorp.lnk",
++        "Programs"
++      );
++      let entries = [DESKTOP_ENTRY, userEntry];
++      shellServiceMock.enumerateInstallShortcuts.callsFake(async () =>
++        entries.slice()
++      );
++      let failPrograms = true;
++      shellServiceMock.setShortcutsIcon.callsFake(
++        async (paths, iconPath, iconIndex) => {
++          if (failPrograms && paths[0] == userEntry.path) {
++            failPrograms = false;
++            throw Components.Exception(
++              "mock partial failure",
++              Cr.NS_ERROR_FAILURE
++            );
++          }
++          await writeShortcutIconFixture(paths, iconPath, iconIndex);
++        }
++      );
++
++      await CustomIconManager.apply("floorpMoegi");
++      Assert.equal(
++        shellServiceMock.setShortcutsIcon.callCount,
++        2,
++        "the initial partial write visited both shortcuts"
++      );
++
++      testOnlyResetShortcutIconState();
++      shellServiceMock.setShortcutsIcon.resetHistory();
++      shellServiceMock.setShortcutsIcon.callsFake(writeShortcutIconFixture);
++
++      await CustomIconManager.ensureAppliedOrRevert(false);
++
++      Assert.equal(
++        shellServiceMock.setShortcutsIcon.callCount,
++        2,
++        "startup reconciliation retried the partial write after restart"
++      );
++    });
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_failed_start_menu_creation_is_retried() {
++    await withFakeProgramsDir(async () => {
++      for (let failure of ["create", "discovery"]) {
++        await resetMocks();
++        let entries = [DESKTOP_ENTRY, COMMON_PROGRAMS_ENTRY];
++        let userEntry = await makeShortcutEntry(
++          "Programs-Floorp.lnk",
++          "Programs"
++        );
++        let enumerateCalls = 0;
++        shellServiceMock.enumerateInstallShortcuts.callsFake(async () => {
++          enumerateCalls++;
++          if (failure == "discovery" && enumerateCalls == 1) {
++            throw Components.Exception(
++              "mock creation discovery failure",
++              Cr.NS_ERROR_FAILURE
++            );
++          }
++          return entries.slice();
++        });
++        let failCreation = failure == "create";
++        shellServiceMock.createShortcutNoReplace.callsFake(
++          async (exeFile, args, description, iconFile, iconIndex) => {
++            if (failCreation) {
++              failCreation = false;
++              throw Components.Exception(
++                "mock creation failure",
++                Cr.NS_ERROR_FAILURE
++              );
++            }
++            await writeShortcutIconFixture(
++              [userEntry.path],
++              iconFile.path,
++              iconIndex
++            );
++            entries.push(userEntry);
++          }
++        );
++
++        await CustomIconManager.apply(IDS.creationRetry);
++
++        Assert.equal(
++          shellServiceMock.setShortcutsIcon.callCount,
++          1,
++          `${failure}: the Desktop shortcut was still written`
++        );
++        shellServiceMock.createShortcutNoReplace.resetHistory();
++        shellServiceMock.setShortcutsIcon.resetHistory();
++
++        await CustomIconManager.ensureAppliedOrRevert(true);
++
++        Assert.equal(
++          shellServiceMock.createShortcutNoReplace.callCount,
++          1,
++          `${failure}: missing Start Menu creation was retried`
++        );
++        Assert.equal(
++          shellServiceMock.setShortcutsIcon.callCount,
++          2,
++          `${failure}: creation failure was not masked as a complete repair`
++        );
++      }
++    });
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_startup_icon_failure_does_not_create_default_shortcut() {
++    await resetMocks();
++    await withFakeProgramsDir(async () => {
++      shellServiceMock.enumerateInstallShortcuts.resolves([
++        COMMON_PROGRAMS_ENTRY,
++      ]);
++      Services.prefs.setStringPref(PREF_ICON_ID, IDS.startupIconFailure);
++      writeShortcutIconStub.onFirstCall().rejects(
++        Components.Exception("mock transient ICO failure", Cr.NS_ERROR_FAILURE)
++      );
++
++      await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++
++      Assert.ok(
++        shellServiceMock.createShortcutNoReplace.notCalled,
++        "transient ICO failure did not create a Default shortcut"
++      );
++      Assert.equal(
++        Services.prefs.getBoolPref(PREF_PER_USER_START_MENU_SHORTCUT_CREATED, false),
++        false,
++        "transient ICO failure did not mark creation complete"
++      );
++
++      await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++
++      Assert.ok(
++        shellServiceMock.createShortcutNoReplace.calledOnce,
++        "creation was retried after the ICO writer recovered"
++      );
++      Assert.ok(
++        shellServiceMock.createShortcutNoReplace.firstCall.args[3].path.endsWith(
++          `${IDS.startupIconFailure}.ico`
++        ),
++        "the retried creation used the saved custom icon"
++      );
++    });
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_stale_standalone_creation_is_repaired() {
++    await resetMocks();
++    await withFakeProgramsDir(async () => {
++      let taskbarEntry = await makeShortcutEntry(
++        "Taskbar-Floorp.lnk",
++        "Taskbar"
++      );
++      let entries = [COMMON_PROGRAMS_ENTRY, taskbarEntry];
++      shellServiceMock.enumerateInstallShortcuts.callsFake(async () =>
++        entries.slice()
++      );
++      let finishEnumeration;
++      shellServiceMock.enumerateInstallShortcuts.onFirstCall().callsFake(
++        async () => {
++          await new Promise(resolve => {
++            finishEnumeration = resolve;
++          });
++          return entries.slice();
++        }
++      );
++
++      let creation = CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++      await TestUtils.waitForCondition(
++        () => shellServiceMock.enumerateInstallShortcuts.callCount === 1,
++        "standalone creation began discovery"
++      );
++      Services.prefs.setStringPref(PREF_ICON_ID, "floorpWave");
++      finishEnumeration();
++      await creation;
++
++      Assert.ok(
++        shellServiceMock.createShortcutNoReplace.notCalled,
++        "stale standalone creation did not create a shortcut"
++      );
++      Assert.ok(
++        writeShortcutIconStub.notCalled,
++        "stale standalone creation did not prepare an icon before validating"
++      );
++
++      await CustomIconManager.ensureAppliedOrRevert(true);
++
++      Assert.ok(
++        shellServiceMock.createShortcutNoReplace.calledOnce,
++        "reconciliation repaired the missing Start Menu shortcut"
++      );
++      Assert.ok(
++        shellServiceMock.createShortcutNoReplace.firstCall.args[3].path.endsWith(
++          "floorpWave.ico"
++        ),
++        "the repaired creation used the synced custom icon"
++      );
++    });
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_unknown_id_creation_uses_executable_fallback() {
++    await resetMocks();
++    await withFakeProgramsDir(async () => {
++      shellServiceMock.enumerateInstallShortcuts.callsFake(async () => [
++        COMMON_PROGRAMS_ENTRY,
++      ]);
++      Services.prefs.setStringPref(PREF_ICON_ID, "futureBuildIcon");
++
++      await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++
++      Assert.ok(
++        shellServiceMock.createShortcutNoReplace.calledOnce,
++        "unknown-id fallback created the per-user Start Menu shadow"
++      );
++      Assert.equal(
++        shellServiceMock.createShortcutNoReplace.firstCall.args[3].path,
++        exePath(),
++        "unknown-id fallback used the executable icon"
++      );
++    });
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_disable_during_state_scan_skips_custom_repair() {
++    await resetMocks();
++    await IOUtils.write(DESKTOP_SHORTCUT, makeShellLinkBytes(exePath(), -1100));
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.remoteReconcile);
++    let finishEnumeration;
++    shellServiceMock.enumerateInstallShortcuts.onFirstCall().callsFake(
++      async () => {
++        await new Promise(resolve => {
++          finishEnumeration = resolve;
++        });
++        return [DESKTOP_ENTRY];
++      }
++    );
++
++    let operation = CustomIconManager.ensureAppliedOrRevert(true);
++    await TestUtils.waitForCondition(
++      () => shellServiceMock.enumerateInstallShortcuts.callCount === 1,
++      "reconciliation began shortcut discovery"
++    );
++    Services.prefs.setBoolPref(PREF_ENABLED, false);
++    finishEnumeration();
++    await operation;
++
++    Assert.ok(
++      decodeImageStub.notCalled,
++      "a selection disabled during discovery was not decoded as a custom repair"
++    );
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [DESKTOP_SHORTCUT],
++        exePath(),
++        0
++      ),
++      "the final disabled state was reverted instead"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_failed_enumeration_is_retried_after_recovery() {
++    await resetMocks();
++    shellServiceMock.enumerateInstallShortcuts.onSecondCall().rejects(
++      Components.Exception("mock enumeration failure", Cr.NS_ERROR_FAILURE)
++    );
++
++    await CustomIconManager.apply(IDS.partial);
++    Assert.equal(
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      IDS.partial,
++      "the explicit selection was persisted despite the enumeration failure"
++    );
++    shellServiceMock.enumerateInstallShortcuts.resetBehavior();
++    shellServiceMock.enumerateInstallShortcuts.resolves([DESKTOP_ENTRY]);
++    shellServiceMock.setShortcutsIcon.resetHistory();
++
++    await CustomIconManager.ensureAppliedOrRevert(true);
++
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [DESKTOP_SHORTCUT],
++        sinon.match.string,
++        0
++      ),
++      "remote reconciliation retried the incomplete first selection"
++    );
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.firstCall.args[1].endsWith(
++        `${IDS.partial}.ico`
++      ),
++      "the retry uses the selected custom icon"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_startup_default_clears_cached_runtime_icon() {
++    await resetMocks();
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.startupDefault);
 +    CustomIconManager.applyRuntimeOverrideForStartup();
 +    await TestUtils.waitForCondition(
 +      () => decodeImageStub.calledOnce,
-+      "startup began decoding the selected image"
-     );
-+    await TestUtils.waitForTick();
-+
-+    assertNoPersistentIconIO("early startup");
-     Assert.ok(
-       winTaskbarMock.setAllWindowIcons.notCalled,
--      "no runtime work when no custom icon is recorded"
--    );
--  }
--);
--
--/**
-- * This test checks that ensureAppliedOrRevert() will run setShortcutsIcon
-- * even if no custom ID is set, but only if it's being called because a remote
-- * profile updated.
-- */
--add_task(
--  skipOnMsix(),
--  async function test_ensureAppliedOrRevert_when_remoteProfileUpdated() {
--    resetMocks();
--
--    await CustomIconManager.ensureAppliedOrRevert(
--      true /* remoteProfileUpdated */
-+      "the PNG is not treated as an executable resource id"
-     );
-
--    Assert.ok(
--      shellServiceMock.setShortcutsIcon.notCalled,
--      "Shortcuts were not modified if a remote profile cleared the icon"
-+    windowsUIUtilsMock.setWindowIcon.resetHistory();
++      "the cached startup image began decoding"
++    );
 +    let fakeWindow = {
 +      closed: false,
 +      document: { documentElement: { hasAttribute: () => false } },
@@ -1165,20 +2578,195 @@ index 5e752dab52f..938d0e7ecf9 100644
 +    CustomIconManager.observe(fakeWindow, "browser-delayed-startup-finished");
 +    await TestUtils.waitForCondition(
 +      () => windowsUIUtilsMock.setWindowIcon.calledOnce,
-+      "the decoded image was applied to the new window"
++      "the cached startup image was applied before shared prefs loaded"
++    );
++    spsInitStub.callsFake(async () => {
++      await Promise.resolve();
++      Services.prefs.clearUserPref(PREF_ICON_ID);
++    });
+
+     await CustomIconManager.ensureAppliedOrRevert();
+
++    Assert.ok(
++      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
++      "an empty synced selection clears a stale cached runtime icon"
++    );
+     Assert.ok(
+       shellServiceMock.setShortcutsIcon.notCalled,
+-      "no shortcut work when no custom icon is recorded"
++      "empty startup state does not rewrite shortcuts before this process writes them"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_partial_shortcut_repair_is_retried() {
++    await resetMocks();
++    let userEntry = await makeShortcutEntry(
++      "Programs-Floorp.lnk",
++      "Programs",
++      exePath(),
++      -1100
++    );
++    shellServiceMock.enumerateInstallShortcuts.resolves([
++      DESKTOP_ENTRY,
++      userEntry,
++    ]);
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.partial);
++    Services.prefs.setBoolPref(PREF_ENABLED, false);
++
++    await CustomIconManager.ensureAppliedOrRevert(true);
++    Assert.equal(
++      shellServiceMock.setShortcutsIcon.callCount,
++      2,
++      "the initial revert writes each owned shortcut separately"
++    );
++
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    let failUserOnce = true;
++    shellServiceMock.setShortcutsIcon.callsFake(
++      async (paths, iconPath, iconIndex) => {
++        if (failUserOnce && paths[0] == userEntry.path) {
++          failUserOnce = false;
++          throw Components.Exception(
++            "mock partial shortcut failure",
++            Cr.NS_ERROR_FAILURE
++          );
++        }
++        await writeShortcutIconFixture(paths, iconPath, iconIndex);
++      }
++    );
++    Services.prefs.setBoolPref(PREF_ENABLED, true);
++
++    await CustomIconManager.ensureAppliedOrRevert(true);
++    Assert.equal(
++      shellServiceMock.setShortcutsIcon.callCount,
++      2,
++      "the partial repair still attempts every owned shortcut"
++    );
++
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    await CustomIconManager.ensureAppliedOrRevert(true);
++
++    Assert.equal(
++      shellServiceMock.setShortcutsIcon.callCount,
++      2,
++      "a partial write is not mistaken for a complete repair"
++    );
++    let repairedPaths = shellServiceMock.setShortcutsIcon
++      .getCalls()
++      .map(call => call.args[0][0])
++      .sort();
++    Assert.deepEqual(
++      repairedPaths,
++      [DESKTOP_SHORTCUT, userEntry.path].sort(),
++      "the retry covers every owned shortcut"
++    );
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.firstCall.args[1].endsWith(
++        `${IDS.partial}.ico`
++      ),
++      "the retry uses the current custom icon"
++    );
++  }
++);
++
++add_task(
++  skipOnMsix(),
++  async function test_shortcut_unavailability_does_not_persist_disabled() {
++    await resetMocks();
++    shellServiceMock.enumerateInstallShortcuts.resolves([
++      COMMON_PROGRAMS_ENTRY,
++    ]);
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.shortcutUnavailable);
++    Services.prefs.setBoolPref(
++      PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
++      true
++    );
++
++    await CustomIconManager.ensureAppliedOrRevert();
++
++    Assert.equal(
++      Services.prefs.getBoolPref(PREF_ENABLED, false),
++      true,
++      "transient shortcut unavailability must not overwrite the shared enabled pref"
+     );
++    Assert.equal(
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      IDS.shortcutUnavailable,
++      "the saved selection survives transient shortcut unavailability"
++    );
++    Assert.ok(decodeImageStub.calledOnce, "the runtime icon was still decoded");
+     Assert.ok(
+-      winTaskbarMock.setAllWindowIcons.notCalled,
+-      "no runtime work when no custom icon is recorded"
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "startup reconciliation does not rewrite shortcuts"
+     );
+   }
+ );
+
+-/**
+- * This test checks that ensureAppliedOrRevert() will run setShortcutsIcon
+- * even if no custom ID is set, but only if it's being called because a remote
+- * profile updated.
+- */
+ add_task(
+   skipOnMsix(),
+-  async function test_ensureAppliedOrRevert_when_remoteProfileUpdated() {
+-    resetMocks();
+-
+-    await CustomIconManager.ensureAppliedOrRevert(
+-      true /* remoteProfileUpdated */
+-    );
++  async function test_apply_creates_missing_start_menu_shortcut_with_custom_icon() {
++    await resetMocks();
++    let userEntry = await makeShortcutEntry(
++      "Programs-Floorp.lnk",
++      "Programs"
++    );
++    let entries = [COMMON_PROGRAMS_ENTRY];
++    shellServiceMock.enumerateInstallShortcuts.callsFake(async () =>
++      entries.slice()
++    );
++    shellServiceMock.createShortcutNoReplace.callsFake(
++      async (exeFile, args, description, iconFile, iconIndex) => {
++        await writeShortcutIconFixture(
++          [userEntry.path],
++          iconFile.path,
++          iconIndex
++        );
++        entries.push(userEntry);
++      }
++    );
++    await withFakeProgramsDir(async () => {
++      await CustomIconManager.apply(IDS.apply);
++    });
+
++    Assert.ok(shellServiceMock.createShortcutNoReplace.calledOnce, "shortcut created");
++    let createArgs = shellServiceMock.createShortcutNoReplace.firstCall.args;
+     Assert.ok(
+-      shellServiceMock.setShortcutsIcon.notCalled,
+-      "Shortcuts were not modified if a remote profile cleared the icon"
++      createArgs[3].path.endsWith(`${IDS.apply}.ico`),
++      "the new shortcut uses the selected profile ICO"
      );
      Assert.ok(
 -      winTaskbarMock.setAllWindowIcons.calledOnce,
 -      "Runtime icon was modified if a remote profile cleared the icon"
-+      windowsUIUtilsMock.setWindowIcon.calledOnceWithExactly(
-+        fakeWindow,
-+        TEST_IMAGE,
-+        TEST_IMAGE
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [userEntry.path],
++        createArgs[3].path,
++        0
 +      ),
-+      "the decoded image is used for both window icon sizes"
++      "the created per-user shortcut is also updated"
++    );
++    Assert.equal(
++      Services.prefs.getBoolPref(PREF_PER_USER_START_MENU_SHORTCUT_CREATED, false),
++      true,
++      "successful creation is recorded"
      );
-+    Assert.ok(decodeImageStub.calledOnce, "the cached decode was reused");
-+    assertNoPersistentIconIO("delayed window startup");
    }
  );
 
@@ -1193,28 +2781,51 @@ index 5e752dab52f..938d0e7ecf9 100644
  add_task(
    skipOnMsix(),
 -  async function test_ensureAppliedOrRevert_waits_for_shared_pref_load() {
-+  async function test_startup_reconcile_updates_runtime_only() {
-     resetMocks();
--
-     spsInitStub.callsFake(async () => {
-       await Promise.resolve();
+-    resetMocks();
++  async function test_remote_enable_repairs_shortcuts_reverted_here() {
++    await resetMocks();
++    await IOUtils.write(DESKTOP_SHORTCUT, makeShellLinkBytes(exePath(), -1100));
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.remoteReconcile);
++    Services.prefs.setBoolPref(PREF_ENABLED, false);
+
+-    spsInitStub.callsFake(async () => {
+-      await Promise.resolve();
 -      Services.prefs.setStringPref(PREF_ICON_ID, "retro2004");
-+      Services.prefs.setStringPref(PREF_ICON_ID, IDS.startupReconcile);
-     });
+-    });
++    await CustomIconManager.ensureAppliedOrRevert(true);
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [DESKTOP_SHORTCUT],
++        exePath(),
++        0
++      ),
++      "the remote disable reverted this install's shortcuts"
++    );
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    writeShortcutIconStub.resetHistory();
 
-     await CustomIconManager.ensureAppliedOrRevert();
+-    await CustomIconManager.ensureAppliedOrRevert();
++    Services.prefs.setBoolPref(PREF_ENABLED, true);
++    await CustomIconManager.ensureAppliedOrRevert(true);
 
--    Assert.ok(
++    Assert.ok(writeShortcutIconStub.calledOnce, "the repair rewrote the ICO");
+     Assert.ok(
 -      spsInitStub.calledOnce,
 -      "The startup reconcile awaited SelectableProfileService.init()."
--    );
--    Assert.ok(
++      shellServiceMock.setShortcutsIcon.calledOnce,
++      "the remote enable repaired the shortcut this process reverted"
+     );
+     Assert.ok(
 -      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(RETRO_RESOURCE_ID),
 -      "The icon synced during init() was applied to runtime windows."
--    );
--  }
--);
--
++      shellServiceMock.setShortcutsIcon.firstCall.args[1].endsWith(
++        `${IDS.remoteReconcile}.ico`
++      ),
++      "the repaired shortcut uses the current custom icon"
+     );
+   }
+ );
+
 -/**
 - * This test verifies the theme-aware catalog shape: a theme-aware icon exposes
 - * distinct dark/light variants and resolveResourceId()/resolvePreview() pick the
@@ -1257,7 +2868,14 @@ index 5e752dab52f..938d0e7ecf9 100644
 -    "a flat entry returns its single resource id regardless of scheme"
 -  );
 -});
--
++add_task(
++  skipOnMsix(),
++  async function test_remote_repair_does_not_overwrite_newer_selection() {
++    await resetMocks();
++    await IOUtils.write(DESKTOP_SHORTCUT, makeShellLinkBytes(exePath(), -1100));
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.remoteReconcile);
++    Services.prefs.setBoolPref(PREF_ENABLED, false);
+
 -/**
 - * This test verifies the OS-theme runtime behaviour of a theme-aware icon:
 - * apply() picks the variant matching the OS taskbar theme, and a
@@ -1285,19 +2903,34 @@ index 5e752dab52f..938d0e7ecf9 100644
 -    "@mozilla.org/windows-registry-key;1",
 -    regKeyMock
 -  );
--
++    await CustomIconManager.ensureAppliedOrRevert(true);
++    shellServiceMock.setShortcutsIcon.resetHistory();
+
 -  let { dark, light } = ICON_CATALOG.minimal.variants;
--
++    let finishShortcutUpdate;
++    shellServiceMock.setShortcutsIcon.callsFake(
++      () =>
++        new Promise(resolve => {
++          finishShortcutUpdate = resolve;
++        })
++    );
++    Services.prefs.setBoolPref(PREF_ENABLED, true);
++    let repair = CustomIconManager.ensureAppliedOrRevert(true);
++    await TestUtils.waitForCondition(
++      () => shellServiceMock.setShortcutsIcon.called,
++      "the repair reached the native shortcut write"
++    );
+
 -  try {
 -    // Startup registers the look-and-feel-changed observer.
 -    CustomIconManager.applyRuntimeOverrideForStartup();
--
++    Services.prefs.setStringPref(PREF_ICON_ID, "icon-from-a-newer-build");
++    finishShortcutUpdate();
++    await repair;
+
 -    // Light OS theme -> Minimal applies the light variant.
 -    osTheme = OS_LIGHT;
 -    await CustomIconManager.apply("minimal");
-+    Assert.ok(spsInitStub.calledOnce, "startup waited for shared prefs");
-+    Assert.ok(decodeImageStub.calledOnce, "the runtime image was decoded");
-+    assertNoPersistentIconIO("startup reconcile");
      Assert.equal(
 -      shellServiceMock.setShortcutsIcon.lastCall.args[2],
 -      light.iconResourceId,
@@ -1306,36 +2939,69 @@ index 5e752dab52f..938d0e7ecf9 100644
 -    Assert.ok(
 -      winTaskbarMock.setAllWindowIcons.calledWith(light.iconResourceId),
 -      "runtime window icon set to the light variant"
--    );
--
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      "icon-from-a-newer-build",
++      "shortcut repair does not overwrite the newer synced selection"
+     );
++  }
++);
+
 -    // Flip the OS to dark and notify -> the active Minimal re-applies as dark.
 -    osTheme = OS_DARK;
 -    shellServiceMock.setShortcutsIcon.resetHistory();
 -    winTaskbarMock.setAllWindowIcons.resetHistory();
 -    Services.obs.notifyObservers(null, "look-and-feel-changed");
--    await TestUtils.waitForCondition(
++add_task(
++  skipOnMsix(),
++  async function test_explicit_default_does_not_overwrite_newer_selection() {
++    await resetMocks();
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.revert);
++    let finishEnumeration;
++    shellServiceMock.enumerateInstallShortcuts.onFirstCall().callsFake(
++      async () => {
++        await new Promise(resolve => {
++          finishEnumeration = resolve;
++        });
++        return TEST_SHORTCUTS.slice();
++      }
++    );
++
++    let revert = CustomIconManager.revert();
+     await TestUtils.waitForCondition(
 -      () => shellServiceMock.setShortcutsIcon.called,
 -      "icon re-applied after the OS theme flipped to dark"
-+      Services.prefs.getStringPref(PREF_ICON_ID, ""),
-+      IDS.startupReconcile,
-+      "the synced selection was retained"
++      () => shellServiceMock.enumerateInstallShortcuts.called,
++      "the explicit Default operation reached shortcut enumeration"
      );
++    Services.prefs.setStringPref(PREF_ICON_ID, "floorpWave");
++    finishEnumeration();
++    await revert;
++
      Assert.equal(
 -      shellServiceMock.setShortcutsIcon.lastCall.args[2],
 -      dark.iconResourceId,
 -      "the dark variant is applied after the theme flips to dark"
--    );
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      "floorpWave",
++      "the newer synced selection was preserved"
+     );
 -
 -    // A notification with no actual theme change is a no-op (the
 -    // gLastAppliedScheme guard short-circuits before re-applying).
 -    shellServiceMock.setShortcutsIcon.resetHistory();
 -    Services.obs.notifyObservers(null, "look-and-feel-changed");
--    Assert.ok(
--      shellServiceMock.setShortcutsIcon.notCalled,
+     Assert.ok(
+       shellServiceMock.setShortcutsIcon.notCalled,
 -      "no re-apply when the OS theme is unchanged"
-+      Glean.customIcon.current.testGetValue(),
-+      IDS.startupReconcile,
-+      "current telemetry records the startup selection"
++      "stale explicit Default did not write shortcuts"
++    );
++    Assert.ok(
++      winTaskbarMock.setAllWindowIcons.notCalled,
++      "stale explicit Default did not reset live windows"
++    );
++    Assert.ok(
++      winTaskbarMock.refreshTaskbarButtons.notCalled,
++      "stale explicit Default did not refresh taskbar buttons"
      );
 -  } finally {
 -    MockRegistrar.unregister(regCid);
@@ -1345,57 +3011,96 @@ index 5e752dab52f..938d0e7ecf9 100644
 +);
 
 -/**
-- * This test verifies that ensureShortcutInPerUserStartMenu() does not create a
+- * This test verifies that maybeCreatePerUserStartMenuShortcut() does not create a
 - * shortcut when one already exists in the per-user Start Menu Programs folder.
 - */
  add_task(
    skipOnMsix(),
--  async function test_ensureShortcutInPerUserStartMenu_already_exists() {
-+  async function test_remote_reconcile_updates_runtime_only() {
-     resetMocks();
-+    Services.prefs.setStringPref(PREF_ICON_ID, IDS.remoteReconcile);
+-  async function test_maybeCreatePerUserStartMenuShortcut_already_exists() {
+-    resetMocks();
++  async function test_startup_repairs_partial_default_write_after_restart() {
++    await resetMocks();
++    let taskbarEntry = await makeShortcutEntry(
++      "Taskbar-Floorp.lnk",
++      "Taskbar"
++    );
++    let entries = [DESKTOP_ENTRY, taskbarEntry];
++    shellServiceMock.enumerateInstallShortcuts.callsFake(async () =>
++      entries.slice()
++    );
++
++    await CustomIconManager.apply("floorpQuartz");
++
++    let failTaskbar = true;
++    shellServiceMock.setShortcutsIcon.callsFake(
++      async (paths, iconPath, iconIndex) => {
++        if (failTaskbar && paths[0] == entries[1].path) {
++          failTaskbar = false;
++          throw Components.Exception(
++            "mock partial failure",
++            Cr.NS_ERROR_FAILURE
++          );
++        }
++        await writeShortcutIconFixture(paths, iconPath, iconIndex);
++      }
++    );
++    await CustomIconManager.revert();
++    Assert.equal(
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      "",
++      "the explicit Default selection was persisted before shell writes"
++    );
 
--    let programsPath = Services.dirsvc.get("Progs", Ci.nsIFile).path;
--    shellServiceMock.enumerateInstallShortcuts.resolves([
--      programsPath + "\\Nightly.lnk",
--    ]);
--
--    await CustomIconManager.ensureShortcutInPerUserStartMenu();
-+    await CustomIconManager.ensureAppliedOrRevert(true);
+-    shortcutStateStub.resolves(fakeState(["Programs"]));
++    testOnlyResetShortcutIconState();
++    shellServiceMock.setShortcutsIcon.resetHistory();
++    shellServiceMock.setShortcutsIcon.callsFake(writeShortcutIconFixture);
 
-     Assert.ok(
+-    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++    await CustomIconManager.ensureAppliedOrRevert(false);
+
+-    Assert.ok(
 -      shellServiceMock.createShortcut.notCalled,
 -      "createShortcut not called when a per-user Start Menu shortcut already exists"
-+      spsInitStub.notCalled,
-+      "remote sync skips profile initialization"
-+    );
-+    Assert.ok(decodeImageStub.calledOnce, "the remote image was decoded");
-+    assertNoPersistentIconIO("remote reconcile");
 +    Assert.equal(
-+      Glean.customIcon.current.testGetValue(),
-+      IDS.remoteReconcile,
-+      "current telemetry records the remote selection"
++      shellServiceMock.setShortcutsIcon.callCount,
++      2,
++      "startup reconciliation retried the partial Default write after restart"
+     );
+     Assert.ok(
+-      Services.prefs.getBoolPref(
+-        PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
+-        false
++      shellServiceMock.setShortcutsIcon.alwaysCalledWithMatch(
++        sinon.match.array,
++        exePath(),
++        0
+       ),
+-      "the created pref is set once an existing shortcut is found"
++      "the startup retry wrote the executable icon"
      );
    }
  );
 
 -/**
-- * This test verifies that ensureShortcutInPerUserStartMenu() creates a shortcut
+- * This test verifies that maybeCreatePerUserStartMenuShortcut() creates a shortcut
 - * in the Programs folder when none is found among the enumerated shortcuts.
 - */
  add_task(
    skipOnMsix(),
--  async function test_ensureShortcutInPerUserStartMenu_creates_shortcut() {
-+  async function test_remote_clear_resets_runtime_without_persistent_io() {
-     resetMocks();
--    // TEST_SHORTCUTS ("C:\\fake\\Desktop\\Nightly.lnk") does not live in
--    // the Programs dir, so the method must create the missing shortcut.
+-  async function test_maybeCreatePerUserStartMenuShortcut_creates_shortcut() {
+-    resetMocks();
+-    // In the default state the common shortcut governs the taskbar, so
+-    // the method must create the per-user shortcut that shadows it.
++  async function test_remote_clear_reverts_shortcuts_written_here() {
++    await resetMocks();
++    await CustomIconManager.apply(IDS.remoteReconcile);
++    shellServiceMock.setShortcutsIcon.resetHistory();
 
--    await CustomIconManager.ensureShortcutInPerUserStartMenu();
+-    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++    Services.prefs.clearUserPref(PREF_ICON_ID);
 +    await CustomIconManager.ensureAppliedOrRevert(true);
 
-+    Assert.ok(decodeImageStub.notCalled, "no custom image was decoded");
-+    assertNoPersistentIconIO("remote clear");
      Assert.ok(
 -      shellServiceMock.createShortcut.calledOnce,
 -      "createShortcut called when no per-user Start Menu shortcut exists"
@@ -1406,175 +3111,688 @@ index 5e752dab52f..938d0e7ecf9 100644
 -      exeFile.path,
 -      exePath(),
 -      "shortcut targets the running executable"
-+      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
-+      "live windows return to their default icon"
-     );
+-    );
 -    Assert.deepEqual(args, [], "no extra arguments");
 -    Assert.equal(iconFile.path, exePath(), "icon source is the executable");
 -    Assert.equal(
 -      iconIndex,
 -      0,
 -      "icon index 0 selects the executable's default icon"
-+    Assert.ok(
-+      winTaskbarMock.refreshTaskbarButtons.calledOnce,
-+      "taskbar refreshed"
-     );
+-    );
 -    Assert.equal(aumid, TEST_AUMID, "shortcut carries the install AUMID");
-     Assert.equal(
+-    Assert.equal(
 -      location,
 -      "Programs",
 -      "shortcut placed in the Programs location"
-+      Glean.customIcon.current.testGetValue(),
-+      "default",
-+      "current telemetry records the default state"
-     );
+-    );
 -    Assert.ok(name.endsWith(".lnk"), "shortcut filename ends with .lnk");
+-    Assert.ok(
+-      Services.prefs.getBoolPref(
+-        PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
+-        false
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [DESKTOP_SHORTCUT],
++        exePath(),
++        0
+       ),
+-      "the created pref is set once the shortcut is successfully created"
++      "remote Default repairs the shortcut this process last wrote"
+     );
    }
  );
 
 -/**
-- * This test verifies that when enumerateInstallShortcuts rejects,
-- * ensureShortcutInPerUserStartMenu() swallows the error and does not attempt
-- * to create a shortcut.
+- * This test verifies that maybeCreatePerUserStartMenuShortcut() does nothing
+- * when the custom icon feature is disabled.
 - */
  add_task(
    skipOnMsix(),
--  async function test_ensureShortcutInPerUserStartMenu_enumeration_failure() {
-+  async function test_unknown_saved_id_reverts_without_profile_write() {
-     resetMocks();
--    shellServiceMock.enumerateInstallShortcuts.rejects(
--      Components.Exception("mock enum failure", Cr.NS_ERROR_FAILURE)
--    );
-+    Services.prefs.setStringPref(PREF_ICON_ID, "icon-from-a-newer-build");
+-  async function test_maybeCreatePerUserStartMenuShortcut_disabled_feature() {
+-    resetMocks();
++  async function test_disabled_empty_id_still_clears_runtime_icon() {
++    await resetMocks();
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.startupDefault);
++    CustomIconManager.applyRuntimeOverrideForStartup();
++    await TestUtils.waitForCondition(
++      () => decodeImageStub.calledOnce,
++      "the runtime-only custom icon was decoded"
++    );
++    await TestUtils.waitForTick();
++    Services.prefs.clearUserPref(PREF_ICON_ID);
+     Services.prefs.setBoolPref(PREF_ENABLED, false);
++    winTaskbarMock.setAllWindowIcons.resetHistory();
 
--    await CustomIconManager.ensureShortcutInPerUserStartMenu();
-+    await CustomIconManager.ensureAppliedOrRevert();
+-    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++    await CustomIconManager.ensureAppliedOrRevert(true);
 
-+    Assert.ok(decodeImageStub.notCalled, "the unknown id was not decoded");
-+    Assert.ok(writeShortcutIconStub.notCalled, "no profile ICO was written");
      Assert.ok(
 -      shellServiceMock.createShortcut.notCalled,
--      "createShortcut not attempted when enumeration fails"
-+      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
-+        TEST_SHORTCUTS,
-+        exePath(),
-+        0
-+      ),
-+      "unknown saved state reverts to the executable icon"
+-      "createShortcut not called when the feature is disabled"
++      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
++      "disabled state clears live windows even without a saved id"
 +    );
-+    Assert.ok(!Services.prefs.prefHasUserValue(PREF_ICON_ID), "pref cleared");
-+    Assert.equal(
-+      Glean.customIcon.changed.testGetValue(),
-+      undefined,
-+      "startup repair is not a user change"
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "no shortcut write is needed when this process never wrote a custom icon"
      );
    }
  );
 
 -/**
-- * This test verifies that when createShortcut rejects,
-- * ensureShortcutInPerUserStartMenu() swallows the error and does not throw.
+- * This test verifies that maybeCreatePerUserStartMenuShortcut() is a no-op once
+- * the created pref has already been set by a prior run, even if the user has
+- * since deleted the shortcut.
+- */
+ add_task(
+   skipOnMsix(),
+-  async function test_maybeCreatePerUserStartMenuShortcut_skips_once_created() {
+-    resetMocks();
+-    Services.prefs.setBoolPref(PREF_PER_USER_START_MENU_SHORTCUT_CREATED, true);
++  async function test_constructor_id_is_not_a_catalog_entry() {
++    await resetMocks();
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.startupDefault);
++    CustomIconManager.applyRuntimeOverrideForStartup();
++    await TestUtils.waitForCondition(
++      () => decodeImageStub.calledOnce,
++      "the prior runtime-only custom icon was decoded"
++    );
++    await TestUtils.waitForTick();
++    Services.prefs.setStringPref(PREF_ICON_ID, "constructor");
++    decodeImageStub.resetHistory();
++    winTaskbarMock.setAllWindowIcons.resetHistory();
+
+-    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++    await CustomIconManager.ensureAppliedOrRevert(true);
+
++    Assert.equal(
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      "constructor",
++      "the unknown inherited-property id is preserved without being applied"
++    );
++    Assert.ok(decodeImageStub.notCalled, "the inherited property was not decoded");
+     Assert.ok(
+-      shellServiceMock.createShortcut.notCalled,
+-      "createShortcut not called once the created pref is set"
++      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
++      "live windows do not retain a stale icon for the unknown id"
+     );
+   }
+ );
+
+-/**
+- * This test verifies that maybeCreatePerUserStartMenuShortcut() does not create
+- * a shortcut when there is no common Start Menu shortcut to mirror.
+- */
+ add_task(
+   skipOnMsix(),
+-  async function test_maybeCreatePerUserStartMenuShortcut_no_common_shortcut() {
+-    resetMocks();
+-    shortcutStateStub.resolves(fakeState(["Desktop"]));
+-
+-    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++  async function test_shortcut_creation_is_serialized_with_revert() {
++    await resetMocks();
++    let userEntry = await makeShortcutEntry(
++      "Programs-Floorp.lnk",
++      "Programs"
++    );
++    let entries = [COMMON_PROGRAMS_ENTRY];
++    shellServiceMock.enumerateInstallShortcuts.callsFake(async () =>
++      entries.slice()
++    );
++    let finishCreate;
++    shellServiceMock.createShortcutNoReplace.callsFake(
++      () =>
++        new Promise(resolve => {
++          finishCreate = () => {
++            entries.push(userEntry);
++            resolve();
++          };
++        })
++    );
++
++    await withFakeProgramsDir(async () => {
++      let creation = CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++      await TestUtils.waitForCondition(
++        () => shellServiceMock.createShortcutNoReplace.called,
++        "creation reached the native shortcut write"
++      );
++      let revert = CustomIconManager.revert({ preserveSelection: true });
++      finishCreate();
++      await Promise.all([creation, revert]);
++    });
+
+     Assert.ok(
+-      shellServiceMock.createShortcut.notCalled,
+-      "createShortcut not called when there is no common shortcut to mirror"
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [userEntry.path],
++        exePath(),
++        0
++      ),
++      "the queued revert updates the shortcut created before it"
+     );
+   }
+ );
+
+-/**
+- * This test verifies that maybeCreatePerUserStartMenuShortcut() never
+- * overwrites another install's shortcut of the same name as the
+- * current install.
+- */
+ add_task(
+   skipOnMsix(),
+-  async function test_maybeCreatePerUserStartMenuShortcut_slot_taken() {
+-    resetMocks();
+-    shortcutStateStub.resolves(fakeState(["Desktop", "CommonPrograms"], true));
++  async function test_custom_shortcut_creation_is_reverted_after_remote_clear() {
++    await resetMocks();
++    let userEntry = await makeShortcutEntry(
++      "Programs-Floorp.lnk",
++      "Programs"
++    );
++    let entries = [COMMON_PROGRAMS_ENTRY];
++    shellServiceMock.enumerateInstallShortcuts.callsFake(async () =>
++      entries.slice()
++    );
++    shellServiceMock.createShortcutNoReplace.callsFake(
++      async (exeFile, args, description, iconFile, iconIndex) => {
++        await writeShortcutIconFixture(
++          [userEntry.path],
++          iconFile.path,
++          iconIndex
++        );
++        entries.push(userEntry);
++      }
++    );
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.startupReconcile);
++
++    await withFakeProgramsDir(async () => {
++      await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++    });
++    Assert.ok(
++      shellServiceMock.createShortcutNoReplace.firstCall.args[3].path.endsWith(
++        `${IDS.startupReconcile}.ico`
++      ),
++      "the startup-created shortcut used the synced custom icon"
++    );
++    shellServiceMock.setShortcutsIcon.resetHistory();
+
+-    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++    Services.prefs.clearUserPref(PREF_ICON_ID);
++    await CustomIconManager.ensureAppliedOrRevert(true);
+
+     Assert.ok(
+-      shellServiceMock.createShortcut.notCalled,
+-      "createShortcut not called when another install owns the shortcut name"
++      shellServiceMock.setShortcutsIcon.calledOnceWithExactly(
++        [userEntry.path],
++        exePath(),
++        0
++      ),
++      "remote Default repairs a custom shortcut created by this process"
+     );
+   }
+ );
+
+-/**
+- * This test verifies that once a per-user shortcut has been successfully
+- * created, a later call does not attempt to create another one.
+- */
+ add_task(
+   skipOnMsix(),
+-  async function test_maybeCreatePerUserStartMenuShortcut_second_call_is_noop() {
+-    resetMocks();
++  async function test_default_shortcut_creation_is_repaired_after_remote_enable() {
++    await resetMocks();
++    let userEntry = await makeShortcutEntry(
++      "Programs-Floorp.lnk",
++      "Programs"
++    );
++    let entries = [COMMON_PROGRAMS_ENTRY];
++    shellServiceMock.enumerateInstallShortcuts.callsFake(async () =>
++      entries.slice()
++    );
++    shellServiceMock.createShortcutNoReplace.callsFake(
++      async (exeFile, args, description, iconFile, iconIndex) => {
++        await writeShortcutIconFixture(
++          [userEntry.path],
++          iconFile.path,
++          iconIndex
++        );
++        entries.push(userEntry);
++      }
++    );
++
++    await withFakeProgramsDir(async () => {
++      await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++    });
++    Assert.equal(
++      shellServiceMock.createShortcutNoReplace.firstCall.args[3].path,
++      exePath(),
++      "the startup-created shortcut used the executable icon without a selection"
++    );
++    shellServiceMock.setShortcutsIcon.resetHistory();
+
+-    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
+-    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.remoteReconcile);
++    await CustomIconManager.ensureAppliedOrRevert(true);
+
+     Assert.ok(
+-      shellServiceMock.createShortcut.calledOnce,
+-      "the second call does not attempt to recreate a user-deleted shortcut"
++      shellServiceMock.setShortcutsIcon.calledOnce,
++      "remote enable repairs a default shortcut created by this process"
++    );
++    Assert.ok(
++      shellServiceMock.setShortcutsIcon.firstCall.args[1].endsWith(
++        `${IDS.remoteReconcile}.ico`
++      ),
++      "the repaired shortcut uses the synced custom icon"
+     );
+   }
+ );
+
+-/**
+- * This test verifies that when the Start Menu state cannot be assessed,
+- * maybeCreatePerUserStartMenuShortcut() does not attempt to create a
+- * shortcut.
 - */
 -add_task(
 -  skipOnMsix(),
--  async function test_ensureShortcutInPerUserStartMenu_create_failure() {
+-  async function test_maybeCreatePerUserStartMenuShortcut_state_unavailable() {
 -    resetMocks();
--    shellServiceMock.createShortcut.rejects(
--      Components.Exception("mock create failure", Cr.NS_ERROR_FAILURE)
--    );
+-    shortcutStateStub.resolves(null);
 +add_task(skipOnMsix(), async function test_start_menu_existing_is_preserved() {
-+  resetMocks();
-+  let programsPath = Services.dirsvc.get("Progs", Ci.nsIFile).path;
-+  shellServiceMock.enumerateInstallShortcuts.resolves([
-+    programsPath + "\\Floorp.lnk",
-+  ]);
++  await resetMocks();
++  await withFakeProgramsDir(async programsPath => {
++    let shortcutPath = programsPath + "\\" + AppConstants.MOZ_APP_DISPLAYNAME_DO_NOT_USE + ".lnk";
++    await IOUtils.writeUTF8(shortcutPath, "qa fixture");
++    shellServiceMock.enumerateInstallShortcuts.resolves([
++      { path: shortcutPath, location: "Programs" },
++    ]);
 
--    await CustomIconManager.ensureShortcutInPerUserStartMenu();
-+  await CustomIconManager.ensureShortcutInPerUserStartMenu();
+     await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
 
--    Assert.ok(
--      shellServiceMock.createShortcut.calledOnce,
--      "createShortcut was attempted despite the eventual failure"
--    );
+     Assert.ok(
+-      shellServiceMock.createShortcut.notCalled,
+-      "createShortcut not attempted when the state cannot be assessed"
++      shellServiceMock.enumerateInstallShortcuts.calledOnceWithExactly(
++        TEST_AUMID
++      ),
++      "this installation's shortcuts were enumerated"
+     );
 -  }
 -);
-+  Assert.ok(
-+    shellServiceMock.enumerateInstallShortcuts.calledOnceWithExactly(
-+      TEST_AUMID
-+    ),
-+    "this installation's shortcuts were enumerated"
-+  );
-+  Assert.ok(
-+    shellServiceMock.createShortcut.notCalled,
-+    "existing shortcut kept"
-+  );
++    Assert.ok(shellServiceMock.createShortcutNoReplace.notCalled, "existing shortcut kept");
++    Assert.equal(
++      Services.prefs.getBoolPref(PREF_PER_USER_START_MENU_SHORTCUT_CREATED, false),
++      true,
++      "the existing per-user shortcut is recorded"
++    );
++  });
++});
++
++add_task(skipOnMsix(), async function test_start_menu_missing_is_created() {
++  await resetMocks();
++  await withFakeProgramsDir(async () => {
++    shellServiceMock.enumerateInstallShortcuts.resolves([
++      COMMON_PROGRAMS_ENTRY,
++    ]);
++
++    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++
++    Assert.ok(shellServiceMock.createShortcutNoReplace.calledOnce, "shortcut created");
++    let [exeFile, args, description, iconFile, index, aumid, folder, name] =
++      shellServiceMock.createShortcutNoReplace.firstCall.args;
++    Assert.equal(exeFile.path, exePath(), "shortcut launches this executable");
++    Assert.deepEqual(args, [], "no extra arguments");
++    Assert.ok(description, "localized description supplied");
++    Assert.equal(iconFile.path, exePath(), "executable supplies default icon");
++    Assert.equal(index, 0, "default executable icon selected");
++    Assert.equal(aumid, TEST_AUMID, "install AUMID supplied");
++    Assert.equal(folder, "Programs", "shortcut placed in Programs");
++    Assert.ok(name.endsWith(".lnk"), "shortcut name ends in .lnk");
++    Assert.equal(
++      Services.prefs.getBoolPref(PREF_PER_USER_START_MENU_SHORTCUT_CREATED, false),
++      true,
++      "successful creation is recorded"
++    );
++    Assert.ok(writeShortcutIconStub.notCalled, "no profile ICO needed");
++  });
 +});
 
 -/**
-- * This test verifies that ensureShortcutInPerUserStartMenu() is a no-op on
+- * This test verifies that when createShortcut rejects,
+- * maybeCreatePerUserStartMenuShortcut() swallows the error and does not throw.
+- */
+ add_task(
+   skipOnMsix(),
+-  async function test_maybeCreatePerUserStartMenuShortcut_create_failure() {
+-    resetMocks();
+-    shellServiceMock.createShortcut.rejects(
+-      Components.Exception("mock create failure", Cr.NS_ERROR_FAILURE)
++  async function test_enumeration_failure_does_not_abort_consistent_custom_runtime_restore() {
++    await resetMocks();
++    await CustomIconManager.apply(IDS.apply);
++    decodeImageStub.resetHistory();
++    shellServiceMock.enumerateInstallShortcuts.rejects(
++      Components.Exception("mock enumeration failure", Cr.NS_ERROR_FAILURE)
+     );
+
+-    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++    await CustomIconManager.ensureAppliedOrRevert(false);
+
+     Assert.ok(
+-      shellServiceMock.createShortcut.calledOnce,
+-      "createShortcut was attempted despite the eventual failure"
++      decodeImageStub.calledOnce,
++      "shortcut enumeration failure did not abort runtime icon restoration"
+     );
+     Assert.ok(
+-      !Services.prefs.getBoolPref(
+-        PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
+-        false
+-      ),
+-      "the created pref is left unset after a failed attempt"
++      shellServiceMock.setShortcutsIcon.notCalled,
++      "shortcut enumeration failure did not cause an unnecessary write"
+     );
+   }
+ );
+
+-/**
+- * This test verifies that maybeCreatePerUserStartMenuShortcut() is a no-op on
 - * MSIX (packaged) builds where shortcut creation is unsupported.
 - */
 -add_task(
 -  { skip_if: () => !ON_MSIX },
--  async function test_ensureShortcutInPerUserStartMenu_noop_on_msix() {
+-  async function test_maybeCreatePerUserStartMenuShortcut_noop_on_msix() {
 -    resetMocks();
-+add_task(skipOnMsix(), async function test_start_menu_missing_is_created() {
-+  resetMocks();
-
--    await CustomIconManager.ensureShortcutInPerUserStartMenu();
-+  await CustomIconManager.ensureShortcutInPerUserStartMenu();
-+
-+  Assert.ok(shellServiceMock.createShortcut.calledOnce, "shortcut created");
-+  let [exeFile, args, description, iconFile, index, aumid, folder, name] =
-+    shellServiceMock.createShortcut.firstCall.args;
-+  Assert.equal(exeFile.path, exePath(), "shortcut launches this executable");
-+  Assert.deepEqual(args, [], "no extra arguments");
-+  Assert.ok(description, "localized description supplied");
-+  Assert.equal(iconFile.path, exePath(), "executable supplies default icon");
-+  Assert.equal(index, 0, "default executable icon selected");
-+  Assert.equal(aumid, TEST_AUMID, "install AUMID supplied");
-+  Assert.equal(folder, "Programs", "shortcut placed in Programs");
-+  Assert.ok(name.endsWith(".lnk"), "shortcut name ends in .lnk");
-+  Assert.ok(writeShortcutIconStub.notCalled, "no profile ICO needed");
-+});
-
--    Assert.ok(
--      shellServiceMock.enumerateInstallShortcuts.notCalled,
--      "no enumeration on MSIX"
--    );
--    Assert.ok(
--      shellServiceMock.createShortcut.notCalled,
--      "no shortcut creation on MSIX"
--    );
--  }
--);
 +add_task(skipOnMsix(), async function test_start_menu_failures_are_nonfatal() {
-+  resetMocks();
++  await resetMocks();
 +  shellServiceMock.enumerateInstallShortcuts.rejects(
 +    Components.Exception("mock enumeration failure", Cr.NS_ERROR_FAILURE)
 +  );
-+  await CustomIconManager.ensureShortcutInPerUserStartMenu();
-+  Assert.ok(shellServiceMock.createShortcut.notCalled, "creation was skipped");
++  await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
++  Assert.ok(shellServiceMock.createShortcutNoReplace.notCalled, "creation was skipped");
 
++  await resetMocks();
++  await withFakeProgramsDir(async () => {
++    shellServiceMock.enumerateInstallShortcuts.resolves([
++      COMMON_PROGRAMS_ENTRY,
++    ]);
++    shellServiceMock.createShortcutNoReplace.rejects(
++      Components.Exception("mock creation failure", Cr.NS_ERROR_FAILURE)
++    );
+     await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
+-
+-    Assert.ok(shortcutStateStub.notCalled, "no state assessment on MSIX");
+-    Assert.ok(
+-      shellServiceMock.createShortcut.notCalled,
+-      "no shortcut creation on MSIX"
++    Assert.ok(shellServiceMock.createShortcutNoReplace.calledOnce, "creation was attempted");
++    Assert.equal(
++      Services.prefs.getBoolPref(PREF_PER_USER_START_MENU_SHORTCUT_CREATED, false),
++      false,
++      "failed creation is not recorded"
+     );
+-  }
+-);
++  });
++});
++
++function fakeShortcutState(locations, slotTakenByOtherInstall = false) {
++  return {
++    locations: new Set(locations),
++    slotTakenByOtherInstall,
++  };
++}
+
+-/**
+- * This verifies that governingStartMenuShortcut() resolves to the
+- * per-user start menu shortcut if it is present, otherwise the
+- * common start menu shortcut if present. If neither are present then
+- * it should return null.
+- */
+-add_task(async function test_governingStartMenuShortcut() {
++add_task(function test_governing_start_menu_shortcut() {
+   Assert.equal(
+     testOnlyGoverningStartMenuShortcut(
+       new Set(["Programs", "CommonPrograms", "Taskbar"])
+@@ -1046,236 +2518,92 @@ add_task(async function test_governingStartMenuShortcut() {
+   );
+ });
+
+-/**
+- * Unit tests for the shouldDisableCustomIcon() policy over each shortcut
+- * state.
+- */
+-add_task(async function test_shouldDisableCustomIcon() {
++add_task(function test_should_disable_custom_icon_policy() {
+   Assert.ok(
+     !testOnlyShouldDisableCustomIcon(
+-      fakeState(["Programs", "CommonPrograms"]),
++      fakeShortcutState(["Programs", "CommonPrograms"]),
+       true
+     ),
+     "keeps the feature while our per-user shortcut shadows the common one"
+   );
+   Assert.ok(
+     testOnlyShouldDisableCustomIcon(
+-      fakeState(["Desktop", "CommonPrograms"]),
++      fakeShortcutState(["Desktop", "CommonPrograms"]),
+       true
+     ),
+     "disables when the unwritable common shortcut governs with no pin"
+   );
+   Assert.ok(
+     !testOnlyShouldDisableCustomIcon(
+-      fakeState(["Taskbar", "CommonPrograms"]),
++      fakeShortcutState(["Taskbar", "CommonPrograms"]),
+       true
+     ),
+     "keeps the feature while a writable taskbar pin remains"
+   );
+   Assert.ok(
+-    !testOnlyShouldDisableCustomIcon(fakeState(["Desktop"]), true),
++    !testOnlyShouldDisableCustomIcon(fakeShortcutState(["Desktop"]), true),
+     "keeps the feature when the taskbar falls back to the window icon"
+   );
+   Assert.ok(
+-    !testOnlyShouldDisableCustomIcon(fakeState(["CommonPrograms"]), false),
++    !testOnlyShouldDisableCustomIcon(
++      fakeShortcutState(["CommonPrograms"]),
++      false
++    ),
+     "before first creation the common shortcut can still be shadowed"
+   );
+   Assert.ok(
+-    testOnlyShouldDisableCustomIcon(fakeState(["CommonPrograms"], true), false),
++    testOnlyShouldDisableCustomIcon(
++      fakeShortcutState(["CommonPrograms"], true),
++      false
++    ),
+     "disables when another install's shortcut blocks shadowing the governing common one"
+   );
+   Assert.ok(
+-    !testOnlyShouldDisableCustomIcon(fakeState(["Desktop"], true), false),
++    !testOnlyShouldDisableCustomIcon(
++      fakeShortcutState(["Desktop"], true),
++      false
++    ),
+     "another install's shortcut is irrelevant when no common shortcut governs"
+   );
+   Assert.ok(
+     !testOnlyShouldDisableCustomIcon(
+-      fakeState(["Programs", "CommonPrograms"], true),
++      fakeShortcutState(["Programs", "CommonPrograms"], true),
+       true
+     ),
+     "another install's shortcut is irrelevant while our own per-user shortcut governs"
+   );
+   Assert.ok(
+     !testOnlyShouldDisableCustomIcon(
+-      fakeState(["Taskbar", "CommonPrograms"], true),
++      fakeShortcutState(["Taskbar", "CommonPrograms"], true),
+       false
+     ),
+     "a writable taskbar pin keeps the feature even when the shortcut name is blocked"
+   );
+ });
+
+-/**
+- * This test verifies that getInstallShortcutState() derives the location set
+- * from the enumeration and reports no foreign shortcut when no brand-named
+- * file exists in the per-user Start Menu.
+- */
+-add_task(skipOnMsix(), async function test_getInstallShortcutState_no_file() {
+-  resetMocks();
+-  await withFakeProgramsDir(async () => {
+-    let state = await shortcutStateStub.wrappedMethod.call(CustomIconManager);
+-
+-    Assert.deepEqual(
+-      [...state.locations].sort(),
+-      ["CommonPrograms", "Desktop"],
+-      "locations mirror the enumerated entries"
+-    );
+-    Assert.ok(
+-      !state.slotTakenByOtherInstall,
+-      "no foreign shortcut when no file with our brand name exists"
+-    );
+-  });
+-});
+-
+-/**
+- * This test verifies that getInstallShortcutState() does not report a foreign
+- * shortcut when the brand-named file is among this install's own shortcuts
+- * (with paths compared case-insensitively).
+- */
+-add_task(
+-  skipOnMsix(),
+-  async function test_getInstallShortcutState_own_shortcut() {
+-    resetMocks();
+-    await withFakeProgramsDir(async progsPath => {
+-      let path = PathUtils.join(progsPath, BRAND_LNK);
+-      await IOUtils.writeUTF8(path, "");
+-      shellServiceMock.enumerateInstallShortcuts.resolves([
+-        { path: path.toUpperCase(), location: "Programs" },
+-      ]);
+-
+-      let state = await shortcutStateStub.wrappedMethod.call(CustomIconManager);
+-
+-      Assert.ok(
+-        !state.slotTakenByOtherInstall,
+-        "the brand-named shortcut is recognized as our own"
+-      );
+-    });
+-  }
+-);
+-
+-/**
+- * This test verifies that getInstallShortcutState() reports a foreign shortcut
+- * when a brand-named file exists but is not among this install's own
+- * shortcuts, meaning it belongs to a different install.
+- */
+-add_task(
+-  skipOnMsix(),
+-  async function test_getInstallShortcutState_foreign_shortcut() {
+-    resetMocks();
+-    await withFakeProgramsDir(async progsPath => {
+-      await IOUtils.writeUTF8(PathUtils.join(progsPath, BRAND_LNK), "");
+-      // The default mock result has no "Programs" entry, so the file on disk
+-      // is not one of ours.
+-
+-      let state = await shortcutStateStub.wrappedMethod.call(CustomIconManager);
+-
+-      Assert.ok(
+-        state.slotTakenByOtherInstall,
+-        "the brand-named shortcut belongs to another install"
+-      );
+-    });
+-  }
+-);
+-
+-/**
+- * This test verifies that getInstallShortcutState() resolves null when the
+- * shortcut enumeration fails.
+- */
+-add_task(
+-  skipOnMsix(),
+-  async function test_getInstallShortcutState_enumeration_failure() {
+-    resetMocks();
+-    shellServiceMock.enumerateInstallShortcuts.rejects(
+-      Components.Exception("mock enum failure", Cr.NS_ERROR_FAILURE)
+-    );
+-
+-    Assert.equal(
+-      await shortcutStateStub.wrappedMethod.call(CustomIconManager),
+-      null,
+-      "state is null when enumeration fails"
+-    );
+-  }
+-);
+-
+-/**
+- * This test verifies that ensureAppliedOrRevert() acts on the decision above
+- * instead of reconciling as usual. With a custom icon recorded but the taskbar
+- * no longer overridable, it turns the feature off.
+- */
+-add_task(
+-  skipOnMsix(),
+-  async function test_ensureAppliedOrRevert_disables_feature() {
+-    resetMocks();
+-    Services.prefs.setStringPref(PREF_ICON_ID, "retro2004");
+-    Services.prefs.setBoolPref(PREF_PER_USER_START_MENU_SHORTCUT_CREATED, true);
+-
+-    await CustomIconManager.ensureAppliedOrRevert();
+-
+-    Assert.ok(
+-      !Services.prefs.getBoolPref(PREF_ENABLED, false),
+-      "the feature is disabled"
+-    );
+-    Assert.ok(
+-      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
+-      "the runtime icon is reverted to the default rather than applied"
+-    );
+-    Assert.ok(!Services.prefs.prefHasUserValue(PREF_ICON_ID), "pref cleared");
+-  }
+-);
+-
+-/**
+- * This test verifies that ensureAppliedOrRevert() also turns the feature off
+- * when the per-user Start Menu slot is held by another install's shortcut.
+- */
+-add_task(
+-  skipOnMsix(),
+-  async function test_ensureAppliedOrRevert_disables_for_foreign_shortcut() {
+-    resetMocks();
+-    Services.prefs.setStringPref(PREF_ICON_ID, "retro2004");
+-    shortcutStateStub.resolves(fakeState(["Desktop", "CommonPrograms"], true));
+-
+-    await CustomIconManager.ensureAppliedOrRevert();
+-
+-    Assert.ok(
+-      !Services.prefs.getBoolPref(PREF_ENABLED, false),
+-      "the feature is disabled"
+-    );
+-    Assert.ok(
+-      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
+-      "the runtime icon is reverted to the default rather than applied"
+-    );
+-    Assert.ok(!Services.prefs.prefHasUserValue(PREF_ICON_ID), "pref cleared");
+-  }
+-);
+-
 -/**
 - * This test verifies that refreshTaskbarButtons() delegates to
 - * WinTaskbar.refreshTaskbarButtons().
 - */
 -add_task(function test_refreshTaskbarButtons_calls_wintaskbar() {
 -  winTaskbarMock.refreshTaskbarButtons.reset();
-+  resetMocks();
-+  shellServiceMock.createShortcut.rejects(
-+    Components.Exception("mock creation failure", Cr.NS_ERROR_FAILURE)
-+  );
-+  await CustomIconManager.ensureShortcutInPerUserStartMenu();
-+  Assert.ok(
-+    shellServiceMock.createShortcut.calledOnce,
-+    "creation was attempted"
-+  );
-+});
-+
 +add_task(async function test_refresh_taskbar_buttons_notifies_consumers() {
-+  resetMocks();
++  await resetMocks();
 +  let notified = TestUtils.topicObserved("taskbar-buttons-refreshed");
 
    CustomIconManager.refreshTaskbarButtons();
@@ -1593,8 +3811,8 @@ index 5e752dab52f..938d0e7ecf9 100644
 - */
 -add_task(function test_refreshTaskbarButtons_swallows_errors() {
 -  winTaskbarMock.refreshTaskbarButtons.reset();
-+add_task(function test_refresh_taskbar_buttons_swallows_error() {
-+  resetMocks();
++add_task(async function test_refresh_taskbar_buttons_swallows_error() {
++  await resetMocks();
    winTaskbarMock.refreshTaskbarButtons.throws(
 -    Components.Exception("mock failure", Cr.NS_ERROR_FAILURE)
 +    Components.Exception("mock refresh failure", Cr.NS_ERROR_FAILURE)

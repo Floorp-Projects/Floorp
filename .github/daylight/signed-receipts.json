@@ -1,0 +1,23 @@
+{
+  "candidate_sha256": "d94e3db57e26c5f303e49c71b6df131691a617f3b67f2b67cc2930aee1d70bbc",
+  "mac": {
+    "id": 50308110763,
+    "head_sha": "8266e461e0bd5e501848e36d279d9334c407a37e",
+    "installer": {
+      "id": 17231577594,
+      "digest": "sha256:6a819b702dc97325a1dd237146657eec3d61de701c2bc9ddd8b11468b5aef5ec"
+    },
+    "companion": {
+      "id": 17230963671,
+      "digest": "sha256:c211adcd43f6a22bfe0f9fa70474e68cc9dacc8169c05d8b03a67bc44ddf3495"
+    }
+  },
+  "windows": {
+    "id": 50308597027,
+    "head_sha": "832995cb3296b61816bebfceb7f4534c11ad501a",
+    "installer": {
+      "id": 17233149356,
+      "digest": "sha256:6cd1f2721d90282e159f92e1881b3e5dbf18582f04a1ebda32c8a5f8fbe70e2d"
+    }
+  }
+}

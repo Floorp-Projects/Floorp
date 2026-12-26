@@ -16,7 +16,7 @@ export interface XhtmlInjectionOptions {
   devPages?: boolean;
   isCI?: boolean;
   allowBrowserHttpLoader?: boolean;
-  /** Dev test launch port offset (FDH Gate 2 task 2-B). */
+  /** Dev test launch port offset. */
   portOffset?: number;
 }
 

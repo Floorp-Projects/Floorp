@@ -71,6 +71,16 @@ Floorp Browser is a free and open-source project. If you like Floorp Browser, pl
   </a>
 </div>
 
+## Infrastructure Sponsors
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/ishosting-light.svg">
+  <img src="docs/assets/sponsors/ishosting-dark.svg" alt="is*hosting" width="200" height="41">
+</picture>
+
+[is\*hosting](https://ishosting.com/en) supports Floorp’s development, builds,
+and testing through its Hosting for Good program.
+
 ## ⚡ Get Started
 
 ### 💻 Supported Operating Systems & Requirements
@@ -186,6 +196,8 @@ For localization contributions, see [Localization](.github/CONTRIBUTING.md#local
 Floorp's dev workflow is orchestrated by `feles-build` (a Deno task).
 
 To build and run Floorp, follow the [Building section of the documentation](https://docs.floorp.app/docs/building/).
+
+For architecture, tests, and feature-specific guides, see the [repository documentation](docs/README.md).
 
 #### Useful commands
 

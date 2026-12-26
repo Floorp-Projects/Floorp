@@ -13,6 +13,8 @@ const MAX_TAR_LISTING_BYTES = 32 * 1024 * 1024;
 const MAX_COMMAND_STDERR_BYTES = 4 * 1024 * 1024;
 const ZIP_READ_CHUNK_BYTES = 1024 * 1024;
 const ZIP_LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
+const ZIP_DATA_DESCRIPTOR_SIGNATURE = 0x08074b50;
+const ZIP32_SIGNED_DATA_DESCRIPTOR_BYTES = 16;
 const ZIP_CENTRAL_DIRECTORY_SIGNATURE = 0x02014b50;
 const ZIP_END_OF_CENTRAL_DIRECTORY_SIGNATURE = 0x06054b50;
 const ZIP64_EXTRA_FIELD_ID = 0x0001;
@@ -296,14 +298,24 @@ function decodeZipName(rawName: Uint8Array, flags: number): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(rawName);
 }
 
-function validateZipFlags(flags: number, method: number, label: string): void {
+function validateZipFlags(
+  flags: number,
+  method: number,
+  label: string,
+  allowSignedDataDescriptors: boolean,
+): void {
   if ((flags & ZIP_ENCRYPTED_FLAG) !== 0) {
     throw new Error(`ZIP encryption is not supported (${label}).`);
   }
-  if ((flags & ZIP_DATA_DESCRIPTOR_FLAG) !== 0) {
+  if (
+    (flags & ZIP_DATA_DESCRIPTOR_FLAG) !== 0 &&
+    (!allowSignedDataDescriptors || method !== 8)
+  ) {
     throw new Error(`ZIP data descriptors are not supported (${label}).`);
   }
-  const allowedFlags = method === 8 ? ZIP_UTF8_FLAG | 0x0006 : ZIP_UTF8_FLAG;
+  const allowedFlags = method === 8
+    ? ZIP_UTF8_FLAG | 0x0006 | ZIP_DATA_DESCRIPTOR_FLAG
+    : ZIP_UTF8_FLAG;
   if ((flags & ~allowedFlags) !== 0) {
     throw new Error(
       `ZIP ${label} uses unsupported general-purpose flags 0x${
@@ -415,6 +427,7 @@ function validateExpectedZipRoot(
 function parseClassicZip32(
   archive: Uint8Array,
   expectedRoot: string | undefined,
+  allowSignedDataDescriptors: boolean,
 ): ValidatedZipEntry[] {
   const view = new DataView(
     archive.buffer,
@@ -506,7 +519,12 @@ function parseClassicZip32(
         `ZIP central entry ${entryIndex} uses unsupported method ${method}.`,
       );
     }
-    validateZipFlags(flags, method, `central entry ${entryIndex}`);
+    validateZipFlags(
+      flags,
+      method,
+      `central entry ${entryIndex}`,
+      allowSignedDataDescriptors,
+    );
     if (
       compressedSize === ZIP32_SENTINEL ||
       uncompressedSize === ZIP32_SENTINEL ||
@@ -623,7 +641,13 @@ function parseClassicZip32(
       headerLength,
       `local record for ${entry.name}`,
     );
-    validateZipFlags(flags, method, `local entry ${entry.name}`);
+    validateZipFlags(
+      flags,
+      method,
+      `local entry ${entry.name}`,
+      allowSignedDataDescriptors,
+    );
+    const hasDescriptor = (entry.flags & ZIP_DATA_DESCRIPTOR_FLAG) !== 0;
     const localName = archive.subarray(cursor + 30, cursor + 30 + nameLength);
     if (
       versionNeeded !== entry.versionNeeded ||
@@ -631,9 +655,9 @@ function parseClassicZip32(
       method !== entry.method ||
       modifiedTime !== entry.modifiedTime ||
       modifiedDate !== entry.modifiedDate ||
-      crc32 !== entry.crc32 ||
-      compressedSize !== entry.compressedSize ||
-      uncompressedSize !== entry.uncompressedSize ||
+      crc32 !== (hasDescriptor ? 0 : entry.crc32) ||
+      compressedSize !== (hasDescriptor ? 0 : entry.compressedSize) ||
+      uncompressedSize !== (hasDescriptor ? 0 : entry.uncompressedSize) ||
       !equalBytes(localName, entry.rawName)
     ) {
       throw new Error(
@@ -655,6 +679,23 @@ function parseClassicZip32(
       `compressed data for ${entry.name}`,
     );
     cursor = entry.dataOffset + entry.compressedSize;
+    if (hasDescriptor) {
+      assertByteRange(
+        centralDirectoryOffset,
+        cursor,
+        ZIP32_SIGNED_DATA_DESCRIPTOR_BYTES,
+        `data descriptor for ${entry.name}`,
+      );
+      if (
+        view.getUint32(cursor, true) !== ZIP_DATA_DESCRIPTOR_SIGNATURE ||
+        view.getUint32(cursor + 4, true) !== entry.crc32 ||
+        view.getUint32(cursor + 8, true) !== entry.compressedSize ||
+        view.getUint32(cursor + 12, true) !== entry.uncompressedSize
+      ) {
+        throw new Error(`Invalid ZIP data descriptor for ${entry.name}.`);
+      }
+      cursor += ZIP32_SIGNED_DATA_DESCRIPTOR_BYTES;
+    }
   }
   if (cursor !== centralDirectoryOffset) {
     throw new Error(
@@ -756,11 +797,13 @@ function extractValidatedZipFile(
 /**
  * Validate a classic, single-disk ZIP32 archive completely before extracting
  * its members into an already-created empty staging directory.
+ * An approved hosted SHA-256 permits signed descriptors on deflated entries.
  */
 export async function extractZipSafely(
   archivePath: string,
   destinationRoot: string,
   expectedRoot?: string,
+  { approvedHostedDigest }: { approvedHostedDigest?: string } = {},
 ): Promise<void> {
   await assertEmptyDirectory(destinationRoot);
   const archiveInfo = await Deno.lstat(archivePath);
@@ -774,7 +817,22 @@ export async function extractZipSafely(
   if (archive.length > MAX_ZIP_INPUT_BYTES) {
     throw new Error(`ZIP input exceeds ${MAX_ZIP_INPUT_BYTES} bytes.`);
   }
-  const entries = parseClassicZip32(archive, expectedRoot);
+  // Hosted artifact streaming is accepted only for the exact approved bytes.
+  if (approvedHostedDigest !== undefined) {
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", archive),
+    );
+    if (`sha256:${digest.toHex()}` !== approvedHostedDigest) {
+      throw new Error(
+        `Unapproved downloaded artifact digest: ${path.basename(archivePath)}`,
+      );
+    }
+  }
+  const entries = parseClassicZip32(
+    archive,
+    expectedRoot,
+    approvedHostedDigest !== undefined,
+  );
   const directoryModes: Array<{ destination: string; mode: number | null }> =
     [];
 

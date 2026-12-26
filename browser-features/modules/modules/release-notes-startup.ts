@@ -50,9 +50,10 @@ function openTab(win: Window, url: string): boolean {
 }
 
 export async function showStartupReleaseNotes(
-  url: string,
+  url: string | null,
   versionInfoReady: Promise<boolean>,
 ): Promise<void> {
+  if (url === null) return;
   const { SessionStore } = ChromeUtils.importESModule(
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   );

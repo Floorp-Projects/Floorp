@@ -3,6 +3,7 @@ import {
   effectiveReleaseNotesMode,
   initialReleaseNotesChoice,
   releaseNotesAudience,
+  releaseNotesUrl,
   shouldShowReleaseNotesChoice,
 } from "../../browser-features/modules/common/release-notes.ts";
 
@@ -67,4 +68,20 @@ Deno.test("release notes: development patch matches packaged Runtime changes", a
     )
     .replaceAll("toolkit/components/extensions/", "modules/");
   assert.equal(development.replaceAll("\r\n", "\n"), expected);
+});
+
+Deno.test("release notes: snapshot channels never open the release blog", () => {
+  for (const channel of ["daylight", "starlight"]) {
+    for (
+      const version of ["12.21.5", "12.21.5-daylight.1", "0.1.0-starlight.26"]
+    ) {
+      assert.equal(releaseNotesUrl(channel, version), null);
+    }
+  }
+  for (const channel of ["release", "beta", "default"]) {
+    assert.equal(
+      releaseNotesUrl(channel, "12.21.5"),
+      "https://blog.floorp.app/release/12.21.5",
+    );
+  }
 });

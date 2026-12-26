@@ -22,7 +22,8 @@
 }
 
 #nav-bar {
-  -moz-window-dragging: drag;
+  --floorp-pwa-window-dragging: drag;
+  -moz-window-dragging: var(--floorp-pwa-window-dragging);
 }
 
 #nav-bar toolbarbutton {
@@ -58,6 +59,18 @@
 #urlbar-input {
   pointer-events: none;
   caret-color: transparent;
+}
+
+/* Keep the surrounding toolbar draggable. Only the read-only URL is selectable. */
+#urlbar:has(#urlbar-input[readonly][aria-readonly="true"])::after {
+  pointer-events: none;
+}
+
+#urlbar-input[readonly][aria-readonly="true"] {
+  --floorp-pwa-window-dragging: no-drag;
+  -moz-window-dragging: var(--floorp-pwa-window-dragging);
+  pointer-events: auto;
+  user-select: text;
 }
 
 #urlbar-input-container,

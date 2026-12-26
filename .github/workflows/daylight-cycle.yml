@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Prepare fortnightly Daylight
+on:
+  schedule:
+    - cron: '37 6 * * *'
+  workflow_dispatch: {} # Timing check only
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: daylight-cycle
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.repository_id == '437505831' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 &&
+      (github.event_name == 'workflow_dispatch' || vars.DAYLIGHT_CYCLE_EXECUTOR != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      sequence: ${{ steps.plan.outputs.sequence }}
+      previous: ${{ steps.plan.outputs.previous }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/daylight
+      - id: plan
+        run: python3 -B .github/daylight/cycle.py plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  reserve:
+    if: github.event_name == 'schedule' && needs.plan.outputs.sequence != ''
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: daylight-receipts
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Check dedicated reader configuration
+        env:
+          CLIENT: ${{ secrets.DAYLIGHT_RECEIPT_CLIENT }}
+          REPO: ${{ secrets.DAYLIGHT_RECEIPT_REPO }}
+        run: '[[ -n "$CLIENT" && "$REPO" =~ ^[A-Za-z0-9_-]+$ ]]'
+      - id: reader
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
+        with:
+          client-id: ${{ secrets.DAYLIGHT_RECEIPT_CLIENT }}
+          owner: Floorp-Projects
+          repositories: ${{ secrets.DAYLIGHT_RECEIPT_REPO }}
+          permission-checks: read
+      - run: python3 -B .github/daylight/cycle.py reserve
+        env:
+          REVISION: ${{ secrets.DAYLIGHT_RECEIPT_REVISION }}
+          RECEIPT_REPO: ${{ secrets.DAYLIGHT_RECEIPT_REPO }}
+          RECEIPT_READER: ${{ steps.reader.outputs.token }}
+          EXECUTOR: ${{ vars.DAYLIGHT_CYCLE_EXECUTOR }}
+
+  build:
+    needs: [plan, reserve]
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows, linux, macos]
+    uses: ./.github/workflows/daylight-candidate.yml
+    with:
+      target: ${{ matrix.platform }}
+      retain: true
+      sequence: ${{ needs.plan.outputs.sequence }}
+
+  pins:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.pins.outputs.build }}
+      windows: ${{ steps.pins.outputs.windows }}
+      windows_sha: ${{ steps.pins.outputs.windows_sha }}
+      macos: ${{ steps.pins.outputs.macos }}
+      macos_sha: ${{ steps.pins.outputs.macos_sha }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - id: pins
+        run: python3 -B .github/daylight/cycle.py pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEQUENCE: ${{ needs.plan.outputs.sequence }}
+
+  windows:
+    needs: [pins, plan]
+    uses: ./.github/workflows/daylight-os-signing.yml
+    with:
+      mode: windows
+      machine: ${{ needs.plan.outputs.version }}
+      artifact: ${{ needs.pins.outputs.windows }}
+      sha256: ${{ needs.pins.outputs.windows_sha }}
+    secrets:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+      SIGNPATH_APPROVER_TOKEN: ${{ secrets.SIGNPATH_APPROVER_TOKEN }}
+
+  macos:
+    needs: [pins, plan]
+    uses: ./.github/workflows/daylight-os-signing.yml
+    with:
+      mode: macos
+      machine: ${{ needs.plan.outputs.version }}
+      artifact: ${{ needs.pins.outputs.macos }}
+      sha256: ${{ needs.pins.outputs.macos_sha }}
+    secrets:
+      APPLE_DEVELOPER_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_P12_BASE64 }}
+      APPLE_DEVELOPER_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_P12_PASSWORD }}
+      APPLE_DEVELOPER_API_KEY_JSON: ${{ secrets.APPLE_DEVELOPER_API_KEY_JSON }}
+
+  candidate:
+    needs: [plan, pins, windows, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SEQUENCE: ${{ needs.plan.outputs.sequence }}
+      BUILD_PIN: ${{ needs.pins.outputs.build }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -B .github/daylight/cycle.py collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: python3 -B .github/daylight/cycle.py pack
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-mar-candidate
+          path: ${{ runner.temp }}/daylight-mar/payload/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Request member approval of the three Daylight MAR signatures
+        run: python3 -B .github/daylight/delivery.py request
+        env:
+          EXECUTOR: ${{ vars.DAYLIGHT_CYCLE_EXECUTOR }}
+          MACHINE_VERSION: ${{ needs.plan.outputs.version }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+          CANDIDATE_ID: ${{ steps.upload.outputs.artifact-id }}
+          CANDIDATE_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: daylight-request-id
+          path: ${{ runner.temp }}/daylight-mar/request-id
+          if-no-files-found: error
+          retention-days: 1

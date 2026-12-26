@@ -1,7 +1,7 @@
 # QA matrix の書式
 
 `.agents/qa/matrix/<area>.yaml` は 1 領域の QA 項目カタログ。実行役の skill
-(`floorp-qa-run`)は領域の知識をここからしか得ないので、領域固有のことはすべて matrix に書く。
+(`floorp-qa-legacy-run`)は領域の知識をここからしか得ないので、領域固有のことはすべて matrix に書く。
 特定リリースに依存する情報(ブランチ名・版・検証に使ったビルド)は書かない。
 
 テンプレートは `workspaces-backup.yaml`。
@@ -10,7 +10,7 @@
 
 | フィールド | 必須 | 内容 |
 |---|---|---|
-| `area` | ✅ | 領域名。ファイル名と一致させる。`/floorp-qa-run <area>` の引数になる |
+| `area` | ✅ | 領域名。ファイル名と一致させる。`/floorp-qa-legacy-run <area>` の引数になる |
 | `title` | ✅ | 人間向けの領域名 |
 | `target.featureCheck` | ✅ | 起動したインスタンスで機能の存在を観測する方法の列。どれか 1 つで確認できれば存在とみなし、どれも確認できなければ全項目 blocked |
 | `target.note` | | 判定上の注意(例: 既定値の無い pref は「無い」根拠にならない) |

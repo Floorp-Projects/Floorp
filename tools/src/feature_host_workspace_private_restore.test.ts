@@ -27,6 +27,11 @@ Deno.test("Private restore neither inherits workspace labels nor reads the ordin
   let reads = 0;
   const services = {
     prefs: {
+      getBoolPref(key: string, fallback: boolean) {
+        assertEquals(key, "floorp.workspaces.enabled");
+        assertEquals(fallback, true);
+        return true;
+      },
       getStringPref(key: string) {
         assertEquals(key, "floorp.workspaces.v4.store");
         reads++;
@@ -52,6 +57,8 @@ Deno.test("Private restore neither inherits workspace labels nor reads the ordin
       null,
     ]);
   }
+  assertEquals(reads, 0);
+  assertEquals(apply(false, { hidden: true }), [null, null, null]);
   assertEquals(reads, 0);
   assertEquals(apply(false, {}), ["ordinary", null, null]);
   assertEquals(reads, 1);

@@ -3,7 +3,7 @@ import type { NRExperimemmtParentFunctions } from "../common/defines.ts";
 import { HUB_DEV_PAGES } from "#libs/shared/dev-ports/defines.ts";
 import { launchDevPorts } from "../common/dev-port-offset.ts";
 
-/** Launch-local dev port resolver (FDH Gate 2 task 2-B): resolves the
+/** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
 const launchDevPort = launchDevPorts();
 

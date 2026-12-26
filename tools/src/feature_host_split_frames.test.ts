@@ -71,6 +71,7 @@ async function fixture() {
     export const getGBrowser=()=>state.target.browser;
     export const resolveLayoutForSplitTabs=()=>{state.target.effect("read");return "vertical";};
     export const applyLayoutAttribute=()=>state.target.effect("layout");
+    export const hasNativeHorizontalSplitter=()=>false;
     export const updateHandles=()=>state.target.effect("handles");
     export const updatePaneDragGrips=()=>state.target.effect("grips");
     // ${crypto.randomUUID()}
@@ -184,7 +185,7 @@ Deno.test("Split View keeps only the newest frame and ignores a foreign activati
   t.frames[0]();
   assertEquals(t.effects, []);
   t.frames[1]();
-  assertEquals(t.effects, ["read", "layout", "handles", "grips"]);
+  assertEquals(t.effects, ["grips", "read", "layout", "handles", "grips"]);
   t.dispose();
   t.activate();
   assertEquals(t.frames.length, 2);

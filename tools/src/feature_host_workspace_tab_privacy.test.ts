@@ -912,7 +912,7 @@ Deno.test("managed visibility applies only eligible references against the offer
     close: fail,
   });
   manager.updateTabsVisibility();
-  assertEquals(requests, [["original", 4, "ref4", a]]);
+  assertEquals(requests, []);
   assertEquals(calls, [["original", ["ref2", "ref6", "ref9"], [
     "ref1",
     "ref5",

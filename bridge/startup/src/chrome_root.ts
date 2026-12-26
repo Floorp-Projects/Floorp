@@ -5,7 +5,7 @@ import { claimTestRunOwnership } from "./test_run_owner.ts";
 import { deferAdditionalChrome } from "./additional_chrome.ts";
 import { launchDevPorts } from "./dev_port_offset.ts";
 
-/** Launch-local dev port resolver (FDH Gate 2 task 2-B): the loader URL
+/** Launch-local dev port resolver: the loader URL
  * of this launch resolves to the port actually served. */
 const launchDevPort = launchDevPorts();
 

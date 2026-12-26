@@ -10,7 +10,10 @@ import {
   type SplitViewWrapper,
 } from "../data/types.js";
 import { applyLayoutAttribute } from "../layout.js";
-import { updateHandles } from "../components/split-view-splitters.js";
+import {
+  hasNativeHorizontalSplitter,
+  updateHandles,
+} from "../components/split-view-splitters.js";
 import { updatePaneDragGrips } from "../components/split-view-pane-drag.js";
 import { getEffectiveSplitViewLayout } from "../utils/effective-layout.js";
 import { resolveLayoutForSplitTabs } from "./session-restore.js";
@@ -91,16 +94,27 @@ export function initSplitViewEvents(
         if (!current()) {
           return;
         }
+        // The outgoing split can clear the new grips later in the TabSelect
+        // cascade. Restore them even when the layout itself is already right.
+        updatePaneDragGrips(logger, panels);
+
         const layout = resolveLayoutForSplitTabs(members);
         const expected = getEffectiveSplitViewLayout(layout, panels.length);
-        if (
-          (tabpanels.getAttribute("split-view-layout") ?? "") ===
-            (expected === "horizontal" ? "" : expected) &&
-          tabpanels.querySelectorAll(
-            ".floorp-split-handle, .floorp-grid-handle",
-          ).length
-        ) {
-          return;
+        const actual = tabpanels.getAttribute("split-view-layout") ?? "";
+        const expectedAttribute = expected === "horizontal" ? "" : expected;
+        if (actual === expectedAttribute) {
+          // A pane selection within the same native horizontal split keeps
+          // the native divider and its width.
+          if (expected === "horizontal" && hasNativeHorizontalSplitter(panels)) {
+            return;
+          }
+          if (
+            tabpanels.querySelectorAll(
+              ".floorp-split-handle, .floorp-grid-handle",
+            ).length
+          ) {
+            return;
+          }
         }
         // Layout updates can dispatch another activation or tear down this
         // manager synchronously. Do not attach handles to its successor.

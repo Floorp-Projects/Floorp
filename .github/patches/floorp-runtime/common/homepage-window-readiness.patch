@@ -1,0 +1,23 @@
+diff --git a/browser/components/preferences/config/home-startup.mjs b/browser/components/preferences/config/home-startup.mjs
+--- a/browser/components/preferences/config/home-startup.mjs
++++ b/browser/components/preferences/config/home-startup.mjs
+@@ -620,7 +620,7 @@
+       let win = /** @type {any} */ (
+         Services.wm.getMostRecentWindow("navigator:browser")
+       );
+-      if (!win) {
++      if (!win?.gBrowser?.tabContainer) {
+         return () => {};
+       }
+       const { tabContainer } = win.gBrowser;
+diff --git a/browser/modules/HomePage.sys.mjs b/browser/modules/HomePage.sys.mjs
+--- a/browser/modules/HomePage.sys.mjs
++++ b/browser/modules/HomePage.sys.mjs
+@@ -172,6 +172,6 @@
+     if (
+-      win &&
++      win?.gBrowser &&
+       win.document.documentElement.getAttribute("windowtype") ===
+         "navigator:browser"
+     ) {
+       tabs = win.gBrowser.visibleTabs.slice(win.gBrowser.pinnedTabCount);

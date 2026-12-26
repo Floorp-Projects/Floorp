@@ -215,43 +215,74 @@ class i18nUtils {
   // A shared accessor for a translation provider (e.g. i18next) registered
   // by the UI bundle so chrome scripts can synchronously obtain translations
   // without racing on module initialization.
-  // One entry per live UI root. Unscoped legacy registration still replaces
-  // the previous unscoped one. Insertion order determines the active provider.
-  private readonly providers = new Map<
-    AbortSignal | undefined,
-    { provider: TranslationProvider }
-  >();
+  // One entry per live UI root. Registrations sharing an AbortSignal replace
+  // each other; independent unscoped registrations form a stack so closing
+  // the newest window restores the previous provider. Insertion order
+  // determines the active provider.
+  private readonly translationProviders: Array<{
+    provider: TranslationProvider;
+    lifetime?: AbortSignal;
+    removeAbortListener?: () => void;
+  }> = [];
 
   public registerTranslationProvider(
     provider: TranslationProvider,
     lifetime?: AbortSignal,
-  ): void {
-    if (lifetime?.aborted) return;
-    const replacing = this.providers.delete(lifetime);
-    if (lifetime && !replacing) {
-      lifetime.addEventListener(
-        "abort",
-        () => this.providers.delete(lifetime),
-        {
-          once: true,
-        },
-      );
+  ): () => void {
+    if (lifetime?.aborted) return () => {};
+    const registration: {
+      provider: TranslationProvider;
+      lifetime?: AbortSignal;
+      removeAbortListener?: () => void;
+    } = { provider, lifetime };
+    let live = true;
+    const remove = () => {
+      if (!live) return;
+      live = false;
+      registration.removeAbortListener?.();
+      const index = this.translationProviders.indexOf(registration);
+      if (index !== -1) this.translationProviders.splice(index, 1);
+    };
+    if (lifetime) {
+      // Reinitialization in the same root supersedes its earlier provider.
+      for (const existing of [...this.translationProviders]) {
+        if (existing.lifetime === lifetime) {
+          const index = this.translationProviders.indexOf(existing);
+          if (index !== -1) this.translationProviders.splice(index, 1);
+          existing.removeAbortListener?.();
+        }
+      }
+      const onAbort = () => remove();
+      lifetime.addEventListener("abort", onAbort, { once: true });
+      registration.removeAbortListener = () =>
+        lifetime.removeEventListener("abort", onAbort);
     }
-    const entry = { provider };
-    this.providers.set(lifetime, entry);
-    provider.isInitializedPromise?.then(() => {
-      if (this.providers.get(lifetime) !== entry) return;
-      Services.obs.notifyObservers(
-        null as unknown as object,
-        "noraneko-i18n-initialized",
-      );
-    }).catch(() => {
-      // Provider readiness and observer delivery are both best effort.
-    });
+    this.translationProviders.push(registration);
+    if (lifetime?.aborted) remove();
+    try {
+      const readiness = provider?.isInitializedPromise;
+      if (typeof readiness?.then === "function") {
+        readiness
+          .then(() => {
+            if (this.translationProviders.includes(registration)) {
+              Services.obs.notifyObservers(
+                null as unknown as object,
+                "noraneko-i18n-initialized",
+              );
+            }
+          })
+          .catch(() => {
+            // Provider readiness and observer delivery are both best effort.
+          });
+      }
+    } catch {
+      // A broken readiness promise should not prevent registration or cleanup.
+    }
+    return remove;
   }
 
   public getTranslationProvider(): TranslationProvider | null {
-    return Array.from(this.providers.values()).at(-1)?.provider ?? null;
+    return this.translationProviders.at(-1)?.provider ?? null;
   }
 
   /**

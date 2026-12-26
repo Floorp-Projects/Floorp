@@ -110,10 +110,93 @@ async function testNativeOwnerClosePreservesArea(): Promise<void> {
   }
 }
 
+async function testEarlyUnloadEventPreservesSharedArea(): Promise<void> {
+  const hadPref = Services.prefs.prefHasUserValue("noraneko.statusbar.enable");
+  const previous = Services.prefs.getBoolPref(
+    "noraneko.statusbar.enable",
+    false,
+  );
+  const originalPlacements = browserWindow.CustomizableUI.getWidgetIdsInArea(
+    area,
+  );
+  const originalFullscreenIndex = originalPlacements.indexOf(
+    "fullscreen-button",
+  );
+  assert(
+    originalFullscreenIndex !== -1,
+    "fullscreen-button starts in the statusbar",
+  );
+  let movedFullscreen = false;
+  let earlyUnload: StatusbarTestWindow | null = null;
+  try {
+    Services.prefs.setBoolPref("noraneko.statusbar.enable", true);
+    browserWindow.CustomizableUI.moveWidgetWithinArea(
+      "fullscreen-button",
+      originalFullscreenIndex === 0 ? 1 : 0,
+    );
+    movedFullscreen = true;
+    const customizedPlacements = browserWindow.CustomizableUI
+      .getWidgetIdsInArea(area);
+
+    earlyUnload = browserWindow.OpenBrowserWindow();
+    await waitFor(
+      () =>
+        !!earlyUnload?.document.getElementById(area)?.querySelector(
+          "#fullscreen-button",
+        ),
+      "early-unload real window toolbar",
+    );
+    const closingToolbar = earlyUnload.document.getElementById(area);
+    assert(
+      closingToolbar?.isConnected,
+      "closing window's toolbar starts connected",
+    );
+
+    // Gecko can dispatch unload while window.closed is still false. The
+    // statusbar teardown must not treat that as permission to destroy the
+    // process-wide CustomizableUI area and its user placements.
+    earlyUnload.dispatchEvent(new Event("unload"));
+    await new Promise((resolve) => browserWindow.setTimeout(resolve, 0));
+
+    assertEquals(
+      closingToolbar.isConnected,
+      false,
+      "early unload runs the closing window's statusbar teardown",
+    );
+    assertToolbarWidgets(browserWindow, "after early unload event");
+    assertEquals(
+      JSON.stringify(browserWindow.CustomizableUI.getWidgetIdsInArea(area)),
+      JSON.stringify(customizedPlacements),
+      "early unload must not destroy customized process-wide placements",
+    );
+  } finally {
+    if (earlyUnload && !earlyUnload.closed) {
+      earlyUnload.close();
+    }
+    if (movedFullscreen) {
+      browserWindow.CustomizableUI.moveWidgetWithinArea(
+        "fullscreen-button",
+        originalFullscreenIndex,
+      );
+    }
+    if (hadPref) {
+      Services.prefs.setBoolPref("noraneko.statusbar.enable", previous);
+    } else {
+      Services.prefs.clearUserPref("noraneko.statusbar.enable");
+    }
+    if (earlyUnload && !earlyUnload.closed) {
+      await waitFor(() => earlyUnload?.closed === true, "early-unload close");
+    }
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("window-lifecycle.test.ts", [{
     name:
       "native window close preserves surviving toolbar widgets and global area",
     fn: testNativeOwnerClosePreservesArea,
+  }, {
+    name: "early unload event preserves shared area and placements",
+    fn: testEarlyUnloadEventPreservesSharedArea,
   }]);
 }

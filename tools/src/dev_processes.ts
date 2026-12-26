@@ -30,12 +30,20 @@ export const DEV_PROCESSES_FILE = path.join(
   "dev-processes.json",
 );
 
+type ListDevProcessesOptions = { unicodeArguments?: boolean };
+
 export async function listDevProcesses(
   pid?: number,
-  signal?: AbortSignal,
+  signalOrOptions?: AbortSignal | ListDevProcessesOptions,
   timeoutMs = 5000,
-  { unicodeArguments = false }: { unicodeArguments?: boolean } = {},
+  options: ListDevProcessesOptions = {},
 ): Promise<DevProcessInfo[]> {
+  const signal = signalOrOptions instanceof AbortSignal
+    ? signalOrOptions
+    : undefined;
+  const { unicodeArguments = false } = signalOrOptions instanceof AbortSignal
+    ? options
+    : signalOrOptions ?? {};
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new TypeError("Invalid process inventory timeout");
   }
@@ -116,7 +124,8 @@ async function captureDevProcesses(
   }
   // An all-process snapshot also handles a requested PID that exited before ps.
   const selector = ["-axww"];
-  // QA profiles may have non-ASCII paths. Keep ps dates stable for PID identity.
+  // Existing dev records use stable C-locale dates. QA can opt into
+  // Unicode argv display on macOS without changing PID identity.
   const psEnv = PLATFORM === "darwin" && unicodeArguments
     ? { LC_ALL: "", LANG: "C", LC_CTYPE: "UTF-8", LC_TIME: "C" }
     : undefined;

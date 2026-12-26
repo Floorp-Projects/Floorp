@@ -405,7 +405,7 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
   // Refuse to relaunch over a live instance: Gecko's profile lock would reject
   // the second browser, and overwriting qa-instance.json here would orphan the
   // real owner's PID so stop could no longer find it.
-  using profileLock = await lockProfile(profile);
+  using _profileLock = await lockProfile(profile);
   try {
     const existing = await readInstance(profile);
     if (typeof existing.pid === "number") {
@@ -611,7 +611,7 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
   requirePosix("stop");
   const profilePath = strOpt(opts, "profile") ?? fail("--profile is required");
   const profile = await Deno.realPath(profilePath);
-  using profileLock = await lockProfile(profile);
+  using _profileLock = await lockProfile(profile);
   const metaPath = `${profile}/qa-instance.json`;
   let meta: InstanceRecord;
   try {

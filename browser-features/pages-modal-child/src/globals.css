@@ -1,12 +1,15 @@
 @import "tailwindcss";
 @plugin "daisyui" {
   themes: lofi --default, business --prefersdark;
+  /* The modal CSP blocks the embedded SVG used for button noise. */
+  exclude: svg;
 }
 
 /* DaisyUIプラグイン */
 @layer base {
   :root {
     --link-text-color: #007aff;
+    --fx-noise: none;
   }
 }
 

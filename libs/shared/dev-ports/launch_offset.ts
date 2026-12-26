@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * Launch-port resolver for the dev port table (FDH Gate 2 task 2-B).
+ * Launch-port resolver for the dev port table.
  *
  * A dev/test launch that runs with a non-zero port offset writes the integer
  * pref `DEV_PORT_OFFSET_PREF` (`nora.dev.port_offset`) into the launch

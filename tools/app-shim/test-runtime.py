@@ -28,7 +28,8 @@ WINDOWS_TERMINATED_EXIT_CODE = 1
 
 
 class Marionette:
-    def __init__(self, port, *, bidi=False):
+    def __init__(self, port, *, bidi=False, max_frame=None):
+        self.max_frame = max_frame
         self.socket = socket.create_connection(("127.0.0.1", port), timeout=5)
         self.socket.settimeout(60)
         self.buffer = b""
@@ -47,9 +48,13 @@ class Marionette:
             if b":" in self.buffer:
                 prefix, body = self.buffer.split(b":", 1)
                 length = int(prefix)
+                if self.max_frame is not None and not 0 < length <= self.max_frame:
+                    raise ValueError("Marionette frame outside size limit")
                 if len(body) >= length:
                     self.buffer = body[length:]
                     return json.loads(body[:length])
+            elif self.max_frame is not None and len(self.buffer) > 9:
+                raise ValueError("Marionette frame header outside size limit")
             packet = self.socket.recv(65536)
             if not packet:
                 raise RuntimeError("Marionette connection closed")
@@ -95,12 +100,14 @@ class Marionette:
 class HostProcess:
     """Keep a LaunchServices helper distinct from the exact test browser it owns."""
 
-    def __init__(self, browser, binary, profile, output, log, launch_services=False, *, bidi=False):
+    def __init__(self, browser, binary, profile, output, log, launch_services=False, *, bidi=False, env=None, open_blank=True):
         self.profile = profile
         self.command = [str(binary), "--no-remote", "--profile", str(profile),
-                        "--marionette", "--remote-allow-system-access", "about:blank"]
+                        "--marionette", "--remote-allow-system-access"]
         if bidi:
-            self.command[-1:-1] = ["--remote-debugging-port", "0"]
+            self.command.extend(["--remote-debugging-port", "0"])
+        if open_blank:
+            self.command.append("about:blank")
         self.launch_services = launch_services
         self.pid = None
         self.identity = None
@@ -120,7 +127,7 @@ class HostProcess:
                        "--env", "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1", "--args",
                        *self.command[1:]]
         self.process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
-            env={**os.environ, "MOZ_CRASHREPORTER_DISABLE": "1",
+            env={**(os.environ if env is None else env), "MOZ_CRASHREPORTER_DISABLE": "1",
                  "MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"})
         if not launch_services:
             self.pid = self.process.pid

@@ -12,6 +12,23 @@ import { WORKSPACE_TAB_ATTRIBUTION_ID } from "../utils/workspaces-static-names.t
 import type { WorkspacesService } from "../workspacesService.ts";
 import { waitFor, withWindows } from "./workspace-last-tab-test-utils.ts";
 
+async function expectArchivePartialFailure(
+  promise: Promise<unknown>,
+  message: string,
+): Promise<void> {
+  let error: unknown;
+  try {
+    await promise;
+  } catch (caught) {
+    error = caught;
+  }
+  assert(
+    typeof error === "object" && error !== null &&
+      (error as Error).message === "archive-restore-partial-failure",
+    message,
+  );
+}
+
 function history(tab: XULElement) {
   const state = JSON.parse(globalThis.SessionStore.getTabState(tab)) as {
     entries: { url: string }[];
@@ -210,9 +227,8 @@ async function roundTrip(managed = false) {
           },
         });
         try {
-          assertEquals(
-            await api.restoreArchivedWorkspace(id),
-            null,
+          await expectArchivePartialFailure(
+            api.restoreArchivedWorkspace(id),
             "partial restoration reports failure",
           );
         } finally {
@@ -225,12 +241,7 @@ async function roundTrip(managed = false) {
           "interrupted restore keeps the entire archive",
         );
         const partial = browser.tabs.filter((tab) => tab !== fallback);
-        assertEquals(partial.length, 1, "partial work is retained");
-        assertEquals(
-          globalThis.SessionStore.getCustomTabValue(partial[0], marker),
-          "0",
-          "first restored tab is intact",
-        );
+        assertEquals(partial.length, 0, "partial work is rolled back");
 
         // TabOpen listeners can claim the newly created target before
         // SessionStore replaces its custom values. The retry must keep
@@ -423,7 +434,8 @@ async function roundTrip(managed = false) {
         restoredBrowser.goBack();
         await loaded(members[0], start, "back navigation");
         assert(
-          fallback.isConnected && partial[0].isConnected,
+          fallback.isConnected && claimed[0].isConnected &&
+            navigating[0].isConnected,
           "retry leaves other tabs intact",
         );
         assert(

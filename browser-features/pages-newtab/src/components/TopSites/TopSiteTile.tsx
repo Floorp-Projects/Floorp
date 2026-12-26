@@ -2,6 +2,11 @@ import type { MouseEvent } from "react";
 import { PinIcon } from "lucide-react";
 import type { PinnedSite, TopSite } from "./index.tsx";
 
+declare const Services: { env: { get(name: string): string } } | undefined;
+
+const allowRemoteFavicon = typeof Services === "undefined" ||
+  Services.env.get("MOZ_DISABLE_NONLOCAL_CONNECTIONS") !== "1";
+
 const TRUNCATE_TITLE_MAX = 18;
 function truncateTopSiteTitle(
   title: string | undefined,
@@ -27,9 +32,11 @@ export function TopSiteTile(
   const isPinnedSite = isPinned;
   const faviconUrl = (site as TopSite).favicon ||
     (site as TopSite).smallFavicon ||
-    `https://www.google.com/s2/favicons?domain=${
-      new URL(site.url).hostname
-    }&sz=64`;
+    (allowRemoteFavicon
+      ? `https://www.google.com/s2/favicons?domain=${
+        new URL(site.url).hostname
+      }&sz=64`
+      : undefined);
 
   return (
     <a

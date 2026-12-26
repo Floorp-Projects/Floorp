@@ -49,6 +49,7 @@ async function fixture(fault?: string) {
     export const initSplitViewEvents=()=>{};
     export const initActivePaneTracker=()=>{};
     export const initSessionRestore=()=>state.fail("session");
+    export const initOpenTabsPickerEscape=()=>{};
     export const initPaneDrag=()=>add("drag");
     export const destroyPaneDrag=()=>remove("drag");
     export const initTabDrop=()=>add("drop");

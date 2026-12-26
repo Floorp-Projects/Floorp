@@ -16,8 +16,8 @@ const logger = new Logger("dev-env");
 export type DevEnvProfileOptions = {
   allowBrowserHttpLoader?: boolean;
   /**
-   * Dev/test port offset of the launch that owns this profile (FDH Gate 2
-   * task 2-B). When > 0 the profile gets `nora.dev.port_offset` for the
+   * Dev/test port offset of the launch that owns this profile.
+   * When > 0 the profile gets `nora.dev.port_offset` for the
    * browser-side port resolver and `marionette.port` = browserRemote + offset
    * so Marionette cannot overlap between concurrent worktrees. When 0
    * (default/absent) the user.js keeps the pre-offset port behavior for the

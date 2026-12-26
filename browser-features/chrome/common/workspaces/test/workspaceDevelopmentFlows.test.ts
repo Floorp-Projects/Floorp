@@ -181,65 +181,94 @@ export async function runAllTests(): Promise<void> {
             "real workspace tab context menu is present",
           );
           const count = win.gBrowser.tabs.length;
-          await withMenuCleanup(async () => {
-            root.openPopup(moving, "after_start", 0, 0, true, false);
-            await waitFor(
-              () => root.state === "open",
-              "native tab context menu opens",
-            );
-            assertEquals(
-              win.TabContextMenu.contextTab,
-              moving,
-              "native context menu selects the intended tab",
-            );
-            popup.openPopup(menu, "end_before", 0, 0, false, false);
-            await waitFor(
-              () => popup.state === "open",
-              "workspace submenu opens through popupshowing",
-            );
-            const key = `floorp.workspaces.tab.target.${encodeURIComponent(b)}`;
-            const item = Array.from(popup.children).find((child) =>
-              child.getAttribute("data-floorp-context-menu-key") === key
-            );
-            assert(item, "submenu contains the target workspace command");
-            popup.activateItem(item);
-            await waitFor(
-              () => moving.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === b,
-              "native menu command moves the tab",
-            );
-            assertEquals(
-              funcs.getSelectedWorkspaceID(),
-              a,
-              "moving preserves the current workspace",
-            );
-            assertEquals(
-              win.gBrowser.selectedTab,
-              fallback,
-              "remaining A tab becomes selected",
-            );
-            assert(
-              moving.hasAttribute("hidden"),
-              "moved B tab is hidden while A is active",
-            );
-            funcs.changeWorkspace(b);
-            await settle();
-            assert(
-              !moving.hasAttribute("hidden"),
-              "moved tab becomes visible in B",
-            );
-            assertEquals(
-              win.gBrowser.tabs.length,
-              count,
-              "menu movement preserves the native tab count",
-            );
-          }, async () => {
-            popup.hidePopup();
-            root.hidePopup();
-            await waitFor(
-              () => popup.state === "closed" && root.state === "closed",
-              "both native menus close",
-            );
-          });
+          // The Cocoa menu owns its submenus outside XUL. Drive this DOM
+          // popupshowing/activateItem test with Gecko's XUL popup backend.
+          const nativePref = "widget.macos.native-context-menus";
+          const mac = Services.appinfo.OS === "Darwin";
+          const prefs = [nativePref, "widget.macos.native-anchored-menus"].map(
+            (name) => ({
+              name,
+              hadPref: Services.prefs.prefHasUserValue(name),
+              previous: Services.prefs.getBoolPref(name, true),
+            }),
+          );
+          try {
+            if (mac) {
+              for (const { name } of prefs) {
+                Services.prefs.setBoolPref(name, false);
+              }
+            }
+            await withMenuCleanup(async () => {
+              root.openPopup(moving, "after_start", 0, 0, true, false);
+              await waitFor(
+                () => root.state === "open",
+                "native tab context menu opens",
+              );
+              assertEquals(
+                win.TabContextMenu.contextTab,
+                moving,
+                "native context menu selects the intended tab",
+              );
+              // Ask the owning menu to open its child. Opening a standalone
+              // popup can dismiss the root and clear TabContextMenu.contextTab.
+              (menu as typeof menu & { open: boolean }).open = true;
+              await waitFor(
+                () => popup.state === "open",
+                "workspace submenu opens through popupshowing",
+              );
+              const key = `floorp.workspaces.tab.target.${
+                encodeURIComponent(b)
+              }`;
+              const item = Array.from(popup.children).find((child) =>
+                child.getAttribute("data-floorp-context-menu-key") === key
+              );
+              assert(item, "submenu contains the target workspace command");
+              popup.activateItem(item);
+              await waitFor(
+                () => moving.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === b,
+                "native menu command moves the tab",
+              );
+              assertEquals(
+                funcs.getSelectedWorkspaceID(),
+                a,
+                "moving preserves the current workspace",
+              );
+              assertEquals(
+                win.gBrowser.selectedTab,
+                fallback,
+                "remaining A tab becomes selected",
+              );
+              assert(
+                moving.hasAttribute("hidden"),
+                "moved B tab is hidden while A is active",
+              );
+              funcs.changeWorkspace(b);
+              await settle();
+              assert(
+                !moving.hasAttribute("hidden"),
+                "moved tab becomes visible in B",
+              );
+              assertEquals(
+                win.gBrowser.tabs.length,
+                count,
+                "menu movement preserves the native tab count",
+              );
+            }, async () => {
+              popup.hidePopup();
+              root.hidePopup();
+              await waitFor(
+                () => popup.state === "closed" && root.state === "closed",
+                "both native menus close",
+              );
+            });
+          } finally {
+            if (mac) {
+              for (const { name, hadPref, previous } of prefs) {
+                if (hadPref) Services.prefs.setBoolPref(name, previous);
+                else Services.prefs.clearUserPref(name);
+              }
+            }
+          }
         }),
     },
   ]);

@@ -6,9 +6,8 @@ import { DownloadBarManager } from "./downloadbar-manager";
 
 export let manager: DownloadBarManager;
 
-// THIS CANNOT BE HOT RELOADED
 export function init() {
-  // No hot context. Dispose the view and its subscriptions on unload.
+  // Use the window lifetime without registering a hot context.
   createRootHMR(() => {
     manager = new DownloadBarManager();
 

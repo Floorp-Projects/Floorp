@@ -46,3 +46,11 @@ export function shouldShowReleaseNotesChoice(
 ): boolean {
   return audience === "existing" && !confirmed && !promptShown;
 }
+
+export function releaseNotesUrl(
+  channel: string,
+  version: string,
+): string | null {
+  if (channel === "daylight" || channel === "starlight") return null;
+  return `https://blog.floorp.app/release/${version}`;
+}

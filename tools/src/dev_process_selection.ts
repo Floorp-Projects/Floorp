@@ -24,6 +24,24 @@ export function matchesDevIdentity(
     process.commandLine === identity.commandLine;
 }
 
+/**
+ * Did `child` start at or after `parent`? Windows and macOS give ISO or
+ * ps `lstart` times; Linux gives `<boot-id>:<start-ticks>`, compared
+ * numerically within one boot. Anything else is not comparable: false.
+ */
+export function startedNoEarlier(child: string, parent: string): boolean {
+  const ticks = /^(.+):(\d+)$/;
+  const c = ticks.exec(child);
+  const p = ticks.exec(parent);
+  if (c && p && !/^\d{4}-/.test(child)) {
+    return c[1] === p[1] && Number(c[2]) >= Number(p[2]);
+  }
+  const a = Date.parse(child);
+  const b = Date.parse(parent);
+  if (Number.isFinite(a) && Number.isFinite(b)) return a >= b;
+  return false;
+}
+
 /** Windows CRT quoting; Unix quoting when present in a supplied command line. */
 export function splitDevCommandLine(
   command: string,

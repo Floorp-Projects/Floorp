@@ -142,6 +142,15 @@ export class WorkspacesTabManager {
       selected = this.dataManagerCtx.getDefaultWorkspaceID();
       requireSession();
     }
+    const startupSelectedTab = globalThis.gBrowser.selectedTab;
+    if (
+      startupSelectedTab &&
+      !startupSelectedTab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) &&
+      !this.assignMissingWorkspaceMembership(startupSelectedTab, selected)
+    ) {
+      throw new Error("Workspaces startup could not preserve the selected tab");
+    }
+    requireSession();
     this.dataManagerCtx.setCurrentWorkspaceID(selected);
     requireSession();
     this.active = true;
@@ -157,6 +166,11 @@ export class WorkspacesTabManager {
     this.bindTabListener(
       () => globalThis.addEventListener("TabOpen", this.boundHandleTabOpen),
       () => globalThis.removeEventListener("TabOpen", this.boundHandleTabOpen),
+    );
+    requireSession();
+    this.bindTabListener(
+      () => globalThis.addEventListener("TabShow", this.handleTabShow),
+      () => globalThis.removeEventListener("TabShow", this.handleTabShow),
     );
     requireSession();
     if (this.session) {
@@ -691,6 +705,60 @@ export class WorkspacesTabManager {
     return true;
   }
 
+  // Hidden restored tabs can be revealed before Workspaces has assigned
+  // membership. Core owns that first write when a session is active; legacy
+  // windows use the direct attribute path. Invalid existing metadata is never
+  // overwritten here.
+  private assignMissingWorkspaceMembership(
+    tab: XULElement,
+    workspaceId: TWorkspaceID,
+  ): boolean {
+    if (tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) return false;
+    if (!this.session) {
+      this.setWorkspaceIdToAttribute(tab, workspaceId);
+      return tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === workspaceId;
+    }
+    try {
+      const view = this.session.observe();
+      const tabs = Array.from(globalThis.gBrowser.tabs);
+      const index = tabs.indexOf(tab);
+      const row = view.tabs[index];
+      if (
+        !row || tabs.length !== view.tabs.length ||
+        row.membership !== null ||
+        !this.dataManagerCtx.isWorkspaceID(workspaceId)
+      ) return false;
+      return !!this.session.assignMissingMember(
+        view.cursor,
+        index,
+        row.ref,
+        workspaceId,
+      ) && tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === workspaceId;
+    } catch {
+      return false;
+    }
+  }
+
+  private handleTabShow = (event: Event) => {
+    const tab = event.target as XULElement;
+    if (!enabled() || tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) {
+      return;
+    }
+    if (this.ownsTabVisibility()) {
+      this.assignMissingWorkspaceMembership(
+        tab,
+        this.dataManagerCtx.getSelectedWorkspaceID(),
+      );
+    }
+
+    // Firefox has revealed the tab. Clear workspace visibility overrides on
+    // its containers so native group and split visibility can apply.
+    tab.closest<HTMLElement>("tab-group")?.style.removeProperty("display");
+    tab.closest<HTMLElement>("tab-split-view-wrapper")?.style.removeProperty(
+      "display",
+    );
+  };
+
   public updateTabsVisibility() {
     const epoch = this.session?.restoreEpoch;
     if (!this.ownsTabVisibility()) return;
@@ -730,7 +798,7 @@ export class WorkspacesTabManager {
         let view = observation ?? this.session.observe();
         let assigned = false;
         for (const [index, row] of view.tabs.entries()) {
-          if (!row.mutable || row.membership !== null) continue;
+          if (!row.mutable || row.membership !== null || row.hidden) continue;
           if (
             !this.dataManagerCtx.isWorkspaceID(currentWorkspaceId) ||
             !currentWorkspace()
@@ -826,6 +894,7 @@ export class WorkspacesTabManager {
           tab.hasAttribute("closing") || globalThis.gBrowser.tabs[index] !== tab
         ) continue;
         if (tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) continue;
+        if (tab.hasAttribute("hidden")) continue;
         this.setWorkspaceIdToAttribute(tab, currentWorkspaceId);
       }
 
@@ -1045,6 +1114,23 @@ export class WorkspacesTabManager {
     return !this.hasMixedSplit(workspaceId) &&
       (this.dataManagerCtx.getSelectedWorkspaceID() !== workspaceId ||
         this.deletionDestination(workspaceId, fallbackWorkspaceId) !== null);
+  }
+
+  /**
+   * Runs `fn` with the workspace-empty tab-close logic suppressed.
+   *
+   * Closing the last tab of the current workspace normally creates a
+   * replacement tab or closes the window. Restore and cleanup paths remove tabs
+   * in bulk and must not trigger that.
+   */
+  public runWithTabCloseSuppressed<T>(fn: () => T): T {
+    const wasSuppressing = this.suppressTabCloseHandling;
+    this.suppressTabCloseHandling = true;
+    try {
+      return fn();
+    } finally {
+      this.suppressTabCloseHandling = wasSuppressing;
+    }
   }
 
   /**
@@ -1768,7 +1854,10 @@ export class WorkspacesTabManager {
       >
     ) {
       if (!tab) continue;
-      if (!tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) {
+      if (
+        !tab.hasAttribute("hidden") &&
+        !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+      ) {
         return tab;
       }
     }

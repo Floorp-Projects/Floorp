@@ -17,11 +17,11 @@ The claim is protection against other users/ACEs, not isolation from processes w
 On Windows with CMake and MSVC available:
 
 ```powershell
-cmake -S native/windows-profile-token -B _dist/fdh/windows-profile-native-build -A x64
-cmake --build _dist/fdh/windows-profile-native-build --config Debug
-ctest --test-dir _dist/fdh/windows-profile-native-build -C Debug -V --output-on-failure
-cmake --build _dist/fdh/windows-profile-native-build --config Release
-ctest --test-dir _dist/fdh/windows-profile-native-build -C Release -V --output-on-failure
+cmake -S native/windows-profile-token -B _dist/windows-profile-native-build -A x64
+cmake --build _dist/windows-profile-native-build --config Debug
+ctest --test-dir _dist/windows-profile-native-build -C Debug -V --output-on-failure
+cmake --build _dist/windows-profile-native-build --config Release
+ctest --test-dir _dist/windows-profile-native-build -C Release -V --output-on-failure
 ```
 
 The fixtures operate only on synthetic files in a newly created temporary tree. They use real kernel junction, hardlink, ACL, file-ID and sharing operations; they are not Gecko API mocks. The separate built-module tests verify only capability routing and lifecycle behavior.
@@ -36,7 +36,7 @@ Regenerate the common Runtime patch from the canonical source against an isolate
 
 ```sh
 deno run --allow-read --allow-write native/windows-profile-token/generate-runtime-patch.ts --source-root /absolute/pinned-runtime
-deno test --allow-read tools/src/fdh_windows_profile_token_patch.test.ts
+deno test --allow-read tools/src/windows_profile_token_patch.test.ts
 ```
 
 The generator checks the pinned upstream build-file blob before writing the fixed common-patch output. It never edits the Runtime input. Apply the patch **before mach build** in the Runtime producer. Applying it after prebuilt artifact download, successful source patch application, standalone CTest, and fake-Gecko tests do **not** prove that xul contains the component. A fresh compiled Runtime with bound patch/provenance and an actual owned dev/test browser publication/ACL/cleanup run remain mandatory before native browser qualification or shipping claims.

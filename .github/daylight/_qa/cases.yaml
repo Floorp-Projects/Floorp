@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: MPL-2.0
+area: daylight
+items:
+  - id: update-route
+    spec: .github/patches/floorp-runtime/daylight/daylight-route.patch
+    purpose: Only the installed Daylight product and its native ABI select the Daylight update endpoint.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: device
+    fixture: fresh
+    steps:
+      - Use a disposable OS snapshot, isolated home and fresh product profiles. Test both Intel and Apple Silicon for the universal app, and Linux ARM64 when shipping that target.
+      - Record the exact product SHA, BuildID, CPU and updater trust pins. Install a separately verified Stable baseline and the signature-verifying Daylight candidate. Keep all traffic on a recording test network with an empty response.
+      - Start each product and request an update check. Record the original URL before any test responder overrides it. Repeat with the Daylight formatter in a test harness given an unsupported ABI and a non-Daylight channel.
+    expect:
+      criterion: Daylight requests exactly https://updates.floorp.app/browser/daylight/{OS}/{ABI}/update.xml using Linux/x86_64, Linux/aarch64, WINNT/x86_64, Darwin/x86_64 or Darwin/aarch64 as applicable. No fallback request is made for invalid inputs. Empty XML offers nothing. Stable retains its original URL.
+    observation: Attach the per-product network trace, selected ABI, formatter errors, update UI, BuildIDs and before/after profile and settings hashes. Missing platform evidence blocks that target.
+    cleanup: Discard the isolated network and snapshot. Never write to the live feeds.
+  - id: signed-full-update
+    spec: .github/daylight/README.md
+    purpose: Verify acceptance with the real Daylight updater and rejection of foreign, stale and modified packages.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: device
+    fixture: fresh
+    steps:
+      - In a disposable snapshot install signed Daylight N with verified updates enabled and a separate Stable baseline. Use both Intel and Apple Silicon for Mac. Record the install hashes, registrations, product versions and a profile marker for each.
+      - On an isolated responder offer a valid Daylight N+1 full MAR from the final OS-signed bytes using the exact feed metadata. Check, apply and restart once. Compare the new product and the marker with the expected values.
+      - Restore N before each negative case. Offer the same sequence, an older sequence and a mismatched sequence in turn. Check that stale offers are suppressed and mismatched metadata is refused before invoking an updater.
+      - Independently present a foreign Stable MAR, a Starlight MAR and a tampered Daylight MAR to the native Daylight updater on separate restored copies. Capture native status before allowing any restart. Never execute an unverified candidate.
+      - On Linux x64 only, use separate restored N snapshots with update-settings.ini absent and with a foreign channel. Offer the same verified N+1 input as the positive control in isolation. Require UPDATE_SETTINGS_FILE_CHANNEL before installation or replacement launch. Record the channel state (absent or foreign), updater status, distinct logs, process events and unchanged hashes of installed binaries and the profile marker. Do not include the intentionally varied settings file in the binary digest.
+      - Present the Daylight MAR to the disposable Stable copy, then retry the valid Daylight update on a restored N installation.
+      - On Linux x64 compare the valid control, both settings failures and the valid retry. Match their artifact ID, verified N+1 MAR SHA-256, initial binary SHA-256 and original profile marker SHA-256. Keep a distinct native log for each. From process events record replacement_launched as a Boolean and replacement_launches as an integer. Require zero replacements on both failures and exactly one on each success with channel floorp-daylight. Require the same updated binaries on both successes and unchanged profile marker on all four runs.
+    expect:
+      criterion: Valid N+1 updates exactly once and preserves the profile. Every negative case leaves the original binaries and product registrations intact, with no launch of replacement code. Foreign or modified bytes fail native verification. Stable never accepts Daylight. The final valid retry succeeds.
+    observation: Save artifact IDs and SHA-256, MAR channel, sequence, signing fingerprint, native status, updater log, process events, before/after BuildIDs, profile marker and binary hashes for every case. Missing signed inputs mean blocked.
+    cleanup: Destroy all snapshots and the test responder. No production profile, update metadata or release is changed.
+  - id: elevated-channel
+    spec: .github/patches/floorp-runtime/daylight/snapshot.patch
+    purpose: The Windows updater stops before elevated installation if it cannot read exactly the Daylight channel.
+    modes: [pr]
+    targets: [windows-x64]
+    exclusions:
+      linux-x64: No Windows elevation path.
+      macos-arm64: Uses the Mac helper and embedded channel framework.
+    required: true
+    automation: device
+    fixture: fresh
+    steps:
+      - In a disposable Windows VM install the verified Daylight N package under Program Files. With valid settings confirm a signed N+1 update can complete through the elevation path. Restore the VM.
+      - With the same valid MAR repeat from separate snapshots after removing update-settings.ini, omitting ACCEPTED_MAR_CHANNEL_IDS, setting an empty value, setting floorp and setting floorp-daylight,floorp.
+      - For each run record the status file, child process trace and destination tree hash before and after attempting to apply the update as the standard user.
+    expect:
+      criterion: All five invalid settings cases return UPDATE_SETTINGS_FILE_CHANNEL without delegating an empty channel to an elevated updater. No replacement binary starts, no installation files change and Stable remains untouched. The positive control updates successfully.
+    observation: Attach the exact settings fixture, updater status and log, process trace, original and final hashes and BuildID for each VM.
+    cleanup: Revert the VM and delete test snapshots. Never edit a real installation.
+  - id: full-mar-package
+    spec: .github/daylight/full_mar.py
+    purpose: Build unsigned private signer inputs only from matching final products and stop before distribution.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: device
+    fixture: fresh
+    steps:
+      - Use an isolated qualification run without publishing credentials. Record one protected commit, sequence, the Linux build, the verified Windows installer and the notarized universal DMG. Require successful first attempts. Check the Windows signer fingerprint and timestamp, and Gatekeeper, team and stapling on both Mac CPUs.
+      - Start with a same-revision control using a disposable checkout without signed-receipts.json. Retain the original seven negative checks for that control.
+      - Run the Daylight Python suite without credentials and compare candidate.json to all four original ID and digest pairs. Replay one altered input at a time for the product SHA, run ID, archive ID, sequence, Linux tool origin, expiry and attempt. Require rejection before signing or MAR generation. Verify both signing jobs and collection share the protected workflow revision recorded in commit. Match product.product_commit to the single protected product commit of all three builds.
+      - Separately replay the reviewed signed-receipts.json case across protected revisions. Independently match both signer revisions, run IDs, installer and Mac tree IDs and digests, candidate.json SHA-256 and all signing file blobs and modes. Require receipt_match to be matched. Alter the signer revision, Mac tree digest, signing helper mode and candidate hash separately, then remove one receipt. Require no-handoff before packaging in each replay. Keep separate logs for signer_revision, tree_digest, helper_mode, candidate_digest and missing_receipt. Restore the reviewed file before collecting the approved candidate.
+      - For an approved artifact retention window run daylight-candidate.yml target mar with the three exact installer IDs and SHA-256 digests. Independently compare companion archive origins to the Linux and Mac runs and compare the extracted app to the mounted DMG.
+      - Inventory the output ZIP. Hash each installer and compare to its input. Inspect all three full MAR product blocks and indexes with the pinned mar tool. Extract and compare update files to Linux, Windows core and the signed app including the injected Floorp files and cleanup list.
+      - Compare candidate-metadata.json to the three source runs, actual BuildIDs, Floorp SHA, channel, identical machineVersion and requested sequence. Before private signing check that no update URL, release asset or feed offers any unsigned MAR and that the native updater refuses it.
+      - Replay collection and packaging on disposable copies with a wrong digest, different commit, mismatched companion run, missing platform, changed sequence, mixed machineVersion and foreign MAR header separately. Check that no candidate is handed off.
+    expect:
+      criterion: Exactly three matching installers, three unsigned MAR1 files with zero signatures, one floorp-daylight product block each and version 163.0, and one matching metadata file. All seven negative runs stop before handoff. No unsigned update is accepted or served. A missing approval for retention blocks this test.
+    observation: Attach per-file hashes, archive inventory, product blocks, source run and artifact IDs, extracted file comparisons, metadata, signing and verification logs, negative results, release and feed snapshots. Verify the private signer input before requesting any signature.
+    cleanup: Destroy disposable trees, keep evidence privately and allow temporary artifacts to expire. Never publish test assets or update XML.
+  - id: macos-channel
+    spec: .github/patches/floorp-runtime/daylight/snapshot.patch
+    purpose: Reject absent or foreign embedded Mac channel data on both native architectures without relying on Windows settings.
+    modes: [pr]
+    targets: [macos-arm64]
+    exclusions:
+      windows-x64: Uses update-settings.ini and the Windows elevation case.
+      linux-x64: Does not use UpdateSettings.framework or the Mac pending-channel path.
+    required: true
+    automation: device
+    fixture: fresh
+    steps:
+      - Use disposable Apple Silicon and Intel machines. Verify the universal product signatures, helper identifiers and both updater trust anchors. Record the channel from each UpdateSettings.framework slice and the updater diagnostic on the unmodified app.
+      - Run the matching compiled validation harness for each CPU with controlled framework return values and pending-channel inputs at the launchchild boundary. Exercise absent framework data, nil, null UTF-8, empty string, floorp, floorp-starlight and a multiple-ID list separately. Do not patch an installed signed bundle.
+      - Exercise each input with a valid Daylight full MAR and record the native PopulategMARStrings result, process events and destination hashes. Repeat with exactly floorp-daylight as the positive control for both framework and pending-channel paths.
+      - On the real signed product verify that the correct update completes on both CPUs. A loader or signature rejection alone cannot establish channel rejection.
+    expect:
+      criterion: Each invalid channel fails closed with UPDATE_SETTINGS_FILE_CHANNEL at the updater validation boundary or an explicitly observed earlier channel rejection. No crash, fallback to Stable, replacement or launch occurs. Only floorp-daylight succeeds on both CPUs.
+    observation: Attach per-CPU framework diagnostic, harness revision, pending and effective channel, status and process trace, app hashes and before/after BuildIDs. Record blocked when a harness or either CPU is missing.
+    cleanup: Remove the disposable copies and harness. Retain no modified product, production credentials or test feed.
+  - id: product-isolation
+    spec: .github/daylight/README.md
+    purpose: Prove the manual routing and final installs preserve Stable before any Daylight publication.
+    modes: [pr]
+    targets: [linux-x64, windows-x64, macos-arm64]
+    exclusions: {}
+    required: true
+    automation: device
+    fixture: fresh
+    steps:
+      - In a disposable checkout run test_fortnight.py with mocked GitHub responses. Observe no write before 336 hours, for manual checks, during Stable builds or after a draft changes. At the boundary require one prerelease PATCH with make_latest false and no second write on replay. Record the mocked calls without contacting production.
+      - Confirm default check mode skips both signers and retention. In a credential-free harness replay an invalid actor, unprotected ref, rerun, queued Stable release, foreign artifact, wrong ZIP hash and an embedded Apple profile Confirm no signing submission.
+      - Inspect the qualified native product for optimization, signature verification, Daylight-only route and two pinned public certificates. Check both universal slices, signed browser entitlements and helper trust, or the signed Windows installer, updater and executable. Confirm no update-disabling policy.
+      - On a disposable GitHub-hosted Mac verify the Daylight temporary keychain is the sole user search entry before import. Require Developer ID signing of ChannelPrefs and the final app, then verify keychain deletion on success and simulated signing failure. A self-hosted fixture must stop before creating a keychain. Record outcomes without secret values.
+      - On both Macs check the mounted app has no provisioning profile, application identifier entitlement or managed browser passkey entitlement. Inject each forbidden key separately in a test signature and require rejection. Verify no Apple platform passkey prompt, test password login and registration and sign-in with a USB security key on disposable accounts. Record results separately.
+      - On each CPU use a disposable HTTPS relying party, separate test accounts and an external USB authenticator. Verify password login after restart. Request cross-platform WebAuthn registration with a fresh challenge, then sign in with a second challenge and the registered credential. Require server verification of both responses. Request a platform-only credential separately and confirm no Apple platform passkey prompt.
+      - For Windows compare every input and signed file before repacking. Preserve existing signed binaries byte for byte. In disposable copies remove a nested DLL signature, replace a vendor DLL and add an unexpected file separately. Require rejection before installer signing. Check every installed and extracted EXE and DLL with Authenticode, and compare installed browser and updater hashes to the verified installer.
+      - Install Daylight beside Stable in a disposable snapshot. Launch both simultaneously with default profiles, set distinct markers and restart. Record profile and cache roots, OS identity and shortcuts or bundle identifiers, and Linux D-Bus ownership.
+      - Uninstall Daylight only. Relaunch Stable and check registrations, settings, original update endpoint and user marker. Restore the snapshot for a reversed install order and repeat.
+    expect:
+      criterion: No rejected dispatch submits a signing request. All three invalid payloads stop before repacking. Every installed Windows binary has a valid signature and both required hashes match. Password login, USB registration and USB sign-in must each succeed on Intel and Apple Silicon. A missing Apple prompt alone is insufficient. Both products launch independently without shared profile or cache writes. OS registrations remain distinct and removing Daylight does not change Stable or redirect updates.
+    observation: Record CPU, OS, BuildID, redacted request options, server verdicts for each authentication flow and prompt behavior without credentials or challenge values. Record workflow decisions, certificate hashes, effective configuration, registration and directory comparisons and before/after Stable launch evidence for every platform.
+    cleanup: Discard every test account and snapshot. Leave the real Stable installation and feeds alone.
+  - id: scheduled-delivery
+    spec: .github/daylight/README.md
+    purpose: Verify that scheduled Daylight publication requires a fresh approved candidate and preserves Stable.
+    modes: [pr]
+    targets: [linux-x64]
+    exclusions:
+      windows-x64: The release controller runs on Ubuntu and consumes the verified Windows installer.
+      macos-arm64: The release controller runs on Ubuntu and consumes the notarized universal DMG.
+    required: true
+    automation: device
+    fixture: fresh
+    steps:
+      - In an offline Ubuntu snapshot use the Python cycle and fortnight suites, a simulated clock and recording GitHub API fixtures. Seed an immutable Daylight release and a separate Stable Latest with asset hashes. Deny live network and signing access.
+      - Exercise manual dispatch and scheduling one second early. At exactly 336 hours schedule once, fail that reserved build and repeat the schedule. Count reservations and signature submissions separately.
+      - Restore the eligible snapshot. Simulate a busy Stable job, a repeated producer attempt, a changed installer, no receipt and a wrong MAR signature separately. Check that no release is created or patched.
+      - With the approved fixture simulate upload interruption after one file. Resume and verify all six downloads. Repeat the publication check after the successful PATCH and inspect tag, immutable state, Stable assets and feed hashes.
+    expect:
+      criterion: Manual and early runs are read-only. One eligible reservation, no rebuild after failure, no publication for busy, replayed, altered, missing or invalid inputs. Resume adds five files without replacement and publishes one immutable non-Latest Daylight prerelease. Stable and feeds are unchanged.
+    observation: Record source_head for every stage against the planned SHA, reservations, rebuilds, uploads, replacements, patches, downloads, assets and latest_changes as integer counts in the applicable logs. Compare the independent clock, recorded API calls, file digests, before and after release inventory, and distinct logs per stage. Exclude any live authorization values.
+    cleanup: Destroy the offline snapshot and all simulated drafts.

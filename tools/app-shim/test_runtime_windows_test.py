@@ -9,7 +9,7 @@ any OS.
 """
 
 import importlib.util
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import signal
 import subprocess
 import unittest
@@ -25,13 +25,24 @@ BROWSER_PID = 4200
 START = "2026-11-07T06:00:00.0000000Z"
 
 
+class LaunchTest(unittest.TestCase):
+    @patch("subprocess.Popen")
+    def test_default_and_product_arguments(self, spawn):
+        for bidi in (False, True):
+            for options, urls in (({}, ["about:blank"]), ({"open_blank": False}, [])):
+                runtime.HostProcess("floorp", "floorp", "profile", ".", None, bidi=bidi, **options)
+                self.assertEqual(spawn.call_args.args[0], [
+                    "floorp", "--no-remote", "--profile", "profile", "--marionette",
+                    "--remote-allow-system-access", *(["--remote-debugging-port", "0"] if bidi else []), *urls])
+
+
 class WindowsHostProcessTests(unittest.TestCase):
     def setUp(self):
         windows = patch.object(runtime, "IS_WINDOWS", True)
         windows.start()
         self.addCleanup(windows.stop)
-        self.profile = Path("C:/Temp/private unique/profile")
-        self.binary = Path("C:/Floorp QA/floorp.exe")
+        self.profile = PureWindowsPath("C:/Temp/private unique/profile")
+        self.binary = PureWindowsPath("C:/Floorp QA/floorp.exe")
         with patch.object(runtime.subprocess, "Popen") as launch:
             launch.return_value = Mock(pid=LAUNCHER_PID)
             self.host = runtime.HostProcess(self.binary, self.binary, self.profile,

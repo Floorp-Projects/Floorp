@@ -1,4 +1,4 @@
-# Packaged browser QA runner
+# Local packaged browser tests
 
 This opt-in runner loads scoped browser tests from packaged `chrome:` resources
 after the normal production core initializes. It uses the existing host collector,
@@ -9,16 +9,9 @@ The normal production Vite configuration does not import this configuration.
 Compiling startup with `MODE=production` removes the QA entry entirely. A QA
 artifact must be kept separate from a release artifact.
 
-## Build a QA package through the normal pipeline
+## Build a local test package
 
-The package workflow's manual `packaged_qa_modules` input accepts a nonempty JSON
-array of exact repository-relative test paths. It is available only for unsigned
-`Linux-x64` runs with `provenance_mode=stable-v2-validation`, `skip_signing=true`
-and `signed_validation=false`. The first workflow step rejects signed, release,
-other-platform and reusable-workflow routes. The default empty input preserves
-normal production builds.
-
-For a local pre-mach build from the repository root:
+Run from the repository root:
 
 ```sh
 FLOORP_PACKAGED_QA=1 \

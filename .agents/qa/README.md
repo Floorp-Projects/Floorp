@@ -21,7 +21,7 @@ Floorp の全機能を包括的に QA するための skill + matrix + harness �
 │       └── discord-post.py  Discord レポート投稿
 └── skills/
     ├── floorp-qa/       オーケストレーター(ユーザー向け入口)
-    └── floorp-qa-run/   全領域共通の QA エグゼキュータ(subagent。領域の知識は matrix から読む)
+    └── floorp-qa-legacy-run/   全領域共通の QA エグゼキュータ(subagent。領域の知識は matrix から読む)
 ```
 
 ## 使い方
@@ -45,7 +45,7 @@ matrix を 1 枚書くだけでよい。skill の追加や登録は要らない�
    特定リリースのブランチ名や版は書かない。
    spec はリリースごとの QA 候補ドキュメントや
    機能の実装仕様から転記し、approach は harness のティアでどう検証するかを具体化する
-2. 小さい項目セット(P0 相当)で `/floorp-qa-run <area> P0` を試験実行し、approach の実現性を磨く
+2. 小さい項目セット(P0 相当)で `/floorp-qa-legacy-run <area> P0` を試験実行し、approach の実現性を磨く
 3. 下の候補表の「matrix」欄を更新する
 
 ## 領域の候補(QA 候補ドキュメントの分類より)

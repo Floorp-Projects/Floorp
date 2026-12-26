@@ -260,7 +260,10 @@ browser[type="content"] > html {
 }
 
 notification-message[message-bar-type="infobar"] {
-  --info-bar-text-color: var(--lwt-text-color, #222) !important;
+  --info-bar-text-color: var(
+    --lwt-text-color,
+    light-dark(var(--color-gray-100), var(--color-gray-0))
+  ) !important;
 }
 
 @media (-moz-platform: linux) {

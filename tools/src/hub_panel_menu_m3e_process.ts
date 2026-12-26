@@ -11,6 +11,7 @@ import {
   matchesDevIdentity,
   parseDevProcessRegistry,
   selectDevProcesses,
+  startedNoEarlier,
 } from "./dev_process_selection.ts";
 import type {
   DevProcessIdentity,
@@ -20,7 +21,6 @@ import { MarionetteClient } from "./browser_connector.ts";
 import type { MarionetteStage } from "./browser_connector.types.ts";
 import { DEV_STATE_TOKEN_ENV } from "./dev_state_lock.ts";
 import { superviseM3dOwnedCommandOperations } from "./m3d_package_acquisition_command.ts";
-import { startedNoEarlier } from "./fdh_job_process.ts";
 import type {
   HubPanelMenuM3eBoundedReadOperation,
   HubPanelMenuM3eOwnedCommandOperations,

@@ -6,6 +6,10 @@ import { render } from "@nora/solid-xul";
 import i18next from "i18next";
 import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
+import {
+  getWorkspaceMenuAccessKey,
+  observeMenuAccessKeySiblingChanges,
+} from "#features-chrome/common/workspaces/utils/menu-accesskey.ts";
 import { externalBrowserService } from "./external-browser-service.ts";
 import type { ExternalBrowser } from "./types.ts";
 
@@ -31,8 +35,15 @@ const t = (key: string): string => (i18next.t as (k: string) => string)(key);
 export class ExternalBrowserLinkContextMenu {
   private cachedBrowsers: ExternalBrowser[] = [];
   private observer: MutationObserver | null = null;
+  private accessKeySiblingObserver: MutationObserver | null = null;
   private readonly contentContextMenu: XULElement | null = null;
-  private readonly boundUpdateVisibility = () => this.updateVisibility();
+  private readonly boundUpdateVisibility = () => {
+    this.updateVisibility();
+    // Gecko assigns WebExtension access keys in a system-group popupshowing
+    // listener after normal listeners. Re-scan after event dispatch so a late
+    // extension key cannot duplicate the key chosen here.
+    queueMicrotask(() => this.updateVisibility());
+  };
   private readonly unloadTarget: UnloadTarget;
   private readonly boundCleanup = () => this.cleanup();
 
@@ -71,6 +82,17 @@ export class ExternalBrowserLinkContextMenu {
 
     this.updateVisibility();
 
+    // Gecko and WebExtensions can insert, replace, or re-key direct siblings
+    // while the popup is open. Reconcile this row after those mutations too;
+    // the helper ignores mutations to this row itself, so this cannot feed back.
+    const renderedMenu = document?.getElementById(MENU_ID);
+    if (renderedMenu) {
+      this.accessKeySiblingObserver = observeMenuAccessKeySiblingChanges(
+        renderedMenu,
+        () => this.updateVisibility(),
+      );
+    }
+
     // Observe changes to the open link menu item to sync visibility
     const openLinkElement = document?.getElementById(LINK_OPEN_MENU_ID);
     if (openLinkElement) {
@@ -101,6 +123,8 @@ export class ExternalBrowserLinkContextMenu {
     this.unloadTarget.removeEventListener("unload", this.boundCleanup);
     this.observer?.disconnect();
     this.observer = null;
+    this.accessKeySiblingObserver?.disconnect();
+    this.accessKeySiblingObserver = null;
     this.contentContextMenu?.removeEventListener(
       "popupshowing",
       this.boundUpdateVisibility,
@@ -126,6 +150,22 @@ export class ExternalBrowserLinkContextMenu {
     }
   }
 
+  private updateAccessKey(menu: Element): void {
+    const accessKey = getWorkspaceMenuAccessKey(menu, "E", [
+      "x",
+      "B",
+      "r",
+      "z",
+    ]);
+    if (accessKey) {
+      if (menu.getAttribute("accesskey") !== accessKey) {
+        menu.setAttribute("accesskey", accessKey);
+      }
+    } else if (menu.hasAttribute("accesskey")) {
+      menu.removeAttribute("accesskey");
+    }
+  }
+
   private updateVisibility(): void {
     const menu = document?.getElementById(MENU_ID) as XULElement | null;
     const openLink = document?.getElementById(LINK_OPEN_MENU_ID) as
@@ -137,7 +177,9 @@ export class ExternalBrowserLinkContextMenu {
     }
 
     if (!openLink) {
-      menu.hidden = true;
+      if (!menu.hidden) {
+        menu.hidden = true;
+      }
       return;
     }
 
@@ -148,7 +190,10 @@ export class ExternalBrowserLinkContextMenu {
     );
 
     const shouldHide = isOpenLinkHidden || !hasLink;
-    menu.hidden = shouldHide;
+    if (menu.hidden !== shouldHide) {
+      menu.hidden = shouldHide;
+    }
+    this.updateAccessKey(menu);
   }
 
   private menu() {

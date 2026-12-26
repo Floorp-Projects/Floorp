@@ -4,7 +4,6 @@
 import {
   type AppMutationScope,
   MacNativeAppRuntime,
-  NativeAppRuntime,
 } from "../NativeAppRuntime.sys.mts";
 import { MacAppShimInstaller } from "../MacAppShimInstaller.sys.mts";
 import { AppRegistry } from "../AppRegistry.sys.mts";
@@ -132,7 +131,16 @@ async function nativeLaunchRegression(
   const originalPrepare = MacAppShimInstaller.prototype.prepare;
   const originalCommit = MacAppShimInstaller.prototype.commit;
   const originalRollback = MacAppShimInstaller.prototype.rollback;
+  // The browser runner loads this test through Vite. MacOSSupport.uninstall
+  // calls the resource module, whose singleton can differ from Vite's copy.
+  const { NativeAppRuntime } = ChromeUtils.importESModule(
+    "resource://noraneko/modules/pwa/NativeAppRuntime.sys.mjs",
+  ) as typeof import("../NativeAppRuntime.sys.mts");
   const originalMutation = NativeAppRuntime.withMutation;
+  const mutationDescriptor = Object.getOwnPropertyDescriptor(
+    NativeAppRuntime,
+    "withMutation",
+  );
   const originalDiscovery = MacOSSupport.prototype.findNativeAppBundle;
   const operations: Promise<unknown>[] = [];
   const windows: Window[] = [];
@@ -287,7 +295,16 @@ async function nativeLaunchRegression(
       }
       const removal = new MacOSSupport(options).uninstall(app, store);
       operations.push(removal);
-      await within(mutating.promise, 5000, "queued native uninstall handoff");
+      await within(
+        Promise.race([
+          mutating.promise,
+          removal.then(() => {
+            throw new Error("Uninstall completed without reserving mutation");
+          }),
+        ]),
+        5000,
+        "queued native uninstall handoff",
+      );
       release.resolve();
       const result = await within(
         first,
@@ -555,7 +572,17 @@ async function nativeLaunchRegression(
     MacAppShimInstaller.prototype.prepare = originalPrepare;
     MacAppShimInstaller.prototype.commit = originalCommit;
     MacAppShimInstaller.prototype.rollback = originalRollback;
-    NativeAppRuntime.withMutation = originalMutation;
+    if (uninstallScenario) {
+      if (mutationDescriptor) {
+        Object.defineProperty(
+          NativeAppRuntime,
+          "withMutation",
+          mutationDescriptor,
+        );
+      } else {
+        Reflect.deleteProperty(NativeAppRuntime, "withMutation");
+      }
+    }
     MacOSSupport.prototype.findNativeAppBundle = originalDiscovery;
     release.resolve();
     releaseDiscovery.resolve();

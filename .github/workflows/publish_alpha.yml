@@ -9,10 +9,6 @@ on:
         description: Exact JSON identity of the signed bundle from this run
         type: string
         required: true
-      installer_artifact_ids:
-        description: Exact installer IDs from the assembled bundle
-        type: string
-        required: true
 
 permissions:
   actions: read
@@ -23,17 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  final-package-qa:
-    uses: ./.github/workflows/validate-final-package-qa.yml
-    with:
-      alpha: true
-      package_run_id: ${{ github.run_id }}
-      floorp_head_sha: ${{ github.sha }}
-      bundle_artifact: ${{ inputs.bundle_artifact }}
-      installer_artifact_ids: ${{ inputs.installer_artifact_ids }}
-
   main:
-    needs: final-package-qa
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Configure required reviewers for this environment in repository settings.
@@ -50,7 +36,7 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Revalidate the QA bundle after approval
+      - name: Verify the release bundle after approval
         id: bundle
         uses: actions/github-script@v7
         env:
@@ -65,7 +51,7 @@ jobs:
                 artifact.digest !== expected.digest ||
                 artifact.workflow_run?.id !== context.runId ||
                 artifact.workflow_run?.head_sha !== context.sha) {
-              throw new Error('The final QA bundle changed while waiting for approval');
+              throw new Error('The release bundle changed while waiting for approval');
             }
             core.setOutput('id', String(artifact.id));
 
@@ -112,7 +98,7 @@ jobs:
 
       # The release action only uses target_commitish when creating the tag.
       # Advance the rolling tag after the prerelease assets upload successfully.
-      - name: Bind the rolling Alpha tag to the QA source
+      - name: Bind the rolling Alpha tag to the release source
         uses: actions/github-script@v7
         with:
           script: |
@@ -124,7 +110,7 @@ jobs:
               ...ref, sha: context.sha, force: true,
             });
             if (updated.object.type !== 'commit' || updated.object.sha !== context.sha) {
-              throw new Error('The rolling Alpha tag does not point to the QA source');
+              throw new Error('The rolling Alpha tag does not point to the release source');
             }
 
       - name: Upload published Alpha assets

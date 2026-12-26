@@ -78,6 +78,24 @@ continue through the original Runtime checks. This JavaScript patch has an
 extracted counterpart under `tools/patches`. It does not change a previously
 distributed Runtime.
 
+`session-closed-tab-notification.patch` keeps pending closed-tab notifications
+on the matching closing record. A final state update that beats the timer
+delivers the change before reporting shutdown flush completion. The timer
+still handles tabs without a final update. The extracted build uses
+`tools/patches/browser-modules-sessionstore-closed-tab-notification.patch`.
+Run `tools/src/session_notification_patch.test.ts` for both event orders.
+
+`session-docshell-capabilities.patch` constrains the optional `disallow` string
+declared by `tab-state-and-split-view.patch` for open and closed tabs. The
+anchored property matcher avoids a second declaration. The pattern follows
+both native `CollectDocShellCapabilities` implementations,
+including an empty reset. Unknown tab keys remain invalid. Apply the same
+schema change to extracted builds via
+`tools/patches/browser-modules-sessionstore-session-capabilities.schema.patch`.
+Check the emitted
+names in `SessionStoreListener.cpp` and `SessionStoreUtils.cpp` when updating
+the Runtime and run `tools/src/session_schema_patch.test.ts`.
+
 `crashed-tab-session-history.patch` collects a tab's session history from the
 parent when its content process crashes, before SessionStore starts ignoring the
 crashed browser. Otherwise a navigation made less than

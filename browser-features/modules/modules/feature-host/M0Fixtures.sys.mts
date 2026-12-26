@@ -8,7 +8,7 @@ export type { M0Fixture } from "./FeatureHostTypes.ts";
 const compatibility = Object.freeze({
   hostSchema: 2,
   hostBuildId: "m0-schema-2",
-  runtimeBuildIds: Object.freeze(["20261112140843"]),
+  runtimeBuildIds: Object.freeze(["20261216170733"]),
   capabilities: Object.freeze(["window-marker"]),
 });
 

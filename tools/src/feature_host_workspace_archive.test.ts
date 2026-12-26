@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { batch } from "solid-js";
 import { ExplicitTabUserContextOperations } from "../../browser-features/chrome/common/workspaces/utils/explicit-tab-user-context.ts";
 
@@ -489,11 +489,22 @@ Deno.test("URL-only restoration requires the expected top-level location through
         tabs.at(-1)!.linkedBrowser.currentURI.spec = "about:blank";
       }
     };
-    assertEquals(
-      await service.restoreArchivedWorkspace("archive"),
-      mode === "normal" ? id : null,
-      mode,
-    );
+    if (mode === "normal") {
+      assertEquals(await service.restoreArchivedWorkspace("archive"), id, mode);
+    } else if (mode === "changed") {
+      assertEquals(
+        await service.restoreArchivedWorkspace("archive"),
+        null,
+        mode,
+      );
+    } else {
+      await assertRejects(
+        () => service.restoreArchivedWorkspace("archive"),
+        Error,
+        "archive-restore-partial-failure",
+        mode,
+      );
+    }
     assertEquals(events.includes("discard"), mode === "normal", mode);
     assertEquals(listeners.size, 0, mode);
   }
@@ -1079,11 +1090,23 @@ Deno.test("failed state, legacy URL or pin restoration retains the source archiv
     }
     if (fault === "pin-refused") browser.pinTab = () => {};
     if (fault === "no-state") session.setTabState = () => {};
-    assertEquals(
-      await service.restoreArchivedWorkspace("archive"),
-      null,
+    const interrupted = ["retire", "lookup", "detached", "missing"].includes(
       fault,
     );
+    if (interrupted) {
+      assertEquals(
+        await service.restoreArchivedWorkspace("archive"),
+        null,
+        fault,
+      );
+    } else {
+      await assertRejects(
+        () => service.restoreArchivedWorkspace("archive"),
+        Error,
+        "archive-restore-partial-failure",
+        fault,
+      );
+    }
     assert(!events.includes("discard"), fault);
     assert(!events.includes("select"), fault);
   }
@@ -1127,6 +1150,7 @@ Deno.test("existing URL-only archives and full-state archives still restore succ
           "open",
           "restore",
           "pin",
+          "read",
           "read",
           "lookup",
           "read",
@@ -2304,7 +2328,11 @@ for (const broken of [false, true]) {
     reset.tabManager.setWorkspaceIdToAttribute = () => {
       throw failure;
     };
-    assertEquals(reset.service.resetWorkspaces(), id);
+    const thrown = assertThrows(
+      () => reset.service.resetWorkspaces(),
+      "reset propagate reassignment failure",
+    );
+    assert(thrown === failure);
     assertEquals(reset.logs, [
       ["WorkspacesService: resetting workspace data to defaults"],
       ["WorkspacesService: failed to reassign tabs on reset"],
@@ -2686,11 +2714,26 @@ Deno.test("identical URLs do not prove recovery of saved SessionStore custom val
       }
     };
     const ok = change === "control" || change === "extra";
-    assertEquals(
-      await f.service.restoreArchivedWorkspace("archive"),
-      ok ? id : null,
-      change,
-    );
+    if (ok) {
+      assertEquals(
+        await f.service.restoreArchivedWorkspace("archive"),
+        id,
+        change,
+      );
+    } else if (change === "later") {
+      assertEquals(
+        await f.service.restoreArchivedWorkspace("archive"),
+        null,
+        change,
+      );
+    } else {
+      await assertRejects(
+        () => f.service.restoreArchivedWorkspace("archive"),
+        Error,
+        "archive-restore-partial-failure",
+        change,
+      );
+    }
     assertEquals(f.events.includes("discard"), ok, change);
     assertEquals(state.extData, { sample: "stored", empty: "" });
   }

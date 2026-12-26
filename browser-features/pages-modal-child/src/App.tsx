@@ -21,6 +21,7 @@ import {
   type NoraModalSubmitMessage,
 } from "./modalProtocol.ts";
 import { WorkspaceIconPickerField } from "./components/WorkspaceIconPickerField.tsx";
+import { DropdownOptionIcon } from "./components/DropdownOptionIcon.tsx";
 
 interface FormValues {
   [key: string]: string;
@@ -271,15 +272,7 @@ const FormField = ({ item, control }: FormFieldProps) => {
                               setDropdownOpen(false);
                             }}
                           >
-                            {opt.icon
-                              ? (
-                                <img
-                                  src={opt.icon}
-                                  className="w-4 h-4 mr-2"
-                                  alt=""
-                                />
-                              )
-                              : null}
+                            {opt.icon && <DropdownOptionIcon icon={opt.icon} />}
                             <span>{opt.label}</span>
                           </li>
                         ))}

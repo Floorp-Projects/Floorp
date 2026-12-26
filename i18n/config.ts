@@ -39,6 +39,7 @@ const lifetime = new AbortController();
 let initialized: Promise<unknown> | null = null;
 let pendingLocale: string | null = null;
 let localeRequest = 0;
+let unregisterProvider: (() => void) | undefined;
 
 export function initI18N(namespace: string[], defaultNamespace: string) {
   if (lifetime.signal.aborted) return;
@@ -59,12 +60,27 @@ export function initI18N(namespace: string[], defaultNamespace: string) {
   initialized = init;
   init.then(() => {
     if (lifetime.signal.aborted || initialized !== init) return;
-    I18nUtils.registerTranslationProvider?.({
-      t: i18next.t.bind(i18next),
-      isInitializedPromise: init,
-      changeLanguage: (lng: string) => i18next.changeLanguage(lng),
-      getI18next: () => i18next,
-    }, lifetime.signal);
+    try {
+      unregisterProvider?.();
+      unregisterProvider = I18nUtils.registerTranslationProvider?.({
+        t: i18next.t.bind(i18next),
+        isInitializedPromise: init,
+        changeLanguage: (lng: string) => {
+          try {
+            return i18next.changeLanguage(lng);
+          } catch (error) {
+            console.error("[i18n] Failed to change language", error);
+            throw error;
+          }
+        },
+        getI18next: () => i18next,
+      }, lifetime.signal);
+    } catch (error) {
+      console.error(
+        "[i18n] Failed to register the translation provider",
+        error,
+      );
+    }
   }).catch((error: unknown) => {
     if (!lifetime.signal.aborted && initialized === init) {
       console.error(
@@ -109,6 +125,8 @@ const [lang, setLang] = createRootHMR(
   () => {
     onCleanup(() => {
       lifetime.abort();
+      unregisterProvider?.();
+      unregisterProvider = undefined;
       pendingLocale = null;
       initialized = null;
       I18nUtils.removeLocaleChangeListener(onLocale);

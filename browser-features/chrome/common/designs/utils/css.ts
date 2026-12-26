@@ -23,7 +23,7 @@ import leptonContentOverlayRaw from "@nora/skin/lepton/overlay/leptonContentOver
 import fluerialStylesRaw from "@nora/skin/fluerial/css/fluerial.css?raw";
 import { launchDevPorts } from "#modules/common/dev-port-offset.ts";
 
-/** Launch-local dev port resolver (FDH Gate 2 task 2-B). */
+/** Launch-local dev port resolver. */
 const launchDevPort = launchDevPorts();
 import {
   FLUERIAL_TAB_CORNER_CSS,

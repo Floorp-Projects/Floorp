@@ -26,7 +26,7 @@ async function checkDetachedBookmark(
   const label = `Middle click regression ${Date.now()}`;
   const previousTabs = new Set(gBrowser.tabs);
   const previousSelected = gBrowser.selectedTab;
-  const pref = "browser.tabs.loadBookmarksInBackground";
+  const pref = "browser.tabs.loadUILinkInBackground";
   const hadPref = Services.prefs.prefHasUserValue(pref);
   const oldPref = Services.prefs.getBoolPref(pref);
   const oldCollapsed = bar.getAttribute("collapsed");
@@ -110,11 +110,18 @@ async function checkDetachedBookmark(
       button: 1,
       clickCount: 1,
     });
+    const expectedCount = folder && !popupChild ? 2 : 1;
+    const newTabs = () => gBrowser.tabs.filter((tab) => !previousTabs.has(tab));
+    const openDeadline = Date.now() + 10_000;
+    while (newTabs().length < expectedCount && Date.now() < openDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    // Retain the observation interval for duplicate opens after the first event.
     await new Promise((resolve) => setTimeout(resolve, 250));
-    const opened = gBrowser.tabs.filter((tab) => !previousTabs.has(tab));
+    const opened = newTabs();
     assertEquals(
       opened.length,
-      folder && !popupChild ? 2 : 1,
+      expectedCount,
       "open each bookmark once",
     );
     if (popupChild) {
@@ -124,6 +131,14 @@ async function checkDetachedBookmark(
         1,
         "consume the native command once across both listeners",
       );
+      // TabOpen precedes the first location change in a new content process.
+      const navigationDeadline = Date.now() + 15_000;
+      while (
+        opened[0].linkedBrowser.currentURI.spec === "about:blank" &&
+        Date.now() < navigationDeadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
       assertEquals(
         opened[0].linkedBrowser.currentURI.spec,
         "https://example.invalid/kan100-folder-0",

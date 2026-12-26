@@ -3,9 +3,7 @@
 /.github/workflows/ @Ryosuke-Asano
 /.github/actions/ @Ryosuke-Asano
 
-# FDH receipt validation, trusted runner, and evidence commands.
-/tools/fdh.ts @Ryosuke-Asano
-/tools/src/fdh_review.ts @Ryosuke-Asano
-/tools/src/fdh_receipt_permissions.cjs @Ryosuke-Asano
-/tools/src/fdh_trusted_review*.ts @Ryosuke-Asano
-/tools/src/fdh_evidence*.ts @Ryosuke-Asano
+# Controller, adapters, mandatory common coverage and reviewer instructions.
+/tools/agentic_qa/ @Ryosuke-Asano
+/.agents/skills/floorp-qa-*/ @Ryosuke-Asano
+/_qa/ @Ryosuke-Asano

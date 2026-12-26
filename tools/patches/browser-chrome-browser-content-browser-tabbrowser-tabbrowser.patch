@@ -2,7 +2,7 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
 index e41d07a03d5..1a06b53b97e 100644
 --- a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
 +++ b/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
-@@ -4975,6 +4975,52 @@ export class Tabbrowser {
+@@ -4975,6 +4975,58 @@ export class Tabbrowser {
      for (var i = 0; i < tabDataList.length; i++) {
        let tabData = tabDataList[i];
  
@@ -31,17 +31,23 @@ index e41d07a03d5..1a06b53b97e 100644
 +
 +      // Undoing a closed tab group also restores Private tabs. In that
 +      // case, ignore legacy labels and never read the ordinary default.
++      // Hidden restored tabs stay unclaimed until Firefox reveals them.
 +      try {
 +        if (
 +          !isPrivateContainerPlaceholder &&
 +          lazy.PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal) === false
 +        ) {
 +          floorpLastShowWorkspaceId = tabData.floorpLastShowWorkspaceId;
-+          floorpWorkspaceId =
-+            tabData.floorpWorkspaceId ||
-+            JSON.parse(
++          floorpWorkspaceId = tabData.floorpWorkspaceId;
++          if (
++            !floorpWorkspaceId &&
++            !tabData.hidden &&
++            Services.prefs.getBoolPref("floorp.workspaces.enabled", true)
++          ) {
++            floorpWorkspaceId = JSON.parse(
 +              Services.prefs.getStringPref("floorp.workspaces.v4.store", "{}")
 +            ).defaultID;
++          }
 +        }
 +      } catch {
 +        console.warn("Floorp: workspace metadata unavailable during restore");
@@ -55,7 +61,7 @@ index e41d07a03d5..1a06b53b97e 100644
        let userContextId = tabData.userContextId;
        let select = i == selectTab - 1;
        let tab;
-@@ -4992,6 +5038,36 @@ export class Tabbrowser {
+@@ -4992,6 +5044,36 @@ export class Tabbrowser {
        ) {
          tabWasReused = true;
          tab = this.selectedTab;
@@ -92,7 +98,7 @@ index e41d07a03d5..1a06b53b97e 100644
          if (!tabData.pinned) {
            this.unpinTab(tab);
          } else {
-@@ -5036,6 +5112,37 @@ export class Tabbrowser {
+@@ -5036,6 +5118,37 @@ export class Tabbrowser {
            preferredRemoteType,
          });
  
@@ -130,3 +136,18 @@ index e41d07a03d5..1a06b53b97e 100644
          if (select) {
            tabToSelect = tab;
          }
+@@ -5330,8 +5443,13 @@ export class Tabbrowser {
+-      for (let tab of tabs) {
++      for (const [i, tab] of tabs.entries()) {
+         // If tabToSelect is a tab, we didn't reuse the selected tab.
+         if (tabToSelect || !tab.selected) {
+           // Fire a TabOpen event for all unpinned tabs, except reused selected
+           // tabs.
+           if (!tab.pinned) {
+             this.#fireTabOpen(tab, {});
++            // TabOpen listeners can claim tabs before SessionStore hides them.
++            // Preserve ownership only when it was saved with the hidden tab.
++            if (tabDataList[i].hidden && !tabDataList[i].floorpWorkspaceId) {
++              tab.removeAttribute("floorpWorkspaceId");
++            }
+           }

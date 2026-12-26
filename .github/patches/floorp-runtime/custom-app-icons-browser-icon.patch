@@ -1,7 +1,8 @@
+diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/components/preferences/config/browser-icon.mjs
 --- a/browser/components/preferences/config/browser-icon.mjs
 +++ b/browser/components/preferences/config/browser-icon.mjs
 @@ -4,12 +4,6 @@
- 
+
  import { Preferences } from "chrome://global/content/preferences/Preferences.mjs";
  import { SettingGroupManager } from "chrome://browser/content/preferences/config/SettingGroupManager.mjs";
 -import { DefaultBrowserHelper } from "chrome://browser/content/preferences/DefaultBrowserHelper.mjs";
@@ -13,7 +14,7 @@
  const lazy = {};
  ChromeUtils.defineESModuleGetters(lazy, {
    CustomIconManager:
-@@ -31,104 +25,8 @@ function watchScheme(emitChange) {
+@@ -31,103 +25,8 @@ function watchScheme(emitChange) {
    COLOR_SCHEME_QUERY.addEventListener("change", emitChange);
    return () => COLOR_SCHEME_QUERY.removeEventListener("change", emitChange);
  }
@@ -22,7 +23,7 @@
 -});
 -
  const PREF_ICON_ID = "browser.shell.customIcon.id";
- 
+-
 -// The default-browser and taskbar-pin state, resolved asynchronously. The Bonus
 -// icons are unlocked only when both are true; until then they stay disabled and
 -// the header promo offers a button for each missing action.
@@ -114,34 +115,135 @@
 -    lazy.CustomIconManager.refreshTaskbarButtons();
 -  }
 -});
--
++const PREF_ENABLED = "browser.shell.customIcon.enabled";
+
  /**
   * Build a moz-visual-picker option for a catalog icon.
-  *
-@@ -190,9 +88,6 @@ function resolveOptionPreviews(config) {
- 
+@@ -190,11 +89,10 @@ function resolveOptionPreviews(config) {
+
  // Which ids each card owns. The active icon is a single value (the pref); each
  // picker shows it only if it owns that id, otherwise it shows nothing selected.
 -function isBonusId(id) {
 -  return !!lazy.ICON_CATALOG[id]?.gated;
 -}
  function isBasicId(id) {
-   let entry = lazy.ICON_CATALOG[id];
+-  let entry = lazy.ICON_CATALOG[id];
++  let entry = Object.hasOwn(lazy.ICON_CATALOG, id)
++    ? lazy.ICON_CATALOG[id]
++    : null;
    return !!entry && !entry.gated;
-@@ -235,71 +130,6 @@ Preferences.addSetting({
-   getControlConfig: resolveOptionPreviews,
+ }
+
+@@ -209,11 +107,18 @@ async function selectIcon(val) {
+   if (val === "default") {
+     await lazy.CustomIconManager.revert();
+   } else {
++    // Choosing an icon is an explicit opt-in. This also provides a recovery
++    // path when an older version left the shared enabled pref false.
++    Services.prefs.setBoolPref(PREF_ENABLED, true);
+     await lazy.CustomIconManager.apply(val);
+   }
++  refreshShortcutOverrideUnavailable();
+ }
+
+-Preferences.addAll([{ id: PREF_ICON_ID, type: "string" }]);
++Preferences.addAll([
++  { id: PREF_ICON_ID, type: "string" },
++  { id: PREF_ENABLED, type: "bool" },
++]);
+
+ // Tracks the icon pref so the pickers re-render when the active icon changes
+ // (including from another window or the startup reconcile).
+@@ -222,140 +127,109 @@ Preferences.addSetting({
+   pref: PREF_ICON_ID,
  });
- 
--// Bonus card picker: shows the active icon if it is a Bonus id, else nothing,
--// and disables every option until the icons are unlocked.
--Preferences.addSetting({
--  id: "customBrowserIconBonus",
+
+-// Basic card picker: shows the active icon if it is a Basic id, else nothing.
++// Explicit feature switch. Turning the feature off reverts the visible icons
++// without clearing the saved selection; turning it back on reapplies it. The
++// pref is install-wide through the selectable-profile shared pref mechanism.
+ Preferences.addSetting({
+-  id: "customBrowserIconBasic",
 -  deps: ["customIconIdPref"],
 -  get(_, { customIconIdPref }) {
 -    let id = customIconIdPref.value || "default";
--    return isBonusId(id) ? id : "";
--  },
+-    return isBasicId(id) ? id : "";
++  id: "customIconEnabled",
++  pref: PREF_ENABLED,
++  onUserChange(val) {
++    let action;
++    if (val) {
++      action = lazy.CustomIconManager.restoreSavedSelection().then(
++        refreshShortcutOverrideUnavailable
++      );
++    } else {
++      action = lazy.CustomIconManager.revert({ preserveSelection: true });
++    }
++    action.catch(ex =>
++      console.error("Failed to update the custom browser icon state", ex)
++    );
++  },
++});
++
++// Warning shown when Windows shortcut ownership prevents the taskbar icon
++// from being overridden. This is intentionally not persisted as a pref state.
++let gShortcutOverrideUnavailable = false;
++const gShortcutWarningEmitChanges = new Set();
++let gShortcutOverrideProbe = 0;
++function refreshShortcutOverrideUnavailable() {
++  let probe = ++gShortcutOverrideProbe;
++  lazy.CustomIconManager.isTaskbarOverrideUnavailable()
++    .then(unavailable => {
++      if (probe !== gShortcutOverrideProbe) {
++        return;
++      }
++      gShortcutOverrideUnavailable = unavailable;
++      for (let emitChange of gShortcutWarningEmitChanges) {
++        emitChange();
++      }
++    })
++    .catch(ex => console.error("Failed to check shortcut availability", ex));
++}
++document.addEventListener("paneshown", event => {
++  if (event.detail.category === "paneBrowserIcon") {
++    refreshShortcutOverrideUnavailable();
++  }
++});
++window.addEventListener("focus", () => {
++  if (document.location.hash === "#browserIcon") {
++    refreshShortcutOverrideUnavailable();
++  }
++});
++Preferences.addSetting({
++  id: "customIconShortcutWarning",
++  deps: ["customIconEnabled"],
++  setup(emitChange) {
++    gShortcutWarningEmitChanges.add(emitChange);
++    refreshShortcutOverrideUnavailable();
++    return () => gShortcutWarningEmitChanges.delete(emitChange);
++  },
++  visible({ customIconEnabled }) {
++    return !!customIconEnabled?.value && gShortcutOverrideUnavailable;
+   },
 -  set: selectIcon,
+-  setup: watchScheme,
+-  getControlConfig: resolveOptionPreviews,
+ });
+
+-// Bonus card picker: shows the active icon if it is a Bonus id, else nothing,
+-// and disables every option until the icons are unlocked.
++// Basic card picker: shows the active icon if it is a Basic id, else nothing.
+ Preferences.addSetting({
+-  id: "customBrowserIconBonus",
+-  deps: ["customIconIdPref"],
++  id: "customBrowserIconBasic",
++  deps: ["customIconIdPref", "customIconEnabled"],
+   get(_, { customIconIdPref }) {
+     let id = customIconIdPref.value || "default";
+-    return isBonusId(id) ? id : "";
++    return isBasicId(id) ? id : "";
+   },
+   set: selectIcon,
 -  setup(emitChange) {
 -    let stopUnlock = watchUnlockState(emitChange);
 -    let stopScheme = watchScheme(emitChange);
@@ -151,14 +253,17 @@
 -    };
 -  },
 -  getControlConfig(config) {
--    resolveOptionPreviews(config);
--    for (let option of config.options) {
++  setup: watchScheme,
++  getControlConfig(config, { customIconEnabled }) {
+     resolveOptionPreviews(config);
+     for (let option of config.options) {
 -      option.disabled = !gIconsUnlocked;
--    }
--    return config;
--  },
--});
--
++      option.disabled = !customIconEnabled.value;
+     }
+     return config;
+   },
+ });
+
 -// Header promo on the Bonus card, shown only while the icons are locked.
 -Preferences.addSetting({
 -  id: "customBrowserIconRequirement",
@@ -200,10 +305,16 @@
  SettingGroupManager.registerGroups({
    browserIconBasic: {
      l10nId: "appearance-browser-icon-basic-group",
-@@ -313,50 +143,4 @@ SettingGroupManager.registerGroups({
-       },
-     ],
-   },
+     headingLevel: 2,
+     items: [
+       {
+-        id: "customBrowserIconBasic",
+-        control: "moz-visual-picker",
+-        controlAttrs: { orientation: "vertical" },
+-        options: getOptions(false /* isGated */),
+-      },
+-    ],
+-  },
 -  browserIconBonus: {
 -    l10nId: "appearance-browser-icon-bonus-group2",
 -    headingLevel: 2,
@@ -231,8 +342,11 @@
 -            slot: "actions",
 -          },
 -        ],
--      },
--      {
++        id: "customIconEnabled",
++        l10nId: "appearance-browser-icon-enabled",
++        control: "moz-toggle",
+       },
+       {
 -        id: "customBrowserIconUnlocked",
 -        l10nId: "appearance-browser-icon-unlocked",
 -        control: "moz-promo",
@@ -241,14 +355,18 @@
 -          imagewidth: "small",
 -          imagedisplay: "cover",
 -        },
--      },
--      {
++        id: "customIconShortcutWarning",
++        l10nId: "appearance-browser-icon-shortcut-unavailable",
++        control: "moz-message-bar",
++        controlAttrs: { type: "warning", role: "status" },
+       },
+       {
 -        id: "customBrowserIconBonus",
--        control: "moz-visual-picker",
--        controlAttrs: { orientation: "vertical" },
++        id: "customBrowserIconBasic",
+         control: "moz-visual-picker",
+         controlAttrs: { orientation: "vertical" },
 -        options: getOptions(true /* isGated */),
--      },
--    ],
--  },
- });
-
++        options: getOptions(false /* isGated */),
+       },
+     ],
+   },

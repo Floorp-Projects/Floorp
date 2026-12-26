@@ -4,6 +4,7 @@ export interface StatusbarTestCustomizableUI {
   areas: string[];
   getAreaType(area: string): string | null;
   getWidgetIdsInArea(area: string): string[];
+  moveWidgetWithinArea(widgetId: string, position: number): void;
 }
 
 export interface StatusbarTestWindow extends Window {

@@ -72,6 +72,8 @@ export function runInParallel(commands: CommandTuple[]): void {
 interface BuildOptions {
   /** Assemble a local test Runtime, without starting the HTTP loader. */
   bundledTrial?: boolean;
+  /** Channel-specific machine version used by packaged candidate builds. */
+  machineVersion?: string;
 }
 
 export function buildPlan(
@@ -105,7 +107,7 @@ export function buildPlan(
     );
   }
 
-  const version = packageVersion();
+  const version = options.machineVersion ?? packageVersion();
   const deno = options.executable ?? Deno.execPath();
 
   const devCommands: CommandTuple[] = [

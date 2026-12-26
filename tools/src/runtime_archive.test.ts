@@ -20,6 +20,12 @@ function makeZip(
   return zipSync(input);
 }
 
+// A single deflated file written by Python's ZipFile to a non-seekable stream.
+const STREAMED_ZIP =
+  "UEsDBBQACAAIAAAAIVwAAAAAAAAAAAAAAAATAAAAZmxvb3JwL3N0cmVhbWVkLnR4dCsuKUpNzE1NUSgqzSvJzE0FAFBLBwhDuKIhEgAAABAAAABQSwECFAMUAAgACAAAACFcQ7iiIRIAAAAQAAAAEwAAAAAAAAAAAAAApIEAAAAAZmxvb3JwL3N0cmVhbWVkLnR4dFBLBQYAAAAAAQABAEEAAABTAAAAAAA=";
+const STREAMED_ZIP_DIGEST =
+  "sha256:1f4bc79436b7547e52e385ed6dd178f6484d4cb4b73dc2e3982be80890b889ec";
+
 interface FirstZipLayout {
   readonly eocdOffset: number;
   readonly centralOffset: number;
@@ -203,6 +209,73 @@ Deno.test("strict ZIP32 extractor accepts stored and deflated files under the ex
       "deflated payload ".repeat(128),
     );
     await assertSafeFilesystemTree(destination);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("only a digest-approved hosted ZIP can use a signed data descriptor", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const archive = path.join(root, "streamed.zip");
+    const destination = path.join(root, "stage");
+    await Deno.mkdir(destination);
+    await Deno.writeFile(archive, Uint8Array.fromBase64(STREAMED_ZIP));
+
+    await assertRejects(
+      () => extractZipSafely(archive, destination, "floorp"),
+      Error,
+      "ZIP data descriptors are not supported",
+    );
+    await assertRejects(
+      () =>
+        extractZipSafely(archive, destination, "floorp", {
+          approvedHostedDigest: `sha256:${"0".repeat(64)}`,
+        }),
+      Error,
+      "Unapproved downloaded artifact digest",
+    );
+    await extractZipSafely(archive, destination, "floorp", {
+      approvedHostedDigest: STREAMED_ZIP_DIGEST,
+    });
+    assertEquals(
+      await Deno.readTextFile(path.join(destination, "floorp", "streamed.txt")),
+      "streamed runtime",
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("digest-approved hosted ZIPs reject invalid signed descriptor fields", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const archivePath = path.join(root, "streamed.zip");
+    const destination = path.join(root, "stage");
+    await Deno.mkdir(destination);
+
+    for (const field of [0, 4, 8, 12]) {
+      const archive = mutateZip(
+        Uint8Array.fromBase64(STREAMED_ZIP),
+        (_result, view, layout) => {
+          const descriptor = layout.dataOffset + layout.compressedSize;
+          view.setUint32(descriptor + field, 0, true);
+        },
+      );
+      await Deno.writeFile(archivePath, archive);
+      const hash = new Uint8Array(
+        await crypto.subtle.digest("SHA-256", archive.slice()),
+      );
+      await assertRejects(
+        () =>
+          extractZipSafely(archivePath, destination, "floorp", {
+            approvedHostedDigest: `sha256:${hash.toHex()}`,
+          }),
+        Error,
+        "Invalid ZIP data descriptor",
+      );
+      assertEquals(Array.from(Deno.readDirSync(destination)), []);
+    }
   } finally {
     await Deno.remove(root, { recursive: true });
   }
