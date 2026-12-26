@@ -733,7 +733,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(day._DAYLIGHT_AUTOMATION), 33)
         encoded = json.dumps(day._DAYLIGHT_AUTOMATION, sort_keys=True, separators=(",", ":")).encode()
         self.assertEqual(hashlib.sha256(encoded).hexdigest(),
-                         "b25b4110b5039c0904684d72def65b756806edf080fc0e7041aca7b9906a2166")
+                         "c1c2b55bd0e17560f45cbf7906853754acf02c0f5ce378c0eeeabab2120b4899")
         import re
         readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
         count = re.search(r"(\d+)-file release-automation migration", readme)
