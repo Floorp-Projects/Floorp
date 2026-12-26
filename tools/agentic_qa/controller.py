@@ -311,7 +311,7 @@ def collect_daylight_tests(number, base, head, pr, integration, *, event="pull_r
     # Wait only for the same validated run and attempt; replacement, failure,
     # mismatch or timeout remains a hard failure. Stored proof never waits.
     identity = row["id"], row["run_attempt"]
-    deadline = time.monotonic() + 720
+    deadline = time.monotonic() + (240 if event == "merge_group" else 720)
     while row["status"] != "completed":
         remaining = deadline - time.monotonic()
         require(remaining > 0, "Daylight test wait timed out")
