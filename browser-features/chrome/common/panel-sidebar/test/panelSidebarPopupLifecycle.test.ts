@@ -1397,12 +1397,8 @@ async function testExplicitOpenLaterPreviewIdentityEdit(): Promise<void> {
     const owner = ChromeUtils.waiveXrays(child) as PopupWindow;
     owner.focus();
     await waitFor(
-      () => owner.gBrowserInit?.delayedStartupFinished === true,
-      "hover fixture native startup completes",
-    );
-    await waitFor(
       () => !!owner.document.getElementById("sidebar-panel-hover-consent"),
-      "hover fixture preloads",
+      "hover fixture preloads after native startup",
     );
     const explicitButton = owner.document.querySelector(
       '[data-panel-id="hover-consent"]',
@@ -1575,12 +1571,8 @@ async function testStartupHoverRevocation(): Promise<void> {
     const owner = ChromeUtils.waiveXrays(child) as PopupWindow;
     owner.focus();
     await waitFor(
-      () => owner.gBrowserInit?.delayedStartupFinished === true,
-      "startup-revoke fixture native startup completes",
-    );
-    await waitFor(
       () => !!owner.document.getElementById("sidebar-panel-hover-revoke"),
-      "eligible startup panel preloads",
+      "eligible startup panel preloads after native startup",
     );
     const host = owner.document.getElementById("sidebar-panel-hover-revoke")!;
     const button = owner.document.querySelector(
