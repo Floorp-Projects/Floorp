@@ -757,6 +757,27 @@ Deno.test({
   },
 });
 
+Deno.test("Starlight updater probe runs with the product library path", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const app = root + "/floorp";
+    await Deno.mkdir(app, { recursive: true });
+    await writeFixture(
+      app,
+      "updater",
+      '#!/bin/sh\nif [ "$LD_LIBRARY_PATH" != "' + app + '" ]; then\n' +
+        'echo "missing product library path" >&2\nexit 1\nfi\n' +
+        'if [ "$1" = --floorp-snapshot-mar-channel ]; then ' +
+        "printf \"Floorp snapshot MAR: 'floorp-starlight'\\n\"; exit 0; fi\n" +
+        "exit 1\n",
+      0o755,
+    );
+    await probeStarlightUpdater(app);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
 Deno.test({
   name: "approved verification executes the updater probe and app proof once",
   ignore: !canRunTar,

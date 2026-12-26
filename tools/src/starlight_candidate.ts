@@ -829,7 +829,7 @@ export async function validateStarlightProductTree(
 export async function probeStarlightUpdater(app: string): Promise<void> {
   const output = await checked(path.join(app, "updater"), [
     "--floorp-snapshot-mar-channel",
-  ], { cwd: app });
+  ], { cwd: app, env: { LD_LIBRARY_PATH: app } });
   if (output !== `Floorp snapshot MAR: '${STARLIGHT_MAR_CHANNEL}'\n`) {
     throw new Error("Starlight updater snapshot MAR probe failed");
   }
