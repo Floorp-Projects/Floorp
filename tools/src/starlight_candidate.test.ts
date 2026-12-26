@@ -7,7 +7,11 @@ import {
   createStarlightFullMar,
   createStarlightReceipt,
   generatePrecomplete,
+  parseApprovedStarlightPinBytes,
+  parseStarlightCandidateApproval,
   parseStarlightCandidatePin,
+  probeStarlightUpdater,
+  STARLIGHT_APPROVAL_SCHEMA,
   STARLIGHT_DRAFT_UPDATE_XML,
   STARLIGHT_PACKAGE,
   STARLIGHT_RECEIPT,
@@ -19,6 +23,7 @@ import {
   validateStarlightUpdateSettings,
   validateUnsignedStarlightMarHeader,
   verifyStarlightCandidateDirectory,
+  verifyStarlightCandidateDirectoryStatic,
 } from "./starlight_candidate.ts";
 
 const runtime = "a".repeat(40);
@@ -86,6 +91,78 @@ Deno.test("Starlight candidate pin requires an explicit private update route and
     privateCandidateVersion(parsed, "12.21.6").machineVersion,
     "0.1.0-starlight.25",
   );
+});
+
+async function digestBytes(
+  bytes: Uint8Array<ArrayBuffer>,
+  algorithm: "SHA-256" | "SHA-512",
+) {
+  const digest = new Uint8Array(await crypto.subtle.digest(algorithm, bytes));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+}
+
+Deno.test("approved Starlight pin bytes require the caller's exact SHA-256", async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify(pinValue));
+  const approved = await digestBytes(bytes, "SHA-256");
+  assertEquals(
+    parseApprovedStarlightPinBytes(bytes, approved, floorp).snapshotSequence,
+    "25",
+  );
+  const mismatched = (approved[0] === "0" ? "1" : "0") + approved.slice(1);
+  for (const approval of [undefined, "", mismatched, "0".repeat(64)]) {
+    assertThrows(() => parseApprovedStarlightPinBytes(bytes, approval, floorp));
+  }
+});
+
+const validApprovalValue = {
+  schema: STARLIGHT_APPROVAL_SCHEMA,
+  receipt: filePin("a", 10),
+  artifacts: {
+    package: filePin("b", 20),
+    unsignedMar: { ...filePin("c", 30), sha512: "ab".repeat(64) },
+    draftUpdateXml: filePin("d", 40),
+  },
+};
+
+Deno.test("Starlight candidate approval requires complete exact artifact pins", () => {
+  assertEquals(parseStarlightCandidateApproval(validApprovalValue), {
+    receipt: validApprovalValue.receipt,
+    artifacts: validApprovalValue.artifacts,
+  });
+  const missingPackage = structuredClone(validApprovalValue) as {
+    artifacts: Record<string, unknown>;
+  };
+  delete missingPackage.artifacts.package;
+  for (
+    const changed of [
+      undefined,
+      null,
+      {},
+      { ...validApprovalValue, schema: "starlight-linux-candidate-v1" },
+      { ...validApprovalValue, receipt: undefined },
+      { ...validApprovalValue, artifacts: undefined },
+      missingPackage,
+      { ...validApprovalValue, extra: true },
+      {
+        ...validApprovalValue,
+        receipt: { ...validApprovalValue.receipt, sha256: "0".repeat(64) },
+      },
+      {
+        ...validApprovalValue,
+        artifacts: {
+          ...validApprovalValue.artifacts,
+          unsignedMar: {
+            ...validApprovalValue.artifacts.unsignedMar,
+            sha512: "0".repeat(128),
+          },
+        },
+      },
+    ]
+  ) {
+    assertThrows(() => parseStarlightCandidateApproval(changed));
+  }
 });
 
 Deno.test("Starlight candidate pin rejects unset, foreign, or mutable update and tool inputs", () => {
@@ -576,6 +653,35 @@ async function makeCandidate(
   return { parsed, version, packageIdentity, marIdentity, receipt };
 }
 
+async function approvalFilePin(file: string) {
+  return {
+    sha256: await digestFile(file, "SHA-256"),
+    size: (await Deno.stat(file)).size,
+  };
+}
+
+async function candidateApproval(root: string) {
+  const marFile = root + "/" + STARLIGHT_UNSIGNED_MAR;
+  return {
+    schema: STARLIGHT_APPROVAL_SCHEMA,
+    receipt: await approvalFilePin(root + "/" + STARLIGHT_RECEIPT),
+    artifacts: {
+      package: await approvalFilePin(root + "/" + STARLIGHT_PACKAGE),
+      unsignedMar: {
+        ...await approvalFilePin(marFile),
+        sha512: await digestFile(marFile, "SHA-512"),
+      },
+      draftUpdateXml: await approvalFilePin(
+        root + "/" + STARLIGHT_DRAFT_UPDATE_XML,
+      ),
+    },
+  };
+}
+
+function flippedDigest(digest: string) {
+  return (digest[0] === "0" ? "1" : "0") + digest.slice(1);
+}
+
 const canRunTar = Deno.build.os === "linux" &&
   (await Deno.permissions.query({ name: "run", command: "tar" })).state ===
     "granted";
@@ -590,11 +696,13 @@ Deno.test({
       const candidate = root + "/candidate";
       await Deno.mkdir(candidate);
       const { receipt } = await makeCandidate(candidate);
+      const approval = await candidateApproval(candidate);
       const verified = await verifyStarlightCandidateDirectory(
         candidate,
         structuredClone(pinValue),
         floorp,
         "12.21.6",
+        approval,
         { prove: () => Promise.resolve() },
       );
       assertEquals(verified, receipt);
@@ -604,6 +712,7 @@ Deno.test({
           { ...structuredClone(pinValue), snapshotSequence: "26" },
           floorp,
           "12.21.6",
+          approval,
           { prove: () => Promise.resolve() },
         )
       );
@@ -619,6 +728,7 @@ Deno.test({
           structuredClone(pinValue),
           floorp,
           "12.21.6",
+          approval,
           {
             prove: () => Promise.resolve(),
           },
@@ -635,10 +745,209 @@ Deno.test({
           structuredClone(pinValue),
           floorp,
           "12.21.6",
+          approval,
           {
             prove: () => Promise.resolve(),
           },
         )
+      );
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "approved verification executes the updater probe and app proof once",
+  ignore: !canRunTar,
+  async fn() {
+    const root = await Deno.makeTempDir();
+    try {
+      await makeCandidate(root);
+      const approval = await candidateApproval(root);
+      let probes = 0;
+      let proofs = 0;
+      await verifyStarlightCandidateDirectory(
+        root,
+        structuredClone(pinValue),
+        floorp,
+        "12.21.6",
+        approval,
+        {
+          probe: async (app) => {
+            probes += 1;
+            await probeStarlightUpdater(app);
+          },
+          prove: () => {
+            proofs += 1;
+            return Promise.resolve();
+          },
+        },
+      );
+      assertEquals({ probes, proofs }, { probes: 1, proofs: 1 });
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "verification rejects a self-consistent unapproved candidate before any execution",
+  ignore: !canRunTar,
+  async fn() {
+    const root = await Deno.makeTempDir();
+    try {
+      const approvedCandidate = root + "/approved";
+      const unapprovedCandidate = root + "/unapproved";
+      await Deno.mkdir(approvedCandidate);
+      await Deno.mkdir(unapprovedCandidate);
+      await makeCandidate(approvedCandidate);
+      const approval = await candidateApproval(approvedCandidate);
+      await makeCandidate(unapprovedCandidate, async (app) => {
+        await writeFixture(
+          app,
+          "updater",
+          '#!/bin/sh\nif [ "$1" = --floorp-snapshot-mar-channel ]; then\n' +
+            `echo ran >> '${root}/updater-ran'\n` +
+            "printf \"Floorp snapshot MAR: 'floorp-starlight'\\n\"\n" +
+            "exit 0\nfi\nexit 1\n",
+          0o755,
+        );
+      });
+      let probes = 0;
+      let proofs = 0;
+      await assertRejects(() =>
+        verifyStarlightCandidateDirectory(
+          unapprovedCandidate,
+          structuredClone(pinValue),
+          floorp,
+          "12.21.6",
+          approval,
+          {
+            probe: () => {
+              probes += 1;
+              return Promise.resolve();
+            },
+            prove: () => {
+              proofs += 1;
+              return Promise.resolve();
+            },
+          },
+        )
+      );
+      assertEquals({ probes, proofs }, { probes: 0, proofs: 0 });
+      await assertRejects(
+        () => Deno.lstat(root + "/updater-ran"),
+        Deno.errors.NotFound,
+      );
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "missing or mismatched approval pins fail closed before probe or app execution",
+  ignore: !canRunTar,
+  async fn() {
+    const root = await Deno.makeTempDir();
+    try {
+      await makeCandidate(root);
+      const approval = await candidateApproval(root);
+      const missingPackage = structuredClone(approval) as {
+        artifacts: Record<string, unknown>;
+      };
+      delete missingPackage.artifacts.package;
+      const wrongReceipt = structuredClone(approval);
+      wrongReceipt.receipt.sha256 = flippedDigest(wrongReceipt.receipt.sha256);
+      const wrongPackage = structuredClone(approval);
+      wrongPackage.artifacts.package.sha256 = flippedDigest(
+        wrongPackage.artifacts.package.sha256,
+      );
+      const wrongMar = structuredClone(approval);
+      wrongMar.artifacts.unsignedMar.sha256 = flippedDigest(
+        wrongMar.artifacts.unsignedMar.sha256,
+      );
+      wrongMar.artifacts.unsignedMar.sha512 = flippedDigest(
+        wrongMar.artifacts.unsignedMar.sha512,
+      );
+      const wrongXml = structuredClone(approval);
+      wrongXml.artifacts.draftUpdateXml.sha256 = flippedDigest(
+        wrongXml.artifacts.draftUpdateXml.sha256,
+      );
+      for (
+        const candidateApprovalValue of [
+          undefined,
+          null,
+          {},
+          missingPackage,
+          wrongReceipt,
+          wrongPackage,
+          wrongMar,
+          wrongXml,
+        ]
+      ) {
+        let probes = 0;
+        let proofs = 0;
+        await assertRejects(() =>
+          verifyStarlightCandidateDirectory(
+            root,
+            structuredClone(pinValue),
+            floorp,
+            "12.21.6",
+            candidateApprovalValue,
+            {
+              probe: () => {
+                probes += 1;
+                return Promise.resolve();
+              },
+              prove: () => {
+                proofs += 1;
+                return Promise.resolve();
+              },
+            },
+          )
+        );
+        assertEquals({ probes, proofs }, { probes: 0, proofs: 0 });
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "static verification validates the fixture without executing the updater",
+  ignore: !canRunTar,
+  async fn() {
+    const root = await Deno.makeTempDir();
+    try {
+      await makeCandidate(root, async (app) => {
+        await writeFixture(
+          app,
+          "updater",
+          '#!/bin/sh\nif [ "$1" = --floorp-snapshot-mar-channel ]; then\n' +
+            `echo ran >> '${root}/updater-ran'\n` +
+            "printf \"Floorp snapshot MAR: 'floorp-starlight'\\n\"\n" +
+            "exit 0\nfi\nexit 1\n",
+          0o755,
+        );
+      });
+      const approval = await candidateApproval(root);
+      const verified = await verifyStarlightCandidateDirectoryStatic(
+        root,
+        structuredClone(pinValue),
+        floorp,
+        "12.21.6",
+        approval,
+      );
+      assertEquals(verified.channel, "starlight");
+      await assertRejects(
+        () => Deno.lstat(root + "/updater-ran"),
+        Deno.errors.NotFound,
       );
     } finally {
       await Deno.remove(root, { recursive: true });
@@ -688,12 +997,14 @@ Deno.test({
       const root = await Deno.makeTempDir();
       try {
         await makeCandidate(root, mutate);
+        const approval = await candidateApproval(root);
         await assertRejects(() =>
           verifyStarlightCandidateDirectory(
             root,
             structuredClone(pinValue),
             floorp,
             "12.21.6",
+            approval,
             {
               prove: () => Promise.resolve(),
             },
@@ -722,7 +1033,7 @@ Deno.test({
       await writeFixture(
         tools,
         "make_full_update.sh",
-        `#!/bin/sh\ncp '${fixture}' "$2"\n`,
+        `#!/bin/sh\necho ran >> '${root}/mar-tool-ran'\ncp '${fixture}' "$2"\n`,
       );
       const toolPin = {
         mar: {
@@ -754,17 +1065,24 @@ Deno.test({
         workspace,
       });
       assertEquals(result, expected);
+      await Deno.remove(root + "/mar-tool-ran");
 
       await writeFixture(tools, "common.sh", "# changed\n");
+      const changedOutputRoot = root + "/changed-output";
+      await Deno.mkdir(changedOutputRoot);
       await assertRejects(() =>
         createStarlightFullMar({
           app,
           toolsDirectory: tools,
           toolsPin: toolPin,
-          output: root + "/changed.mar",
+          output: changedOutputRoot + "/" + STARLIGHT_UNSIGNED_MAR,
           geckoVersion: "162.0",
           workspace,
         })
+      );
+      await assertRejects(
+        () => Deno.lstat(root + "/mar-tool-ran"),
+        Deno.errors.NotFound,
       );
 
       await writeFixture(tools, "common.sh", "# common\n");

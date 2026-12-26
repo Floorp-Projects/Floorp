@@ -18,7 +18,7 @@ import {
   createStarlightFullMar,
   createStarlightReceipt,
   generatePrecomplete,
-  parseStarlightCandidatePin,
+  parseApprovedStarlightPinBytes,
   probeStarlightUpdater,
   STARLIGHT_DRAFT_UPDATE_XML,
   STARLIGHT_PACKAGE,
@@ -28,6 +28,7 @@ import {
   validateStarlightInputNames,
   validateStarlightProductTree,
   verifyStarlightCandidateDirectory,
+  verifyStarlightCandidateDirectoryStatic,
 } from "./src/starlight_candidate.ts";
 
 async function readJson(file: string): Promise<unknown> {
@@ -48,10 +49,12 @@ async function prepareStarlightCandidate(
   input: string,
   output: string,
   checkout: string,
+  approvedPinSha256: unknown,
 ): Promise<void> {
   await validateInputInventory(input);
-  const pin = parseStarlightCandidatePin(
-    await readJson(path.join(input, "pin.json")),
+  const pin = parseApprovedStarlightPinBytes(
+    await Deno.readFile(path.join(input, "pin.json")),
+    approvedPinSha256,
     checkout,
   );
   const packageVersion = Builder.packageVersion();
@@ -153,22 +156,36 @@ async function verifyStarlightCandidate(
   candidate: string,
   approvedPinFile: string,
   checkout: string,
+  approvalFile: string,
+  execute: boolean,
 ): Promise<void> {
-  const receipt = await verifyStarlightCandidateDirectory(
-    candidate,
-    await readJson(approvedPinFile),
-    checkout,
-    Builder.packageVersion(),
-    {
-      prove: (app, pin, version, workspace) =>
-        provePrivateBuild(
-          app,
-          pin,
-          version.machineVersion,
-          workspace,
-        ),
-    },
-  );
+  const pinValue = await readJson(approvedPinFile);
+  const approvalValue = await readJson(approvalFile);
+  const packageVersion = Builder.packageVersion();
+  const receipt = execute
+    ? await verifyStarlightCandidateDirectory(
+      candidate,
+      pinValue,
+      checkout,
+      packageVersion,
+      approvalValue,
+      {
+        prove: (app, pin, version, workspace) =>
+          provePrivateBuild(
+            app,
+            pin,
+            version.machineVersion,
+            workspace,
+          ),
+      },
+    )
+    : await verifyStarlightCandidateDirectoryStatic(
+      candidate,
+      pinValue,
+      checkout,
+      packageVersion,
+      approvalValue,
+    );
   console.log(JSON.stringify(
     {
       candidate,
@@ -184,14 +201,16 @@ async function verifyStarlightCandidate(
 }
 
 if (import.meta.main) {
-  const [mode, first, second, third] = Deno.args;
+  const [mode, first, second, third, fourth] = Deno.args;
   try {
-    const prepare = mode === "prepare" && Deno.args.length === 4;
-    const verify = mode === "verify" && Deno.args.length === 4;
-    if ((!prepare && !verify) || !first) {
+    const prepare = mode === "prepare" && Deno.args.length === 5;
+    const verify = mode === "verify" && Deno.args.length === 5;
+    const verifyStatic = mode === "verify-static" && Deno.args.length === 5;
+    if ((!prepare && !verify && !verifyStatic) || !first) {
       throw new Error(
-        "Usage: starlight-candidate.ts prepare <input-dir> <new-output-dir> <approved Floorp SHA>\n" +
-          "       starlight-candidate.ts verify <candidate-dir> <approved-pin.json> <approved Floorp SHA>",
+        "Usage: starlight-candidate.ts prepare <input-dir> <new-output-dir> <approved Floorp SHA> <approved pin SHA256>\n" +
+          "       starlight-candidate.ts verify <candidate-dir> <approved-pin.json> <approved Floorp SHA> <approval.json>\n" +
+          "       starlight-candidate.ts verify-static <candidate-dir> <approved-pin.json> <approved Floorp SHA> <approval.json>",
       );
     }
     if (Deno.build.os !== "linux" || Deno.build.arch !== "x86_64") {
@@ -224,13 +243,17 @@ if (import.meta.main) {
         path.resolve(first),
         path.resolve(second),
         checkout,
+        fourth,
       );
     } else {
       if (!second) throw new Error("Missing approved Starlight pin file");
+      if (!fourth) throw new Error("Missing approved Starlight artifact file");
       await verifyStarlightCandidate(
         path.resolve(first),
         path.resolve(second),
         checkout,
+        fourth,
+        verify,
       );
     }
   } catch (error) {

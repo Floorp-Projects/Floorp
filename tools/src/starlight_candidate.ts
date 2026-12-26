@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { createHash } from "node:crypto";
 import * as path from "@std/path";
 import {
   parsePrivateCandidatePin,
@@ -31,8 +32,12 @@ export const STARLIGHT_DRAFT_UPDATE_XML = "starlight-update.draft.xml";
 export const STARLIGHT_RECEIPT = "starlight-candidate.json";
 
 export const STARLIGHT_PIN_SCHEMA = "starlight-linux-candidate-pin-v1";
+export const STARLIGHT_APPROVAL_SCHEMA =
+  "starlight-linux-candidate-approval-v1";
 const STARLIGHT_RECEIPT_SCHEMA = "starlight-linux-candidate-v1";
+const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 const HEX_SHA256 = /^(?!0{64}$)[a-f0-9]{64}$/;
+const HEX_SHA512 = /^(?!0{128}$)[a-f0-9]{128}$/;
 const HEX_SHA = /^(?!0{40}$)[a-f0-9]{40}$/;
 const FOREIGN_UPDATE_ROUTE =
   /browser\/(?:stable|beta|daylight|starlight|rc)\/|qualification-daylight|releases\/download\/beta\//i;
@@ -57,6 +62,19 @@ export interface StarlightCandidatePin extends PrivateCandidatePin {
   flavor: "starlight";
   update: StarlightUpdateInput;
   marTools: StarlightMarToolsPin;
+}
+
+export interface StarlightMarApproval extends StarlightFilePin {
+  sha512: string;
+}
+
+export interface StarlightCandidateApproval {
+  receipt: StarlightFilePin;
+  artifacts: {
+    package: StarlightFilePin;
+    unsignedMar: StarlightMarApproval;
+    draftUpdateXml: StarlightFilePin;
+  };
 }
 
 interface Sha256Artifact {
@@ -94,6 +112,65 @@ function filePin(value: unknown, label: string): StarlightFilePin {
   return {
     sha256: fields.sha256,
     size: positiveSize(fields.size, `${label}.size`),
+  };
+}
+
+function marApprovalPin(value: unknown, label: string): StarlightMarApproval {
+  const fields = readMetadataObject(value, label, [
+    "sha256",
+    "sha512",
+    "size",
+  ]);
+  requireValue(fields.sha256, `${label}.sha256`);
+  requireValue(fields.sha512, `${label}.sha512`);
+  requireValue(fields.size, `${label}.size`);
+  if (
+    typeof fields.sha256 !== "string" || !HEX_SHA256.test(fields.sha256) ||
+    typeof fields.sha512 !== "string" || !HEX_SHA512.test(fields.sha512)
+  ) {
+    throw new Error(`Invalid ${label} digest`);
+  }
+  return {
+    sha256: fields.sha256,
+    sha512: fields.sha512,
+    size: positiveSize(fields.size, `${label}.size`),
+  };
+}
+
+export function parseStarlightCandidateApproval(
+  value: unknown,
+): StarlightCandidateApproval {
+  const fields = readMetadataObject(value, "Starlight candidate approval", [
+    "schema",
+    "receipt",
+    "artifacts",
+  ]);
+  if (fields.schema !== STARLIGHT_APPROVAL_SCHEMA) {
+    throw new Error("Unexpected Starlight candidate approval schema");
+  }
+  requireValue(fields.receipt, "Starlight approved receipt");
+  requireValue(fields.artifacts, "Starlight approved artifacts");
+  const artifacts = readMetadataObject(
+    fields.artifacts,
+    "Starlight approved artifacts",
+    ["package", "unsignedMar", "draftUpdateXml"],
+  );
+  requireValue(artifacts.package, "approved Starlight package");
+  requireValue(artifacts.unsignedMar, "approved unsigned Starlight MAR");
+  requireValue(artifacts.draftUpdateXml, "approved Starlight draft update XML");
+  return {
+    receipt: filePin(fields.receipt, "approved Starlight receipt"),
+    artifacts: {
+      package: filePin(artifacts.package, "approved Starlight package"),
+      unsignedMar: marApprovalPin(
+        artifacts.unsignedMar,
+        "approved unsigned Starlight MAR",
+      ),
+      draftUpdateXml: filePin(
+        artifacts.draftUpdateXml,
+        "approved Starlight draft update XML",
+      ),
+    },
   };
 }
 
@@ -198,6 +275,31 @@ export function parseStarlightCandidatePin(
     },
     marTools: marToolsPin(marTools),
   };
+}
+
+function sha256Bytes(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function sha512Bytes(bytes: Uint8Array): string {
+  return createHash("sha512").update(bytes).digest("hex");
+}
+
+export function parseApprovedStarlightPinBytes(
+  bytes: Uint8Array,
+  approvedSha256: unknown,
+  floorpHead: string,
+): StarlightCandidatePin {
+  if (
+    typeof approvedSha256 !== "string" || !HEX_SHA256.test(approvedSha256)
+  ) {
+    throw new Error("Missing or invalid approved Starlight pin SHA-256");
+  }
+  if (sha256Bytes(bytes) !== approvedSha256) {
+    throw new Error("Starlight input pin does not match the approved pin");
+  }
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  return parseStarlightCandidatePin(JSON.parse(text), floorpHead);
 }
 
 const marker = "REPLACE_THIS_NORA_UPDATE_HOST_TARGET_PLACEHOLDER";
@@ -740,15 +842,132 @@ interface VerifyOptions {
     version: PackageVersionMetadata,
     workspace: string,
   ) => Promise<void>;
+  probe?: (app: string) => Promise<void>;
 }
 
-export async function verifyStarlightCandidateDirectory(
+function requireSameFilePin(
+  actual: StarlightFilePin,
+  approved: StarlightFilePin,
+  label: string,
+): void {
+  if (actual.sha256 !== approved.sha256 || actual.size !== approved.size) {
+    throw new Error(`${label} does not match its approved byte pin`);
+  }
+}
+
+function requireSameMarPin(
+  actual: MarArtifact,
+  approved: StarlightMarApproval,
+  label: string,
+): void {
+  requireSameFilePin(actual, approved, label);
+  if (actual.sha512 !== approved.sha512) {
+    throw new Error(`${label} does not match its approved byte pin`);
+  }
+}
+
+async function readArtifactBytes(
+  file: string,
+  label: string,
+): Promise<Uint8Array> {
+  const info = await Deno.lstat(file);
+  if (!info.isFile || info.isSymlink) {
+    throw new Error(`${label} is not a regular file`);
+  }
+  if (!info.size || info.size > MAX_ARTIFACT_BYTES) {
+    throw new Error(`Invalid ${label} size`);
+  }
+  const bytes = await Deno.readFile(file);
+  if (!bytes.length || bytes.length > MAX_ARTIFACT_BYTES) {
+    throw new Error(`Invalid ${label} size`);
+  }
+  return bytes;
+}
+
+function sha256ArtifactFromBytes(
+  filename: string,
+  bytes: Uint8Array,
+): Sha256Artifact {
+  return {
+    filename,
+    sha256: sha256Bytes(bytes),
+    size: bytes.length,
+  };
+}
+
+async function writeAll(file: Deno.FsFile, data: Uint8Array): Promise<void> {
+  let offset = 0;
+  while (offset < data.length) {
+    const written = await file.write(data.subarray(offset));
+    if (written <= 0) {
+      throw new Error("Unable to write approved artifact bytes");
+    }
+    offset += written;
+  }
+}
+
+async function copyFileWithSha256(
+  source: string,
+  destination: string,
+  label: string,
+): Promise<StarlightFilePin> {
+  const info = await Deno.lstat(source);
+  if (!info.isFile || info.isSymlink) {
+    throw new Error(`${label} is not a regular file`);
+  }
+  const input = await Deno.open(source, { read: true });
+  let output: Deno.FsFile | undefined;
+  try {
+    output = await Deno.open(destination, { write: true, createNew: true });
+    const hash = createHash("sha256");
+    const chunk = new Uint8Array(1024 * 1024);
+    let size = 0;
+    while (true) {
+      const read = await input.read(chunk);
+      if (read === null) break;
+      if (read <= 0) {
+        throw new Error(`Unable to read ${label}`);
+      }
+      size += read;
+      if (size > MAX_ARTIFACT_BYTES) {
+        throw new Error(`Invalid ${label} size`);
+      }
+      const part = chunk.subarray(0, read);
+      hash.update(part);
+      await writeAll(output, part);
+    }
+    if (size === 0) {
+      throw new Error(`Invalid ${label} size`);
+    }
+    return { sha256: hash.digest("hex"), size };
+  } finally {
+    input.close();
+    output?.close();
+  }
+}
+
+function artifactPinFromBytes(
+  filename: string,
+  bytes: Uint8Array,
+): Sha256Artifact {
+  const artifact = sha256ArtifactFromBytes(filename, bytes);
+  positiveSize(artifact.size, `${filename} size`);
+  return artifact;
+}
+
+async function verifyApprovedStarlightCandidateDirectory(
   directory: string,
   approvedPinValue: unknown,
   approvedFloorpSha: string,
   packageVersion: string,
-  options: VerifyOptions,
+  approvalValue: unknown,
+  execution?: VerifyOptions,
 ) {
+  const approval = parseStarlightCandidateApproval(approvalValue);
+  const approvedPin = parseStarlightCandidatePin(
+    approvedPinValue,
+    approvedFloorpSha,
+  );
   const expectedNames = [
     STARLIGHT_DRAFT_UPDATE_XML,
     STARLIGHT_PACKAGE,
@@ -764,84 +983,150 @@ export async function verifyStarlightCandidateDirectory(
     throw new Error("Unexpected Starlight candidate directory inventory");
   }
 
-  const receiptValue = JSON.parse(
-    await Deno.readTextFile(path.join(directory, STARLIGHT_RECEIPT)),
-  );
-  const pinValue = object(receiptValue, "Starlight receipt").pin;
-  const approvedPin = parseStarlightCandidatePin(
-    approvedPinValue,
-    approvedFloorpSha,
-  );
-  const receiptPin = parseStarlightCandidatePin(pinValue, approvedFloorpSha);
-  if (
-    canonicalJson(serializedPin(approvedPin)) !==
-      canonicalJson(serializedPin(receiptPin))
-  ) {
-    throw new Error(
-      "Starlight receipt does not match the approved candidate pin",
-    );
-  }
-  const pin = approvedPin;
-  const version = privateCandidateVersion(pin, packageVersion);
-  const packageFile = path.join(directory, STARLIGHT_PACKAGE);
-  const marFile = path.join(directory, STARLIGHT_UNSIGNED_MAR);
-  const packageIdentity = {
-    filename: STARLIGHT_PACKAGE,
-    ...await sha256File(packageFile),
-  };
-  const marIdentity = {
-    filename: STARLIGHT_UNSIGNED_MAR,
-    ...await sha256File(marFile),
-    sha512: await sha512File(marFile),
-  };
-  const expected = createStarlightReceipt(
-    pin,
-    {
-      upstream: object(
-        object(receiptValue, "Starlight receipt").runtime,
-        "receipt runtime",
-      ).upstream,
-    },
-    packageVersion,
-    packageIdentity,
-    marIdentity,
-  );
-  validateStarlightReceipt(
-    receiptValue,
-    pin,
-    packageVersion,
-    packageIdentity,
-    marIdentity,
-  );
-  const expectedXml = starlightDraftUpdateXml(pin, version, marIdentity);
-  if (
-    await Deno.readTextFile(
-      path.join(directory, STARLIGHT_DRAFT_UPDATE_XML),
-    ) !==
-      expectedXml
-  ) {
-    throw new Error("Starlight draft update XML mismatch");
-  }
-  const marBytes = await Deno.readFile(marFile);
-  validateUnsignedStarlightMarHeader(
-    marBytes.subarray(0, 128),
-    marBytes.length,
-    pin.geckoVersion,
-  );
-
   const workspace = await Deno.makeTempDir({ prefix: "starlight-verify-" });
   try {
+    const text = new TextDecoder("utf-8", { fatal: true });
+    const receiptBytes = await readArtifactBytes(
+      path.join(directory, STARLIGHT_RECEIPT),
+      "Starlight receipt",
+    );
+    requireSameFilePin(
+      artifactPinFromBytes(STARLIGHT_RECEIPT, receiptBytes),
+      approval.receipt,
+      "Starlight receipt",
+    );
+    const receiptValue = JSON.parse(text.decode(receiptBytes));
+    const pinValue = object(receiptValue, "Starlight receipt").pin;
+    const receiptPin = parseStarlightCandidatePin(pinValue, approvedFloorpSha);
+    if (
+      canonicalJson(serializedPin(approvedPin)) !==
+        canonicalJson(serializedPin(receiptPin))
+    ) {
+      throw new Error(
+        "Starlight receipt does not match the approved candidate pin",
+      );
+    }
+    const pin = approvedPin;
+    const version = privateCandidateVersion(pin, packageVersion);
+
+    const packageCopy = path.join(workspace, STARLIGHT_PACKAGE);
+    const packageIdentity = {
+      filename: STARLIGHT_PACKAGE,
+      ...await copyFileWithSha256(
+        path.join(directory, STARLIGHT_PACKAGE),
+        packageCopy,
+        "Starlight package",
+      ),
+    };
+    requireSameFilePin(
+      packageIdentity,
+      approval.artifacts.package,
+      "Starlight package",
+    );
+
+    const marBytes = await readArtifactBytes(
+      path.join(directory, STARLIGHT_UNSIGNED_MAR),
+      "unsigned Starlight MAR",
+    );
+    const marIdentity = {
+      ...artifactPinFromBytes(STARLIGHT_UNSIGNED_MAR, marBytes),
+      sha512: sha512Bytes(marBytes),
+    };
+    requireSameMarPin(
+      marIdentity,
+      approval.artifacts.unsignedMar,
+      "unsigned Starlight MAR",
+    );
+
+    const updateXmlBytes = await readArtifactBytes(
+      path.join(directory, STARLIGHT_DRAFT_UPDATE_XML),
+      "Starlight draft update XML",
+    );
+    requireSameFilePin(
+      artifactPinFromBytes(STARLIGHT_DRAFT_UPDATE_XML, updateXmlBytes),
+      approval.artifacts.draftUpdateXml,
+      "Starlight draft update XML",
+    );
+
+    const expected = createStarlightReceipt(
+      pin,
+      {
+        upstream: object(
+          object(receiptValue, "Starlight receipt").runtime,
+          "receipt runtime",
+        ).upstream,
+      },
+      packageVersion,
+      packageIdentity,
+      marIdentity,
+    );
+    validateStarlightReceipt(
+      receiptValue,
+      pin,
+      packageVersion,
+      packageIdentity,
+      marIdentity,
+    );
+    const expectedXml = starlightDraftUpdateXml(pin, version, marIdentity);
+    if (text.decode(updateXmlBytes) !== expectedXml) {
+      throw new Error("Starlight draft update XML mismatch");
+    }
+    validateUnsignedStarlightMarHeader(
+      marBytes.subarray(0, 128),
+      marBytes.length,
+      pin.geckoVersion,
+    );
+
     const extraction = path.join(workspace, "app");
     await Deno.mkdir(extraction);
-    await extractTarXzSafely(packageFile, extraction, "floorp");
+    await extractTarXzSafely(packageCopy, extraction, "floorp");
     const app = path.join(extraction, "floorp");
     await validateStarlightProductTree(app, pin, version);
-    await probeStarlightUpdater(app);
-    await options.prove(app, pin, version, workspace);
+    if (execution) {
+      await (execution.probe ?? probeStarlightUpdater)(app);
+      await execution.prove(app, pin, version, workspace);
+    }
+    return expected;
   } finally {
     await Deno.remove(workspace, { recursive: true });
   }
-  return expected;
+}
+
+export function verifyStarlightCandidateDirectoryStatic(
+  directory: string,
+  approvedPinValue: unknown,
+  approvedFloorpSha: string,
+  packageVersion: string,
+  approvalValue: unknown,
+) {
+  return verifyApprovedStarlightCandidateDirectory(
+    directory,
+    approvedPinValue,
+    approvedFloorpSha,
+    packageVersion,
+    approvalValue,
+  );
+}
+
+export function verifyStarlightCandidateDirectory(
+  directory: string,
+  approvedPinValue: unknown,
+  approvedFloorpSha: string,
+  packageVersion: string,
+  approvalValue: unknown,
+  options: VerifyOptions,
+) {
+  if (!options || typeof options.prove !== "function") {
+    throw new Error("Missing Starlight candidate execution proof");
+  }
+  return verifyApprovedStarlightCandidateDirectory(
+    directory,
+    approvedPinValue,
+    approvedFloorpSha,
+    packageVersion,
+    approvalValue,
+    options,
+  );
 }
 
 interface CreateMarOptions {
@@ -851,17 +1136,6 @@ interface CreateMarOptions {
   output: string;
   geckoVersion: string;
   workspace: string;
-}
-
-async function validateTool(
-  file: string,
-  pin: StarlightFilePin,
-  label: string,
-): Promise<void> {
-  const actual = await sha256File(file);
-  if (actual.sha256 !== pin.sha256 || actual.size !== pin.size) {
-    throw new Error(`Unapproved ${label}`);
-  }
 }
 
 export async function createStarlightFullMar(
@@ -889,31 +1163,27 @@ export async function createStarlightFullMar(
   ) {
     throw new Error("Unexpected Starlight MAR tools inventory");
   }
-  await validateTool(
-    path.join(options.toolsDirectory, "mar"),
-    options.toolsPin.mar,
-    "Starlight MAR tool",
-  );
-  await validateTool(
-    path.join(options.toolsDirectory, "common.sh"),
-    options.toolsPin.commonSh,
-    "Starlight MAR common script",
-  );
-  await validateTool(
-    path.join(options.toolsDirectory, "make_full_update.sh"),
-    options.toolsPin.makeFullUpdateSh,
-    "Starlight full-update script",
-  );
-
   const tools = await Deno.makeTempDir({
     dir: options.workspace,
     prefix: "mar-tools-",
   });
-  for (const name of names) {
-    await Deno.copyFile(
+  for (
+    const [name, pin, label] of [
+      ["mar", options.toolsPin.mar, "Starlight MAR tool"],
+      ["common.sh", options.toolsPin.commonSh, "Starlight MAR common script"],
+      [
+        "make_full_update.sh",
+        options.toolsPin.makeFullUpdateSh,
+        "Starlight full-update script",
+      ],
+    ] as const
+  ) {
+    const copied = await copyFileWithSha256(
       path.join(options.toolsDirectory, name),
       path.join(tools, name),
+      label,
     );
+    requireSameFilePin(copied, pin, label);
   }
   await Deno.chmod(path.join(tools, "mar"), 0o755);
   await checked("bash", [
