@@ -260,7 +260,9 @@ export function buildSearchDocuments(
     );
     const isField = definition.id.startsWith("field:");
     const textContent = sanitizeWhitespace(
-      `${renderedText || title} ${isField ? description : ""}`,
+      isField
+        ? `${renderedText || title} ${description}`
+        : renderedText || sanitizeWhitespace(`${description} ${title}`),
     );
     const preview = (definition.id.startsWith("field:")
       ? description
