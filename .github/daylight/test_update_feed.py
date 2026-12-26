@@ -36,6 +36,8 @@ ENDPOINTS = {
     "browser/daylight/Darwin/aarch64/update.xml",
 }
 EMPTY_OFFER = b'<?xml version="1.0" encoding="UTF-8"?>\n<updates />\n'
+OLDER_BUILD_ID = "20261219055900"
+OLDER_BUILD_ID2 = "019afa11-3456-7123-8123-012345678900"
 
 
 def candidate_metadata(machine=MACHINE):
@@ -72,8 +74,10 @@ def feed_fixture(root):
     return update_feed.build(candidate_metadata(), TAG, root)
 
 
-def update_xml(target, machine=MACHINE, data=None):
+def update_xml(target, machine=MACHINE, data=None, build_id=None, build_id2=None):
     data = MAR_BYTES[target] if data is None else data
+    build_id = BUILD_IDS[target] if build_id is None else build_id
+    build_id2 = BUILD_ID2[target] if build_id2 is None else build_id2
     names = {
         "linux": "floorp-daylight-linux-full.mar",
         "windows": "floorp-daylight-windows-full.mar",
@@ -84,7 +88,7 @@ def update_xml(target, machine=MACHINE, data=None):
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<updates>\n'
-        f'  <update type="minor" displayVersion="{DISPLAY}" appVersion="{GECKO}" platformVersion="{GECKO}" buildID="{BUILD_IDS[target]}" appVersion2="{machine}" buildID2="{BUILD_ID2[target]}" detailsURL="https://github.com/Floorp-Projects/Floorp/releases/tag/v{machine}">\n'
+        f'  <update type="minor" displayVersion="{DISPLAY}" appVersion="{GECKO}" platformVersion="{GECKO}" buildID="{build_id}" appVersion2="{machine}" buildID2="{build_id2}" detailsURL="https://github.com/Floorp-Projects/Floorp/releases/tag/v{machine}">\n'
         f'    <patch type="complete" URL="https://github.com/Floorp-Projects/Floorp/releases/download/v{machine}/{names[target]}" size="{size}" hashFunction="sha512" hashValue="{digest}"/>\n'
         '  </update>\n'
         '</updates>\n'
@@ -183,12 +187,75 @@ class UpdateFeed(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly the verified endpoint set"):
             update_feed.validate(extra)
 
+    def test_endpoint_xml_is_decoded_strictly_as_utf8(self):
+        valid_empty = [
+            EMPTY_OFFER,
+            b"<updates />",
+            b'<?xml version="1.0" encoding="utf-8"?><updates />',
+            b"\xef\xbb\xbf" + EMPTY_OFFER,
+        ]
+        for index, raw in enumerate(valid_empty):
+            with self.subTest(valid=index):
+                self.assertIsNone(update_feed.parse_offer(raw))
+
+        offer = update_feed.parse_offer(update_xml("windows").encode())
+        self.assertEqual(offer["appVersion"], GECKO)
+        self.assertEqual(offer["platformVersion"], GECKO)
+
+        utf16 = '<?xml version="1.0" encoding="UTF-16"?><updates />'
+        utf32 = '<?xml version="1.0" encoding="UTF-32"?><updates />'
+        latin1 = '<?xml version="1.0" encoding="ISO-8859-1"?><updates><!--é--></updates>'.encode("latin-1")
+        invalid = [
+            ("utf-16 with BOM", utf16.encode("utf-16")),
+            ("utf-16 little endian", utf16.encode("utf-16-le")),
+            ("utf-16 big endian", utf16.encode("utf-16-be")),
+            ("utf-32 with BOM", utf32.encode("utf-32")),
+            ("utf-32 little endian", utf32.encode("utf-32-le")),
+            ("utf-32 big endian", utf32.encode("utf-32-be")),
+            ("latin-1 bytes", latin1),
+            ("utf-16 declaration", b'<?xml version="1.0" encoding="UTF-16"?><updates />'),
+            ("utf-32 declaration", b"<?xml version='1.0' encoding='UTF-32'?><updates />"),
+            ("non-utf-8 declaration", b'<?xml version="1.0" encoding="ISO-8859-1"?><updates />'),
+            ("nul byte", EMPTY_OFFER[:-1] + b"\x00\n"),
+        ]
+        for name, raw in invalid:
+            with self.subTest(invalid=name), self.assertRaisesRegex(ValueError, "foreign or malformed"):
+                update_feed.parse_offer(raw)
+
+    def test_endpoint_xml_rejects_dtds_and_entities_regardless_of_encoding(self):
+        encodings = [
+            ("utf-8", "UTF-8"),
+            ("utf-16", "UTF-16"),
+            ("utf-16-le", "UTF-16"),
+            ("utf-16-be", "UTF-16"),
+            ("utf-32", "UTF-32"),
+        ]
+        for encoding, label in encodings:
+            xml = update_xml("windows").replace('encoding="UTF-8"', f'encoding="{label}"', 1)
+            xml = xml.replace(
+                "\n<updates>\n",
+                '\n<!DOCTYPE updates [<!ENTITY display "' + DISPLAY + '">]>\n<updates>\n',
+                1,
+            )
+            xml = xml.replace(f'displayVersion="{DISPLAY}"', 'displayVersion="&display;"', 1)
+            with self.subTest(encoding=encoding), self.assertRaisesRegex(ValueError, "foreign or malformed"):
+                update_feed.parse_offer(xml.encode(encoding))
+
     def test_apply_updates_older_feed_and_leaves_uncovered_platform_unchanged(self):
         feed = feed_fixture(self.root)
         repo = Path(self.tmp.name) / "repo"
         endpoint = repo / "browser/daylight/WINNT/x86_64/update.xml"
         endpoint.parent.mkdir(parents=True)
-        endpoint.write_text(update_xml("windows", machine="12.21.6-daylight.1"))
+        older = update_xml(
+            "windows",
+            machine="12.21.6-daylight.1",
+            build_id=OLDER_BUILD_ID,
+            build_id2=OLDER_BUILD_ID2,
+        )
+        self.assertNotEqual(OLDER_BUILD_ID, BUILD_IDS["windows"])
+        self.assertNotEqual(OLDER_BUILD_ID2, BUILD_ID2["windows"])
+        self.assertIn(f'appVersion="{GECKO}" platformVersion="{GECKO}"', older)
+        endpoint.write_text(older)
         uncovered = repo / "browser/daylight/Linux/aarch64/update.xml"
         uncovered.parent.mkdir(parents=True)
         uncovered.write_text("foreign but unmanaged aarch64 feed\n")
@@ -365,6 +432,20 @@ class UpdateFeed(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "foreign or malformed"):
             update_feed.parse_offer(entity)
         self.assertFalse(update_feed.endpoint_matches(entity, feed["endpoints"]["browser/daylight/WINNT/x86_64/update.xml"]))
+
+    def test_verify_public_endpoint_hash_is_checked_without_xml_parsing(self):
+        feed = feed_fixture(self.root)
+        entry = feed["endpoints"]["browser/daylight/WINNT/x86_64/update.xml"]
+        expected = entry["xml"].encode()
+        with patch.object(update_feed.ET, "fromstring", side_effect=AssertionError("public XML parsed")):
+            self.assertTrue(update_feed.endpoint_matches(expected, entry))
+            self.assertFalse(update_feed.endpoint_matches(expected + b"\n", entry))
+
+        mismatched = dict(entry)
+        replacement = "0" if entry["sha256"][7] != "0" else "1"
+        mismatched["sha256"] = entry["sha256"][:7] + replacement + entry["sha256"][8:]
+        self.assertNotEqual(mismatched["sha256"], entry["sha256"])
+        self.assertFalse(update_feed.endpoint_matches(expected, mismatched))
 
     def test_verify_public_uses_a_non_python_user_agent(self):
         feed = feed_fixture(self.root)

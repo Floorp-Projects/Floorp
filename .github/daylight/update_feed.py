@@ -33,6 +33,8 @@ UPDATE_ATTRIBUTES = {
     "appVersion2", "buildID2", "detailsURL",
 }
 PATCH_ATTRIBUTES = {"type", "URL", "size", "hashFunction", "hashValue"}
+XML_DECLARATION = re.compile(r"\A<\?xml\s+[^?]*\?>")
+XML_ENCODING = re.compile("\\sencoding\\s*=\\s*(['\"])([^'\"]*)\\1", re.IGNORECASE)
 
 
 def require(value, message):
@@ -147,17 +149,35 @@ def build(metadata, tag, root):
     }
 
 
+def strict_xml_text(raw):
+    if type(raw) is not bytes or len(raw) >= 1_000_000 or b"\x00" in raw:
+        raise ET.ParseError("update feed is not strict UTF-8 XML")
+    try:
+        text = raw.decode("utf-8", "strict")
+    except UnicodeDecodeError as error:
+        raise ET.ParseError("update feed is not strict UTF-8 XML") from error
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    lowered = text.lower()
+    if "<!doctype" in lowered or "<!entity" in lowered:
+        raise ET.ParseError("DTD and entity declarations are not allowed")
+    declaration = XML_DECLARATION.match(text)
+    if declaration:
+        encoding = XML_ENCODING.search(declaration.group(0))
+        if encoding and encoding[2].lower() != "utf-8":
+            raise ET.ParseError("update feed encoding declaration conflicts with UTF-8")
+    return text
+
+
 def xml_root(raw):
-    if b"<!DOCTYPE" in raw:
-        raise ET.ParseError("DTD is not allowed")
-    return ET.fromstring(raw)
+    return ET.fromstring(strict_xml_text(raw))
 
 
 def parse_offer(raw):
     require(type(raw) is bytes and len(raw) < 1_000_000, "foreign or malformed update feed")
     try:
         root = xml_root(raw)
-    except ET.ParseError as error:
+    except (ET.ParseError, ValueError) as error:
         raise ValueError("foreign or malformed update feed") from error
     require(root.tag == "updates", "foreign or malformed update feed")
     if len(root) == 0:
@@ -371,13 +391,9 @@ def push(feed, work, remote=REMOTE, token=None, attempts=5):
 
 
 def endpoint_matches(raw, entry):
-    if len(raw) >= 1_000_000:
+    if len(raw) >= 1_000_000 or raw != entry["xml"].encode("utf-8"):
         return False
-    try:
-        root = xml_root(raw)
-    except ET.ParseError:
-        return False
-    return root.tag == "updates" and "sha256:" + hashlib.sha256(raw).hexdigest() == entry["sha256"]
+    return "sha256:" + hashlib.sha256(raw).hexdigest() == entry["sha256"]
 
 
 def verify_public(feed, *, base_url=PUBLIC, attempts=120, delay=5, opener=None, sleeper=time.sleep):
