@@ -224,13 +224,15 @@ function createIsPanelSidebarEnabled(): [Accessor<boolean>, Setter<boolean>] {
       isPanelSidebarEnabled(),
     );
   });
-  const observer = () =>
-    setIsPanelSidebarEnabled(
-      Services.prefs.getBoolPref(
-        PanelSidebarStaticNames.panelSidebarEnabledPrefName,
-        defaultEnabled,
-      ),
+  const observer = () => {
+    const enabled = Services.prefs.getBoolPref(
+      PanelSidebarStaticNames.panelSidebarEnabledPrefName,
+      defaultEnabled,
     );
+    if (enabled !== isPanelSidebarEnabled()) {
+      setIsPanelSidebarEnabled(enabled);
+    }
+  };
   Services.prefs.addObserver(
     PanelSidebarStaticNames.panelSidebarEnabledPrefName,
     observer,
