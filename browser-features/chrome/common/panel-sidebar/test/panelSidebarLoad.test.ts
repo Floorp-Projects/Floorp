@@ -21,9 +21,44 @@ export async function runAllTests(): Promise<void> {
     zoomLevel: null,
     userAgent: null,
     extensionId: null,
+    badgeStartupIdentity: JSON.stringify([
+      "web",
+      "https://web.whatsapp.com/",
+      0,
+    ]),
     loadAtStartupForBadges: true,
   };
   const identity = panelLoadIdentity(panel);
+  for (
+    const changed of [{ ...panel, url: "https://chat.google.com/" }, {
+      ...panel,
+      userContextId: 2,
+    }, { ...panel, badgeStartupIdentity: undefined }]
+  ) {
+    assertEquals(
+      approvedPanelLoad(
+        [changed],
+        changed.id,
+        panelLoadIdentity(changed),
+        true,
+        true,
+      ),
+      undefined,
+      "old editors cannot transfer consent",
+    );
+    const approved = applyPanelStartupChoice([changed], changed, true);
+    assertEquals(
+      approvedPanelLoad(
+        approved,
+        changed.id,
+        panelLoadIdentity(changed),
+        true,
+        true,
+      ),
+      approved[0],
+      "explicit reapproval restores startup",
+    );
+  }
   await runTests("panelSidebarLoad.test.ts", [{
     name:
       "deferred startup loads require the approved identity and current consent",

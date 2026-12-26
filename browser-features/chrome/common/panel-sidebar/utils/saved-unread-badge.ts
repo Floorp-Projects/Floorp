@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { hasBadgeStartupConsent } from "./panel-load.ts";
 import type { Panel } from "./type.ts";
 
 const SAVED_UNREAD_PREFIX = "floorp.panelSidebar.savedUnread.";
@@ -32,7 +33,7 @@ export function pruneSavedUnreadBadges(
   for (const name of prefs.getChildList(SAVED_UNREAD_PREFIX)) {
     const saved = prefs.getStringPref(name, "");
     const matches = panels.some((panel) =>
-      panel.type === "web" && panel.loadAtStartupForBadges &&
+      panel.type === "web" && hasBadgeStartupConsent(panel) &&
       prefName(panel.id) === name &&
       saved.startsWith(badgeIdentityPrefix(panel))
     );
@@ -49,7 +50,7 @@ export function savedUnreadBadgeForPanel(panel: Panel) {
     "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   );
   if (PrivateBrowsingUtils.isWindowPrivate(window)) return;
-  if (!panel.loadAtStartupForBadges) {
+  if (!hasBadgeStartupConsent(panel)) {
     removeSavedUnreadBadge(panel.id);
     return;
   }

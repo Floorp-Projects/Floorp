@@ -25,6 +25,11 @@ export async function runAllTests(): Promise<void> {
           url: "https://messages.google.com/web/",
           width: 300,
           userContextId: 0,
+          badgeStartupIdentity: JSON.stringify([
+            "web",
+            "https://messages.google.com/web/",
+            0,
+          ]),
           loadAtStartupForBadges: true,
           icon: null,
           zoomLevel: null,

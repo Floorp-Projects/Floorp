@@ -8,6 +8,7 @@ import { createSignal, Show } from "solid-js";
 import { setPanelSidebarData } from "../data/data.ts";
 import {
   applyPanelStartupChoice,
+  hasBadgeStartupConsent,
   samePanelTarget,
 } from "../utils/panel-load.ts";
 import { supportsUnreadBadge } from "../utils/unread-badge.ts";
@@ -209,14 +210,14 @@ export class SidebarContextMenuElem {
               autocheck="false"
               data-floorp-context-menu-key="floorp.webpanel.load-at-startup-for-badges"
               label={texts().loadAtStartup}
-              checked={contextPanel()?.loadAtStartupForBadges
+              checked={hasBadgeStartupConsent(contextPanel() ?? undefined)
                 ? true
                 : undefined}
               onCommand={() =>
                 this.safeExecuteCommand(() => {
                   const target = contextPanel();
                   if (!target) return;
-                  const enabled = !target.loadAtStartupForBadges;
+                  const enabled = !hasBadgeStartupConsent(target);
                   setPanelSidebarData((panels) =>
                     applyPanelStartupChoice(panels, target, enabled)
                   );

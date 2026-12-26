@@ -86,6 +86,7 @@ port = h.unused_port()
 panel = {'id':'live-fixture', 'type':'web', 'url':'https://messages.google.com/web/',
          'width':300, 'userContextId':0, 'icon':None, 'zoomLevel':None,
          'userAgent':False, 'extensionId':None, 'loadAtStartupForBadges':True}
+panel['badgeStartupIdentity']=json.dumps(['web',panel['url'],0],separators=(',',':'))
 prefs = {'marionette.port':port, 'browser.shell.checkDefaultBrowser':False,
          'browser.startup.homepage_override.mstone':'ignore', 'browser.startup.page':0,
          'browser.aboutwelcome.enabled':False, 'network.proxy.type':1,
@@ -314,7 +315,7 @@ with (run/'browser.log').open('w') as log:
         client.script('document.getElementById("panel-sidebar-close").dispatchEvent(new Event("command"));')
         h.wait_for('original owner closed',lambda:client.script('return window.gFloorpPanelSidebarCurrentPanel===null'),10)
         old_handles=set(client.handles())
-        client.script('window.__pinOldConfig={owned:Services.prefs.prefHasUserValue("floorp.panelSidebar.config"),value:Services.prefs.getStringPref("floorp.panelSidebar.config","{}")};window.__pinOldData=Services.prefs.getStringPref("floorp.panelSidebar.data");const p=JSON.parse(window.__pinOldData);p.data[0].loadAtStartupForBadges=true;Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));Services.prefs.setStringPref("floorp.panelSidebar.config",JSON.stringify({...JSON.parse(window.__pinOldConfig.value),overlay:true,openOnHover:true,autoUnload:false}));window.__pinWindow=Services.ww.openWindow(window,"chrome://browser/content/browser.xhtml","_blank","chrome,dialog=no,all=yes,toolbar=yes,menubar=yes,location=yes,width=700,height=600",null);')
+        client.script('window.__pinOldConfig={owned:Services.prefs.prefHasUserValue("floorp.panelSidebar.config"),value:Services.prefs.getStringPref("floorp.panelSidebar.config","{}")};window.__pinOldData=Services.prefs.getStringPref("floorp.panelSidebar.data");const p=JSON.parse(window.__pinOldData);p.data[0].loadAtStartupForBadges=true;p.data[0].badgeStartupIdentity=JSON.stringify(["web",p.data[0].url,0]);Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));Services.prefs.setStringPref("floorp.panelSidebar.config",JSON.stringify({...JSON.parse(window.__pinOldConfig.value),overlay:true,openOnHover:true,autoUnload:false}));window.__pinWindow=Services.ww.openWindow(window,"chrome://browser/content/browser.xhtml","_blank","chrome,dialog=no,all=yes,toolbar=yes,menubar=yes,location=yes,width=700,height=600",null);')
         def pin_owner():
             for handle in client.handles():
                 if handle in old_handles:continue
@@ -347,7 +348,7 @@ with (run/'browser.log').open('w') as log:
         def change_container(number):
             client.script("""
                 const p=JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"));
-                Object.assign(p.data[0], {userContextId:arguments[0],loadAtStartupForBadges:true});
+                Object.assign(p.data[0], {userContextId:arguments[0],loadAtStartupForBadges:true,badgeStartupIdentity:JSON.stringify(["web",p.data[0].url,arguments[0]])});
                 Services.prefs.setStringPref("floorp.panelSidebar.data",JSON.stringify(p));
             """,number)
         def mounted():

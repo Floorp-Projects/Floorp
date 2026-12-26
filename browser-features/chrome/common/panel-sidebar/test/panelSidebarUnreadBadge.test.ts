@@ -34,6 +34,7 @@ function testBadgeSurvivesFailedPanelRemoval(): void {
       type: "web",
       width: 300,
       url,
+      badgeStartupIdentity: JSON.stringify(["web", url, 0]),
       loadAtStartupForBadges: true,
     }],
   });

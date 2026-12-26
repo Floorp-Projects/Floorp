@@ -504,6 +504,11 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
       extensionId: null,
       width: 300,
       userContextId: 0,
+      badgeStartupIdentity: JSON.stringify([
+        "web",
+        "https://web.whatsapp.com/",
+        0,
+      ]),
       loadAtStartupForBadges: true,
     };
     const retained = { ...fixture, id: "retained-panel" };
@@ -1057,6 +1062,11 @@ async function testQueuedChildRejectsChangedApproval(): Promise<void> {
     zoomLevel: null,
     userAgent: null,
     extensionId: null,
+    badgeStartupIdentity: JSON.stringify([
+      "web",
+      "https://web.whatsapp.com/",
+      0,
+    ]),
     loadAtStartupForBadges: true,
   };
   const identity = JSON.stringify([original.type, original.url, 0]);
@@ -1170,6 +1180,11 @@ async function testApprovalChangesBeforeQueuedNavigation(): Promise<void> {
     zoomLevel: null,
     userAgent: null,
     extensionId: null,
+    badgeStartupIdentity: JSON.stringify([
+      "web",
+      "https://web.whatsapp.com/",
+      0,
+    ]),
     loadAtStartupForBadges: true,
   };
   const identity = encodeURIComponent(
@@ -1317,6 +1332,11 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
     zoomLevel: null,
     userAgent: false,
     extensionId: null,
+    badgeStartupIdentity: JSON.stringify([
+      "web",
+      "https://messages.google.com/web/",
+      0,
+    ]),
     loadAtStartupForBadges: true,
   };
   const saved = JSON.stringify([panel.url, 0]) + ":3";
@@ -1478,6 +1498,11 @@ async function testExplicitOpenLaterPreviewIdentityEdit(): Promise<void> {
       zoomLevel: null,
       userAgent: null,
       extensionId: null,
+      badgeStartupIdentity: JSON.stringify([
+        "web",
+        "https://web.whatsapp.com/",
+        0,
+      ]),
       loadAtStartupForBadges: true,
     };
     Services.prefs.setStringPref(dataKey, JSON.stringify({ data: [panel] }));
@@ -1659,6 +1684,11 @@ async function testStartupHoverRevocation(): Promise<void> {
       zoomLevel: null,
       userAgent: null,
       extensionId: null,
+      badgeStartupIdentity: JSON.stringify([
+        "web",
+        "https://web.whatsapp.com/",
+        0,
+      ]),
       loadAtStartupForBadges: true,
     };
     Services.prefs.setStringPref(dataKey, JSON.stringify({ data: [panel] }));

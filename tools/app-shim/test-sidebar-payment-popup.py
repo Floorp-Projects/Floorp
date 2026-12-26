@@ -73,6 +73,7 @@ prefs = {
         'url': 'https://web.whatsapp.com/',
         'icon': None, 'zoomLevel': None, 'userAgent': None, 'extensionId': None,
         'userContextId': 0, 'loadAtStartupForBadges': True,
+        'badgeStartupIdentity':'["web","https://web.whatsapp.com/",0]',
     }]}),
 }
 (profile/'user.js').write_text(''.join(f'user_pref({json.dumps(k)}, {json.dumps(v)});\n' for k,v in prefs.items()))
@@ -140,17 +141,17 @@ try:
     assert client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 1
     client.script("Services.prefs.setStringPref(\"floorp.panelSidebar.data\", JSON.stringify({data:[]}));")
     h.wait_for('Hub deletion unload', lambda: client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 0, 15)
+    # With no selected panel the content box intentionally collapses. Its
+    # connected container and the visible rail must still remain in the window.
+    sidebar_state=client.script('const box=document.getElementById("panel-sidebar-box"),rail=document.getElementById("panel-sidebar-select-box"),rect=rail?.getBoundingClientRect();return {box_exists:!!box&&box.isConnected,rail_visible:!!rail&&rail.isConnected&&getComputedStyle(rail).display!=="none"&&rect.width>0&&rect.height>0,rail_width:rect?.width,rail_height:rect?.height};')
+    sidebar_preserved=sidebar_state['box_exists'] and sidebar_state['rail_visible']
+    assert sidebar_preserved,'Normal sidebar container was lost after panel deletion'
     if expected_panel_count == 0:
         client.script('window.__migrationControl=Services.ww.openWindow(window,"chrome://browser/content/browser.xhtml","_blank","chrome,dialog=no,all=yes,toolbar=yes",null)')
         h.wait_for('normal migration and router',lambda:client.script('return !!window.__migrationControl.floorpWebPanelPopupNotifications') and not migration_state()[0] and json.loads(migration_state()[1])['data'][0]['id']=='qa',20)
         client.script('window.__migrationControl.close()')
         report['migration_and_router_control']=True
 
-    # With no selected panel the content box intentionally collapses. Its
-    # connected container and the visible rail must still remain in the window.
-    sidebar_state=client.script('const box=document.getElementById("panel-sidebar-box"),rail=document.getElementById("panel-sidebar-select-box"),rect=rail?.getBoundingClientRect();return {box_exists:!!box&&box.isConnected,rail_visible:!!rail&&rail.isConnected&&getComputedStyle(rail).display!=="none"&&rect.width>0&&rect.height>0,rail_width:rect?.width,rail_height:rect?.height};')
-    sidebar_preserved=sidebar_state['box_exists'] and sidebar_state['rail_visible']
-    assert sidebar_preserved,'Normal sidebar container was lost after panel deletion'
     functional_success(report)
     report.update(hub_deletion_unloads=True, initial_about_blank_and_opener=True, popup=geometry, opener_handshake=True, normal_sidebar_preserved=sidebar_preserved, normal_sidebar_geometry=sidebar_state)
 except Exception as error:

@@ -141,6 +141,7 @@ export async function updatePanel(
     (Object.keys(updatedPanel) as Array<keyof Panel>)
       .filter((key) =>
         key !== "id" && key !== "loadAtStartupForBadges" &&
+        key !== "badgeStartupIdentity" &&
         !Object.is(updatedPanel[key], originalPanel[key])
       )
       .map((key) => [key, updatedPanel[key]]),
@@ -156,6 +157,9 @@ export async function updatePanel(
       const merged = { ...panel, ...changes };
       return {
         ...merged,
+        badgeStartupIdentity: samePanelTarget(panel, merged)
+          ? panel.badgeStartupIdentity
+          : undefined,
         loadAtStartupForBadges: samePanelTarget(panel, merged)
           ? panel.loadAtStartupForBadges
           : false,

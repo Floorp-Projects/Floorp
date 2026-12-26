@@ -22,7 +22,10 @@ export const zPanel = t.intersection([
     userAgent: t.union([t.boolean, t.null, t.undefined]),
     extensionId: t.union([t.string, t.null, t.undefined]),
   }),
-  t.partial({ loadAtStartupForBadges: t.boolean }),
+  t.partial({
+    loadAtStartupForBadges: t.boolean,
+    badgeStartupIdentity: t.string,
+  }),
 ]);
 
 export const zPanels = t.array(zPanel);

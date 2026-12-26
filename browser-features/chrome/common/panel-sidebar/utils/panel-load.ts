@@ -12,6 +12,12 @@ export function panelLoadIdentity(panel: Panel): string {
   );
 }
 
+/** Older editors may preserve the opt-in when changing the URL or container. */
+export function hasBadgeStartupConsent(panel: Panel | undefined): boolean {
+  return !!panel?.loadAtStartupForBadges &&
+    panel.badgeStartupIdentity === panelLoadIdentity(panel);
+}
+
 /** Revalidate deferred loads against the host's immutable approval snapshot. */
 export function approvedPanelLoad(
   panels: Panels,
@@ -25,7 +31,7 @@ export function approvedPanelLoad(
     return;
   }
   if (
-    backgroundOnly && (!allowBackground || !panel.loadAtStartupForBadges ||
+    backgroundOnly && (!allowBackground || !hasBadgeStartupConsent(panel) ||
       !supportsUnreadBadge(panel.url ?? ""))
   ) return;
   return panel;
@@ -45,7 +51,11 @@ export function applyPanelStartupChoice(
   ) return panels;
   return panels.map((panel) =>
     panel.id === target.id && panelLoadIdentity(panel) === identity
-      ? { ...panel, loadAtStartupForBadges: enabled }
+      ? {
+        ...panel,
+        loadAtStartupForBadges: enabled,
+        badgeStartupIdentity: enabled ? identity : undefined,
+      }
       : panel
   );
 }

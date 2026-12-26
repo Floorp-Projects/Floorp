@@ -22,6 +22,7 @@ import {
 } from "../data/data.ts";
 import type { Panel } from "../utils/type.ts";
 import {
+  hasBadgeStartupConsent,
   panelLoadIdentity,
   updatePanelLoadIntent,
 } from "../utils/panel-load.ts";
@@ -33,7 +34,7 @@ import { WebsitePanel } from "../website-panel-window-parent.ts";
 /** Check whether the panel can remain loaded for badge updates. */
 function shouldLoadPanelForBadges(panel: Panel | undefined): boolean {
   if (
-    panel?.type !== "web" || !panel.loadAtStartupForBadges ||
+    panel?.type !== "web" || !hasBadgeStartupConsent(panel) ||
     !supportsUnreadBadge(panel.url ?? "")
   ) return false;
 
