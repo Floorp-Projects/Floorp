@@ -7,7 +7,8 @@ from dynamic_schema import ADDRESS_OPS, SCHEMA, check_address_sequence
 from settings_ui import Mismatch
 
 
-INSPECTIONS = ("inspect_tab_style", "inspect_active", "inspect_sidebar", "inspect_accessibility", "inspect_workspace")
+INSPECTIONS = ("inspect_tab_style", "inspect_active", "inspect_sidebar", "inspect_accessibility", "inspect_workspace",
+               "inspect_window_controls", "inspect_panel_chrome", "inspect_content_surface")
 
 
 def matches(value, choices):
@@ -49,6 +50,46 @@ const windows = Array.from(Services.wm.getEnumerator("navigator:browser"));
 const id = win => String(win.browsingContext.id);
 const visible = el => !!el?.checkVisibility({visibilityProperty:true,opacityProperty:true}) &&
     el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
+const colorAlpha = value => {
+    const color = (value || "").trim().toLowerCase();
+    if (!color) return null;
+    if (color === "transparent") return 0;
+    const hex = color.match(/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/);
+    if (hex) {
+        const digits = hex[1];
+        if (digits.length === 4) return parseInt(digits[3] + digits[3], 16) / 255;
+        if (digits.length === 8) return parseInt(digits.slice(6), 16) / 255;
+        return 1;
+    }
+    const alpha = token => {
+        if (token === undefined) return 1;
+        const text = token.trim();
+        if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%?$/.test(text)) return null;
+        const number = parseFloat(text);
+        return text.endsWith("%") ? number / 100 : number;
+    };
+    const functional = color.match(/^(rgba?|hsla?|color)\((.*)\)$/);
+    if (!functional) return null;
+    const kind = functional[1], body = functional[2].trim();
+    if (kind === "color") {
+        const srgb = body.match(/^srgb\s+([^/]+?)(?:\s*\/\s*([^/]+))?$/);
+        if (!srgb || srgb[1].trim().split(/\s+/).length !== 3) return null;
+        return alpha(srgb[2]);
+    }
+    if (body.includes(",")) {
+        const parts = body.split(",").map(part => part.trim());
+        if (![3, 4].includes(parts.length)) return null;
+        return parts.length === 3 ? 1 : alpha(parts[3]);
+    }
+    const slash = body.split("/");
+    if (slash.length > 2 || slash[0].trim().split(/\s+/).filter(Boolean).length !== 3) return null;
+    return alpha(slash[1]);
+};
+const transparentColor = value => colorAlpha(value) === 0;
+const opaqueColor = value => {
+    const alpha = colorAlpha(value);
+    return alpha !== null && alpha >= 1;
+};
 const {PrivateBrowsingUtils:pbu} = ChromeUtils.importESModule(
     "resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
 """
@@ -99,7 +140,7 @@ if (arguments[2] === "inspect_sidebar") {
     inspection.sidebarVisible = visible(box);
     inspection.panelEnabled = prefs.getBoolPref("floorp.panelSidebar.enabled");
 }
-if (arguments[2] === "inspect_tab_style") {
+if (["inspect_tab_style", "tabbar_multirow"].includes(arguments[2])) {
     const prefs = Services.prefs;
     // Never infer the stored style from Firefox or normalize an invalid value.
     if (prefs.getPrefType("floorp.design.configs") !== prefs.PREF_STRING ||
@@ -141,6 +182,85 @@ if (arguments[2] === "inspect_active") {
         bc.currentWindowGlobal.isCurrentGlobal && b.documentURI?.spec === url;
     inspection.linkedPanel = !!item(t.linkedPanel)?.contains(b) && t.linkedBrowser === b;
     inspection.label = t.label;
+}
+if (["inspect_window_controls", "menubar_on", "menubar_off"].includes(arguments[2])) {
+    const menubar = item("toolbar-menubar");
+    if (!menubar || !item("TabsToolbar")) return {unsupported:true};
+    inspection.menubar = visible(menubar);
+}
+if (arguments[2] === "inspect_window_controls") {
+    const controls = d.querySelector("#TabsToolbar > .titlebar-buttonbox-container");
+    inspection.controlsPresent = !!controls;
+    const style = controls ? w.getComputedStyle(controls) : null;
+    inspection.controlsDisplayed = !!style && style.display !== "none" &&
+        !["hidden", "collapse"].includes(style.visibility);
+}
+const panelFixture = item("floorp-qa-web-panel");
+if (["inspect_panel_chrome", "panel_web_fixture"].includes(arguments[2])) {
+    inspection.panelFixture = !!panelFixture;
+    inspection.panelSelected = panelFixture?.getAttribute("data-checked") === "true" &&
+        panelFixture?.getAttribute("aria-expanded") === "true";
+}
+if (arguments[2] === "inspect_panel_chrome") {
+    const ids = ["panel-sidebar-back", "panel-sidebar-forward", "panel-sidebar-reload",
+        "panel-sidebar-go-index", "panel-sidebar-float", "panel-sidebar-open-in-main-window",
+        "panel-sidebar-close"];
+    const service = Cc["@mozilla.org/accessibilityService;1"].getService(Ci.nsIAccessibilityService);
+    let a11yPending = false, controlsPending = false;
+    inspection.labels = ids.every(key => {
+        const control = item(key);
+        if (!control) {
+            controlsPending = inspection.panelSelected === true;
+            return false;
+        }
+        const tooltip = control.getAttribute("tooltiptext")?.trim();
+        if (!tooltip || tooltip.includes("panelSidebar.header.") ||
+            control.getAttribute("aria-label") !== tooltip) return false;
+        const accessible = service.getAccessibleFor(control);
+        if (!accessible) {
+            a11yPending = true;
+            return false;
+        }
+        return accessible.name === tooltip;
+    });
+    if (a11yPending || controlsPending) return null;
+    const iconImage = panelFixture?.querySelector("img");
+    if (panelFixture && !iconImage) return null;
+    inspection.customIcon = iconImage?.src ===
+        "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjgiIGZpbGw9IiNmZjAwZmYiLz48L3N2Zz4=";
+    const style = rail ? w.getComputedStyle(rail) : null;
+    inspection.railTransparent = !!style && transparentColor(style.backgroundColor) &&
+        style.backgroundImage === "none";
+    const panelBox = item("panel-sidebar-box"), panelStyle = panelBox ? w.getComputedStyle(panelBox) : null;
+    inspection.panelTransparent = !!panelStyle && transparentColor(panelStyle.backgroundColor) &&
+        panelStyle.backgroundImage === "none";
+}
+let designName = "unknown";
+try {
+    const design = JSON.parse(Services.prefs.getStringPref("floorp.design.configs", "{}"));
+    const ui = design?.globalConfigs?.userInterface;
+    designName = ["lepton", "photon", "proton", "protonfix", "fluerial"].includes(ui) ? ui :
+        (typeof ui === "string" ? "other" : "unknown");
+} catch {}
+if (["inspect_content_surface", "lepton_fully_dark", "content_pendingpaint"].includes(arguments[2])) {
+    const panels = item("tabbrowser-tabpanels");
+    if (!panels) return {unsupported:true};
+    inspection.fullyDark = Services.prefs.getPrefType("userChrome.theme.fully_dark") === Services.prefs.PREF_BOOL &&
+        Services.prefs.getBoolPref("userChrome.theme.fully_dark");
+    if (arguments[2] !== "content_pendingpaint") inspection.design = designName;
+    inspection.pendingPaint = panels.hasAttribute("pendingpaint");
+}
+if (arguments[2] === "inspect_content_surface") {
+    const tabbox = item("tabbrowser-tabbox"), panels = item("tabbrowser-tabpanels"),
+        container = b.closest?.(".browserContainer");
+    if (!tabbox || !panels || !container) return {unsupported:true};
+    const tabboxStyle = w.getComputedStyle(tabbox), panelStyle = w.getComputedStyle(panels),
+        containerStyle = w.getComputedStyle(container);
+    inspection.tabboxTransparent = transparentColor(tabboxStyle.backgroundColor);
+    inspection.panelsTransparent = transparentColor(panelStyle.backgroundColor);
+    inspection.containerOpaque = opaqueColor(containerStyle.backgroundColor);
+    inspection.pendingPaintImage = panels.hasAttribute("pendingpaint") &&
+        panelStyle.backgroundImage.includes("pendingpaint.png");
 }
 if (vertical !== Services.prefs.getBoolPref("sidebar.verticalTabs", false) ||
     (vertical && !item("vertical-tabs")?.contains(strip)) ||
@@ -199,6 +319,71 @@ switch (op) {
   case "panel_on":
   case "panel_off":
     Services.prefs.setBoolPref("floorp.panelSidebar.enabled", op === "panel_on"); break;
+  case "tabbar_multirow": {
+    let design;
+    try {
+        const raw = Services.prefs.getStringPref("floorp.design.configs", "");
+        if (!raw) return false;
+        design = JSON.parse(raw);
+    } catch { return false; }
+    if (!design || typeof design !== "object" || Array.isArray(design)) return false;
+    const tabbar = design.tabbar;
+    design.tabbar = tabbar && typeof tabbar === "object" && !Array.isArray(tabbar) ? {...tabbar} : {};
+    design.tabbar.tabbarStyle = "multirow";
+    Services.prefs.setStringPref("floorp.design.configs", JSON.stringify(design));
+    break;
+  }
+  case "menubar_on":
+  case "menubar_off":
+    if (typeof w.CustomizableUI?.setToolbarVisibility !== "function") return false;
+    w.CustomizableUI.setToolbarVisibility("toolbar-menubar", op === "menubar_on");
+    break;
+  case "panel_web_fixture": {
+    const pref = "floorp.panelSidebar.data", fixtureId = "floorp-qa-web-panel";
+    const icon = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjgiIGZpbGw9IiNmZjAwZmYiLz48L3N2Zz4=";
+    let data;
+    try { data = JSON.parse(Services.prefs.getStringPref(pref, "{\\\"data\\\":[]}")); }
+    catch { return false; }
+    if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.data)) return false;
+    if (!data.data.some(panel => panel?.id === fixtureId)) {
+        data.data.push({id:fixtureId, type:"web", url:"about:blank", width:320, icon,
+                        userContextId:null, zoomLevel:null, userAgent:null, extensionId:null});
+        Services.prefs.setStringPref(pref, JSON.stringify(data));
+    }
+    let attempts = 0;
+    const timer = w.setInterval(() => {
+        const button = d.getElementById(fixtureId);
+        if (button) {
+            w.clearInterval(timer);
+            if (button.getAttribute("data-checked") !== "true" ||
+                button.getAttribute("aria-expanded") !== "true") button.click();
+        } else if (++attempts >= 50) w.clearInterval(timer);
+    }, 100);
+    break;
+  }
+  case "lepton_fully_dark": {
+    let design;
+    try {
+        const raw = Services.prefs.getStringPref("floorp.design.configs", "");
+        if (!raw) return false;
+        design = JSON.parse(raw);
+    } catch { return false; }
+    if (!design || typeof design !== "object" || Array.isArray(design)) return false;
+    const globalConfigs = design.globalConfigs;
+    design.globalConfigs = globalConfigs && typeof globalConfigs === "object" &&
+        !Array.isArray(globalConfigs) ? {...globalConfigs} : {};
+    design.globalConfigs.userInterface = "lepton";
+    Services.prefs.setStringPref("floorp.design.configs", JSON.stringify(design));
+    Services.prefs.setIntPref("ui.systemUsesDarkTheme", 1);
+    Services.prefs.setBoolPref("userChrome.theme.fully_dark", true);
+    break;
+  }
+  case "content_pendingpaint": {
+    const panels = d.getElementById("tabbrowser-tabpanels");
+    if (!panels) return false;
+    panels.setAttribute("pendingpaint", "");
+    break;
+  }
   default: return false;
 }
 return true;
@@ -235,14 +420,15 @@ if (!pending.has(target) || restored.has(target)) finish(true);
 
 def state(ctx, client, op=None):
     result = client.script(OBSERVE, ctx.pages.first, ctx.pages.last, op)
-    if result and op in INSPECTIONS:
+    if result and op:
         # Missing browser APIs are not evidence of a false/disabled setting.
         if result.get("unsupported"):
             raise Mismatch("unsupported-" + op)
-        for key, choices in SCHEMA[op].items():
-            if (key not in result or type(result[key]) is not type(choices[0])
-                    or (type(result[key]) is str and result[key] not in choices)):
-                raise Mismatch("unsupported-" + op + "-" + key)
+        if op in INSPECTIONS:
+            for key, choices in SCHEMA[op].items():
+                if (key not in result or type(result[key]) is not type(choices[0])
+                        or (type(result[key]) is str and result[key] not in choices)):
+                    raise Mismatch("unsupported-" + op + "-" + key)
     return result
 
 
@@ -379,6 +565,16 @@ def settled(ctx, client, op, prior):
         if op in ("panel_on", "panel_off") and now["panel"] != (op == "panel_on"):
             return None
         if op in ("vertical_on", "vertical_off") and now["vertical"] != (op == "vertical_on"):
+            return None
+        if op == "tabbar_multirow" and now.get("tabbarStyle") != "multirow":
+            return None
+        if op in ("menubar_on", "menubar_off") and now.get("menubar") != (op == "menubar_on"):
+            return None
+        if op == "panel_web_fixture" and not (now.get("panelFixture") and now.get("panelSelected")):
+            return None
+        if op == "lepton_fully_dark" and not (now.get("design") == "lepton" and now.get("fullyDark")):
+            return None
+        if op == "content_pendingpaint" and not now.get("pendingPaint"):
             return None
         if op in ("window_new", "window_private", "window_close"):
             if now["windows"] != prior["windows"] + (-1 if op == "window_close" else 1):
