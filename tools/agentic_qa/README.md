@@ -70,94 +70,78 @@ this route. No browser or device pass is inferred from these measurements.
 ### Pinned Daylight automation tests-only evidence
 
 A second machine-verifiable scope, `daylight-tests`, is intentionally narrow
-and is not a global Daylight exemption. It admits either the exact reviewed
-31-file release-automation migration pinned in `_DAYLIGHT_AUTOMATION` or,
-after that migration is on protected main, a single complete modification of
-`.github/daylight/beta.json`. Mixed product, browser, Runtime, signing,
-QA-control, unknown, renamed, deleted, duplicate, truncated, incomplete or
-non-regular-file changes do not qualify. Pin membership never approves code.
-Patch evidence is intentionally bounded: at most 256 KiB across the migration
-and at most 8 KiB/80 changed lines for a Beta lock; larger inputs use the
-normal policy rather than a widened exemption.
+and not a global Daylight exemption. It admits either the exact reviewed
+31-file release-automation migration pinned in `_DAYLIGHT_AUTOMATION` — 21
+direct `.github/daylight` files plus the nested
+`fixtures/daylight-update-feed.json`, 4 workflows, 2 documents under `docs/`
+and 3 files under `tools/`, with a regression test asserting this documented
+count matches the pin table — or, after that migration is on protected main,
+a single complete modification of `.github/daylight/beta.json`. Mixed
+product, browser, Runtime, signing, QA-control, unknown, renamed, deleted,
+duplicate, truncated, incomplete or non-regular-file changes never qualify,
+and pin membership never approves code. Patches are bounded at 256 KiB across
+the migration and 8 KiB/80 lines for a Beta lock; larger inputs use the
+normal policy.
 
-For the migration the protected controller compares every changed path with
-the immutable base and head Git blob IDs and modes. It does not execute,
-interpret or trust candidate content in the privileged controller. Mira must
-still independently review the complete migration and sign the exact design;
-its `AUTOMATION` scope is an honest statement that deterministic automation
-tests, not browser or device cases, are the applicable measurement. Normal
-human review, branch protection, the implementation PR review and release
-review remain mandatory; remaining maintainer review is required for both the
-migration and every future Beta lock. This evidence does not approve
-Daylight for release, does not prove update correctness beyond the tests
-that ran, and does not replace Firefox compatibility, signing, rollout or
-maintainer judgment.
+The protected controller compares every migration path with the immutable
+base and head Git blob IDs and modes, and never executes, interprets or
+trusts candidate content in the privileged controller. Mira must
+independently review the complete migration and sign the exact design; the
+`AUTOMATION` scope states only that deterministic automation tests, not
+browser or device cases, are the applicable measurement. For these two scopes
+the reviewed exception substitutes those deterministic tests for the Agentic
+common browser and device observations: no browser or device pass is claimed,
+regular platform CI and signing are unchanged, and the policy behavior itself
+is covered by the Python suites rather than new `_qa` cases. Human,
+implementation-PR, release and remaining maintainer review stay mandatory,
+and the evidence does not approve Daylight for release or prove update
+correctness beyond the tests that ran. A repeated delivery reuses a signed
+`AUTOMATION` receipt only while its machine design, including the protocol,
+still matches the recovered comparison and current description; anything
+stale, malformed or wrong-protocol is never reused.
 
-The initial pin table was generated directly from Git objects
+The pin table was generated directly from Git objects
 `6bbe0046f654465207e52dabd9950d92a017618c` and
 `b21b1c53a6c8e43515cd73753272371af6aa4c84`; no synthetic snapshot or copied
-worktree is evidence. If the implementation head moves before this policy is
-published, regenerate the replacement table from the final merge base and final
-head:
+worktree is evidence. If the implementation head moves before publication,
+regenerate the table from the final merge base and head with
+`python3 tools/agentic_qa/daylight_scope.py print-automation-pins <base> <head>`
+and update the fingerprint assertion in `test_mira_worker.py` in the same
+reviewed edit; the helper validates the exact merge base and raw no-rename
+diff, rejects any changed path set, abbreviation, removal, rename,
+substitution or symlink mode, and never edits the repository.
 
-```sh
-python3 tools/agentic_qa/daylight_scope.py print-automation-pins <base-commit> <head-commit>
-```
+One patch-syntax exception is pinned exactly: the added fixture
+`.github/daylight/fixtures/daylight-update-feed.json` is one 4808-byte JSON
+line without a trailing newline, so its patch ends with the literal
+`\ No newline at end of file` sentinel that strict completeness rejects
+everywhere else. The controller accepts it only for this exact path and
+status, one addition, zero deletions, the exact hunk `@@ -0,0 +1 @@`, the
+sentinel as sole final line, and the added line hashing as a Git blob object
+to the pinned blob. No marker is stripped, no partial patch accepted, and a
+missing patch for this added file can never be reconstructed.
 
-The helper reads only the two commits with `git cat-file`, validates that the
-supplied base is the exact merge base, and inspects
-`git diff --raw --no-abbrev --no-renames`. It rejects a changed path set,
-abbreviated object IDs, removals, renames, substitutions and symlink modes,
-and prints a candidate literal for reviewed manual replacement. It does not
-edit the repository. The same helper is the update mechanism for any later
-finalization; it requires only a reviewed pin regeneration when the
-implementation head moves, not a redesign. Update the pin-table fingerprint
-assertion in `test_mira_worker.py` in the same reviewed edit.
-
-One patch-syntax exception is pinned exactly: the added migration fixture
-`.github/daylight/fixtures/daylight-update-feed.json` is a single 4808-byte
-canonical JSON line without a trailing newline, so its GitHub patch ends with
-the literal `\ No newline at end of file` sentinel. Strict completeness
-rejects that sentinel everywhere else. Only for this exact path, with status
-`added`, exactly one addition and zero deletions, the exact hunk
-`@@ -0,0 +1 @@`, and the sentinel as the sole final line with no duplicate or
-trailing content, the controller accepts the patch after verifying that the
-single added line hashes — as a Git blob object — to the pinned blob
-`0beb8f60c034dab42a83f35c722eafd129810ebe`. No marker stripping is performed
-and no partial patch is accepted: a missing sentinel, moved or duplicated
-sentinel, altered byte, wrong hunk, or any trailing content fails closed,
-and a missing patch for this added file can never be reconstructed.
-
-CI evidence is bounded and event-exact. The PR stage requires a successful
-`.github/workflows/daylight-os-tests.yml` run whose event is genuinely
-`pull_request`, whose repository, head SHA, branch, PR association and attempt
-match, and whose exact `check` and `beta-review` jobs and all their steps
-succeeded. `workflow_dispatch` is not `pull_request` evidence; a manually
-dispatched bot job can never be substituted or relabeled. A token-created
-future Beta proposal that cannot produce a real `pull_request` run therefore
-stays blocked until a genuine bounded PR event exists. A run without exactly
-one matching GitHub PR association is also blocked rather than inferred from
-the branch or SHA alone. If GitHub retains a stale PR base association, the
-path fails closed rather than inferring currency from the head SHA. The queue
-stage repeats the check for the exact merge-group SHA and `gh-readonly-queue` branch with
-event `merge_group`, then revalidates the protected PR status artifacts. The
-controller also requires the protected colocated smoke job's successful
-`Run host tool tests` step (`deno task test:host`) from the same verified
-integration tree. The infrastructure measurement first proves that the
-ephemeral PR merge commit has the verified base/head parents and the exact
-same tree as the PR head. GitHub event semantics make the direct workflow run
-use the corresponding PR or queue merge checkout; its exact commit object is
-not exposed in the jobs API, but the verified parents, immutable tree and
-pinned blobs bind the inputs available to that pinned script. Job names alone
-are never sufficient, no secrets are collected, and a failed, missing, wrong-event, stale or replacement run
-fails closed. If merge-group completion ordering ever makes the Daylight run
-unavailable when the queue verifier runs, the verdict remains blocked rather
-than inferred; retry or sequencing integration is remaining maintainer work.
-The existing 18-probe runner is deliberately byte-identical in this policy
-change. Adding a dedicated `daylight_tests` probe would change the protected
-measurement runner that this same control plane must validate, so it is a
-separate bootstrap migration under the existing control, not part of this
-narrow path.
+CI evidence is bounded and event-exact: a successful pinned-workflow run with
+genuine `pull_request` or `merge_group` event, exact repository, head or
+queue SHA, branch, PR association and attempt, exactly the `check` and
+`beta-review` jobs with every step successful, plus the protected colocated
+smoke job's successful `Run host tool tests` step from the same verified
+integration tree. `workflow_dispatch` is not `pull_request` evidence; a
+token-created Beta proposal that cannot produce a real `pull_request` run
+stays blocked, as does a run without exactly one matching PR association or
+with a stale PR base. Because the Daylight workflow can finish after the
+colocated integration, initial preparation and the queue check wait on a
+monotonic deadline only for that same fully validated run while it keeps a
+recognized pending status with no conclusion — never for a replaced, failed,
+absent, mismatched, ambiguous or timed-out run, never falling back to an
+older success, and never when revalidating completed stored proof. The
+infrastructure measurement first proves the ephemeral merge commit has the
+verified base/head parents and exactly the PR head tree; the jobs API hides
+the exact checkout commit, but the verified parents, tree and blobs bind the
+inputs available to the pinned script, job names alone are never sufficient,
+and no secrets are collected. The 18-probe runner stays byte-identical here;
+a dedicated probe is a separate bootstrap migration under the existing
+control, not part of this narrow path.
 
 For a future standalone Beta lock update, the reviewed
 `daylight-os-tests.yml` blob must already be present unchanged on both sides

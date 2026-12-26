@@ -179,7 +179,7 @@ class QueueContract(unittest.TestCase):
             self.assertEqual(tests.call_args_list[1].args[4],
                              dict(run=77, attempt=1, tree=TREE))
             self.assertEqual(tests.call_args_list[1].kwargs,
-                             dict(event="merge_group", queue_sha=QUEUE,
+                             dict(event="merge_group", queue_sha=QUEUE, wait=True,
                                   queue_branch="gh-readonly-queue/main/pr-123-" + BASE))
             infra.assert_called_with(123, BASE, HEAD)
             tests.side_effect = [dict(automation, run=457), queued]

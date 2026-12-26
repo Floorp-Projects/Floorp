@@ -237,7 +237,7 @@ def _successful_job_steps(job):
         for step in steps))
 
 
-def _daylight_run_once(endpoint, number, pr, event, sha, branch):
+def _daylight_run_once(endpoint, number, pr, event, sha, branch, *, pending=False):
     rows = infra_evidence.inventory(endpoint, deadline=None)["workflow_runs"]
     if event == "pull_request":
         rows = [row for row in rows if infra_evidence.possibly_current(row, number)]
@@ -247,7 +247,9 @@ def _daylight_run_once(endpoint, number, pr, event, sha, branch):
             and row["repository"]["full_name"] == pr_build.REPOSITORY
             and positive(row["repository"]["id"]) and row["head_sha"] == sha
             and row["head_branch"] == branch and positive(row["id"]) and positive(row["run_attempt"])
-            and row["status"] == "completed" and row["conclusion"] == "success",
+            and ((row["status"] == "completed" and row["conclusion"] == "success")
+                 or (pending and row["conclusion"] is None
+                     and row["status"] in ("queued", "pending", "in_progress"))),
             "Current deterministic Daylight test run does not qualify")
     if event == "pull_request":
         refs = row["pull_requests"]
@@ -280,7 +282,7 @@ def _host_tool_evidence(integration):
 
 
 def collect_daylight_tests(number, base, head, pr, integration, *, event="pull_request",
-                           queue_sha=None, queue_branch=None):
+                           queue_sha=None, queue_branch=None, wait=False):
     """Collect metadata evidence; never execute or trust candidate content here."""
     require(positive(number) and event in ("pull_request", "merge_group")
             and all(type(v) is str and re.fullmatch("[0-9a-f]{40}", v) for v in (base, head)),
@@ -302,10 +304,20 @@ def collect_daylight_tests(number, base, head, pr, integration, *, event="pull_r
     endpoint = ("actions/workflows/daylight-os-tests.yml/runs?event=" + event
                 + f"&head_sha={sha}&per_page=100")
 
-    def select():
-        return _daylight_run_once(endpoint, number, pr, event, sha, branch)
+    def select(*, pending=False):
+        return _daylight_run_once(endpoint, number, pr, event, sha, branch, pending=pending)
 
-    row = select()
+    row = select(pending=wait)
+    # Wait only for the same validated run and attempt; replacement, failure,
+    # mismatch or timeout remains a hard failure. Stored proof never waits.
+    identity = row["id"], row["run_attempt"]
+    deadline = time.monotonic() + 720
+    while row["status"] != "completed":
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "Daylight test wait timed out")
+        time.sleep(min(15, remaining))
+        row = select(pending=True)
+        require((row["id"], row["run_attempt"]) == identity, "Daylight test run replaced")
     run, attempt = row["id"], row["run_attempt"]
     jobs = infra_evidence._pages(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100", "jobs")
     require(len(jobs) == 2 and {job.get("name") for job in jobs} == {"check", "beta-review"},
@@ -418,7 +430,8 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
             if machine_scope == "daylight-tests":
                 protocol = context["design"]["protocol"]
                 automation_tree_binding(protocol, changes, base, head)
-                record["automation"] = collect_daylight_tests(number, base, head, pr, context["infrastructure"])
+                record["automation"] = collect_daylight_tests(number, base, head, pr, context["infrastructure"],
+                                                              wait=not fresh)
             return record
         context["description"] = (pr.get("title", "") + "\n" + (pr.get("body") or ""))[:12000]
     if mode == "stable":

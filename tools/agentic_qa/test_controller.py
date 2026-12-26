@@ -371,7 +371,7 @@ class Controller(unittest.TestCase):
             self.pr.sources[f"contents/.github/workflows/colocated_runner_test.yml?ref={ref}"] = trusted
         return run, responses
 
-    def automation_evidence(self, responses):
+    def automation_evidence(self, responses, wait=False):
         def get(endpoint, **_options):
             if endpoint in responses:
                 return responses[endpoint]
@@ -379,7 +379,45 @@ class Controller(unittest.TestCase):
         with patch.object(ci, "github_api", side_effect=get), \
                 patch.object(ci.infra_evidence, "github_api", side_effect=get):
             return ci.collect_daylight_tests(9, MAIN, HEAD, self.pr.pr,
-                                             dict(run=123, attempt=2, tree="f" * 40, artifact=77))
+                                             dict(run=123, attempt=2, tree="f" * 40, artifact=77), wait=wait)
+
+    def test_daylight_test_evidence_waits_only_for_the_same_current_pending_run(self):
+        endpoint = ("actions/workflows/daylight-os-tests.yml/runs?event=pull_request&head_sha="
+                    + HEAD + "&per_page=100")
+        clock, ticks = [1000.0], [0]
+
+        def scenario(effects):
+            run, responses = self.automation_evidence_fixture()
+            older = deepcopy(run)
+            older["id"] = 455
+            run.update(status="in_progress", conclusion=None)
+            rows = responses[endpoint]["workflow_runs"]
+            rows.append(older)
+            responses[endpoint]["total_count"] = 2
+            ticks[0] = 0
+
+            def sleep(seconds):
+                clock[0] += seconds
+                ticks[0] += 1
+                if ticks[0] in effects:
+                    effects[ticks[0]](run, rows, responses)
+            with patch.object(ci.time, "sleep", sleep):
+                return self.automation_evidence(responses, wait=True)
+
+        with patch.object(ci.time, "monotonic", lambda: clock[0]):
+            # Only the same validated run is awaited; the older success behind it is never accepted.
+            done = {2: lambda run, rows, responses: run.update(status="completed", conclusion="success")}
+            self.assertEqual(scenario(done)["run"], 456)
+
+            def replace(run, rows, responses):
+                rows.append(dict(deepcopy(run), id=457))
+                responses[endpoint]["total_count"] = 3
+            with self.assertRaisesRegex(ValueError, "replaced"):
+                scenario({1: replace})
+            with self.assertRaisesRegex(ValueError, "does not qualify"):
+                scenario({1: lambda run, rows, responses: run.update(status="completed", conclusion="failure")})
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                scenario({})
 
     def test_daylight_test_evidence_requires_exact_successful_bound_jobs(self):
         run, responses = self.automation_evidence_fixture()
@@ -553,7 +591,7 @@ class Controller(unittest.TestCase):
             self.assertEqual(record["design"], signed)
             self.assertEqual(record["automation"], automation)
             self.assertEqual(record["measurement"], proof)
-            tests.assert_called_with(9, MAIN, HEAD, self.pr.pr, proof)
+            tests.assert_called_with(9, MAIN, HEAD, self.pr.pr, proof, wait=True)
             def verify():
                 return ci.verify_offline(record, RUN, ATTEMPT, MAIN, 42, "7", digest(record))
             self.assertEqual(verify(), f"7:{digest(record)}:{HEAD}")

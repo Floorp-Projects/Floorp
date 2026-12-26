@@ -929,11 +929,27 @@ async def review(number, head, auth, cfg, key, retry_id=None):
             await restore_patch(get, changes, base, head, head_blobs)
             if check_exclusion:
                 from daylight_scope import ALL, floor
-                if floor(changes) == ALL:
+                field, rid = previous_scope
+                if field == "DAYLIGHT_SCOPE=AUTOMATION":
+                    # Bounded evidence replaces the floor only while the signed machine
+                    # design and protocol match this recovered comparison and description.
+                    try:
+                        from design_schema import validate_design
+                        design = audit._design_record(latest)["design"]
+                        validate_design(design, changes)
+                        reuse = (rid == latest["id"] and design.get("scope") == "daylight-tests"
+                                 and audit.description_matches(latest, pr))
+                    except (KeyError, TypeError, ValueError):
+                        reuse = False
+                    if reuse:
+                        LOG.info("QA #%d deduplicated review=%d", number, rid)
+                        return
+                    previous_scope = None
+                elif floor(changes) == ALL:
                     # A legacy exclusion cannot override the verified product floor.
                     previous_scope = None
-                elif previous_scope[1] == latest["id"] and audit.description_matches(latest, pr):
-                    LOG.info("QA #%d deduplicated review=%d", number, latest["id"])
+                elif rid == latest["id"] and audit.description_matches(latest, pr):
+                    LOG.info("QA #%d deduplicated review=%d", number, rid)
                     return
             stage = "matrix-and-specs"
             files = await sources(get, head)

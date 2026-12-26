@@ -730,6 +730,11 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         encoded = json.dumps(day._DAYLIGHT_AUTOMATION, sort_keys=True, separators=(",", ":")).encode()
         self.assertEqual(hashlib.sha256(encoded).hexdigest(),
                          "815fadf02ff736b3e7c12d06f676baf3f7e1fe9fc70f3881ab70d090812565e7")
+        import re
+        readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
+        count = re.search(r"(\d+)-file release-automation migration", readme)
+        self.assertTrue(count)
+        self.assertEqual(int(count.group(1)), len(day._DAYLIGHT_AUTOMATION))
         self.assertNotIn("tools/agentic_qa/test_daylight_scope.py", day._DAYLIGHT_AUTOMATION)
         for path, (status, base_mode, base_blob, head_mode, head_blob) in day._DAYLIGHT_AUTOMATION.items():
             self.assertNotIn("/_qa/", path)
@@ -997,23 +1002,46 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("confirm no shipping or device impact", system)
 
     async def test_signed_daylight_automation_scope_uses_honest_automation_marker(self):
-        self.files = self.automation_rows()
-        additions = sum(row["additions"] for row in self.files)
-        deletions = sum(row["deletions"] for row in self.files)
-        self.pr.update(changed_files=len(self.files), additions=additions, deletions=deletions)
-        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
-                patch("design.generate", side_effect=AssertionError("unexpected generation")), \
-                patch.object(worker, "text_blob", AsyncMock(return_value=(HEAD, ["assertion"]))), \
-                patch.object(worker, "daylight_assessment", side_effect=AssertionError("unexpected device assessment")), \
-                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "pinned deterministic evidence"))) as check:
-            await worker.review(*self.args)
-        receipt, = self.rows
-        self.assertIn("DAYLIGHT_SCOPE=AUTOMATION\n<pre>", receipt["body"])
-        self.assertNotIn("DAYLIGHT_SCOPE=UNAFFECTED\n<pre>", receipt["body"])
-        verified = await asyncio.to_thread(audit.signed_design, receipt, 9, BASE, HEAD, self.files, self.pr, None)
-        self.assertEqual(verified["scope"], "daylight-tests")
-        self.assertEqual(verified["protocol"], "migration")
-        self.assertEqual(verified, check.await_args.kwargs["proposal"])
+        beta = dict(filename=".github/daylight/beta.json", status="modified", additions=1,
+                    deletions=1, patch="@@ -1 +1 @@\n-old\n+new")
+        for rows, protocol in ((self.automation_rows(), "migration"), ([beta], "beta-update")):
+            self.rows.clear()
+            self.files = rows
+            self.pr.update(changed_files=len(rows), additions=sum(r["additions"] for r in rows),
+                           deletions=sum(r["deletions"] for r in rows))
+            with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                    patch("design.generate", side_effect=AssertionError("unexpected generation")), \
+                    patch.object(worker, "text_blob", AsyncMock(return_value=(HEAD, ["assertion"]))), \
+                    patch.object(worker, "daylight_assessment", side_effect=AssertionError("unexpected assessment")), \
+                    patch.object(worker, "assess", AsyncMock(return_value=("Passed", "pinned deterministic evidence"))) as check:
+                await worker.review(*self.args)
+                receipt, = self.rows
+                self.assertIn("DAYLIGHT_SCOPE=AUTOMATION\n<pre>", receipt["body"])
+                self.assertNotIn("DAYLIGHT_SCOPE=UNAFFECTED\n<pre>", receipt["body"])
+                verified = await asyncio.to_thread(audit.signed_design, receipt, 9, BASE, HEAD, rows, self.pr, None)
+                self.assertEqual(verified["scope"], "daylight-tests")
+                self.assertEqual(verified["protocol"], protocol)
+                self.assertEqual(verified, check.await_args.kwargs["proposal"])
+                # An unchanged redelivery reuses the signed automation evidence.
+                await worker.review(*self.args)
+                self.assertEqual((len(self.rows), check.await_count), (1, 1))
+                # A changed description requires a fresh audit.
+                self.pr["title"] = "reworded"
+                await worker.review(*self.args)
+                self.assertEqual((len(self.rows), check.await_count), (2, 2))
+                # Wrong-protocol signed evidence is never reused even with a valid signature.
+                import design_schema as schema
+                plan = schema.offline_plan(rows)
+                other = "beta-update" if plan["protocol"] == "migration" else "migration"
+                payload = json.dumps(dict(design=dict(plan, protocol=other), description=hashlib.sha256(
+                    audit.description(self.pr).encode()).hexdigest()), ensure_ascii=False, separators=(",", ":"))
+                body = (self.rows[-1]["body"].split("\nQA_DESIGN_V1=")[0] + "\nQA_DESIGN_V1="
+                        + base64.b64encode(payload.encode()).decode() + "</pre>")
+                self.rows[-1]["body"] = body + audit.MARK + self.sign(body.encode()).hex() + " -->"
+                self.assertEqual(audit.receipt_verdict(self.rows[-1], 9, BASE, HEAD, rows), "Passed")
+                await worker.review(*self.args)
+                self.assertEqual((len(self.rows), check.await_count), (3, 3))
+                self.pr.pop("title")
 
     async def test_signed_fixed_scope_requires_independent_audit(self):
         from test_flexible import CHANGE, CHOICE, DESIGN

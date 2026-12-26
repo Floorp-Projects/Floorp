@@ -184,7 +184,7 @@ def evidence(identity, mode, status_id, run, attempt, root, queue_source):
             queued = controller.collect_daylight_tests(
                 identity["pr"], identity["base"], identity["head"], pr, queue_integration,
                 event="merge_group", queue_sha=queue_source["head_sha"],
-                queue_branch=queue_source["head_branch"])
+                queue_branch=queue_source["head_branch"], wait=True)
             require(queued.get("schema") == 1 and queued.get("event") == "merge_group"
                     and queued.get("workflow") == controller.daylight_scope.DAYLIGHT_TEST_WORKFLOW
                     and queued.get("tree") == identity["tree"]
