@@ -1751,6 +1751,11 @@ async function testLiveApprovalRemoval() {
             "explicit open",
           );
           if (id === "foreground") {
+            // Child readiness precedes its queued initial navigation.
+            await waitFor(
+              () => browser.currentURI?.spec === url,
+              "initial foreground navigation",
+            );
             browser.loadURI(
               Services.io.newURI(
                 "data:text/html," +
