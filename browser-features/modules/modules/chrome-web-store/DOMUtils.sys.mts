@@ -17,7 +17,17 @@ export type ExtensionHeaderSnapshot = {
   header: Element;
   heading: Element;
   headingText: string;
+  detailExtensionId: string | null;
 };
+
+function captureDetailExtensionId(element: Element): string | null {
+  const dataP = element.closest("c-wiz[data-p]")?.getAttribute("data-p");
+  if (!dataP) {
+    return null;
+  }
+
+  return /^%\.@\."([a-z]{32})"/.exec(dataP)?.[1] ?? null;
+}
 
 /**
  * Find the visible extension header in a Chrome Web Store detail page.
@@ -43,6 +53,7 @@ export function captureExtensionHeaderSnapshot(
       header,
       heading,
       headingText: heading.textContent?.trim() ?? "",
+      detailExtensionId: captureDetailExtensionId(header),
     };
   }
 
@@ -54,21 +65,6 @@ export function findExtensionHeader(
   isVisible: ElementVisibilityCheck,
 ): Element | null {
   return captureExtensionHeaderSnapshot(root, isVisible)?.header ?? null;
-}
-
-export function hasExtensionHeaderChanged(
-  root: ParentNode,
-  snapshot: ExtensionHeaderSnapshot,
-  isVisible: ElementVisibilityCheck,
-): boolean {
-  const current = captureExtensionHeaderSnapshot(root, isVisible);
-  if (!current) {
-    return false;
-  }
-
-  return current.header !== snapshot.header ||
-    current.heading !== snapshot.heading ||
-    current.headingText !== snapshot.headingText;
 }
 
 function getFloorpControls(root: ParentNode): HTMLElement[] {

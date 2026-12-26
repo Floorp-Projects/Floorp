@@ -288,17 +288,13 @@ class ControlledAddonManager {
   }
 }
 
-function createActorWithWindow(): ParentTestHandle {
+function createActorWithWindow(
+  win: Record<string, unknown> = { gBrowser: { selectedBrowser: {} } },
+): ParentTestHandle {
   const actor = createActor();
   Object.defineProperty(actor, "browsingContext", {
     configurable: true,
-    value: {
-      topChromeWindow: {
-        gBrowser: {
-          selectedBrowser: {},
-        },
-      },
-    },
+    value: { topChromeWindow: win },
   });
   return actor;
 }
@@ -1003,6 +999,19 @@ async function runRealInstallTerminalOutcomeScenario(
 ): Promise<void> {
   const scheduler = new FakeTimerScheduler();
   const addonManager = new ControlledAddonManager();
+  const win: Record<string, unknown> = { gBrowser: { selectedBrowser: {} } };
+  const finishedTopic = "floorp-chrome-web-store-install-finished";
+  const finishedNotifications: Array<Record<string, unknown>> = [];
+  const finishedObserver = {
+    observe(subject: unknown, topic: string): void {
+      if (topic !== finishedTopic) return;
+      const wrapped = (subject as {
+        wrappedJSObject?: Record<string, unknown>;
+      } | null)?.wrappedJSObject;
+      if (wrapped) finishedNotifications.push({ ...wrapped });
+    },
+  };
+  Services.obs.addObserver(finishedObserver, finishedTopic);
   const restorers = overrideParentMethods({
     createTimerScheduler: () => scheduler,
     getAddonManager: () => addonManager,
@@ -1018,7 +1027,7 @@ async function runRealInstallTerminalOutcomeScenario(
 
   try {
     const firstInstallRequested = addonManager.waitForInstallRequest();
-    const first = createActorWithWindow().receiveMessage(
+    const first = createActorWithWindow(win).receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     const firstFilePath = await awaitWithTimeout(
@@ -1052,8 +1061,16 @@ async function runRealInstallTerminalOutcomeScenario(
       1,
       `${outcome}: only the installation deadline should remain active`,
     );
+    const firstMarker = win.__chromeWebStoreInstallInfo as
+      | Record<string, unknown>
+      | undefined;
+    assert(
+      typeof firstMarker?.attemptId === "string" &&
+        firstMarker.attemptId.length > 0,
+      `${outcome}: the active attempt should expose a unique marker attempt id`,
+    );
 
-    const duplicate = createActorWithWindow().receiveMessage(
+    const duplicate = createActorWithWindow(win).receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     await flushMicrotasks();
@@ -1112,9 +1129,24 @@ async function runRealInstallTerminalOutcomeScenario(
       0,
       `${outcome}: terminal completion should stop all attempt timers`,
     );
+    assertEquals(
+      win.__chromeWebStoreInstallInfo,
+      undefined,
+      `${outcome}: terminal completion should retire the owning window marker`,
+    );
+    assertEquals(
+      finishedNotifications.length,
+      1,
+      `${outcome}: terminal completion should emit one scoped finish notification`,
+    );
+    assertEquals(
+      finishedNotifications[0]?.attemptId,
+      firstMarker?.attemptId,
+      `${outcome}: the finish notification should belong to the first attempt`,
+    );
 
     const retryInstallRequested = addonManager.waitForInstallRequest();
-    const retry = createActorWithWindow().receiveMessage(
+    const retry = createActorWithWindow(win).receiveMessage(
       installRequest(EXTENSION_A, METADATA_A),
     );
     let retrySettled = false;
@@ -1143,6 +1175,19 @@ async function runRealInstallTerminalOutcomeScenario(
       true,
       `${outcome}: the retry file should exist before stale events`,
     );
+    const retryMarker = win.__chromeWebStoreInstallInfo as
+      | Record<string, unknown>
+      | undefined;
+    assert(
+      typeof retryMarker?.attemptId === "string" &&
+        retryMarker.attemptId.length > 0,
+      `${outcome}: the retry should expose its own marker attempt id`,
+    );
+    assertNotEquals(
+      retryMarker?.attemptId,
+      firstMarker?.attemptId,
+      `${outcome}: the retry marker must be distinguishable from the first attempt`,
+    );
 
     const staleListener = firstInstall.addedListeners[0];
     assert(
@@ -1165,6 +1210,17 @@ async function runRealInstallTerminalOutcomeScenario(
       await IOUtils.exists(retryFilePath),
       true,
       `${outcome}: stale cleanup must not remove the retry file`,
+    );
+    assertEquals(
+      (win.__chromeWebStoreInstallInfo as Record<string, unknown> | undefined)
+        ?.attemptId,
+      retryMarker?.attemptId,
+      `${outcome}: stale terminal events must not clear the retry marker`,
+    );
+    assertEquals(
+      finishedNotifications.length,
+      1,
+      `${outcome}: stale terminal events must not emit another finish notification`,
     );
 
     const retryInstall = addonManager.installs[1];
@@ -1198,7 +1254,23 @@ async function runRealInstallTerminalOutcomeScenario(
       2,
       `${outcome}: exactly the initial attempt and retry should start installation`,
     );
+    assertEquals(
+      win.__chromeWebStoreInstallInfo,
+      undefined,
+      `${outcome}: the retry terminal result should retire its own marker`,
+    );
+    assertEquals(
+      finishedNotifications.length,
+      2,
+      `${outcome}: the retry terminal result should emit its own finish notification`,
+    );
+    assertEquals(
+      finishedNotifications[1]?.attemptId,
+      retryMarker?.attemptId,
+      `${outcome}: the second finish notification should belong to the retry`,
+    );
   } finally {
+    Services.obs.removeObserver(finishedObserver, finishedTopic);
     restoreAll(restorers);
     for (const filePath of addonManager.filePaths) {
       await IOUtils.remove(filePath, { ignoreAbsent: true }).catch(() => {});
@@ -1610,13 +1682,6 @@ async function testInstallStartedUsesPackageNameRatherThanPageName(): Promise<
       install !== undefined,
       "the controlled install object should be available",
     );
-    install.emitInstallEnded("controlled-package@floorp");
-    const result = await awaitWithTimeout(
-      installPromise,
-      "package-name install result",
-    );
-    assertEquals(result?.success, true, "the controlled install should finish");
-
     const marker = win.__chromeWebStoreInstallInfo as
       | Record<string, unknown>
       | undefined;
@@ -1634,6 +1699,10 @@ async function testInstallStartedUsesPackageNameRatherThanPageName(): Promise<
       marker?.addonId,
       "controlled-package@floorp",
       "the window marker should expose the package addon id for correlation",
+    );
+    assert(
+      typeof marker?.attemptId === "string" && marker.attemptId.length > 0,
+      "the window marker should expose the owning install attempt id",
     );
     assertEquals(
       notifications.length,
@@ -1654,6 +1723,23 @@ async function testInstallStartedUsesPackageNameRatherThanPageName(): Promise<
       notifications[0]?.addonId,
       "controlled-package@floorp",
       "the observer payload should expose the package addon id",
+    );
+    assertEquals(
+      notifications[0]?.attemptId,
+      marker?.attemptId,
+      "the observer payload should expose the owning install attempt id",
+    );
+
+    install.emitInstallEnded("controlled-package@floorp");
+    const result = await awaitWithTimeout(
+      installPromise,
+      "package-name install result",
+    );
+    assertEquals(result?.success, true, "the controlled install should finish");
+    assertEquals(
+      win.__chromeWebStoreInstallInfo,
+      undefined,
+      "the terminal install result should retire the owning window marker",
     );
   } finally {
     Services.obs.removeObserver(observer, topic);

@@ -87,6 +87,9 @@ const INSTALL_PREPARATION_TIMEOUT_MS = 60000;
 /** Maximum time to wait for temporary-file cleanup before releasing the key */
 const TEMP_FILE_CLEANUP_TIMEOUT_MS = 5000;
 
+/** Observer topic used to retire the window-local install marker */
+const CWS_INSTALL_FINISHED_TOPIC = "floorp-chrome-web-store-install-finished";
+
 /** Maximum retry attempts for waiting i18n initialization */
 const I18N_INIT_MAX_RETRIES = 10;
 /** Delay between retries in milliseconds */
@@ -571,6 +574,49 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       // This allows the UI to customize the installation dialog
       chromeWebStoreInstalls.add(install);
 
+      // Get the browser element for the installation prompt
+      const win = browserWindow as Window & {
+        gBrowser?: { selectedBrowser?: unknown };
+        __chromeWebStoreInstallInfo?: {
+          name: string;
+          id: string;
+          addonId?: string;
+          attemptId?: string;
+        };
+      };
+      const browser = win.gBrowser?.selectedBrowser;
+      const packageName = typeof install.addon?.name === "string" &&
+          install.addon.name.trim().length > 0
+        ? install.addon.name
+        : "";
+      const packageAddonId = typeof install.addon?.id === "string" &&
+          install.addon.id.trim().length > 0
+        ? install.addon.id
+        : undefined;
+      const installInfo = {
+        name: packageName,
+        id: metadata.id,
+        ...(packageAddonId ? { addonId: packageAddonId } : {}),
+        attemptId: Services.uuid.generateUUID().toString().replace(/[{}]/g, ""),
+      };
+      let installInfoAnnounced = false;
+      let installInfoRetired = false;
+      const retireInstallInfo = (): void => {
+        if (installInfoRetired) return;
+        installInfoRetired = true;
+        if (
+          win.__chromeWebStoreInstallInfo?.attemptId === installInfo.attemptId
+        ) {
+          delete win.__chromeWebStoreInstallInfo;
+        }
+        if (installInfoAnnounced) {
+          Services.obs.notifyObservers(
+            { wrappedJSObject: { ...installInfo } },
+            CWS_INSTALL_FINISHED_TOPIC,
+          );
+        }
+      };
+
       // Set up install listeners with timeout
       const INSTALL_TIMEOUT_MS = 60000; // 60 seconds timeout
       const INSTALL_CANCEL_TIMEOUT_MS = 5000;
@@ -589,6 +635,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
         },
         scheduler: timerScheduler,
         cancel: () => {
+          retireInstallInfo();
           const cancellableInstall = install as AddonInstall & {
             cancel?: () => Promise<void> | void;
           };
@@ -599,7 +646,10 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
             install.removeListener(listener);
           }
         },
-        cleanup: () => this.removeTempXPIFile(installTempFile),
+        cleanup: () => {
+          retireInstallInfo();
+          return this.removeTempXPIFile(installTempFile);
+        },
       });
 
       listener = {
@@ -642,30 +692,6 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
         },
       };
 
-      // Get the browser element for the installation prompt
-      const win = browserWindow as Window & {
-        gBrowser?: { selectedBrowser?: unknown };
-        __chromeWebStoreInstallInfo?: {
-          name: string;
-          id: string;
-          addonId?: string;
-        };
-      };
-      const browser = win.gBrowser?.selectedBrowser;
-      const packageName = typeof install.addon?.name === "string" &&
-          install.addon.name.trim().length > 0
-        ? install.addon.name
-        : "";
-      const packageAddonId = typeof install.addon?.id === "string" &&
-          install.addon.id.trim().length > 0
-        ? install.addon.id
-        : undefined;
-      const installInfo = {
-        name: packageName,
-        id: metadata.id,
-        ...(packageAddonId ? { addonId: packageAddonId } : {}),
-      };
-
       try {
         install.addListener(listener);
 
@@ -679,6 +705,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
             { wrappedJSObject: { ...installInfo } },
             "floorp-chrome-web-store-install-started",
           );
+          installInfoAnnounced = true;
 
           // Use installAddonFromAOM to show the standard addon installation popup
           // This triggers the doorhanger UI that Firefox uses for addon installations

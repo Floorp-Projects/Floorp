@@ -27,7 +27,6 @@ import {
 import {
   captureExtensionHeaderSnapshot,
   type ExtensionHeaderSnapshot,
-  hasExtensionHeaderChanged,
   placeFloorpControlInExtensionHeader,
   removeFloorpControls,
 } from "../modules/chrome-web-store/DOMUtils.sys.mts";
@@ -139,8 +138,6 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
   private destroyed = false;
   private pageVisitRevision = 0;
   private installAttemptRevision = 0;
-  private lastHeaderSnapshot: ExtensionHeaderSnapshot | null = null;
-  private lastHeaderSnapshotExtensionId: string | null = null;
 
   /**
    * Get a translation for a key, using cache or default values
@@ -318,20 +315,13 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
     );
   }
 
-  private hasStaleHeaderForUrl(url: string): boolean {
-    const doc = this.document;
-    if (
-      !doc || !this.lastHeaderSnapshot || !this.lastHeaderSnapshotExtensionId ||
-      this.lastHeaderSnapshotExtensionId === extractExtensionId(url)
-    ) {
-      return false;
-    }
-
-    return !hasExtensionHeaderChanged(
-      doc,
-      this.lastHeaderSnapshot,
-      (element) => this.isElementVisible(element),
-    );
+  private hasCurrentExtensionSignal(
+    url: string,
+    headerSnapshot: ExtensionHeaderSnapshot,
+  ): boolean {
+    const extensionId = extractExtensionId(url);
+    return extensionId !== null &&
+      headerSnapshot.detailExtensionId === extensionId;
   }
 
   private isCurrentExtensionPageReady(extensionId: string): boolean {
@@ -341,11 +331,9 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
       return false;
     }
 
-    if (!this.captureVisibleHeaderSnapshot()) {
-      return false;
-    }
-
-    return !this.hasStaleHeaderForUrl(url);
+    const headerSnapshot = this.captureVisibleHeaderSnapshot();
+    return !!headerSnapshot &&
+      this.hasCurrentExtensionSignal(url, headerSnapshot);
   }
 
   /**
@@ -676,7 +664,9 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
     }
 
     const headerSnapshot = this.captureVisibleHeaderSnapshot();
-    if (!headerSnapshot || this.hasStaleHeaderForUrl(url)) {
+    if (
+      !headerSnapshot || !this.hasCurrentExtensionSignal(url, headerSnapshot)
+    ) {
       removeFloorpControls(doc);
       this.buttonInjected = false;
       return false;
@@ -695,9 +685,6 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
       this.buttonInjected = false;
       return false;
     }
-
-    this.lastHeaderSnapshot = headerSnapshot;
-    this.lastHeaderSnapshotExtensionId = extensionId;
 
     // Check installation status if needed
     if (this.currentExtensionId !== extensionId) {

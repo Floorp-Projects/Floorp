@@ -4,7 +4,6 @@
 import {
   captureExtensionHeaderSnapshot,
   findExtensionHeader,
-  hasExtensionHeaderChanged,
   placeFloorpControlInExtensionHeader,
   removeFloorpControls,
 } from "../DOMUtils.sys.mts";
@@ -42,6 +41,21 @@ function createStoreRoot(): StoreRoot {
   const main = document.createElement("main");
   root.appendChild(main);
   return { root, main };
+}
+
+function detailDataParameter(extensionId: string): string {
+  return `%.@."${extensionId}",null,null,null,null,true]`;
+}
+
+function wrapMainInDetailRoot(
+  { root, main }: StoreRoot,
+  extensionId: string,
+): HTMLElement {
+  const detailRoot = document.createElement("c-wiz");
+  detailRoot.setAttribute("data-p", detailDataParameter(extensionId));
+  root.replaceChild(detailRoot, main);
+  detailRoot.appendChild(main);
+  return detailRoot;
 }
 
 function fixtureVisible(element: Element): boolean {
@@ -520,80 +534,36 @@ function testNestedAndHiddenControlsAreReconciled(): void {
   );
 }
 
-function testUnchangedStaleHeadingIsNotFreshAfterActionRemoval(): void {
-  const { root, main } = createStoreRoot();
-  const { h1 } = createHeader(main, {
-    nativeControls: [{ label: "Add to Chrome" }],
-  });
-  h1.textContent = "Extension A";
+function testHeaderSnapshotCapturesCurrentDetailExtensionSignal(): void {
+  const store = createStoreRoot();
+  const detailRoot = wrapMainInDetailRoot(store, EXTENSION_ID);
+  const { header, h1 } = createHeader(store.main);
+  h1.textContent = "Shared extension name";
 
-  const snapshot = captureExtensionHeaderSnapshot(root, fixtureVisible);
-
-  assert(snapshot !== null, "the initial visible header should be captured");
+  const first = captureExtensionHeaderSnapshot(store.root, fixtureVisible);
+  assert(first !== null, "the detail fixture header should be captured");
+  assert(first.header === header, "the initial header node should be captured");
   assertEquals(
-    hasExtensionHeaderChanged(root, snapshot, fixtureVisible),
-    false,
-    "the unchanged header should not be treated as fresh",
+    first.detailExtensionId,
+    EXTENSION_ID,
+    "the snapshot should expose the extension ID owned by the closest detail root",
   );
 
-  h1.closest("section")?.querySelector("button")?.remove();
+  detailRoot.setAttribute("data-p", detailDataParameter(OTHER_EXTENSION_ID));
+  const updated = captureExtensionHeaderSnapshot(store.root, fixtureVisible);
 
-  assertEquals(
-    hasExtensionHeaderChanged(root, snapshot, fixtureVisible),
-    false,
-    "removing the stale header action alone must not mark the heading fresh",
-  );
-}
-
-function testHeaderReplacementAndSameHeadingTextUpdateAreDetected(): void {
-  const replacementFixture = createStoreRoot();
-  const original = createHeader(replacementFixture.main);
-  original.h1.textContent = "Extension A";
-  const replacementSnapshot = captureExtensionHeaderSnapshot(
-    replacementFixture.root,
-    fixtureVisible,
+  assert(
+    updated !== null,
+    "the reused detail fixture header should be captured",
   );
   assert(
-    replacementSnapshot !== null,
-    "the replacement fixture should be captured",
+    updated.header === header && updated.heading === h1,
+    "the signal update fixture should reuse the same section and h1",
   );
-
-  original.header.remove();
-  const replacement = createHeader(replacementFixture.main);
-  replacement.h1.textContent = "Extension B";
-
   assertEquals(
-    hasExtensionHeaderChanged(
-      replacementFixture.root,
-      replacementSnapshot,
-      fixtureVisible,
-    ),
-    true,
-    "a replacement heading should mark the extension header fresh",
-  );
-
-  const reusedFixture = createStoreRoot();
-  const reused = createHeader(reusedFixture.main);
-  reused.h1.textContent = "Extension A";
-  const reusedSnapshot = captureExtensionHeaderSnapshot(
-    reusedFixture.root,
-    fixtureVisible,
-  );
-  assert(
-    reusedSnapshot !== null,
-    "the reused-heading fixture should be captured",
-  );
-
-  reused.h1.textContent = "Extension B";
-
-  assertEquals(
-    hasExtensionHeaderChanged(
-      reusedFixture.root,
-      reusedSnapshot,
-      fixtureVisible,
-    ),
-    true,
-    "reusing the same h1 with updated text should mark the header fresh",
+    updated.detailExtensionId,
+    OTHER_EXTENSION_ID,
+    "updating the closest detail root should refresh the snapshot signal even when nodes and text are reused",
   );
 }
 
@@ -636,12 +606,8 @@ export async function runAllTests(): Promise<void> {
       fn: testNestedAndHiddenControlsAreReconciled,
     },
     {
-      name: "unchanged stale heading is not fresh after action removal",
-      fn: testUnchangedStaleHeadingIsNotFreshAfterActionRemoval,
-    },
-    {
-      name: "header replacement and same-heading text update are detected",
-      fn: testHeaderReplacementAndSameHeadingTextUpdateAreDetected,
+      name: "header snapshot captures the current detail extension signal",
+      fn: testHeaderSnapshotCapturesCurrentDetailExtensionSignal,
     },
   ];
 

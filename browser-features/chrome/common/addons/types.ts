@@ -29,6 +29,7 @@ export interface ChromeWebStoreInstallInfo {
   name: string;
   id: string;
   addonId?: string;
+  attemptId?: string;
 }
 
 export interface CWSObserver {

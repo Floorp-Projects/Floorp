@@ -40,8 +40,6 @@ type ChildTestHandle = {
   destroyed: boolean;
   pageVisitRevision: number;
   installAttemptRevision: number;
-  lastHeaderSnapshot: unknown;
-  lastHeaderSnapshotExtensionId: string | null;
   createFloorpButton(): HTMLButtonElement;
   attemptButtonInjection(): boolean;
   handleInstallClick(): Promise<void>;
@@ -55,6 +53,7 @@ type StoreDocumentFixture = {
   document: Document;
   body: HTMLElement;
   setUrl(url: string): void;
+  setExtensionId(extensionId: string): void;
 };
 
 type ChildFixture = {
@@ -93,10 +92,17 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
+function detailDataParameter(extensionId: string): string {
+  return `%.@."${extensionId}",null,null,null,null,true]`;
+}
+
 function createMutableStoreDocument(initialUrl: string): StoreDocumentFixture {
   const realDocument = document.implementation.createHTMLDocument(
     "Chrome Web Store fixture",
   );
+  const detailRoot = realDocument.createElement("c-wiz");
+  detailRoot.setAttribute("data-p", detailDataParameter(EXTENSION_A));
+  realDocument.body.appendChild(detailRoot);
   const location = { href: initialUrl };
   const documentProxy = {
     createElement: realDocument.createElement.bind(realDocument),
@@ -125,6 +131,9 @@ function createMutableStoreDocument(initialUrl: string): StoreDocumentFixture {
     setUrl(url: string): void {
       location.href = url;
     },
+    setExtensionId(extensionId: string): void {
+      detailRoot.setAttribute("data-p", detailDataParameter(extensionId));
+    },
   };
 }
 
@@ -140,10 +149,14 @@ function createExtensionHeader(
   name: string,
 ): ExtensionHeaderFixture {
   const doc = store.body.ownerDocument;
-  let main = store.body.querySelector("main") as HTMLElement | null;
+  const detailRoot = store.body.querySelector("c-wiz[data-p]") as
+    | HTMLElement
+    | null;
+  const container = detailRoot ?? store.body;
+  let main = container.querySelector("main") as HTMLElement | null;
   if (!main) {
     main = doc.createElement("main");
-    store.body.appendChild(main);
+    container.appendChild(main);
   }
 
   const header = doc.createElement("section");
@@ -167,6 +180,7 @@ function assertSingleFloorpControl(
   store: StoreDocumentFixture,
   extensionId: string,
   label: string,
+  expectedHeader?: Element,
 ): HTMLButtonElement {
   const controls = floorpControls(store);
   assertEquals(
@@ -184,6 +198,12 @@ function assertSingleFloorpControl(
     true,
     `${label}: the visible control should be connected to the store document`,
   );
+  if (expectedHeader) {
+    assert(
+      controls[0].parentElement === expectedHeader,
+      `${label}: the visible control should be a direct child of the current extension header`,
+    );
+  }
   return controls[0];
 }
 
@@ -227,8 +247,6 @@ function createChildFixture(): ChildFixture {
   child.destroyed = false;
   child.pageVisitRevision = 0;
   child.installAttemptRevision = 0;
-  child.lastHeaderSnapshot = null;
-  child.lastHeaderSnapshotExtensionId = null;
   Object.defineProperty(child, "document", {
     value: store.document,
     configurable: true,
@@ -934,6 +952,43 @@ function assertNoFloorpControl(
   );
 }
 
+type VisibleHeaderParts = {
+  header: HTMLElement;
+  h1: HTMLHeadingElement;
+};
+
+function singleHeaderParts(store: StoreDocumentFixture): VisibleHeaderParts {
+  const header = store.body.querySelector("main section") as HTMLElement | null;
+  const h1 = store.body.querySelector("main h1") as HTMLHeadingElement | null;
+  assert(header !== null, "the fixture should have one header section");
+  assert(h1 !== null, "the fixture should have one header h1");
+  return { header, h1 };
+}
+
+function forceNonZeroRect(element: Element): void {
+  Object.defineProperty(element, "getBoundingClientRect", {
+    configurable: true,
+    value: () => ({ width: 120, height: 32 }) as DOMRect,
+  });
+}
+
+function useRealElementVisibility(fixture: ChildFixture): void {
+  delete (fixture.child as unknown as { isElementVisible?: unknown })
+    .isElementVisible;
+  Object.defineProperty(fixture.child, "contentWindow", {
+    configurable: true,
+    value: {
+      getComputedStyle: (element: Element): CSSStyleDeclaration => {
+        const style = globalThis.getComputedStyle(element);
+        if (!style) {
+          throw new Error("test window did not return a computed style");
+        }
+        return style;
+      },
+    },
+  });
+}
+
 function testProductionInjectionNavigationLifecycle(): void {
   const fixture = createChildFixture();
   Object.defineProperty(fixture.child, "sendQuery", {
@@ -964,7 +1019,12 @@ function testProductionInjectionNavigationLifecycle(): void {
     true,
     "the production injector should place the initial A control",
   );
-  assertSingleFloorpControl(fixture.store, EXTENSION_A, "initial A render");
+  assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_A,
+    "initial A render",
+    extensionA.header,
+  );
   assertStoreActionPreserved(extensionA, "initial A render");
 
   navigateWithoutInjecting(fixture, EXTENSION_B_URL);
@@ -989,6 +1049,7 @@ function testProductionInjectionNavigationLifecycle(): void {
     fixture.store,
     EXTENSION_A,
     "quick return to unchanged A",
+    extensionA.header,
   );
   assertStoreActionPreserved(extensionA, "quick return to unchanged A");
 
@@ -1006,12 +1067,18 @@ function testProductionInjectionNavigationLifecycle(): void {
 
   extensionA.header.remove();
   const extensionB = createExtensionHeader(fixture.store, "Extension B");
+  fixture.store.setExtensionId(EXTENSION_B);
   assertEquals(
     fixture.child.attemptButtonInjection(),
     true,
     "replacing the header should unblock the B control",
   );
-  assertSingleFloorpControl(fixture.store, EXTENSION_B, "B header replacement");
+  assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_B,
+    "B header replacement",
+    extensionB.header,
+  );
   assertStoreActionPreserved(extensionB, "B header replacement");
 
   navigateWithoutInjecting(fixture, EXTENSION_A_URL);
@@ -1026,10 +1093,23 @@ function testProductionInjectionNavigationLifecycle(): void {
   extensionB.h1.textContent = "Extension A";
   assertEquals(
     fixture.child.attemptButtonInjection(),
-    true,
-    "reusing the same h1 with updated text should unblock the A control",
+    false,
+    "heading text alone must not prove that the reused header belongs to A",
   );
-  assertSingleFloorpControl(fixture.store, EXTENSION_A, "A same-h1 update");
+  assertNoFloorpControl(fixture, "A text without the A detail signal");
+
+  fixture.store.setExtensionId(EXTENSION_A);
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "the A detail signal should unblock the reused A control",
+  );
+  assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_A,
+    "A same-h1 update",
+    extensionB.header,
+  );
   assertStoreActionPreserved(extensionB, "A same-h1 update");
 
   navigateWithoutInjecting(fixture, EXTENSION_B_URL);
@@ -1043,12 +1123,18 @@ function testProductionInjectionNavigationLifecycle(): void {
 
   extensionB.header.remove();
   const replacementB = createExtensionHeader(fixture.store, "Extension B");
+  fixture.store.setExtensionId(EXTENSION_B);
   assertEquals(
     fixture.child.attemptButtonInjection(),
     true,
     "a later header replacement should render exactly one current B control",
   );
-  assertSingleFloorpControl(fixture.store, EXTENSION_B, "second B replacement");
+  assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_B,
+    "second B replacement",
+    replacementB.header,
+  );
   assertStoreActionPreserved(replacementB, "second B replacement");
 
   fixture.child.attemptButtonInjection();
@@ -1056,6 +1142,7 @@ function testProductionInjectionNavigationLifecycle(): void {
     fixture.store,
     EXTENSION_B,
     "repeated production reconciliation",
+    replacementB.header,
   );
   assertStoreActionPreserved(
     replacementB,
@@ -1076,6 +1163,7 @@ function testProductionInjectionRecreatesControlAfterSamePageRedraw(): void {
   });
   fixture.child.currentExtensionId = null;
   fixture.child.buttonInjected = false;
+  const samePageHeader = singleHeaderParts(fixture.store);
 
   assertEquals(
     fixture.child.attemptButtonInjection(),
@@ -1086,6 +1174,7 @@ function testProductionInjectionRecreatesControlAfterSamePageRedraw(): void {
     fixture.store,
     EXTENSION_A,
     "initial same-page render",
+    samePageHeader.header,
   );
   initial.remove();
 
@@ -1098,6 +1187,7 @@ function testProductionInjectionRecreatesControlAfterSamePageRedraw(): void {
     fixture.store,
     EXTENSION_A,
     "same-page redraw",
+    samePageHeader.header,
   );
   assert(
     recreated !== initial,
@@ -1142,6 +1232,212 @@ async function testClickAfterUrlChangesBeforeDomDoesNotInstall(): Promise<
   );
 }
 
+async function testQuickReturnToARejectsRenderedBHeader(): Promise<void> {
+  const fixture = createChildFixture();
+  const install = deferred<InstallResult>();
+  let installQueryCount = 0;
+  Object.defineProperty(fixture.child, "sendQuery", {
+    value: (name: string): Promise<InstallResult> => {
+      if (name !== "CWS:InstallExtension") {
+        return Promise.reject(new Error(`unexpected query: ${name}`));
+      }
+      installQueryCount++;
+      return install.promise;
+    },
+    configurable: true,
+  });
+
+  const renderedHeader = singleHeaderParts(fixture.store);
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "the initial A render should receive a control",
+  );
+  assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_A,
+    "initial quick-return A render",
+    renderedHeader.header,
+  );
+
+  fixture.navigateTo(EXTENSION_B_URL, EXTENSION_B);
+  renderedHeader.h1.textContent = "Extension B";
+  fixture.store.setExtensionId(EXTENSION_B);
+  fixture.navigateTo(EXTENSION_A_URL, EXTENSION_A);
+
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    false,
+    "a quick return to A must not attach an A control while the B header remains",
+  );
+  assertNoFloorpControl(fixture, "B header after quick return to A");
+
+  const staleControl = fixture.child.createFloorpButton();
+  renderedHeader.header.appendChild(staleControl);
+  staleControl.click();
+  assertEquals(
+    installQueryCount,
+    0,
+    "clicking a stale control under the B header must not start an A install query",
+  );
+  assertEquals(
+    fixture.child.installInProgress,
+    false,
+    "clicking a stale control under the B header must not take the install lock",
+  );
+  staleControl.remove();
+
+  renderedHeader.h1.textContent = "Extension A";
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    false,
+    "the A heading text alone must not unblock the quick return",
+  );
+  fixture.store.setExtensionId(EXTENSION_A);
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "the A detail signal should unblock exactly one control after A redraws",
+  );
+  const readyControl = assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_A,
+    "A redraw after quick return",
+    renderedHeader.header,
+  );
+  assertEquals(
+    readyControl.disabled,
+    false,
+    "the redrawn A control should be usable",
+  );
+
+  readyControl.click();
+  assertEquals(
+    installQueryCount,
+    1,
+    "clicking the redrawn A control should start exactly one install query",
+  );
+  assertEquals(
+    fixture.child.installInProgress,
+    true,
+    "clicking the redrawn A control should take the install lock",
+  );
+  install.resolve({ success: true });
+  await Promise.resolve();
+}
+
+function testSameTitleReusedHeaderRecoversWithCurrentDetailSignal(): void {
+  const fixture = createChildFixture();
+  const reusedHeader = singleHeaderParts(fixture.store);
+  reusedHeader.h1.textContent = "Shared extension name";
+
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "the initial same-title A render should receive a control",
+  );
+  assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_A,
+    "initial same-title A render",
+    reusedHeader.header,
+  );
+
+  fixture.navigateTo(EXTENSION_B_URL, EXTENSION_B);
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    false,
+    "the reused same-title header must stay stale while its detail signal is A",
+  );
+  assertNoFloorpControl(fixture, "same-title reused header before B is ready");
+
+  fixture.store.setExtensionId(EXTENSION_B);
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "the current B detail signal should recover the reused same-title header",
+  );
+  const control = assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_B,
+    "same-title reused B header",
+    reusedHeader.header,
+  );
+  assertEquals(
+    control.disabled,
+    false,
+    "the recovered same-title B control should be usable",
+  );
+}
+
+function testProductionInjectionRejectsMissingDetailSignal(): void {
+  const fixture = createChildFixture();
+  fixture.store.body.querySelector("c-wiz")?.removeAttribute("data-p");
+
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    false,
+    "a header without a current detail extension signal must stay unused",
+  );
+  assertNoFloorpControl(fixture, "missing detail extension signal");
+}
+
+function testProductionInjectionUsesRealVisibilityForHiddenHeader(): void {
+  const fixture = createChildFixture();
+  const extensionA = singleHeaderParts(fixture.store);
+  useRealElementVisibility(fixture);
+  forceNonZeroRect(extensionA.header);
+  forceNonZeroRect(extensionA.h1);
+
+  const realIsElementVisible = (
+    fixture.child as unknown as {
+      isElementVisible(element: Element): boolean;
+    }
+  ).isElementVisible.bind(fixture.child);
+  assertEquals(
+    realIsElementVisible(extensionA.header),
+    true,
+    "the real visibility check should accept the visible fixture header",
+  );
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "the real visibility check should allow a visible header",
+  );
+  assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_A,
+    "visible real-visibility header",
+    extensionA.header,
+  );
+
+  extensionA.header.style.setProperty("display", "none");
+  assertEquals(
+    realIsElementVisible(extensionA.header),
+    false,
+    "the real visibility check should reject a display-none header",
+  );
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    false,
+    "a display-none header must not receive or retain a control",
+  );
+  assertNoFloorpControl(fixture, "display-none real-visibility header");
+
+  extensionA.header.style.removeProperty("display");
+  assertEquals(
+    fixture.child.attemptButtonInjection(),
+    true,
+    "a header that becomes visible again should recover one control",
+  );
+  assertSingleFloorpControl(
+    fixture.store,
+    EXTENSION_A,
+    "real-visibility header recovery",
+    extensionA.header,
+  );
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
@@ -1181,6 +1477,22 @@ export async function runAllTests(): Promise<void> {
     {
       name: "click after the URL changes before the DOM does not install",
       fn: testClickAfterUrlChangesBeforeDomDoesNotInstall,
+    },
+    {
+      name: "quick return to A rejects a rendered B header and stale clicks",
+      fn: testQuickReturnToARejectsRenderedBHeader,
+    },
+    {
+      name: "same-title reused header recovers with the current detail signal",
+      fn: testSameTitleReusedHeaderRecoversWithCurrentDetailSignal,
+    },
+    {
+      name: "production injection rejects a missing detail extension signal",
+      fn: testProductionInjectionRejectsMissingDetailSignal,
+    },
+    {
+      name: "production injection uses real visibility for a hidden header",
+      fn: testProductionInjectionUsesRealVisibilityForHiddenHeader,
     },
     {
       name: "destroyed actor does not start status or install queries",
