@@ -13,6 +13,7 @@ import {
   CWS_I18N_KEYS,
   INSTALL_ERROR_MESSAGE_KEYS,
 } from "../../modules/chrome-web-store/Constants.sys.mts";
+import { BoundedInstallPreparation } from "../../modules/chrome-web-store/InstallCoordinator.sys.mts";
 import {
   assert,
   assertEquals,
@@ -60,6 +61,7 @@ type ParentTestHandle = {
   createTempXPIFileAsync(
     xpiData: ArrayBuffer,
     extensionId: string,
+    preparation?: BoundedInstallPreparation,
   ): Promise<nsIFile>;
   removeTempXPIFile(file: nsIFile): Promise<void>;
 };
@@ -1210,6 +1212,11 @@ async function testPreparationTimeoutAbandonsLateInstallObjectAndCleansOnlyOwnFi
 > {
   const scheduler = new FakeTimerScheduler();
   const firstInstallObjectGate = deferred<ControlledAddonInstall>();
+  const firstCleanupGate = deferred<void>();
+  const firstCleanupFinished = deferred<void>();
+  let firstFilePathForCleanup: string | undefined;
+  let firstCleanupStarted = false;
+  let firstCleanupGateReleased = false;
   const addonManager = new ControlledAddonManager((_file, index, manager) => {
     if (index === 0) {
       return firstInstallObjectGate.promise;
@@ -1229,6 +1236,19 @@ async function testPreparationTimeoutAbandonsLateInstallObjectAndCleansOnlyOwnFi
       await Promise.resolve();
       return new ArrayBuffer(8);
     },
+    removeTempXPIFile: async (file: nsIFile): Promise<void> => {
+      if (
+        firstFilePathForCleanup !== undefined &&
+        file.path === firstFilePathForCleanup
+      ) {
+        firstCleanupStarted = true;
+        await firstCleanupGate.promise;
+      }
+      await IOUtils.remove(file.path, { ignoreAbsent: true }).catch(() => {});
+      if (file.path === firstFilePathForCleanup) {
+        firstCleanupFinished.resolve();
+      }
+    },
   });
 
   try {
@@ -1240,6 +1260,7 @@ async function testPreparationTimeoutAbandonsLateInstallObjectAndCleansOnlyOwnFi
       firstInstallRequested,
       "late install object: first install object request",
     );
+    firstFilePathForCleanup = firstFilePath;
     await flushMicrotasks(20);
     assertEquals(
       await IOUtils.exists(firstFilePath),
@@ -1274,9 +1295,14 @@ async function testPreparationTimeoutAbandonsLateInstallObjectAndCleansOnlyOwnFi
       "late install object duplicate result",
     );
     assertEquals(
+      firstCleanupStarted,
+      true,
+      "the expired attempt should start best-effort cleanup without waiting for it",
+    );
+    assertEquals(
       await IOUtils.exists(firstFilePath),
-      false,
-      "the abandoned first attempt should remove its own temporary file",
+      true,
+      "the timeout response must not wait for the stalled first-file cleanup",
     );
     assertEquals(
       addonManager.installAddonFromAOMCalls,
@@ -1347,9 +1373,122 @@ async function testPreparationTimeoutAbandonsLateInstallObjectAndCleansOnlyOwnFi
       false,
       "the retry file should be removed by the retry terminal cleanup",
     );
+
+    firstCleanupGateReleased = true;
+    firstCleanupGate.resolve();
+    await awaitWithTimeout(
+      firstCleanupFinished.promise,
+      "late install object: first cleanup completion",
+    );
+    assertEquals(
+      await IOUtils.exists(firstFilePath),
+      false,
+      "the abandoned first attempt should eventually remove its own temporary file",
+    );
   } finally {
+    if (!firstCleanupGateReleased) {
+      firstCleanupGate.resolve();
+    }
     restoreAll(restorers);
     for (const filePath of addonManager.filePaths) {
+      await IOUtils.remove(filePath, { ignoreAbsent: true }).catch(() => {});
+    }
+  }
+}
+
+async function testExpiredWriteCleanupDoesNotBlockTimeout(): Promise<void> {
+  const scheduler = new FakeTimerScheduler();
+  const preparation = new BoundedInstallPreparation({
+    timeoutMs: 30,
+    scheduler,
+  });
+  const writeStarted = deferred<void>();
+  const writeGate = deferred<number>();
+  const cleanupGate = deferred<void>();
+  const cleanupFinished = deferred<void>();
+  const writePaths: string[] = [];
+  let writePath: string | undefined;
+  let cleanupStarted = false;
+  let writeGateReleased = false;
+  let cleanupGateReleased = false;
+  const originalWrite = IOUtils.write;
+  IOUtils.write = (path, data, options) => {
+    if (
+      !path.includes(`floorp-cws-${EXTENSION_A}-`) ||
+      writePath !== undefined
+    ) {
+      return originalWrite(path, data, options);
+    }
+    writePaths.push(path);
+    writePath = path;
+    writeStarted.resolve();
+    return writeGate.promise;
+  };
+  const restorers = overrideParentMethods({
+    removeTempXPIFile: async (file: nsIFile): Promise<void> => {
+      if (writePath !== undefined && file.path === writePath) {
+        cleanupStarted = true;
+        await cleanupGate.promise;
+      }
+      await IOUtils.remove(file.path, { ignoreAbsent: true }).catch(() => {});
+      if (file.path === writePath) {
+        cleanupFinished.resolve();
+      }
+    },
+  });
+
+  try {
+    const writeAttempt = createActor().createTempXPIFileAsync(
+      new ArrayBuffer(8),
+      EXTENSION_A,
+      preparation,
+    );
+    const expiredWrite = writeAttempt.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await awaitWithTimeout(writeStarted.promise, "stuck write: write start");
+
+    scheduler.runNext();
+    const outcome = await awaitWithTimeout(
+      expiredWrite,
+      "stuck write: expired result",
+    );
+    assert(
+      outcome instanceof Error,
+      "the expired write attempt should reject without waiting for cleanup",
+    );
+    assertEquals(
+      cleanupStarted,
+      false,
+      "cleanup for an incomplete write should wait for the write to finish",
+    );
+
+    writeGateReleased = true;
+    writeGate.resolve(8);
+    await flushMicrotasks(20);
+    assertEquals(
+      cleanupStarted,
+      true,
+      "finishing the abandoned write should start its deferred cleanup",
+    );
+
+    cleanupGateReleased = true;
+    cleanupGate.resolve();
+    await awaitWithTimeout(
+      cleanupFinished.promise,
+      "stuck write: cleanup completion",
+    );
+  } finally {
+    if (!writeGateReleased) {
+      writeGate.resolve(0);
+    }
+    if (!cleanupGateReleased) {
+      cleanupGate.resolve();
+    }
+    IOUtils.write = originalWrite;
+    restoreAll(restorers);
+    for (const filePath of writePaths) {
       await IOUtils.remove(filePath, { ignoreAbsent: true }).catch(() => {});
     }
   }
@@ -1437,6 +1576,10 @@ const tests: TestCase[] = [
     name:
       "preparation timeout abandons late install object and cleans only its own file",
     fn: testPreparationTimeoutAbandonsLateInstallObjectAndCleansOnlyOwnFile,
+  },
+  {
+    name: "expired write cleanup does not block timeout",
+    fn: testExpiredWriteCleanupDoesNotBlockTimeout,
   },
   {
     name:

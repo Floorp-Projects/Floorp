@@ -698,7 +698,11 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
     } catch (error) {
       preparation?.complete();
       if (tempFile) {
-        await this.removeTempXPIFile(tempFile);
+        if (preparation?.isExpired) {
+          this.cleanupExpiredPreparationTempFile(tempFile);
+        } else {
+          await this.removeTempXPIFile(tempFile);
+        }
       }
       if (preparation?.isExpired) {
         return this.createPreparationTimeoutResult();
@@ -748,16 +752,31 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       }
     } catch (error) {
       const cleanup = () => this.removeTempXPIFile(tempFile);
-      if (preparation?.isExpired && writeOperation.promise) {
+      if (preparation?.isExpired) {
         // IOUtils write cannot always be cancelled. If it resumes after this
         // attempt was abandoned, remove only this attempt's unique file.
-        void writeOperation.promise.then(cleanup, cleanup);
+        this.cleanupExpiredPreparationTempFile(
+          tempFile,
+          writeOperation.promise,
+        );
+      } else {
+        await cleanup();
       }
-      await cleanup();
       throw error;
     }
 
     return tempFile;
+  }
+
+  private cleanupExpiredPreparationTempFile(
+    file: nsIFile,
+    writePromise?: Promise<unknown>,
+  ): void {
+    const cleanup = () => this.removeTempXPIFile(file);
+    const cleanupPromise = writePromise
+      ? writePromise.then(cleanup, cleanup)
+      : cleanup();
+    void cleanupPromise.catch(() => {});
   }
 
   private async removeTempXPIFile(file: nsIFile): Promise<void> {
