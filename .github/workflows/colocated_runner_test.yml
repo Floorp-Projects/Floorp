@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: '23 4 * * *'
   workflow_call:
+    inputs:
+      release_context:
+        description: Mark the caller as an existing Stable/Alpha release packaging workflow
+        type: boolean
+        default: false
     secrets:
       PAT:
         required: false
@@ -199,6 +204,7 @@ jobs:
         id: plan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          RELEASE_CONTEXT: ${{ inputs.release_context == true && 'true' || 'false' }}
         run: |
           python3 -B -m unittest discover -s .github/scripts -p test_native_ci.py
           python3 .github/scripts/native_ci.py
@@ -247,6 +253,8 @@ jobs:
     name: Native Runtime / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    env:
+      FEATURE_HOST_DISTRIBUTION: ${{ inputs.release_context == true && 'release' || 'verify' }}
     strategy:
       fail-fast: false
       matrix:
@@ -422,7 +430,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb xdotool openssl libnss3-tools
+          sudo apt-get install -y -qq xvfb xdotool
           export DISPLAY=:99
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
           Xvfb :99 -screen 0 1280x1024x24 &
@@ -434,6 +442,13 @@ jobs:
           done
           xdotool getdisplaygeometry
           xdotool version
+
+      - name: Install FeatureHost distribution verification dependencies
+        if: matrix.runner == 'ubuntu-24.04' && env.FEATURE_HOST_DISTRIBUTION == 'verify'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq openssl libnss3-tools
 
       - name: Run combined browser test suite against locked Runtime
         if: matrix.runner == 'ubuntu-24.04'
@@ -602,7 +617,7 @@ jobs:
         run: deno test -A tools/src/colocated_test_runner.test.ts
 
       - name: Verify local-key FeatureHost distribution and production guard
-        if: matrix.runner == 'ubuntu-24.04'
+        if: matrix.runner == 'ubuntu-24.04' && env.FEATURE_HOST_DISTRIBUTION == 'verify'
         shell: bash
         run: |
           set -euo pipefail

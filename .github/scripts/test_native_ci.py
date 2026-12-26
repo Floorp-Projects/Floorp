@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: MPL-2.0
 import itertools
+import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
 
-from native_ci import changed_paths, plan, platform_lines_changed
+from native_ci import changed_paths, event_requires_full_matrix, plan, platform_lines_changed
 
 
 class NativePlanTest(unittest.TestCase):
@@ -22,6 +25,49 @@ class NativePlanTest(unittest.TestCase):
         self.assertIn("github.event.merge_group.base_sha", native)
         self.assertIn("if: github.event_name != 'pull_request' && github.event_name != 'merge_group'", native)
         self.assertIn("name: firefox-product-cohort (linux-x86_64)", product)
+
+    def test_release_context_preserves_the_full_native_matrix_for_caller_events(self):
+        for event in ("push", "pull_request", "merge_group"):
+            with self.subTest(event=event):
+                self.assertFalse(event_requires_full_matrix(event, False))
+                self.assertTrue(event_requires_full_matrix(event, True))
+        self.assertTrue(event_requires_full_matrix("workflow_dispatch", False))
+
+    def test_native_ci_release_context_forces_full_matrix_output(self):
+        scripts = Path(__file__).parent
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory, "github-output")
+            env = dict(
+                os.environ,
+                GITHUB_EVENT_NAME="push",
+                RELEASE_CONTEXT="true",
+                BASE_SHA="0" * 40,
+                GITHUB_OUTPUT=str(output),
+            )
+            run = subprocess.run(
+                [sys.executable, str(scripts / "native_ci.py")],
+                cwd=scripts,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            values = dict(
+                line.split("=", 1) for line in output.read_text().splitlines()
+            )
+            self.assertEqual(values["full"], "true")
+            self.assertIn("ubuntu-24.04-arm", json.loads(values["native"]))
+
+    def test_colocated_workflow_forwards_explicit_release_context_to_native_planner(self):
+        workflow = Path(__file__).parents[1] / "workflows/colocated_runner_test.yml"
+        text = workflow.read_text()
+        self.assertIn(
+            "RELEASE_CONTEXT: ${{ inputs.release_context == true && 'true' || 'false' }}",
+            text,
+        )
+        self.assertNotIn("github.event_name != 'workflow_call'", text)
+        self.assertNotIn('github.event_name != "workflow_call"', text)
+        self.assertNotIn("inputs.release_context != false", text)
 
     def test_featurehost_distribution_guard_uses_native_runner(self):
         workflow = Path(__file__).parents[1] / "workflows/colocated_runner_test.yml"

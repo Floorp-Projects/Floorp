@@ -182,6 +182,7 @@ Deno.test("shared packaging selects the channel and isolates validation-only run
     integration,
     "uses: ./.github/workflows/colocated_runner_test.yml",
   );
+  assertStringIncludes(integration, "    with:\n      release_context: true\n");
   assertStringIncludes(
     jobBlock(entry, "validate-runtime-provenance"),
     "needs: integration",

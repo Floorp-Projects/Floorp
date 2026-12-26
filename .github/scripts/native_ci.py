@@ -11,6 +11,12 @@ PLATFORM = re.compile(
 )
 
 
+def event_requires_full_matrix(event_name, release_context=False):
+    return bool(release_context) or event_name not in (
+        "pull_request", "merge_group", "push"
+    )
+
+
 def plan(paths, full=False, platform_edits=False):
     mac = windows = full or not paths or platform_edits
     for path in paths:
@@ -64,7 +70,10 @@ def changed_paths(base):
 
 
 if __name__ == "__main__":
-    full = os.environ["GITHUB_EVENT_NAME"] not in ("pull_request", "merge_group", "push")
+    release_context = os.environ.get("RELEASE_CONTEXT") == "true"
+    full = event_requires_full_matrix(
+        os.environ["GITHUB_EVENT_NAME"], release_context
+    )
     base = os.environ["BASE_SHA"]
     paths = [] if full else changed_paths(base)
     result = plan(paths, full, bool(paths) and platform_lines_changed(base))

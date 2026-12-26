@@ -124,6 +124,8 @@ jobs:
   integration:
     needs: check-version
     uses: ./.github/workflows/colocated_runner_test.yml
+    with:
+      release_context: true
     secrets:
       PAT: ${{ secrets.PAT }}
 
