@@ -371,53 +371,66 @@ class Controller(unittest.TestCase):
             self.pr.sources[f"contents/.github/workflows/colocated_runner_test.yml?ref={ref}"] = trusted
         return run, responses
 
-    def automation_evidence(self, responses, wait=False):
+    def automation_evidence(self, responses, wait=False, clock=None, delay=0, **kwargs):
         def get(endpoint, **_options):
+            if clock:
+                clock[0] += delay
             if endpoint in responses:
                 return responses[endpoint]
             return self.get(endpoint)
         with patch.object(ci, "github_api", side_effect=get), \
                 patch.object(ci.infra_evidence, "github_api", side_effect=get):
             return ci.collect_daylight_tests(9, MAIN, HEAD, self.pr.pr,
-                                             dict(run=123, attempt=2, tree="f" * 40, artifact=77), wait=wait)
+                                             dict(run=123, attempt=2, tree="f" * 40, artifact=77), wait=wait, **kwargs)
 
     def test_daylight_test_evidence_waits_only_for_the_same_current_pending_run(self):
-        endpoint = ("actions/workflows/daylight-os-tests.yml/runs?event=pull_request&head_sha="
-                    + HEAD + "&per_page=100")
-        clock, ticks = [1000.0], [0]
+        queue = "d" * 40
+        clock = [1000.0]
 
-        def scenario(effects):
-            run, responses = self.automation_evidence_fixture()
+        def scenario(effects, *, event="pull_request", sha=HEAD, delay=0):
+            branch = "gh-readonly-queue/main/pr-9-" + MAIN if event == "merge_group" else "work"
+            run, responses = self.automation_evidence_fixture(event=event, sha=sha)
             older = deepcopy(run)
             older["id"] = 455
-            run.update(status="in_progress", conclusion=None)
-            rows = responses[endpoint]["workflow_runs"]
+            run.update(status="in_progress", conclusion=None, head_branch=branch)
+            ep = f"actions/workflows/daylight-os-tests.yml/runs?event={event}&head_sha={sha}&per_page=100"
+            rows = responses[ep]["workflow_runs"]
             rows.append(older)
-            responses[endpoint]["total_count"] = 2
-            ticks[0] = 0
+            responses[ep]["total_count"] = 2
+            ticks = [0]
 
             def sleep(seconds):
                 clock[0] += seconds
                 ticks[0] += 1
                 if ticks[0] in effects:
-                    effects[ticks[0]](run, rows, responses)
+                    effects[ticks[0]](run)
+            kwargs = dict(wait=True)
+            if event == "merge_group":
+                run.update(head_repository=dict(id=1, full_name=ci.pr_build.REPOSITORY), pull_requests=[])
+                kwargs.update(event=event, queue_sha=sha, queue_branch=branch)
             with patch.object(ci.time, "sleep", sleep):
-                return self.automation_evidence(responses, wait=True)
+                return self.automation_evidence(responses, clock=clock, delay=delay, **kwargs)
 
         with patch.object(ci.time, "monotonic", lambda: clock[0]):
+            done = lambda run: run.update(status="completed", conclusion="success")
             # Only the same validated run is awaited; the older success behind it is never accepted.
-            done = {2: lambda run, rows, responses: run.update(status="completed", conclusion="success")}
-            self.assertEqual(scenario(done)["run"], 456)
+            self.assertEqual(scenario({2: done})["run"], 456)
 
-            def replace(run, rows, responses):
-                rows.append(dict(deepcopy(run), id=457))
-                responses[endpoint]["total_count"] = 3
             with self.assertRaisesRegex(ValueError, "replaced"):
-                scenario({1: replace})
+                scenario({1: lambda run: run.update(id=457)})
             with self.assertRaisesRegex(ValueError, "does not qualify"):
-                scenario({1: lambda run, rows, responses: run.update(status="completed", conclusion="failure")})
+                scenario({1: lambda run: run.update(status="completed", conclusion="failure")})
             with self.assertRaisesRegex(ValueError, "timed out"):
                 scenario({})
+            # A delayed completion landing one second before the deadline is accepted;
+            # the same success landing exactly at it is a hard failure.
+            for event, sha, budget in (("pull_request", HEAD, 720), ("merge_group", queue, 240)):
+                for extra, accepted in ((-1, True), (0, False)):
+                    try:
+                        evidence = scenario({1: done}, event=event, sha=sha, delay=(budget + extra - 15) / 2)
+                        self.assertEqual((accepted, evidence["run"]), (True, 456))
+                    except ValueError as error:
+                        self.assertEqual((accepted, str(error)), (False, "Daylight test wait timed out"))
 
     def test_daylight_test_evidence_requires_exact_successful_bound_jobs(self):
         run, responses = self.automation_evidence_fixture()
@@ -501,9 +514,6 @@ class Controller(unittest.TestCase):
         branch = "gh-readonly-queue/main/pr-9-" + MAIN
         run, responses = self.automation_evidence_fixture(event="merge_group", sha=queue)
         run.update(head_branch=branch, head_repository=dict(id=1, full_name=ci.pr_build.REPOSITORY), pull_requests=[])
-        responses["actions/runs/77/attempts/1/jobs?per_page=100"] = responses.pop(
-            "actions/runs/123/attempts/2/jobs?per_page=100")
-        responses["actions/runs/77/attempts/1/jobs?per_page=100"]["jobs"][0].update(run_id=77, run_attempt=1)
         def get(path, **_options):
             if path in responses:
                 return responses[path]
@@ -511,17 +521,17 @@ class Controller(unittest.TestCase):
         with patch.object(ci, "github_api", side_effect=get), \
                 patch.object(ci.infra_evidence, "github_api", side_effect=get):
             evidence = ci.collect_daylight_tests(
-                9, MAIN, HEAD, self.pr.pr, dict(run=77, attempt=1, tree="f" * 40, artifact=0),
+                9, MAIN, HEAD, self.pr.pr, dict(run=123, attempt=2, tree="f" * 40, artifact=0),
                 event="merge_group", queue_sha=queue, queue_branch=branch)
         self.assertEqual(evidence["event"], "merge_group")
-        self.assertEqual(evidence["host"], dict(run=77, attempt=1, tree="f" * 40, job=301, step=7))
+        self.assertEqual(evidence["host"], dict(run=123, attempt=2, tree="f" * 40, job=301, step=7))
         for edit in (dict(head_branch="gh-readonly-queue/main/pr-8-" + MAIN),
                      dict(event="workflow_dispatch"), dict(event="pull_request")):
             with self.subTest(edit=edit), patch.dict(run, edit), \
                     patch.object(ci, "github_api", side_effect=get), \
                     patch.object(ci.infra_evidence, "github_api", side_effect=get), self.assertRaises(ValueError):
                 ci.collect_daylight_tests(9, MAIN, HEAD, self.pr.pr,
-                                          dict(run=77, attempt=1, tree="f" * 40, artifact=0),
+                                          dict(run=123, attempt=2, tree="f" * 40, artifact=0),
                                           event="merge_group", queue_sha=queue, queue_branch=branch)
 
     def daylight_migration_rows(self):

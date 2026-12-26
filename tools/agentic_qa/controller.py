@@ -237,8 +237,8 @@ def _successful_job_steps(job):
         for step in steps))
 
 
-def _daylight_run_once(endpoint, number, pr, event, sha, branch, *, pending=False):
-    rows = infra_evidence.inventory(endpoint, deadline=None)["workflow_runs"]
+def _daylight_run_once(endpoint, number, pr, event, sha, branch, *, pending=False, deadline=None):
+    rows = infra_evidence.inventory(endpoint, deadline=deadline)["workflow_runs"]
     if event == "pull_request":
         rows = [row for row in rows if infra_evidence.possibly_current(row, number)]
     require(rows, "No deterministic Daylight test run")
@@ -304,19 +304,20 @@ def collect_daylight_tests(number, base, head, pr, integration, *, event="pull_r
     endpoint = ("actions/workflows/daylight-os-tests.yml/runs?event=" + event
                 + f"&head_sha={sha}&per_page=100")
 
+    deadline = time.monotonic() + (240 if event == "merge_group" else 720)
+
     def select(*, pending=False):
-        return _daylight_run_once(endpoint, number, pr, event, sha, branch, pending=pending)
+        return _daylight_run_once(endpoint, number, pr, event, sha, branch, pending=pending,
+                                  deadline=deadline if pending else None)
 
     row = select(pending=wait)
     # Wait only for the same validated run and attempt; replacement, failure,
-    # mismatch or timeout remains a hard failure. Stored proof never waits.
+    # mismatch or a late response remains a hard failure. Stored proof never waits.
     identity = row["id"], row["run_attempt"]
-    deadline = time.monotonic() + (240 if event == "merge_group" else 720)
     while row["status"] != "completed":
-        remaining = deadline - time.monotonic()
-        require(remaining > 0, "Daylight test wait timed out")
-        time.sleep(min(15, remaining))
+        time.sleep(min(15, max(0, deadline - time.monotonic())))
         row = select(pending=True)
+        require(deadline - time.monotonic() > 0, "Daylight test wait timed out")
         require((row["id"], row["run_attempt"]) == identity, "Daylight test run replaced")
     run, attempt = row["id"], row["run_attempt"]
     jobs = infra_evidence._pages(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100", "jobs")
