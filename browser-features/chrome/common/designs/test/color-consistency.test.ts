@@ -511,17 +511,35 @@ function requiredComputedStyle(element: Element): CSSStyleDeclaration {
   return style;
 }
 
+function parseCssAlpha(raw: string | undefined): number {
+  if (raw === undefined) return 1;
+  const value = raw.trim();
+  if (value.endsWith("%")) {
+    return parseFloat(value.slice(0, -1)) / 100;
+  }
+  return parseFloat(value);
+}
+
+function rgbAlpha(value: string): number {
+  const inner = value.slice(value.indexOf("(") + 1, value.lastIndexOf(")"));
+  const slashAlpha = inner.match(/\/\s*([^\s)]+)\s*$/);
+  if (slashAlpha) return parseCssAlpha(slashAlpha[1]);
+  const commaParts = inner.split(",");
+  if (commaParts.length === 4) return parseCssAlpha(commaParts[3]);
+  return 1;
+}
+
 function isOpaqueColor(raw: string): boolean {
   const value = raw.trim().toLowerCase();
   if (value === "" || value === "transparent" || value === "rgba(0, 0, 0, 0)") {
     return false;
   }
   if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/.test(value)) return true;
-  if (/^rgb\(/.test(value)) return true;
-  const rgba = value.match(/^rgba\(.*[,/]\s*([\d.]+)\s*\)$/);
-  if (rgba) return parseFloat(rgba[1]) >= 1;
-  const srgb = value.match(/^color\(\s*srgb\s+[^/)]+(?:\/\s*([\d.]+))?\s*\)$/);
-  return srgb !== null && (srgb[1] === undefined || parseFloat(srgb[1]) >= 1);
+  if (/^rgba?\(/.test(value)) return rgbAlpha(value) >= 1;
+  const srgb = value.match(
+    /^color\(\s*srgb\s+[^/)]+(?:\/\s*([\d.]+%?))?\s*\)$/,
+  );
+  return srgb !== null && parseCssAlpha(srgb[1]) >= 1;
 }
 
 /**
@@ -677,6 +695,26 @@ function testSignedSrgbChannels(): void {
   );
 }
 
+function testRgbAlphaOpacity(): void {
+  const cases: Array<[string, boolean]> = [
+    ["rgb(0, 0, 0)", true],
+    ["rgba(0, 0, 0, 1)", true],
+    ["rgb(0 0 0 / 1)", true],
+    ["rgb(0 0 0 / 100%)", true],
+    ["rgb(0 0 0 / 0)", false],
+    ["rgb(0 0 0 / 50%)", false],
+    ["rgba(0, 0, 0, 0.5)", false],
+    ["rgba(0, 0, 0, 50%)", false],
+    ["rgba(0 0 0 / 25%)", false],
+  ];
+  for (const [input, expected] of cases) {
+    assert(
+      isOpaqueColor(input) === expected,
+      `${input} should ${expected ? "be" : "not be"} treated as opaque`,
+    );
+  }
+}
+
 /** Check exact compositing for translucent text on a dark infobar. */
 function testTranslucentColorsUseBackdrop(): void {
   const backdrop: RgbTuple = [66, 65, 77];
@@ -778,6 +816,7 @@ async function testCurrentStateSharesOneSurface(): Promise<void> {
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     { name: "signed sRGB channels are clamped", fn: testSignedSrgbChannels },
+    { name: "rgb alpha controls opacity", fn: testRgbAlphaOpacity },
     {
       name: "translucent colors blend against their backdrop",
       fn: testTranslucentColorsUseBackdrop,
