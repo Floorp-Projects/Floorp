@@ -273,9 +273,21 @@ Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md)
   `inspect_window_controls` reads menu-bar visibility and the fixed tab-strip
   control container through computed layout. `inspect_panel_chrome` is paired
   with the deterministic `panel_web_fixture` and reads only that fixed panel's
-  selection, localized accessible names, fixed SVG icon and transparent chrome
-  surfaces. `inspect_content_surface` reads persisted lepton/fully-dark state
-  and computed transparency on fixed content surfaces, while
+  selection, localized accessible names, fixed SVG icon, docked/overlay/floating
+  mode and transparent or opaque chrome surfaces. `panel_overlay_on` and
+  `panel_overlay_off` preserve the stored panel configuration while changing
+  only its overlay boolean. `panel_float_on` and `panel_float_off` click the
+  fixed float control once from the opposite state and require both the mode
+  transition and a changed nonempty label; they do not hardcode a locale.
+  `rounded_page_on` and `rounded_page_off` preserve the design configuration
+  while changing only `uiCustomization.display.deleteBrowserBorder`.
+  `split_view_fixture` uses the fixed browser split-view API on the first two
+  existing tabs; authors create those tabs with ordinary vocabulary first.
+  `inspect_rounded_page` reads fixed computed geometry for the opt-in normal
+  page card: outer radius, clipping, frame widths, shadow suppression, inner
+  radius and separator, split-view exclusion and transparent legacy ancestors.
+  `inspect_content_surface` reads persisted lepton/fully-dark state and
+  computed transparency on fixed content surfaces, while
   `content_pendingpaint` explicitly applies the native pendingpaint state as a
   probe. None of these operations accepts a selector, URL or script.
 - **Verify.** [The contract](contract.py) checks the returned target set,

@@ -8,7 +8,7 @@ from settings_ui import Mismatch
 
 
 INSPECTIONS = ("inspect_tab_style", "inspect_active", "inspect_sidebar", "inspect_accessibility", "inspect_workspace",
-               "inspect_window_controls", "inspect_panel_chrome", "inspect_content_surface")
+               "inspect_window_controls", "inspect_panel_chrome", "inspect_content_surface", "inspect_rounded_page")
 
 
 def matches(value, choices):
@@ -89,6 +89,34 @@ const transparentColor = value => colorAlpha(value) === 0;
 const opaqueColor = value => {
     const alpha = colorAlpha(value);
     return alpha !== null && alpha >= 1;
+};
+const cssValue = (style, name) => {
+    if (!style) return "";
+    if (typeof style.getPropertyValue === "function") return style.getPropertyValue(name);
+    return style[name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] || "";
+};
+const cssPixels = value => (value || "").trim().split(/\s+/).map(part => parseFloat(part))
+    .filter(number => Number.isFinite(number));
+const radiusIs = (style, expected) => ["border-top-left-radius", "border-top-right-radius",
+    "border-bottom-right-radius", "border-bottom-left-radius"].every(name => {
+    const parts = cssPixels(cssValue(style, name));
+    return parts.length > 0 && parts.every(number => Math.abs(number - expected) <= 0.6);
+});
+const borderWidthIs = (style, top, right, bottom, left) => {
+    const expected = [top, right, bottom, left];
+    return ["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]
+        .every((name, index) => {
+            const parts = cssPixels(cssValue(style, name));
+            return parts.length > 0 && Math.abs(parts[0] - expected[index]) <= 0.6;
+        });
+};
+const readDesign = () => {
+    try {
+        const raw = Services.prefs.getStringPref("floorp.design.configs", "");
+        if (!raw) return null;
+        const design = JSON.parse(raw);
+        return design && typeof design === "object" && !Array.isArray(design) ? design : null;
+    } catch { return null; }
 };
 const {PrivateBrowsingUtils:pbu} = ChromeUtils.importESModule(
     "resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
@@ -196,10 +224,21 @@ if (arguments[2] === "inspect_window_controls") {
         !["hidden", "collapse"].includes(style.visibility);
 }
 const panelFixture = item("floorp-qa-web-panel");
-if (["inspect_panel_chrome", "panel_web_fixture"].includes(arguments[2])) {
+const panelBox = item("panel-sidebar-box");
+const panelOps = ["inspect_panel_chrome", "panel_web_fixture", "panel_overlay_on", "panel_overlay_off",
+    "panel_float_on", "panel_float_off"];
+if (panelOps.includes(arguments[2])) {
     inspection.panelFixture = !!panelFixture;
     inspection.panelSelected = panelFixture?.getAttribute("data-checked") === "true" &&
         panelFixture?.getAttribute("aria-expanded") === "true";
+    inspection.panelFloating = panelBox?.getAttribute("data-floating") === "true";
+    inspection.panelOverlay = panelBox?.getAttribute("data-overlay") === "true";
+    if (["panel_float_on", "panel_float_off"].includes(arguments[2])) {
+        const before = w.__floorpQAFloatLabelBefore;
+        const floatText = item("panel-sidebar-float")?.getAttribute("tooltiptext")?.trim();
+        inspection.floatLabelDynamic = typeof before === "string" && !!before.trim() &&
+            !!floatText && floatText !== before;
+    }
 }
 if (arguments[2] === "inspect_panel_chrome") {
     const ids = ["panel-sidebar-back", "panel-sidebar-forward", "panel-sidebar-reload",
@@ -231,9 +270,10 @@ if (arguments[2] === "inspect_panel_chrome") {
     const style = rail ? w.getComputedStyle(rail) : null;
     inspection.railTransparent = !!style && transparentColor(style.backgroundColor) &&
         style.backgroundImage === "none";
-    const panelBox = item("panel-sidebar-box"), panelStyle = panelBox ? w.getComputedStyle(panelBox) : null;
+    const panelStyle = panelBox ? w.getComputedStyle(panelBox) : null;
     inspection.panelTransparent = !!panelStyle && transparentColor(panelStyle.backgroundColor) &&
         panelStyle.backgroundImage === "none";
+    inspection.panelOpaque = !!panelStyle && opaqueColor(panelStyle.backgroundColor);
 }
 let designName = "unknown";
 try {
@@ -261,6 +301,38 @@ if (arguments[2] === "inspect_content_surface") {
     inspection.containerOpaque = opaqueColor(containerStyle.backgroundColor);
     inspection.pendingPaintImage = panels.hasAttribute("pendingpaint") &&
         panelStyle.backgroundImage.includes("pendingpaint.png");
+}
+if (arguments[2] === "split_view_fixture") {
+    const container = b.closest?.(".browserContainer");
+    if (!container) return {unsupported:true};
+    inspection.splitView = !!container.parentElement?.classList?.contains("split-view-panel");
+}
+if (["inspect_rounded_page", "rounded_page_on", "rounded_page_off"].includes(arguments[2])) {
+    const design = readDesign();
+    const enabled = design?.uiCustomization?.display?.deleteBrowserBorder;
+    if (typeof enabled !== "boolean") return {unsupported:true};
+    inspection.roundedEnabled = enabled;
+    inspection.sheetLoaded = !!item("floorp-DB");
+}
+if (arguments[2] === "inspect_rounded_page") {
+    const tabbox = item("tabbrowser-tabbox"), panels = item("tabbrowser-tabpanels"),
+        container = b.closest?.(".browserContainer");
+    if (!tabbox || !panels || !container) return {unsupported:true};
+    const parent = container.parentElement;
+    inspection.splitView = !!parent?.classList?.contains("split-view-panel");
+    const tabboxStyle = w.getComputedStyle(tabbox), panelStyle = w.getComputedStyle(panels),
+        containerStyle = w.getComputedStyle(container);
+    const inner = container.querySelector(".browserStack > browser");
+    const innerStyle = inner ? w.getComputedStyle(inner) : null;
+    inspection.containerRounded = radiusIs(containerStyle, 15);
+    inspection.containerClipped = cssValue(containerStyle, "overflow-x") === "clip" &&
+        cssValue(containerStyle, "overflow-y") === "clip";
+    inspection.containerFramed = borderWidthIs(containerStyle, 0, 5, 5, 5);
+    inspection.containerShadowless = cssValue(containerStyle, "box-shadow") === "none";
+    inspection.innerRounded = !!innerStyle && radiusIs(innerStyle, 10);
+    inspection.innerSeparated = !!innerStyle && borderWidthIs(innerStyle, 1, 1, 1, 1);
+    inspection.legacyTransparent = transparentColor(tabboxStyle.backgroundColor) &&
+        transparentColor(panelStyle.backgroundColor);
 }
 if (vertical !== Services.prefs.getBoolPref("sidebar.verticalTabs", false) ||
     (vertical && !item("vertical-tabs")?.contains(strip)) ||
@@ -293,6 +365,14 @@ return true;
 
 ACT = CHROME + """
 const op = arguments[0];
+const objectCopy = value => value && typeof value === "object" && !Array.isArray(value) ? {...value} : {};
+const updateDesign = update => {
+    const design = readDesign();
+    if (!design) return false;
+    update(design);
+    Services.prefs.setStringPref("floorp.design.configs", JSON.stringify(design));
+    return true;
+};
 const tabs = Array.from(g.tabs), index = tabs.indexOf(g.selectedTab);
 switch (op) {
   case "tab_new":
@@ -359,6 +439,41 @@ switch (op) {
                 button.getAttribute("aria-expanded") !== "true") button.click();
         } else if (++attempts >= 50) w.clearInterval(timer);
     }, 100);
+    break;
+  }
+  case "panel_overlay_on":
+  case "panel_overlay_off": {
+    let config;
+    try { config = JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.config", "{}")); }
+    catch { return false; }
+    if (!config || typeof config !== "object" || Array.isArray(config)) return false;
+    config = {...config, overlay:op === "panel_overlay_on"};
+    Services.prefs.setStringPref("floorp.panelSidebar.config", JSON.stringify(config));
+    break;
+  }
+  case "panel_float_on":
+  case "panel_float_off": {
+    const control = d.getElementById("panel-sidebar-float"), box = d.getElementById("panel-sidebar-box");
+    if (!control || !box) return false;
+    const desired = op === "panel_float_on";
+    if ((box.getAttribute("data-floating") === "true") === desired) return false;
+    w.__floorpQAFloatLabelBefore = control.getAttribute("tooltiptext") || "";
+    control.click();
+    break;
+  }
+  case "split_view_fixture": {
+    if (tabs.length < 2 || typeof g.addTabSplitView !== "function") return false;
+    if (!g.activeSplitView) g.addTabSplitView(tabs.slice(0, 2), {insertBefore:tabs[0]});
+    break;
+  }
+  case "rounded_page_on":
+  case "rounded_page_off": {
+    const desired = op === "rounded_page_on";
+    if (!updateDesign(design => {
+        design.uiCustomization = objectCopy(design.uiCustomization);
+        design.uiCustomization.display = objectCopy(design.uiCustomization.display);
+        design.uiCustomization.display.deleteBrowserBorder = desired;
+    })) return false;
     break;
   }
   case "lepton_fully_dark": {
@@ -572,6 +687,18 @@ def settled(ctx, client, op, prior):
             return None
         if op == "panel_web_fixture" and not (now.get("panelFixture") and now.get("panelSelected")):
             return None
+        if op in ("panel_overlay_on", "panel_overlay_off") and now.get("panelOverlay") != (op == "panel_overlay_on"):
+            return None
+        if op in ("panel_float_on", "panel_float_off"):
+            floating = op == "panel_float_on"
+            if now.get("panelFloating") != floating or now.get("floatLabelDynamic") is not True:
+                return None
+        if op == "split_view_fixture" and now.get("splitView") is not True:
+            return None
+        if op in ("rounded_page_on", "rounded_page_off"):
+            enabled = op == "rounded_page_on"
+            if now.get("roundedEnabled") != enabled or now.get("sheetLoaded") != enabled:
+                return None
         if op == "lepton_fully_dark" and not (now.get("design") == "lepton" and now.get("fullyDark")):
             return None
         if op == "content_pendingpaint" and not now.get("pendingPaint"):
