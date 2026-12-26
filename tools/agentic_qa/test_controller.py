@@ -381,10 +381,12 @@ class Controller(unittest.TestCase):
                         creator=dict(id=41898282, login="github-actions[bot]"),
                         description=f"Waiting for {kind} {waiting}")
 
-        def prepare_attempt(attempt, statuses):
+        def prepare_attempt(attempt, statuses, pages=None):
             def get(endpoint):
                 if endpoint == f"commits/{HEAD}/statuses?per_page=100":
                     return statuses
+                if pages and endpoint in pages:
+                    return pages[endpoint]
                 return self.get(endpoint)
             self.github.side_effect = get
             with (patch("mira_audit.signed_design", return_value=signed),
@@ -405,6 +407,19 @@ class Controller(unittest.TestCase):
         self.assertEqual(result, dict(schema=1, mode="waiting", waiting_kind="integration", run=RUN, attempt=2,
                                       base=MAIN, head=HEAD, pr=9, waiting=45))
         collect.assert_not_called()
+
+        def filler(status_id):
+            return dict(id=status_id, context="unrelated", state="success")
+
+        for position in (100, 101):
+            with self.subTest(position=position):
+                package = status(200, "package", 42)
+                fillers = [filler(999 - index) for index in range(position - 1)]
+                rows = fillers + [package] if position == 100 else fillers
+                pages = {f"commits/{HEAD}/statuses?per_page=100&page=2": [] if position == 100 else [package]}
+                result, collect = prepare_attempt(2, rows, pages)
+                self.assertEqual(result["waiting_kind"], "integration")
+                collect.assert_not_called()
 
         forged = status(100, "package", 42)
         forged["creator"] = dict(id=1, login="attacker")

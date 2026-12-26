@@ -208,6 +208,26 @@ class QueueContract(unittest.TestCase):
             self.run_event()
         self.assertIn("context=" + q.CONTEXT["shadow"], self.posts[-1])
 
+    def test_latest_reads_the_current_context_across_the_status_page_boundary(self):
+        first_endpoint = f"commits/{HEAD}/statuses?per_page=100"
+        second_endpoint = first_endpoint + "&page=2"
+        for position in (100, 101):
+            with self.subTest(position=position):
+                fillers = [dict(id=1000 - index, context="unrelated", state="success")
+                           for index in range(position - 1)]
+                first = fillers if position == 101 else fillers + [self.status]
+                second = [self.status] if position == 101 else []
+
+                def api(endpoint):
+                    if endpoint == first_endpoint:
+                        return first
+                    if endpoint == second_endpoint:
+                        return second
+                    raise AssertionError(endpoint)
+
+                with patch.object(q, "github_api", side_effect=api):
+                    self.assertEqual(q.latest(HEAD, "enforce"), (99, RUN))
+
     def test_waits_for_receipt_and_rechecks_latest_status(self):
         self.run["status"] = "in_progress"
         self.sleep.side_effect = lambda _: self.run.update(status="completed")
@@ -324,6 +344,9 @@ class Recovery(unittest.TestCase):
                     creator=dict(id=41898282, login="github-actions[bot]"),
                     description=f"Waiting for {kind} {waiting}")
 
+    def unrelated_status(self, status_id):
+        return dict(id=status_id, context="unrelated", state="success")
+
     def test_both_completion_orders_scheduled_fallback_and_last_second_change(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
         self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
@@ -403,6 +426,70 @@ class Recovery(unittest.TestCase):
         self.writer.return_value = 3
         self.assertIsNone(self.target())
 
+    def test_integration_recovery_reads_waiting_chain_across_the_status_page_boundary(self):
+        package = self.package["id"]
+        prior = self.waiting_status(200, "package", package)
+        current = dict(self.status, id=300, description="Waiting for integration 7")
+        self.marker["name"] = "qa-waiting-23-2-9-7"
+        self.writer.return_value = 2
+        endpoint = f"commits/{HEAD}/statuses?per_page=100&page=2"
+        for position in (100, 101):
+            with self.subTest(position=position):
+                fillers = [self.unrelated_status(299 - index) for index in range(position - 2)]
+                first = [current] + fillers
+                second = []
+                if position == 100:
+                    first.append(prior)
+                else:
+                    second.append(prior)
+                self.statuses[:] = first
+                with patch.dict(self.api, {endpoint: second}):
+                    self.assertEqual(self.target(), "runs/23/rerun")
+
+    def test_status_history_rejects_inconsistent_or_excessive_pages(self):
+        import waiting_evidence
+        rows = [self.unrelated_status(1000 - index) for index in range(101)]
+        calls = []
+
+        def api(endpoint):
+            calls.append(endpoint)
+            if endpoint == f"commits/{HEAD}/statuses?per_page=100":
+                return rows[:100]
+            if endpoint == f"commits/{HEAD}/statuses?per_page=100&page=2":
+                return rows[100:]
+            raise AssertionError(endpoint)
+
+        self.assertEqual(len(waiting_evidence.status_history(github_api=api, head=HEAD)), 101)
+        self.assertIn(f"commits/{HEAD}/statuses?per_page=100&page=2", calls)
+
+        duplicate = [dict(rows[99]), rows[99]]
+        with self.assertRaisesRegex(ValueError, "Duplicate commit status"):
+            waiting_evidence.status_history(lambda endpoint: duplicate, HEAD)
+        malformed = [dict(rows[0], id=None)]
+        with self.assertRaisesRegex(ValueError, "Invalid commit status"):
+            waiting_evidence.status_history(lambda endpoint: malformed, HEAD)
+
+        first_reads = 0
+
+        def changed(endpoint):
+            nonlocal first_reads
+            if endpoint == f"commits/{HEAD}/statuses?per_page=100":
+                first_reads += 1
+                return [dict(rows[0], state="success" if first_reads == 1 else "pending")] + rows[1:100]
+            return rows[100:]
+
+        with self.assertRaisesRegex(ValueError, "Changed commit status history"):
+            waiting_evidence.status_history(changed, HEAD)
+
+        full = [self.unrelated_status(3000 - index) for index in range(1000)]
+
+        def capped(endpoint):
+            page = int(endpoint.rsplit("page=", 1)[1]) if "&page=" in endpoint else 1
+            return full[(page - 1) * 100:page * 100]
+
+        with self.assertRaisesRegex(ValueError, "Excessive commit status history"):
+            waiting_evidence.status_history(capped, HEAD)
+
     def test_two_stage_entrypoint_success_and_repeat_rejection(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
         self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
@@ -440,6 +527,32 @@ class Recovery(unittest.TestCase):
         self.waiting_payload_edits["attempt"] = 1
         with self.assertRaisesRegex(ValueError, "Unbound waiting evidence"):
             self.target()
+
+    def test_waiting_artifact_rejects_duplicate_bad_provenance_digest_and_size(self):
+        self.assertEqual(self.target(), "runs/23/rerun")
+        endpoint = "actions/runs/23/artifacts?per_page=100"
+        duplicate = dict(self.marker, id=92)
+        with patch.dict(self.api, {endpoint: dict(total_count=2, artifacts=[self.marker, duplicate])}):
+            with self.assertRaisesRegex(ValueError, "Duplicate waiting evidence"):
+                self.target()
+
+        invalid = [
+            ("run provenance", dict(workflow_run=dict(id=24, head_sha=BASE)), "Unverifiable waiting evidence"),
+            ("base provenance", dict(workflow_run=dict(id=23, head_sha=HEAD)), "Unverifiable waiting evidence"),
+            ("digest prefix", dict(digest="md5:" + "2" * 64), "Unverifiable waiting evidence"),
+            ("digest length", dict(digest="sha256:2"), "Unverifiable waiting evidence"),
+            ("zero size", dict(size_in_bytes=0), "Unverifiable waiting evidence"),
+            ("oversized", dict(size_in_bytes=16385), "Unverifiable waiting evidence"),
+            ("changed archive size", dict(size_in_bytes=8), "Changed waiting evidence archive"),
+        ]
+        for name, edit, message in invalid:
+            with self.subTest(name), patch.dict(self.marker, edit), self.assertRaisesRegex(ValueError, message):
+                self.target()
+
+        for name, edit in [("run payload", dict(run=24)), ("base payload", dict(base=TREE))]:
+            with self.subTest(name), patch.dict(self.waiting_payload_edits, edit), \
+                    self.assertRaisesRegex(ValueError, "Unbound waiting evidence"):
+                self.target()
 
     def test_forged_prior_stage_fails_closed(self):
         package = self.package["id"]
@@ -512,6 +625,21 @@ class Recovery(unittest.TestCase):
             self.writer.return_value = 2
             self.assertIsNone(self.package_target())
             self.writer.return_value = 1
+
+    def test_package_recovery_reads_pending_status_across_the_status_page_boundary(self):
+        package = self.package["id"]
+        waiting = dict(self.status, id=300, description=f"Waiting for package {package}")
+        self.marker["name"] = f"qa-package-waiting-23-1-9-{package}"
+        endpoint = f"commits/{HEAD}/statuses?per_page=100&page=2"
+        with self.package_listing([self.metadata, self.package]):
+            for position in (100, 101):
+                with self.subTest(position=position):
+                    fillers = [self.unrelated_status(299 - index) for index in range(position - 1)]
+                    first = fillers if position == 101 else fillers + [waiting]
+                    second = [waiting] if position == 101 else []
+                    self.statuses[:] = first
+                    with patch.dict(self.api, {endpoint: second}):
+                        self.assertEqual(self.package_target(), "runs/23/rerun")
 
     def test_package_completion_is_not_a_backing_recovery_trigger(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"

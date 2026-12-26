@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Bounded protected evidence for the two distinct PR QA waiting stages."""
+from copy import deepcopy
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +13,29 @@ LIMIT = 16384
 PREFIXES = {"integration": "qa-waiting", "package": "qa-package-waiting"}
 CONTEXTS = {"Floorp / Agentic QA", "Floorp / Agentic QA (shadow)"}
 SHA = r"[a-f0-9]{40}"
+STATUS_PAGES = 10
+
+
+def status_history(github_api, head):
+    """Read a bounded, internally consistent newest-first commit status history."""
+    endpoint = f"commits/{head}/statuses?per_page=100"
+    rows, seen, first = [], set(), None
+    for page in range(1, STATUS_PAGES + 1):
+        batch = github_api(endpoint if page == 1 else f"{endpoint}&page={page}")
+        require(type(batch) is list and len(batch) <= 100
+                and all(isinstance(row, dict) and positive(row.get("id")) for row in batch),
+                "Invalid commit status")
+        if page == 1:
+            first = deepcopy(batch)
+        ids = [row["id"] for row in batch]
+        require(len(ids) == len(set(ids)) and seen.isdisjoint(ids), "Duplicate commit status")
+        seen.update(ids)
+        rows.extend(batch)
+        if len(batch) < 100:
+            if page > 1:
+                require(github_api(endpoint) == first, "Changed commit status history")
+            return rows
+    require(False, "Excessive commit status history")
 
 
 def marker_name(kind, run, attempt, pr, waiting):

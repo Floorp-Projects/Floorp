@@ -250,7 +250,7 @@ def may_defer_integration(run, attempt, head):
         return True
     if attempt != 2:
         return False
-    rows = github_api(f"commits/{head}/statuses?per_page=100")
+    rows = waiting_evidence.status_history(github_api, head)
     target = f"https://github.com/{pr_build.REPOSITORY}/actions/runs/{run}"
     kinds = [entry[1] for entry in waiting_evidence.waiting_statuses(rows, target)]
     return kinds == ["package"]

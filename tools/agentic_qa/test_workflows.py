@@ -351,7 +351,10 @@ class Workflows(unittest.TestCase):
                         merge_commit_sha:revision};
           const writes = [], errors = [], outputs = [];
           const rest = {pulls:{get:async () => ({data})}, repos:{
-            listCommitStatusesForRef:async x => ({data:existing}),
+            listCommitStatusesForRef:async x => {
+              const page = x.page || 1;
+              return {data:existing.slice((page - 1) * 100, page * 100)};
+            },
             createCommitStatus:async x => {
               assert.equal(fs.existsSync(receipt), false);
               writes.push(x);
@@ -375,14 +378,14 @@ class Workflows(unittest.TestCase):
           } finally {
             fs.rmSync(dir, {recursive:true, force:true});
           }
-          assert.deepEqual(writes.map(w => [w.sha, w.state]), expected === "skip" ? [] : [[head, expected]]);
+          assert.deepEqual(writes.map(w => [w.sha, w.state]), ["skip", "error"].includes(expected) ? [] : [[head, expected]]);
           if (writes.length) {
             assert.equal(writes[0].context, rollout === "shadow" ? "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA");
             if (env.WAITING_KIND === "package") {
               assert.equal(writes[0].description, `Waiting for package ${env.WAITING}`);
             }
           }
-          assert.equal(errors.length, expected === "failure" || !statusId ? 1 : 0);
+          assert.equal(errors.length, ["failure", "error"].includes(expected) || !statusId ? 1 : 0);
         }
         (async () => {
           await check("pending", main, "");
@@ -402,13 +405,26 @@ class Workflows(unittest.TestCase):
                       {WAITING:"123", WAITING_KIND:"package"}, 927, newer("pending"));
           await check("skip", main, "", merge, "false", "success", "shadow", "Original",
                       {WAITING:"123", WAITING_KIND:"package"}, 927, newer("failure"));
+          const unrelatedStatuses = count => Array.from({length:count}, (_, index) => ({
+            id:1000 - index, context:"unrelated", state:"success"}));
+          for (const position of [100, 101]) {
+            await check("skip", main, "", merge, "false", "success", "shadow", "Original",
+                        {WAITING:"123", WAITING_KIND:"package"}, 927,
+                        [...unrelatedStatuses(position - 1), statusAt("success", 777, 20, "2026-12-26T00:00:01Z")]);
+          }
+          await check("error", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927, unrelatedStatuses(1000));
+          await check("error", main, "", merge, "false", "success", "shadow", "Original",
+                      {WAITING:"123", WAITING_KIND:"package"}, 927,
+                      [statusAt("success", 777, 20, "2026-12-26T00:00:01Z"),
+                       statusAt("failure", 778, 20, "2026-12-26T00:00:02Z")]);
           await check("pending", main, "", merge, "false", "success", "shadow", "Original",
                       {WAITING:"123", WAITING_KIND:"package"}, 927,
-                      [{context:shadowContext, state:"pending",
+                      [{id:30, context:shadowContext, state:"pending",
                         target_url:"https://github.com/Floorp-Projects/Floorp/actions/runs/512"}]);
           await check("skip", main, "", merge, "false", "success", "shadow", "Original",
                       {WAITING:"123", WAITING_KIND:"package"}, 927,
-                      [{context:shadowContext, state:"success", target_url:"https://example.invalid/status"}]);
+                      [{id:31, context:shadowContext, state:"success", target_url:"https://example.invalid/status"}]);
           await check("pending", main, "", merge, "false", "success", "shadow", "Original",
                       {WAITING:"123", WAITING_KIND:"package"}, 927, older("success"));
           await check("pending", main, "", merge, "false", "success", "shadow", "Original",

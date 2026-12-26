@@ -84,7 +84,7 @@ def snapshot(source, base, number):
 def latest(head, mode):
     # GitHub returns newest first. Never search for an older green result,
     # or accept the other rollout's status when this context is absent.
-    rows = github_api(f"commits/{head}/statuses?per_page=100")
+    rows = waiting_evidence.status_history(github_api, head)
     status = next((r for r in rows if r["context"] == CONTEXT[mode]), None)
     if status is None:
         return None
@@ -286,7 +286,7 @@ def recovery_target(run, mode, base):
                         and measures[0]["conclusion"] == "success"):
                     return f"jobs/{measures[0]['id']}/rerun"
 
-    statuses = github_api(f"commits/{head}/statuses?per_page=100")
+    statuses = waiting_evidence.status_history(github_api, head)
     status = next((s for s in statuses if s["context"] == CONTEXT[mode]), None)
     waiting_id = None
     if status:
@@ -381,7 +381,7 @@ def package_recovery_target(run, mode, base):
     if not packages or max(row["id"] for row in packages) != rid:
         return
 
-    statuses = github_api(f"commits/{head}/statuses?per_page=100")
+    statuses = waiting_evidence.status_history(github_api, head)
     status = next((s for s in statuses if s["context"] == CONTEXT[mode]), None)
     waiting_id = None
     if status:
