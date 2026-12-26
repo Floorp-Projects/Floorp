@@ -2093,7 +2093,12 @@ export function browserBatches(files: string[]): string[][] {
   for (const file of files) {
     const group = file.match(/\/workspaces\/test\/(workspacesBackupQaG\d+)/)
       ?.[1];
-    const key = group ?? "other";
+    // Memory-lifecycle measurements compare detached window counts against a
+    // baseline, so they need a fresh browser instead of the shared suite one.
+    const memoryLifecycle = file.endsWith("/test/windowLifecycleMemory.test.ts")
+      ? "windowLifecycleMemory"
+      : null;
+    const key = group ?? memoryLifecycle ?? "other";
     const batch = batches.get(key) ?? [];
     batch.push(file);
     batches.set(key, batch);

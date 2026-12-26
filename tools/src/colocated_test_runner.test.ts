@@ -1453,11 +1453,12 @@ Deno.test("window isolation partitions every discovered file exactly once", () =
     "b/test/two.test.mts",
     "a/workspaces/test/workspacesBackupQaG1Limits.test.ts",
     "a/workspaces/test/workspacesBackupQaG10New.test.ts",
+    "c/test/windowLifecycleMemory.test.ts",
   ];
   const batches = browserBatches(files);
   assertEquals(batches, [[files[0], files[2]], [files[1], files[3]], [
     files[4],
-  ]]);
+  ], [files[5]]]);
   assertEquals(batches.flat().sort(), files.toSorted());
 });
 
