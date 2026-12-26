@@ -77,7 +77,7 @@ function testOverlaidAndFloatingBoxesUseOpaqueThemeBacking(): void {
     "overlay and floating panels should not repaint lightweight theme artwork",
   );
   assert(
-    backgroundImage.includes("image(") &&
+    backgroundImage.includes("linear-gradient(") &&
       backgroundImage.includes("--sidebar-background-color"),
     "overlay and floating panels should use the sidebar surface color above the opaque backing",
   );
