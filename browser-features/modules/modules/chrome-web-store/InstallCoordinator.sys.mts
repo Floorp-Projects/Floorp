@@ -67,6 +67,114 @@ export interface InstallAttemptLifecycleOptions<TResult> {
   cleanup(): Promise<void>;
 }
 
+export interface InstallPreparationOptions {
+  timeoutMs: number;
+  scheduler: InstallTimeoutScheduler;
+}
+
+/**
+ * Bounds one extension-install preparation phase.
+ *
+ * Each step is started through `run`, so an expired preparation cannot start
+ * further work. Expiration aborts `signal` for cancellable operations such as
+ * fetch and rejects the current step boundary. If an uncancellable operation
+ * settles later, its value is discarded with the already-rejected boundary;
+ * downstream preparation or installation work is never resumed.
+ */
+export class BoundedInstallPreparation {
+  private readonly abortController = new AbortController();
+  private readonly expirationListeners = new Set<() => void>();
+  private readonly timeoutHandle: unknown;
+  private expired = false;
+  private completed = false;
+
+  constructor(private readonly options: InstallPreparationOptions) {
+    this.timeoutHandle = options.scheduler.setTimeout(() => {
+      this.expire();
+    }, options.timeoutMs);
+  }
+
+  get signal(): AbortSignal {
+    return this.abortController.signal;
+  }
+
+  get isExpired(): boolean {
+    return this.expired;
+  }
+
+  async run<T>(operation: () => Promise<T>): Promise<T> {
+    this.throwIfExpired();
+
+    return await new Promise<T>((resolve, reject) => {
+      const onExpire = () => {
+        reject(this.createTimeoutError());
+      };
+      this.expirationListeners.add(onExpire);
+
+      let operationPromise: Promise<T>;
+      try {
+        operationPromise = operation();
+      } catch (error) {
+        this.expirationListeners.delete(onExpire);
+        reject(error);
+        return;
+      }
+
+      operationPromise.then(
+        (value) => {
+          this.expirationListeners.delete(onExpire);
+          resolve(value);
+        },
+        (error) => {
+          this.expirationListeners.delete(onExpire);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  complete(): void {
+    if (this.completed) {
+      return;
+    }
+    this.completed = true;
+    this.clearDeadline();
+  }
+
+  private expire(): void {
+    if (this.expired || this.completed) {
+      return;
+    }
+    this.expired = true;
+    this.clearDeadline();
+    this.abortController.abort();
+
+    const listeners = [...this.expirationListeners];
+    this.expirationListeners.clear();
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+
+  private throwIfExpired(): void {
+    if (this.expired) {
+      throw this.createTimeoutError();
+    }
+  }
+
+  private createTimeoutError(): Error {
+    return new Error("Chrome Web Store install preparation timed out");
+  }
+
+  private clearDeadline(): void {
+    try {
+      this.options.scheduler.clearTimeout(this.timeoutHandle);
+    } catch {
+      // Timer cleanup is best-effort.
+    }
+  }
+}
+
 /**
  * Owns the terminal state of one install attempt.
  *

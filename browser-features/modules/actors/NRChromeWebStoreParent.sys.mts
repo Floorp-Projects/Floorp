@@ -36,8 +36,10 @@ import {
 
 import type { TranslationProvider } from "../modules/i18n/I18n-Utils.sys.mts";
 import {
+  BoundedInstallPreparation,
   chromeWebStoreInstallCoordinator,
   InstallAttemptLifecycle,
+  type InstallTimeoutScheduler,
 } from "../modules/chrome-web-store/InstallCoordinator.sys.mts";
 
 // Lazy-loaded modules
@@ -77,6 +79,9 @@ const chromeWebStoreInstalls = new WeakSet<object>();
 export function isChromeWebStoreInstall(install: object): boolean {
   return chromeWebStoreInstalls.has(install);
 }
+
+/** Maximum time allowed for install preparation before installation starts */
+const INSTALL_PREPARATION_TIMEOUT_MS = 60000;
 
 /** Maximum retry attempts for waiting i18n initialization */
 const I18N_INIT_MAX_RETRIES = 10;
@@ -212,14 +217,48 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
     );
   }
 
+  private getAddonManager(): GeckoAddonManager | undefined {
+    return lazy.AddonManager;
+  }
+
+  private createTimerScheduler(): InstallTimeoutScheduler {
+    return {
+      setTimeout: (callback: () => void, ms: number): unknown => {
+        return lazy.setTimeout ? lazy.setTimeout(callback, ms) : null;
+      },
+      clearTimeout: (handle: unknown): void => {
+        if (handle && lazy.clearTimeout) {
+          lazy.clearTimeout(handle as nsITimer);
+        }
+      },
+    };
+  }
+
+  private createInstallPreparation(): BoundedInstallPreparation {
+    return new BoundedInstallPreparation({
+      timeoutMs: INSTALL_PREPARATION_TIMEOUT_MS,
+      scheduler: this.createTimerScheduler(),
+    });
+  }
+
+  private createPreparationTimeoutResult(): InstallResult {
+    return {
+      success: false,
+      error: t(CWS_I18N_KEYS.error.timeout),
+    };
+  }
+
   private async installExtensionExclusive(
     request: InstallRequest,
   ): Promise<InstallResult> {
     const { extensionId, metadata } = request;
+    const preparation = this.createInstallPreparation();
 
     try {
       // Step 1: Check if already installed
-      const existingAddon = await this.checkExistingAddon(extensionId);
+      const existingAddon = await preparation.run(() =>
+        this.checkExistingAddon(extensionId)
+      );
       if (existingAddon) {
         return {
           success: false,
@@ -231,7 +270,9 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       }
 
       // Step 2: Download CRX file
-      const crxData = await this.downloadCRX(extensionId);
+      const crxData = await preparation.run(() =>
+        this.downloadCRX(extensionId, preparation.signal)
+      );
 
       if (!crxData || crxData.byteLength === 0) {
         return {
@@ -243,8 +284,13 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       // Step 3: Convert CRX to XPI (async to prevent UI freezing)
       let xpiData: ArrayBuffer | null = null;
       try {
-        xpiData = await this.convertCRXtoXPI(crxData, extensionId, metadata);
+        xpiData = await preparation.run(() =>
+          this.convertCRXtoXPI(crxData, extensionId, metadata)
+        );
       } catch (conversionError) {
+        if (preparation.isExpired) {
+          throw conversionError;
+        }
         const errorMsg =
           conversionError instanceof Error
             ? conversionError.message
@@ -264,17 +310,21 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
         };
       }
 
-      // Step 4: Install the XPI
-      const installResult = await this.installXPI(xpiData, metadata);
-
-      return installResult;
+      // Step 4: Install the XPI. The preparation deadline is handed off to
+      // the install lifecycle after AddonManager produces an install object.
+      return await this.installXPI(xpiData, metadata, preparation);
     } catch (error) {
+      if (preparation.isExpired) {
+        return this.createPreparationTimeoutResult();
+      }
       const errorMessage =
         error instanceof Error ? error.message : String(error);
       return {
         success: false,
         error: t(CWS_I18N_KEYS.error.installError, { error: errorMessage }),
       };
+    } finally {
+      preparation.complete();
     }
   }
 
@@ -286,7 +336,8 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
   private async checkExistingAddon(
     extensionId: string,
   ): Promise<{ name: string } | null> {
-    if (!lazy.AddonManager) {
+    const addonManager = this.getAddonManager();
+    if (!addonManager) {
       return null;
     }
 
@@ -294,7 +345,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
     const firefoxId = generateFirefoxId(extensionId);
 
     try {
-      const addon = await lazy.AddonManager.getAddonByID(firefoxId);
+      const addon = await addonManager.getAddonByID(firefoxId);
       if (addon) {
         return { name: addon.name };
       }
@@ -305,13 +356,19 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
     return null;
   }
 
-  private async downloadCRX(extensionId: string): Promise<ArrayBuffer | null> {
+  private async downloadCRX(
+    extensionId: string,
+    signal?: AbortSignal,
+  ): Promise<ArrayBuffer | null> {
     const urls = [
       CRX_DOWNLOAD_URLS.primary(extensionId),
       CRX_DOWNLOAD_URLS.fallback(extensionId),
     ];
 
     for (const url of urls) {
+      if (signal?.aborted) {
+        return null;
+      }
       try {
         const response = await fetch(url, {
           method: "GET",
@@ -322,6 +379,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
             Accept: "application/x-chrome-extension",
           },
           redirect: "follow",
+          signal,
         });
 
         if (!response.ok) {
@@ -335,6 +393,9 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
           return arrayBuffer;
         }
       } catch {
+        if (signal?.aborted) {
+          return null;
+        }
         // Download error, try next URL
       }
     }
@@ -447,8 +508,10 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
   private async installXPI(
     xpiData: ArrayBuffer,
     metadata: ExtensionMetadata,
+    preparation?: BoundedInstallPreparation,
   ): Promise<InstallResult> {
-    if (!lazy.AddonManager) {
+    const addonManager = this.getAddonManager();
+    if (!addonManager) {
       return {
         success: false,
         error: t(CWS_I18N_KEYS.error.addonManagerUnavailable),
@@ -469,13 +532,27 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
         };
       }
 
-      tempFile = await this.createTempXPIFileAsync(xpiData, metadata.id);
-
-      // Use AddonManager.getInstallForFile for file-based installation
-      const install = await lazy.AddonManager.getInstallForFile(
-        tempFile,
-        "application/x-xpinstall",
+      tempFile = await this.createTempXPIFileAsync(
+        xpiData,
+        metadata.id,
+        preparation,
       );
+
+      // Use AddonManager.getInstallForFile for file-based installation.
+      // This is the last preparation step. Once it resolves, the separate
+      // install lifecycle owns the user-visible installation deadline.
+      const install = preparation
+        ? await preparation.run(() =>
+          addonManager.getInstallForFile(
+            tempFile as nsIFile,
+            "application/x-xpinstall",
+          )
+        )
+        : await addonManager.getInstallForFile(
+          tempFile,
+          "application/x-xpinstall",
+        );
+      preparation?.complete();
 
       if (!install) {
         await this.removeTempXPIFile(tempFile);
@@ -495,16 +572,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       const INSTALL_CANCEL_TIMEOUT_MS = 5000;
       const installTempFile = tempFile;
 
-      const timerScheduler = {
-        setTimeout: (callback: () => void, ms: number): unknown => {
-          return lazy.setTimeout ? lazy.setTimeout(callback, ms) : null;
-        },
-        clearTimeout: (handle: unknown): void => {
-          if (handle && lazy.clearTimeout) {
-            lazy.clearTimeout(handle as nsITimer);
-          }
-        },
-      };
+      const timerScheduler = this.createTimerScheduler();
 
       let listener: AddonInstallListener | null = null;
       const lifecycle = new InstallAttemptLifecycle<InstallResult>({
@@ -579,7 +647,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
       try {
         install.addListener(listener);
 
-        if (browser && lazy.AddonManager) {
+        if (browser) {
           // Set a flag on the window to indicate this is a Chrome Web Store install
           // This allows the UI customization script to detect and modify the dialog
           win.__chromeWebStoreInstallInfo = {
@@ -595,7 +663,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
 
           // Use installAddonFromAOM to show the standard addon installation popup
           // This triggers the doorhanger UI that Firefox uses for addon installations
-          lazy.AddonManager.installAddonFromAOM(
+          addonManager.installAddonFromAOM(
             browser,
             null, // uri - not needed for file-based installs
             install,
@@ -628,8 +696,12 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
 
       return await lifecycle.promise;
     } catch (error) {
+      preparation?.complete();
       if (tempFile) {
         await this.removeTempXPIFile(tempFile);
+      }
+      if (preparation?.isExpired) {
+        return this.createPreparationTimeoutResult();
       }
       const errorMessage =
         error instanceof Error ? error.message : String(error);
@@ -649,6 +721,7 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
   private async createTempXPIFileAsync(
     xpiData: ArrayBuffer,
     extensionId: string,
+    preparation?: BoundedInstallPreparation,
   ): Promise<nsIFile> {
     // Create a temporary file for the XPI
     const tempDir = Services.dirsvc.get("TmpD", Ci.nsIFile);
@@ -659,12 +732,28 @@ export class NRChromeWebStoreParent extends JSWindowActorParent {
     );
     tempFile.append(`floorp-cws-${extensionId}-${attemptId}.xpi`);
 
+    const writeOperation: { promise?: Promise<unknown> } = {};
     try {
       // Use IOUtils for fast async write
       const uint8Array = new Uint8Array(xpiData);
-      await IOUtils.write(tempFile.path, uint8Array);
+      const startWrite = (): Promise<unknown> => {
+        const promise = IOUtils.write(tempFile.path, uint8Array);
+        writeOperation.promise = promise;
+        return promise;
+      };
+      if (preparation) {
+        await preparation.run(startWrite);
+      } else {
+        await startWrite();
+      }
     } catch (error) {
-      await this.removeTempXPIFile(tempFile);
+      const cleanup = () => this.removeTempXPIFile(tempFile);
+      if (preparation?.isExpired && writeOperation.promise) {
+        // IOUtils write cannot always be cancelled. If it resumes after this
+        // attempt was abandoned, remove only this attempt's unique file.
+        void writeOperation.promise.then(cleanup, cleanup);
+      }
+      await cleanup();
       throw error;
     }
 

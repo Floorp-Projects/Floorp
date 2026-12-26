@@ -3,10 +3,16 @@
 
 import { NRChromeWebStoreParent } from "../NRChromeWebStoreParent.sys.mts";
 import type {
+  AddonInstall,
+  AddonInstallListener,
   ExtensionMetadata,
   InstallResult,
   nsIFile,
 } from "../../modules/chrome-web-store/types.ts";
+import {
+  CWS_I18N_KEYS,
+  INSTALL_ERROR_MESSAGE_KEYS,
+} from "../../modules/chrome-web-store/Constants.sys.mts";
 import {
   assert,
   assertEquals,
@@ -124,6 +130,210 @@ function restoreAll(restorers: Array<() => void>): void {
   for (const restore of restorers.reverse()) {
     restore();
   }
+}
+
+type FakeTimerTask = {
+  callback: () => void;
+  ms: number;
+  cancelled: boolean;
+  ran: boolean;
+};
+
+class FakeTimerScheduler {
+  readonly tasks: FakeTimerTask[] = [];
+
+  setTimeout(callback: () => void, ms: number): FakeTimerTask {
+    const task: FakeTimerTask = {
+      callback,
+      ms,
+      cancelled: false,
+      ran: false,
+    };
+    this.tasks.push(task);
+    return task;
+  }
+
+  clearTimeout(handle: unknown): void {
+    const task = handle as FakeTimerTask | null;
+    if (task) {
+      task.cancelled = true;
+    }
+  }
+
+  activeCount(): number {
+    return this.tasks.filter((task) => !task.cancelled && !task.ran).length;
+  }
+
+  runNext(): void {
+    const task = this.tasks.find((candidate) =>
+      !candidate.cancelled && !candidate.ran
+    );
+    assert(task !== undefined, "a deterministic timer task should be pending");
+    task.ran = true;
+    task.callback();
+  }
+}
+
+class ControlledAddonInstall implements AddonInstall {
+  readonly listeners = new Set<AddonInstallListener>();
+  readonly addedListeners: AddonInstallListener[] = [];
+  error = -3;
+  cancelCount = 0;
+  installStartCount = 0;
+
+  install(): Promise<void> {
+    this.installStartCount++;
+    return Promise.resolve();
+  }
+
+  addListener(listener: AddonInstallListener): void {
+    this.listeners.add(listener);
+    this.addedListeners.push(listener);
+  }
+
+  removeListener(listener: AddonInstallListener): void {
+    this.listeners.delete(listener);
+  }
+
+  cancel(): void {
+    this.cancelCount++;
+  }
+
+  emitInstallFailed(): void {
+    for (const listener of [...this.listeners]) {
+      listener.onInstallFailed?.(this);
+    }
+  }
+
+  emitInstallCancelled(): void {
+    for (const listener of [...this.listeners]) {
+      listener.onInstallCancelled?.(this);
+    }
+  }
+
+  emitInstallEnded(addonId: string): void {
+    for (const listener of [...this.listeners]) {
+      listener.onInstallEnded?.(this, {
+        id: addonId,
+        name: "Controlled Extension",
+      });
+    }
+  }
+}
+
+type InstallForFileHandler = (
+  file: nsIFile,
+  index: number,
+  manager: ControlledAddonManager,
+) => AddonInstall | null | Promise<AddonInstall | null>;
+
+class ControlledAddonManager {
+  readonly filePaths: string[] = [];
+  readonly installs: ControlledAddonInstall[] = [];
+  installAddonFromAOMCalls = 0;
+  private readonly requestWaiters: Array<(path: string) => void> = [];
+
+  constructor(private readonly handler?: InstallForFileHandler) {}
+
+  waitForInstallRequest(): Promise<string> {
+    return new Promise((resolve) => {
+      this.requestWaiters.push(resolve);
+    });
+  }
+
+  async getAddonByID(
+    _id: string,
+  ): Promise<{ name: string; id: string } | null> {
+    await Promise.resolve();
+    return null;
+  }
+
+  async getInstallForFile(
+    file: nsIFile,
+    _mimeType: string,
+    _telemetryInfo?: object,
+  ): Promise<AddonInstall | null> {
+    const index = this.filePaths.length;
+    this.filePaths.push(file.path);
+    const waiters = this.requestWaiters.splice(0);
+    for (const resolve of waiters) {
+      resolve(file.path);
+    }
+
+    if (this.handler) {
+      return await this.handler(file, index, this);
+    }
+
+    const install = new ControlledAddonInstall();
+    this.installs.push(install);
+    return install;
+  }
+
+  installAddonFromAOM(
+    _browser: unknown,
+    _uri: unknown,
+    _install: AddonInstall,
+    _options?: { preferUpdateOverInstall?: boolean },
+  ): void {
+    this.installAddonFromAOMCalls++;
+  }
+}
+
+function createActorWithWindow(): ParentTestHandle {
+  const actor = createActor();
+  Object.defineProperty(actor, "browsingContext", {
+    configurable: true,
+    value: {
+      topChromeWindow: {
+        gBrowser: {
+          selectedBrowser: {},
+        },
+      },
+    },
+  });
+  return actor;
+}
+
+async function awaitWithTimeout<T>(
+  promise: Promise<T>,
+  label: string,
+): Promise<T> {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timeoutId = setTimeout(() => {
+      reject(new Error(`${label}: timed out waiting for test boundary`));
+    }, 2000);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
+  }
+}
+
+const translationCache = new Map<string, string>();
+
+async function translationFor(key: string): Promise<string> {
+  const cached = translationCache.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const actor = createActor() as unknown as {
+    receiveMessage(message: {
+      name: string;
+      data: { keys: string[] };
+    }): Promise<Record<string, string> | null>;
+  };
+  const translations = await actor.receiveMessage({
+    name: "CWS:GetTranslations",
+    data: { keys: [key] },
+  });
+  const value = translations?.[key] ?? key;
+  translationCache.set(key, value);
+  return value;
 }
 
 function assertGenuineFailureResult(
@@ -544,6 +754,607 @@ async function testLockReleasedAfterException(): Promise<void> {
   }
 }
 
+async function testPreparationTimeoutAbortsDownloadAllowsRetryAndIgnoresLateResume(): Promise<
+  void
+> {
+  const scheduler = new FakeTimerScheduler();
+  const firstDownloadGate = deferred<ArrayBuffer>();
+  const downloadSignals: Array<AbortSignal | undefined> = [];
+  let downloadCount = 0;
+  let installCount = 0;
+  const restorers = overrideParentMethods({
+    createTimerScheduler: () => scheduler,
+    checkExistingAddon: async (): Promise<null> => {
+      await Promise.resolve();
+      return null;
+    },
+    downloadCRX: async (
+      _extensionId: string,
+      signal?: AbortSignal,
+    ): Promise<ArrayBuffer> => {
+      downloadCount++;
+      downloadSignals.push(signal);
+      if (downloadCount === 1) {
+        return await firstDownloadGate.promise;
+      }
+      await Promise.resolve();
+      return new ArrayBuffer(8);
+    },
+    convertCRXtoXPI: async (): Promise<ArrayBuffer> => {
+      await Promise.resolve();
+      return new ArrayBuffer(8);
+    },
+    installXPI: async (): Promise<InstallResult> => {
+      await Promise.resolve();
+      installCount++;
+      return { success: true, addonId: "retry@floorp" };
+    },
+  });
+
+  try {
+    const first = createActor().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    let firstSettled = false;
+    const markFirstSettled = () => {
+      firstSettled = true;
+    };
+    void first.then(markFirstSettled, markFirstSettled);
+    await flushMicrotasks();
+
+    const duplicate = createActor().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    let duplicateSettled = false;
+    const markDuplicateSettled = () => {
+      duplicateSettled = true;
+    };
+    void duplicate.then(markDuplicateSettled, markDuplicateSettled);
+    await flushMicrotasks();
+
+    assertEquals(
+      downloadCount,
+      1,
+      "the same-extension duplicate should join the pending preparation",
+    );
+    assertEquals(
+      scheduler.tasks.length,
+      1,
+      "preparation should have its own deterministic deadline",
+    );
+
+    scheduler.runNext();
+    await flushMicrotasks(20);
+
+    assert(
+      firstSettled,
+      "the timed-out preparation should settle instead of retaining the key",
+    );
+    assert(
+      duplicateSettled,
+      "the joined duplicate should settle with the timed-out preparation",
+    );
+
+    const [firstResult, duplicateResult] = await Promise.all([
+      first,
+      duplicate,
+    ]);
+    const expectedTimeout = await translationFor(CWS_I18N_KEYS.error.timeout);
+    assertTerminalFailureResult(
+      firstResult,
+      expectedTimeout,
+      "preparation timeout first result",
+    );
+    assertTerminalFailureResult(
+      duplicateResult,
+      expectedTimeout,
+      "preparation timeout duplicate result",
+    );
+    assertEquals(
+      downloadSignals[0]?.aborted,
+      true,
+      "the preparation deadline should abort the in-progress CRX download",
+    );
+    assertEquals(
+      installCount,
+      0,
+      "a timed-out download must not reach installation",
+    );
+
+    const retryResult = await createActor().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    assertEquals(
+      retryResult?.success,
+      true,
+      "the same extension should be retryable after preparation timeout",
+    );
+    assertEquals(
+      installCount,
+      1,
+      "the post-timeout retry should reach installation once",
+    );
+
+    firstDownloadGate.resolve(new ArrayBuffer(8));
+    await flushMicrotasks(20);
+    assertEquals(
+      installCount,
+      1,
+      "late completion of the abandoned download must not start another install",
+    );
+    assertEquals(
+      downloadCount,
+      2,
+      "late completion must not perform additional preparation work",
+    );
+  } finally {
+    restoreAll(restorers);
+  }
+}
+
+async function testPreparationTimeoutAbandonsLateConversion(): Promise<void> {
+  const scheduler = new FakeTimerScheduler();
+  const firstConversionGate = deferred<void>();
+  let conversionCount = 0;
+  let installCount = 0;
+  const restorers = overrideParentMethods({
+    createTimerScheduler: () => scheduler,
+    checkExistingAddon: async (): Promise<null> => {
+      await Promise.resolve();
+      return null;
+    },
+    downloadCRX: async (): Promise<ArrayBuffer> => {
+      await Promise.resolve();
+      return new ArrayBuffer(8);
+    },
+    convertCRXtoXPI: async (): Promise<ArrayBuffer> => {
+      conversionCount++;
+      if (conversionCount === 1) {
+        await firstConversionGate.promise;
+      } else {
+        await Promise.resolve();
+      }
+      return new ArrayBuffer(8);
+    },
+    installXPI: async (): Promise<InstallResult> => {
+      await Promise.resolve();
+      installCount++;
+      return { success: true, addonId: "conversion-retry@floorp" };
+    },
+  });
+
+  try {
+    const first = createActor().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    await flushMicrotasks();
+    assertEquals(
+      conversionCount,
+      1,
+      "the first conversion should be pending before the deadline",
+    );
+
+    scheduler.runNext();
+    const firstResult = await awaitWithTimeout(
+      first,
+      "first conversion preparation result",
+    );
+    const expectedTimeout = await translationFor(CWS_I18N_KEYS.error.timeout);
+    assertTerminalFailureResult(
+      firstResult,
+      expectedTimeout,
+      "conversion timeout first result",
+    );
+    assertEquals(
+      installCount,
+      0,
+      "a timed-out conversion must not reach installation",
+    );
+
+    const retryResult = await createActor().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    assertEquals(
+      retryResult?.success,
+      true,
+      "the conversion failure should release the extension key for retry",
+    );
+    assertEquals(
+      conversionCount,
+      2,
+      "the retry should run a new conversion",
+    );
+    assertEquals(
+      installCount,
+      1,
+      "the retry should install once",
+    );
+
+    firstConversionGate.resolve();
+    await flushMicrotasks(20);
+    assertEquals(
+      conversionCount,
+      2,
+      "the late conversion must not start new preparation work",
+    );
+    assertEquals(
+      installCount,
+      1,
+      "the late conversion must not start installation",
+    );
+  } finally {
+    restoreAll(restorers);
+  }
+}
+
+type RealInstallTerminalOutcome = "failure" | "cancelled" | "timeout";
+
+async function runRealInstallTerminalOutcomeScenario(
+  outcome: RealInstallTerminalOutcome,
+): Promise<void> {
+  const scheduler = new FakeTimerScheduler();
+  const addonManager = new ControlledAddonManager();
+  const restorers = overrideParentMethods({
+    createTimerScheduler: () => scheduler,
+    getAddonManager: () => addonManager,
+    downloadCRX: async (): Promise<ArrayBuffer> => {
+      await Promise.resolve();
+      return new ArrayBuffer(8);
+    },
+    convertCRXtoXPI: async (): Promise<ArrayBuffer> => {
+      await Promise.resolve();
+      return new ArrayBuffer(8);
+    },
+  });
+
+  try {
+    const firstInstallRequested = addonManager.waitForInstallRequest();
+    const first = createActorWithWindow().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    const firstFilePath = await awaitWithTimeout(
+      firstInstallRequested,
+      `${outcome}: first install object request`,
+    );
+    await flushMicrotasks(20);
+
+    assertEquals(
+      addonManager.installs.length,
+      1,
+      `${outcome}: the real installXPI should acquire one install object`,
+    );
+    assertEquals(
+      await IOUtils.exists(firstFilePath),
+      true,
+      `${outcome}: the first attempt file should exist before its terminal event`,
+    );
+    assertEquals(
+      scheduler.tasks.length,
+      2,
+      `${outcome}: preparation and installation should have separate timers`,
+    );
+    assertEquals(
+      scheduler.tasks[0].cancelled,
+      true,
+      `${outcome}: acquiring the install object should complete the preparation deadline`,
+    );
+    assertEquals(
+      scheduler.activeCount(),
+      1,
+      `${outcome}: only the installation deadline should remain active`,
+    );
+
+    const duplicate = createActorWithWindow().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    await flushMicrotasks();
+    assertEquals(
+      addonManager.installs.length,
+      1,
+      `${outcome}: the same-extension duplicate should join rather than restart`,
+    );
+
+    const firstInstall = addonManager.installs[0];
+    if (outcome === "failure") {
+      firstInstall.emitInstallFailed();
+    } else if (outcome === "cancelled") {
+      firstInstall.emitInstallCancelled();
+    } else {
+      scheduler.runNext();
+    }
+
+    const [firstResult, duplicateResult] = await awaitWithTimeout(
+      Promise.all([first, duplicate]),
+      `${outcome}: first and duplicate terminal results`,
+    );
+    const expectedKey = outcome === "failure"
+      ? INSTALL_ERROR_MESSAGE_KEYS[-3]
+      : outcome === "cancelled"
+      ? CWS_I18N_KEYS.error.cancelledByUser
+      : CWS_I18N_KEYS.error.timeout;
+    const expectedError = await translationFor(expectedKey);
+    assertTerminalFailureResult(
+      firstResult,
+      expectedError,
+      `${outcome}: first result`,
+    );
+    assertTerminalFailureResult(
+      duplicateResult,
+      expectedError,
+      `${outcome}: duplicate result`,
+    );
+    assertEquals(
+      firstInstall.listeners.size,
+      0,
+      `${outcome}: terminal completion should detach the install listener`,
+    );
+    assertEquals(
+      firstInstall.cancelCount,
+      outcome === "timeout" ? 1 : 0,
+      `${outcome}: only installation timeout should cancel the install object`,
+    );
+    assertEquals(
+      await IOUtils.exists(firstFilePath),
+      false,
+      `${outcome}: the first attempt file should be removed before settlement`,
+    );
+    assertEquals(
+      scheduler.activeCount(),
+      0,
+      `${outcome}: terminal completion should stop all attempt timers`,
+    );
+
+    const retryInstallRequested = addonManager.waitForInstallRequest();
+    const retry = createActorWithWindow().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    let retrySettled = false;
+    const markRetrySettled = () => {
+      retrySettled = true;
+    };
+    void retry.then(markRetrySettled, markRetrySettled);
+    const retryFilePath = await awaitWithTimeout(
+      retryInstallRequested,
+      `${outcome}: retry install object request`,
+    );
+    await flushMicrotasks(20);
+
+    assertEquals(
+      addonManager.installs.length,
+      2,
+      `${outcome}: the post-terminal retry should acquire a new install object`,
+    );
+    assertNotEquals(
+      retryFilePath,
+      firstFilePath,
+      `${outcome}: the retry should use a different temporary file`,
+    );
+    assertEquals(
+      await IOUtils.exists(retryFilePath),
+      true,
+      `${outcome}: the retry file should exist before stale events`,
+    );
+
+    const staleListener = firstInstall.addedListeners[0];
+    assert(
+      staleListener !== undefined,
+      `${outcome}: the first listener should have been captured`,
+    );
+    staleListener.onInstallEnded?.(firstInstall, {
+      id: "stale@floorp",
+      name: "Stale Extension",
+    });
+    staleListener.onInstallFailed?.(firstInstall);
+    await flushMicrotasks(20);
+
+    assertEquals(
+      retrySettled,
+      false,
+      `${outcome}: stale events from the first attempt must not settle the retry`,
+    );
+    assertEquals(
+      await IOUtils.exists(retryFilePath),
+      true,
+      `${outcome}: stale cleanup must not remove the retry file`,
+    );
+
+    const retryInstall = addonManager.installs[1];
+    retryInstall.emitInstallEnded("retry@floorp");
+    const retryResult = await awaitWithTimeout(
+      retry,
+      `${outcome}: retry result`,
+    );
+    assertEquals(
+      retryResult?.success,
+      true,
+      `${outcome}: the retry should complete independently`,
+    );
+    assertEquals(
+      retryResult?.addonId,
+      "retry@floorp",
+      `${outcome}: the retry result should come from the retry install`,
+    );
+    assertEquals(
+      retryInstall.listeners.size,
+      0,
+      `${outcome}: the retry listener should be detached`,
+    );
+    assertEquals(
+      await IOUtils.exists(retryFilePath),
+      false,
+      `${outcome}: the retry file should be removed after its own terminal event`,
+    );
+    assertEquals(
+      addonManager.installAddonFromAOMCalls,
+      2,
+      `${outcome}: exactly the initial attempt and retry should start installation`,
+    );
+  } finally {
+    restoreAll(restorers);
+    for (const filePath of addonManager.filePaths) {
+      await IOUtils.remove(filePath, { ignoreAbsent: true }).catch(() => {});
+    }
+  }
+}
+
+async function testRealInstallXPIJoinFailureCancellationAndTimeout(): Promise<
+  void
+> {
+  for (const outcome of ["failure", "cancelled", "timeout"] as const) {
+    await runRealInstallTerminalOutcomeScenario(outcome);
+  }
+}
+
+async function testPreparationTimeoutAbandonsLateInstallObjectAndCleansOnlyOwnFile(): Promise<
+  void
+> {
+  const scheduler = new FakeTimerScheduler();
+  const firstInstallObjectGate = deferred<ControlledAddonInstall>();
+  const addonManager = new ControlledAddonManager((_file, index, manager) => {
+    if (index === 0) {
+      return firstInstallObjectGate.promise;
+    }
+    const install = new ControlledAddonInstall();
+    manager.installs.push(install);
+    return install;
+  });
+  const restorers = overrideParentMethods({
+    createTimerScheduler: () => scheduler,
+    getAddonManager: () => addonManager,
+    downloadCRX: async (): Promise<ArrayBuffer> => {
+      await Promise.resolve();
+      return new ArrayBuffer(8);
+    },
+    convertCRXtoXPI: async (): Promise<ArrayBuffer> => {
+      await Promise.resolve();
+      return new ArrayBuffer(8);
+    },
+  });
+
+  try {
+    const firstInstallRequested = addonManager.waitForInstallRequest();
+    const first = createActorWithWindow().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    const firstFilePath = await awaitWithTimeout(
+      firstInstallRequested,
+      "late install object: first install object request",
+    );
+    await flushMicrotasks(20);
+    assertEquals(
+      await IOUtils.exists(firstFilePath),
+      true,
+      "the first temporary file should exist while getInstallForFile is pending",
+    );
+
+    const duplicate = createActorWithWindow().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    await flushMicrotasks();
+    assertEquals(
+      scheduler.activeCount(),
+      1,
+      "the preparation deadline should still be the only active timer",
+    );
+
+    scheduler.runNext();
+    const [firstResult, duplicateResult] = await awaitWithTimeout(
+      Promise.all([first, duplicate]),
+      "late install object: first and duplicate results",
+    );
+    const expectedTimeout = await translationFor(CWS_I18N_KEYS.error.timeout);
+    assertTerminalFailureResult(
+      firstResult,
+      expectedTimeout,
+      "late install object first result",
+    );
+    assertTerminalFailureResult(
+      duplicateResult,
+      expectedTimeout,
+      "late install object duplicate result",
+    );
+    assertEquals(
+      await IOUtils.exists(firstFilePath),
+      false,
+      "the abandoned first attempt should remove its own temporary file",
+    );
+    assertEquals(
+      addonManager.installAddonFromAOMCalls,
+      0,
+      "no prompt or install should start before the late install object resolves",
+    );
+
+    const retryInstallRequested = addonManager.waitForInstallRequest();
+    const retry = createActorWithWindow().receiveMessage(
+      installRequest(EXTENSION_A, METADATA_A),
+    );
+    const retryFilePath = await awaitWithTimeout(
+      retryInstallRequested,
+      "late install object: retry install object request",
+    );
+    await flushMicrotasks(20);
+    assertNotEquals(
+      retryFilePath,
+      firstFilePath,
+      "the retry should use a different temporary file",
+    );
+    assertEquals(
+      await IOUtils.exists(retryFilePath),
+      true,
+      "the retry temporary file should exist before the stale object resumes",
+    );
+    assertEquals(
+      addonManager.installAddonFromAOMCalls,
+      1,
+      "the retry should start installation once",
+    );
+
+    firstInstallObjectGate.resolve(new ControlledAddonInstall());
+    await flushMicrotasks(20);
+    assertEquals(
+      addonManager.installAddonFromAOMCalls,
+      1,
+      "the late install object must not start a prompt or installation",
+    );
+    assertEquals(
+      await IOUtils.exists(retryFilePath),
+      true,
+      "late first-attempt cleanup must not remove the retry file",
+    );
+
+    const retryInstall = addonManager.installs[0];
+    assert(
+      retryInstall !== undefined,
+      "the retry should have acquired its controlled install object",
+    );
+    retryInstall.emitInstallEnded("late-retry@floorp");
+    const retryResult = await awaitWithTimeout(
+      retry,
+      "late install object: retry result",
+    );
+    assertEquals(
+      retryResult?.success,
+      true,
+      "the retry should be able to complete after the abandoned attempt",
+    );
+    assertEquals(
+      retryResult?.addonId,
+      "late-retry@floorp",
+      "the retry result should come from the retry install object",
+    );
+    assertEquals(
+      await IOUtils.exists(retryFilePath),
+      false,
+      "the retry file should be removed by the retry terminal cleanup",
+    );
+  } finally {
+    restoreAll(restorers);
+    for (const filePath of addonManager.filePaths) {
+      await IOUtils.remove(filePath, { ignoreAbsent: true }).catch(() => {});
+    }
+  }
+}
+
 async function testTempXPIFilesUseUniqueAttemptPathsAndCleanup(): Promise<
   void
 > {
@@ -607,6 +1418,25 @@ const tests: TestCase[] = [
   {
     name: "same extension lock is released after exceptions",
     fn: testLockReleasedAfterException,
+  },
+  {
+    name:
+      "preparation timeout aborts download allows retry and ignores late resume",
+    fn: testPreparationTimeoutAbortsDownloadAllowsRetryAndIgnoresLateResume,
+  },
+  {
+    name: "preparation timeout abandons late conversion",
+    fn: testPreparationTimeoutAbandonsLateConversion,
+  },
+  {
+    name:
+      "real installXPI join covers failure cancellation timeout retry and stale events",
+    fn: testRealInstallXPIJoinFailureCancellationAndTimeout,
+  },
+  {
+    name:
+      "preparation timeout abandons late install object and cleans only its own file",
+    fn: testPreparationTimeoutAbandonsLateInstallObjectAndCleansOnlyOwnFile,
   },
   {
     name:

@@ -2,6 +2,7 @@
 // @colocated-env browser
 
 import {
+  BoundedInstallPreparation,
   InstallAttemptLifecycle,
   KeyedInstallCoordinator,
 } from "../InstallCoordinator.sys.mts";
@@ -225,6 +226,128 @@ async function testStuckCancellationIsBoundedBeforeCleanup(): Promise<void> {
   );
 }
 
+async function testPreparationDeadlineAbortsPendingStep(): Promise<void> {
+  const scheduler = new FakeTimerScheduler();
+  const preparation = new BoundedInstallPreparation({
+    timeoutMs: 30,
+    scheduler,
+  });
+  const stepGate = deferred<string>();
+  let observedSignal: AbortSignal | undefined;
+
+  const step = preparation.run(async () => {
+    observedSignal = preparation.signal;
+    return await stepGate.promise;
+  });
+
+  scheduler.runNext();
+  let caught: unknown = null;
+  try {
+    await step;
+  } catch (error) {
+    caught = error;
+  }
+
+  assert(caught instanceof Error, "a timed-out preparation step should reject");
+  assertEquals(
+    preparation.isExpired,
+    true,
+    "the preparation should be marked expired after its deadline",
+  );
+  assertEquals(
+    observedSignal?.aborted,
+    true,
+    "the preparation deadline should abort its cancellation signal",
+  );
+
+  stepGate.resolve("late success");
+  await flushMicrotasks();
+  assertEquals(
+    preparation.isExpired,
+    true,
+    "a late step resolution must not revive the expired preparation",
+  );
+}
+
+async function testPreparationDeadlinePreventsDownstreamAndNewSteps(): Promise<
+  void
+> {
+  const scheduler = new FakeTimerScheduler();
+  const preparation = new BoundedInstallPreparation({
+    timeoutMs: 30,
+    scheduler,
+  });
+  const stepGate = deferred<string>();
+  const downstreamValues: string[] = [];
+
+  const attempt = (async () => {
+    const value = await preparation.run(() => stepGate.promise);
+    downstreamValues.push(value);
+    return value;
+  })();
+
+  scheduler.runNext();
+  let caught: unknown = null;
+  try {
+    await attempt;
+  } catch (error) {
+    caught = error;
+  }
+  assert(caught instanceof Error, "the expired preparation should reject");
+
+  stepGate.resolve("late value");
+  await flushMicrotasks();
+  assertStringArrayEqual(
+    downstreamValues,
+    [],
+    "a late preparation result must not continue into downstream work",
+  );
+
+  let newStepCount = 0;
+  try {
+    await preparation.run(async () => {
+      newStepCount++;
+      await Promise.resolve();
+      return "new";
+    });
+  } catch {
+    // The expired preparation must reject before starting new work.
+  }
+  assertEquals(
+    newStepCount,
+    0,
+    "an expired preparation must not start a new step",
+  );
+}
+
+async function testSuccessfulPreparationStepCanCompleteDeadline(): Promise<
+  void
+> {
+  const scheduler = new FakeTimerScheduler();
+  const preparation = new BoundedInstallPreparation({
+    timeoutMs: 30,
+    scheduler,
+  });
+
+  const result = await preparation.run(async () => {
+    await Promise.resolve();
+    return "ready";
+  });
+  preparation.complete();
+
+  assertEquals(result, "ready", "the preparation step should succeed");
+  assertEquals(
+    preparation.isExpired,
+    false,
+    "a completed preparation must not be marked expired",
+  );
+  assertEquals(
+    scheduler.tasks[0].cancelled,
+    true,
+    "completing preparation should cancel its deadline",
+  );
+}
+
 async function testSameKeyDuplicateUsesTheActiveOperation(): Promise<void> {
   const coordinator = new KeyedInstallCoordinator();
   const events: string[] = [];
@@ -385,6 +508,18 @@ const tests: TestCase[] = [
   {
     name: "stuck cancellation is bounded before cleanup",
     fn: testStuckCancellationIsBoundedBeforeCleanup,
+  },
+  {
+    name: "preparation deadline aborts a pending step",
+    fn: testPreparationDeadlineAbortsPendingStep,
+  },
+  {
+    name: "preparation deadline prevents downstream and new steps",
+    fn: testPreparationDeadlinePreventsDownstreamAndNewSteps,
+  },
+  {
+    name: "successful preparation step can complete its deadline",
+    fn: testSuccessfulPreparationStepCanCompleteDeadline,
   },
 ];
 
