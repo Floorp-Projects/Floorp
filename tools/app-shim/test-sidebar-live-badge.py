@@ -463,6 +463,24 @@ with (run/'browser.log').open('w') as log:
         client.script('SessionStore.undoCloseTab(window,arguments[0])',index)
         h.wait_for('recovered tab selected at original position',lambda:session_state()==[['about:robots','about:mozilla','about:license'],'about:license',True],20)
         report.update(closed_tab_recovered=True,vertical_session_restored=True,explicit_view_clear_survives_restart=True)
+        client.script("""
+          const key="floorp.panelSidebar.config";
+          Services.prefs.setStringPref(key,JSON.stringify({...JSON.parse(Services.prefs.getStringPref(key,"{}")),autoUnload:true}));
+          document.getElementById("live-fixture").click();
+          window.__approvedHost=document.getElementById("sidebar-panel-live-fixture");
+          window.__approvedBrowser=window.__approvedHost.browsingContext.associatedWindow.floorpWebPanelContentBrowser;
+        """)
+        h.wait_for('approved page open',lambda:client.script('return window.gFloorpPanelSidebarCurrentPanel==="live-fixture"'),10)
+        def explicit_close():
+            client.script('document.getElementById("panel-sidebar-close").dispatchEvent(new Event("command"))')
+            h.wait_for('explicit close',lambda:client.script('return window.gFloorpPanelSidebarCurrentPanel===null'),10)
+        explicit_close()
+        assert client.script('return window.__approvedHost.isConnected && window.__approvedBrowser.isConnected && window.__approvedHost.getAttribute("data-panel-background-only")==="true"')
+        client.script('document.getElementById("live-fixture").click();window.__approvedBrowser.loadURI(Services.io.newURI("https://messages.google.com/settings"),{triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});')
+        h.wait_for('unsupported page committed',lambda:client.script('return window.__approvedBrowser.browsingContext.currentWindowGlobal.documentURI.spec==="https://messages.google.com/settings"'),15)
+        explicit_close()
+        h.wait_for('unsupported page unloaded',lambda:client.script('return !window.__approvedHost.isConnected && !window.__approvedBrowser.browsingContext && !document.getElementById("sidebar-panel-live-fixture")'),10)
+        report['auto_unload_checks_committed_page']=True
         require_same_build(app, report, completed=True)
         functional_success(report)
         report.update(unsupported_route_is_window_local=True,mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=5,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)

@@ -195,7 +195,7 @@ async function testStalePanelCommands(owner: PopupWindow): Promise<void> {
         // A native popup may hold a new container's chrome initialization. Reject
         // the captured action first, then verify its queued content after hiding.
         if (replacement.type === "web" && !replacement.userContextId) {
-          await waitFor(ready, "replacement page initializes");
+          await waitFor(ready, `replacement ${fixtureId} page initializes`);
         }
         if (replacement.type === "static") {
           await waitFor(
@@ -1740,8 +1740,8 @@ async function testLiveApprovalRemoval() {
       owner.focus();
       for (const id of ids) {
         const key = "sidebar-panel-" + id;
-        const { browser, panel } = await initializedPanelContent(owner, key);
-        const host = owner.document.getElementById(key)!;
+        let { browser, panel } = await initializedPanelContent(owner, key);
+        let host = owner.document.getElementById(key)!;
         if (!id.startsWith("startup")) {
           owner.document.getElementById(id)!.dispatchEvent(
             new MouseEvent("click", { bubbles: true }),
@@ -1788,6 +1788,16 @@ async function testLiveApprovalRemoval() {
             () => owner.gFloorpPanelSidebarCurrentPanel === null,
             "explicit close",
           );
+          if (!host.isConnected) {
+            // Closing before a verified commit creates a clean approved preload.
+            const oldBrowser = browser, oldPanel = panel;
+            await waitFor(
+              () => oldPanel.closed && !oldBrowser.browsingContext,
+              "pending browser was discarded",
+            );
+            ({ browser, panel } = await initializedPanelContent(owner, key));
+            host = owner.document.getElementById(key)!;
+          }
         }
         assert(
           host.isConnected && browser.isConnected &&

@@ -28,7 +28,11 @@ import {
 } from "../utils/panel-load.ts";
 import { createEffect, createSignal } from "solid-js";
 import { getExtensionSidebarAction } from "../extension-panels.ts";
-import { supportsUnreadBadge } from "../utils/unread-badge.ts";
+import { getWebPanelChromeWindow } from "../utils/web-panel-browser.ts";
+import {
+  isSupportedUnreadBadgeDocument,
+  supportsUnreadBadge,
+} from "../utils/unread-badge.ts";
 import { WebsitePanel } from "../website-panel-window-parent.ts";
 
 /** Check whether the panel can remain loaded for badge updates. */
@@ -264,25 +268,41 @@ export class CPanelSidebar {
     setIsPanelSidebarHoverPreview(false);
     setIsPanelSidebarHoverOpen(false);
     setSelectedPanelId(null);
-    if (
-      panelId && panelSidebarConfig().autoUnload &&
-      shouldLoadPanelForBadges(this.getPanelData(panelId))
-    ) {
-      // Auto Unload would close this browser without the badge opt-in. Once
-      // hidden, its continued activity depends on that consent again.
-      const load = this.panelLoads.get(panelId);
-      if (load) load.startupOnly = true;
-      this.getBrowserElement(panelId)?.setAttribute(
-        "data-panel-background-only",
-        "true",
-      );
-    }
-    if (
-      panelId && panelSidebarConfig().autoUnload &&
-      !shouldLoadPanelForBadges(this.getPanelData(panelId))
-    ) {
+    if (!panelId || !panelSidebarConfig().autoUnload) return;
+    const panel = this.getPanelData(panelId);
+    if (!panel?.url || !shouldLoadPanelForBadges(panel)) {
       this.unloadPanel(panelId);
+      return;
     }
+    // Approval for a panel does not follow it to unrelated documents.
+    const browser = getWebPanelChromeWindow(panelId)
+      ?.floorpWebPanelContentBrowser;
+    const page = browser?.browsingContext?.currentWindowGlobal;
+    const uri = page?.documentURI;
+    const principal = page?.documentPrincipal;
+    if (
+      !uri || page?.isClosed || !principal?.isContentPrincipal ||
+      principal.userContextId !== (panel.userContextId ?? 0) ||
+      !principal.isSameOrigin(uri) ||
+      !isSupportedUnreadBadgeDocument(panel.url, uri.spec) ||
+      !isSupportedUnreadBadgeDocument(
+        panel.url,
+        browser?.currentURI?.spec ?? "",
+      )
+    ) {
+      const pending = !uri || uri.spec === "about:blank" ||
+        uri.spec.startsWith("about:neterror");
+      this.unloadPanel(panelId);
+      // Close during initialization: start only the approved URL in a clean host.
+      if (pending) this.preloadBadgePanel(panel);
+      return;
+    }
+    const load = this.panelLoads.get(panelId);
+    if (load) load.startupOnly = true;
+    this.getBrowserElement(panelId)?.setAttribute(
+      "data-panel-background-only",
+      "true",
+    );
   }
 
   public openPanel(panelId: string, preview = false): void {
@@ -331,11 +351,15 @@ export class CPanelSidebar {
       ) {
         continue;
       }
-      this.renderBrowserComponent(panel, true);
-      const browser = this.getBrowserElement(panel.id);
-      browser?.setAttribute("hidden", "true");
-      browser?.removeAttribute("flex");
+      this.preloadBadgePanel(panel);
     }
+  }
+
+  private preloadBadgePanel(panel: Panel): void {
+    this.renderBrowserComponent(panel, true);
+    const browser = this.getBrowserElement(panel.id);
+    browser?.setAttribute("hidden", "true");
+    browser?.removeAttribute("flex");
   }
 
   public saveCurrentSidebarWidth() {

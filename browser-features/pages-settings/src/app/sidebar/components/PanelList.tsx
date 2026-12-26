@@ -209,7 +209,9 @@ export const PanelList: React.FC = () => {
   const refreshPanels = async () => {
     const version = ++refreshVersion.current;
     const latest = await getPanelsList();
-    if (latest && version === refreshVersion.current) setPanels(latest);
+    if (version !== refreshVersion.current) return;
+    if (!latest) throw new Error("Missing saved panel list");
+    setPanels(latest);
   };
 
   const handleAddPanel = () => {
@@ -297,6 +299,7 @@ export const PanelList: React.FC = () => {
   };
 
   const savingOrder = useRef(false);
+  const [orderBusy, setOrderBusy] = useState(false);
 
   /** Save the requested reorder and reload the saved list on failure. */
   const handleDragEnd = async (event: DragEndEvent) => {
@@ -305,15 +308,18 @@ export const PanelList: React.FC = () => {
     if (!over || active.id === over.id || savingOrder.current) return;
 
     savingOrder.current = true;
+    setOrderBusy(true);
     try {
       await reorderPanel(String(active.id), String(over.id));
     } catch (error) {
       console.error("[PanelSidebar] Failed to save panel order", error);
       globalThis.alert(t("panelSidebar.reorderSaveFailed"));
     } finally {
-      await refreshPanels().catch((error) =>
-        console.error("[PanelSidebar] Could not refresh panel order", error)
-      );
+      await refreshPanels().catch((error) => {
+        console.error("[PanelSidebar] Could not refresh panel order", error);
+        globalThis.alert(t("panelSidebar.orderRefreshFailed"));
+      });
+      setOrderBusy(false);
       savingOrder.current = false;
     }
   };
@@ -369,7 +375,7 @@ export const PanelList: React.FC = () => {
                 items={panels}
                 strategy={verticalListSortingStrategy}
               >
-                <div className="divide-y divide-base-300 rounded-lg overflow-hidden bg-base-200">
+                <div aria-busy={orderBusy} className="divide-y divide-base-300 rounded-lg overflow-hidden bg-base-200">
                   {panels.map((panel) => (
                     <SortablePanel
                       key={panel.id}

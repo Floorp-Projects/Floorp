@@ -729,43 +729,89 @@ export async function runManagementTests() {
         }
         const { rpc } = await import("../../src/lib/rpc/rpc.ts");
         const compare = rpc.compareAndSetStringPref;
-        const held = Promise.withResolvers<void>();
-        let delayed = false;
-        rpc.compareAndSetStringPref = async (...args) => {
-          const result = await compare(...args);
-          if (result.updated && !delayed) {
-            delayed = true;
-            await held.promise;
+        const read = rpc.getStringPref;
+        for (const mode of ["write", "read", "failure"]) {
+          await route("features/design", 'a[href="/features/sidebar"]');
+          prefs.set(key, JSON.stringify({ data: [a, b, c] }));
+          await route("features/sidebar", "#enable-panel");
+          await until(() => handles().length === 3, "panel rows loaded");
+          let committed = false;
+          const held = Promise.withResolvers<void>();
+          let delayed = false;
+          rpc.compareAndSetStringPref = async (...args) => {
+            const result = await compare(...args);
+            if (result.updated) committed = true;
+            if (mode === "write" && committed && !delayed) {
+              delayed = true;
+              await held.promise;
+            }
+            return result;
+          };
+          rpc.getStringPref = async (...args) => {
+            const result = await read(...args);
+            if (mode !== "write" && args[0] === key && committed && !delayed) {
+              delayed = true;
+              await held.promise;
+              if (mode === "failure") {
+                throw new Error("Injected refresh failure");
+              }
+            }
+            return result;
+          };
+          const alertCount = alerts.length;
+          try {
+            await gesture("keyboard", () => {});
+            await until(
+              () => delayed && panels()[0].id === "B",
+              "reorder committed before reply",
+            );
+            if (mode === "failure") {
+              held.resolve();
+              await until(
+                () => alerts.length > alertCount,
+                "failed refresh is visible",
+              );
+              assert(
+                alerts.at(-1)?.includes("refresh the panel list"),
+                "refresh guidance",
+              );
+              await gesture("keyboard", () => {});
+              await until(
+                () => panels()[0].id === "A" && order()[0] === a.url,
+                "reorder retry after failed read",
+              );
+              continue;
+            }
+            document.querySelectorAll<HTMLButtonElement>(
+              'button[aria-label="Delete"]',
+            )[2].click();
+            await until(
+              () =>
+                [...document.querySelectorAll("button")].some((b) =>
+                  b.textContent?.trim() === "Delete"
+                ),
+              "delete dialog opens",
+            );
+            await button("Delete");
+            const correct = () =>
+              JSON.stringify(order()) ===
+                JSON.stringify(expectedOrder([b, a])) &&
+              JSON.stringify(panels()) === JSON.stringify([b, a]);
+            await until(correct, "deleted C while reorder reply was held");
+            const busy = () =>
+              handles()[0]?.closest(".divide-y")?.getAttribute("aria-busy");
+            assertEquals(busy(), "true", "reorder reply still pending");
+            held.resolve();
+            await until(
+              () => busy() === "false",
+              "delayed reorder refresh completed",
+            );
+            assert(correct(), "late reorder reply must not restore C");
+          } finally {
+            held.resolve();
+            rpc.compareAndSetStringPref = compare;
+            rpc.getStringPref = read;
           }
-          return result;
-        };
-        try {
-          await gesture("keyboard", () => {});
-          await until(
-            () => delayed && panels()[0].id === "B",
-            "reorder committed before reply",
-          );
-          document.querySelectorAll<HTMLButtonElement>(
-            'button[aria-label="Delete"]',
-          )[2].click();
-          await until(
-            () =>
-              [...document.querySelectorAll("button")].some((b) =>
-                b.textContent?.trim() === "Delete"
-              ),
-            "delete dialog opens",
-          );
-          await button("Delete");
-          const correct = () =>
-            JSON.stringify(order()) === JSON.stringify(expectedOrder([b, a])) &&
-            JSON.stringify(panels()) === JSON.stringify([b, a]);
-          await until(correct, "deleted C while reorder reply was held");
-          held.resolve();
-          await pause(400);
-          assert(correct(), "late reorder reply must not restore C");
-        } finally {
-          held.resolve();
-          rpc.compareAndSetStringPref = compare;
         }
       } finally {
         faults.write = "";
