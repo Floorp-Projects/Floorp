@@ -142,7 +142,7 @@
   overflow-x: hidden;
   max-height: 300px;
   width: 300px;
-  padding: 0px 5px;
+  padding: 0px;
   scroll-behavior: smooth;
   scrollbar-width: thin;
 }
@@ -237,7 +237,10 @@
 }
 
 #workspacesCreateNewWorkspaceButton > .toolbarbutton-icon {
-  margin: 0px 20px 0px 0px !important;
+  inline-size: 24px;
+  padding-inline: 4px;
+  margin: 0px 12px 0px 0px !important;
+  object-fit: contain;
 }
 
 /* Footer */
@@ -252,9 +255,15 @@
   margin-inline-start: 6px;
 }
 
+#workspacesCreateNewWorkspaceButton,
+.workspaceRestoreToggle,
+#workspacesManageworkspacesServicesButton {
+  margin: 0 !important;
+}
+
 /* Separator */
 #workspacesPopupSeparator {
-  margin: 10px 0px !important;
+  margin: 5px 0px !important;
 }
 
 /* Select Workspace buttons */
@@ -262,7 +271,6 @@
   list-style-image: url("chrome://branding/content/icon32.png");
   border-radius: var(--tab-border-radius);
   margin: 0 !important;
-  margin-right: 5px !important;
   width: -moz-available;
   min-height: 52px;
   max-height: 52px;
@@ -275,7 +283,11 @@
   position: relative;
 
   &:hover {
-    background-color: unset !important;
+    background-color: var(--toolbarbutton-hover-background) !important;
+  }
+
+  &:hover:active {
+    background-color: var(--toolbarbutton-active-background) !important;
   }
 
   &[data-selected="true"] {
@@ -402,12 +414,14 @@
 .workspaceRestoreTitle {
   font-weight: 600;
   margin-bottom: 4px;
+  margin-inline: 0;
   text-align: start;
   width: 100%;
 }
 
 .workspaceRestoreStatus {
   width: 100%;
+  margin-inline: 0;
   text-align: start;
   opacity: 0.8;
 }
@@ -512,7 +526,9 @@
 #workspacesCreateNewWorkspaceButton {
   list-style-image: url(chrome://global/skin/icons/plus.svg);
   width: -moz-available;
-  border-radius: var(--tab-border-radius);
+  border-radius: var(--panel-menuitem-border-radius, 4px) !important;
+  border-left: 3px solid transparent;
+  box-sizing: border-box;
   height: 35px;
 
   &:hover {
