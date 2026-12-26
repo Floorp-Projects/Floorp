@@ -35,6 +35,7 @@ ENDPOINTS = {
     "browser/daylight/Darwin/x86_64/update.xml",
     "browser/daylight/Darwin/aarch64/update.xml",
 }
+EMPTY_OFFER = b'<?xml version="1.0" encoding="UTF-8"?>\n<updates />\n'
 
 
 def candidate_metadata(machine=MACHINE):
@@ -202,13 +203,26 @@ class UpdateFeed(unittest.TestCase):
     def test_apply_refuses_stale_conflicting_or_foreign_offers(self):
         feed = feed_fixture(self.root)
         endpoint = "browser/daylight/WINNT/x86_64/update.xml"
+        older = update_xml("windows", machine="12.21.6-daylight.1")
+        wrong_host = older.replace(
+            "https://github.com/Floorp-Projects/Floorp/releases/download/",
+            "https://example.invalid/download/",
+        )
+        wrong_asset = older.replace("floorp-daylight-windows-full.mar",
+                                    "floorp-daylight-linux-full.mar")
+        wrong_channel = older.replace('appVersion2="12.21.6-daylight.1"',
+                                      'appVersion2="12.21.6"')
         cases = [
             (update_xml("windows", machine="12.21.6-daylight.3"), "Stale"),
             (update_xml("windows", data=b"conflicting signed mar"), "conflicts"),
             ("not xml", "foreign or malformed"),
+            ("<updates>foreign nonempty text</updates>", "foreign or malformed"),
+            (wrong_host, "foreign or malformed"),
+            (wrong_asset, "foreign or malformed"),
+            (wrong_channel, "foreign or malformed"),
         ]
-        for content, message in cases:
-            repo = Path(self.tmp.name) / ("repo-" + message.lower())
+        for index, (content, message) in enumerate(cases):
+            repo = Path(self.tmp.name) / f"repo-negative-{index}"
             target = repo / endpoint
             target.parent.mkdir(parents=True)
             target.write_text(content)
@@ -217,7 +231,20 @@ class UpdateFeed(unittest.TestCase):
                 update_feed.apply(repo, feed)
             self.assertEqual(target.read_bytes(), before)
 
-    def test_push_feed_retries_a_concurrent_main_and_preserves_other_channels(self):
+    def test_atomic_write_does_not_follow_a_temporary_path_symlink(self):
+        directory = Path(self.tmp.name) / "atomic"
+        directory.mkdir()
+        target = directory / "update.xml"
+        outside = Path(self.tmp.name) / "outside.xml"
+        outside.write_bytes(b"outside")
+        temporary = target.with_name(target.name + ".tmp-daylight")
+        temporary.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "temporary"):
+            update_feed.atomic_write(target, b"new offer")
+        self.assertEqual(outside.read_bytes(), b"outside")
+        self.assertFalse(target.exists())
+
+    def test_push_feed_from_exact_empty_feeds_retries_race_and_preserves_channels(self):
         feed = feed_fixture(self.root)
         base = Path(self.tmp.name) / "base"
         remote = Path(self.tmp.name) / "remote.git"
@@ -226,10 +253,11 @@ class UpdateFeed(unittest.TestCase):
         subprocess.run(["git", "-C", base, "config", "user.name", "Fixture"], check=True)
         subprocess.run(["git", "-C", base, "config", "user.email", "fixture@example.test"], check=True)
         (base / "README.md").write_text("updates\n")
-        empty = base / update_feed.UNSUPPORTED
-        empty.parent.mkdir(parents=True)
-        empty.write_bytes(b'<?xml version="1.0" encoding="UTF-8"?>\n<updates />\n')
-        subprocess.run(["git", "-C", base, "add", "README.md", update_feed.UNSUPPORTED], check=True)
+        for endpoint in (*ENDPOINTS, update_feed.UNSUPPORTED):
+            empty = base / endpoint
+            empty.parent.mkdir(parents=True, exist_ok=True)
+            empty.write_bytes(EMPTY_OFFER)
+        subprocess.run(["git", "-C", base, "add", "README.md", *ENDPOINTS, update_feed.UNSUPPORTED], check=True)
         subprocess.run(["git", "-C", base, "commit", "-m", "initial"], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["git", "-C", base, "branch", "-M", "main"], check=True)
         subprocess.run(["git", "-C", base, "remote", "add", "origin", str(remote)], check=True)
@@ -259,10 +287,13 @@ class UpdateFeed(unittest.TestCase):
             result = update_feed.push(feed, Path(self.tmp.name) / "push", str(remote), "unused")
 
         self.assertEqual(result["status"], "updated")
+        self.assertEqual(set(result["endpoints"]), ENDPOINTS)
         check = Path(self.tmp.name) / "check"
         subprocess.run(["git", "clone", "--branch", "main", remote, check], check=True, stdout=subprocess.DEVNULL)
         self.assertEqual((check / "browser/stable/WINNT/x86_64/update.xml").read_text(), "stable update\n")
-        self.assertEqual((check / "browser/daylight/WINNT/x86_64/update.xml").read_text(), update_xml("windows"))
+        for endpoint in ENDPOINTS:
+            self.assertEqual((check / endpoint).read_bytes(), feed["endpoints"][endpoint]["xml"].encode())
+        self.assertEqual((check / update_feed.UNSUPPORTED).read_bytes(), EMPTY_OFFER)
         head = subprocess.check_output(["git", "-C", check, "rev-parse", "HEAD"], text=True).strip()
         self.assertEqual(result["commit"], head)
         repeated = update_feed.push(feed, Path(self.tmp.name) / "push-repeat", str(remote), "unused")

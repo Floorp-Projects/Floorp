@@ -161,6 +161,7 @@ def parse_offer(raw):
         raise ValueError("foreign or malformed update feed") from error
     require(root.tag == "updates", "foreign or malformed update feed")
     if len(root) == 0:
+        require(not root.text or not root.text.strip(), "foreign or malformed update feed")
         return None
     require(len(root) == 1 and root[0].tag == "update" and len(root[0]) == 1 and
             root[0][0].tag == "patch", "foreign or malformed update feed")
@@ -175,6 +176,29 @@ def parse_offer(raw):
         "patchHashFunction": patch.attrib["hashFunction"],
         "patchHash": patch.attrib["hashValue"],
     }
+
+
+def offer_shape(offer, version, asset):
+    release_url = "https://github.com/Floorp-Projects/Floorp/releases"
+    try:
+        machine_parts(version)
+        validate_display(offer["displayVersion"])
+        valid_build_id(offer["buildID"])
+        return (
+            offer["type"] == "minor" and
+            bool(GECKO.fullmatch(offer["appVersion"])) and
+            offer["appVersion"] == offer["platformVersion"] and
+            bool(UUIDV7.fullmatch(offer["buildID2"])) and
+            offer["appVersion2"] == version and
+            offer["detailsURL"] == release_url + "/tag/v" + version and
+            offer["patchType"] == "complete" and
+            offer["patchURL"] == release_url + "/download/v" + version + "/" + asset and
+            offer["patchHashFunction"] == "sha512" and
+            bool(re.fullmatch(r"[1-9][0-9]*", offer["patchSize"])) and
+            bool(re.fullmatch(r"[0-9a-f]{128}", offer["patchHash"]))
+        )
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def validate(feed):
@@ -197,23 +221,8 @@ def validate(feed):
         require("sha256:" + hashlib.sha256(raw).hexdigest() == entry["sha256"],
                 f"Endpoint hash mismatch for {path}")
         offer = parse_offer(raw)
-        release_url = "https://github.com/Floorp-Projects/Floorp/releases"
         try:
-            validate_display(offer["displayVersion"])
-            valid_build_id(offer["buildID"])
-            valid = (
-                offer["type"] == "minor" and
-                bool(GECKO.fullmatch(offer["appVersion"])) and
-                offer["appVersion"] == offer["platformVersion"] and
-                bool(UUIDV7.fullmatch(offer["buildID2"])) and
-                offer["appVersion2"] == version and
-                offer["detailsURL"] == release_url + "/tag/" + feed["tag"] and
-                offer["patchType"] == "complete" and
-                offer["patchURL"] == release_url + "/download/" + feed["tag"] + "/" + entry["asset"] and
-                offer["patchHashFunction"] == "sha512" and
-                bool(re.fullmatch(r"[1-9][0-9]*", offer["patchSize"])) and
-                bool(re.fullmatch(r"[0-9a-f]{128}", offer["patchHash"]))
-            )
+            valid = offer_shape(offer, version, entry["asset"])
             row = dict(
                 machineVersion=offer["appVersion2"], buildID=offer["buildID"],
                 geckoVersion=offer["appVersion"], displayVersion=offer["displayVersion"],
@@ -257,7 +266,13 @@ def check_unsupported(repo):
 def atomic_write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp-daylight")
-    temporary.write_bytes(data)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    try:
+        descriptor = os.open(temporary, flags, 0o644)
+    except OSError as error:
+        raise ValueError("Update feed temporary path is unsafe") from error
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(data)
     os.replace(temporary, path)
 
 
@@ -272,9 +287,10 @@ def apply(repo, feed):
         new = entry["xml"].encode()
         if old == new:
             continue
-        if old.strip():
-            offer = parse_offer(old)
-            require(offer is not None, f"foreign or malformed update feed at {endpoint}")
+        offer = parse_offer(old) if old.strip() else None
+        if offer is not None:
+            require(offer_shape(offer, offer["appVersion2"], entry["asset"]),
+                    f"foreign or malformed update feed at {endpoint}")
             current = offer["appVersion2"]
             machine_parts(current)
             require(machine_parts(current) <= machine_parts(version),
