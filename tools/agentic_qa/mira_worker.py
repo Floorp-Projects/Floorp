@@ -731,8 +731,9 @@ async def offline_sources(get, changes, files, head):
             continue  # The complete test patch is already an audit assignment.
         _, lines = await text_blob(get, head, path)
         result[path] = "\n".join(lines) + "\n"
-    from daylight_scope import automation_protocol
-    if automation_protocol(changes) in ("migration", "beta-update"):
+    from daylight_scope import _DAYLIGHT_AUTOMATION, automation_protocol
+    protocol = automation_protocol(changes)
+    if protocol in ("migration", "beta-update"):
         referenced = set(matrix_specs(files.get("_qa/cases.yaml", "")))
         required = {"tools/agentic_qa/packaged-restart.md": "common.two-window-restart",
                     "tools/agentic_qa/packaged-smoke.md": "common.smoke"}
@@ -742,6 +743,13 @@ async def offline_sources(get, changes, files, head):
             if path not in referenced or marker not in text:
                 raise AuditError("source", "missing-reference")
             result[path] = text
+        if protocol == "migration":
+            path = "tools/src/experimental_candidate.ts"
+            pin = _DAYLIGHT_AUTOMATION.get(path)
+            if pin is None or path in result:
+                raise AuditError("source", "missing-reference")
+            _, lines = await text_blob(get, head, path, pin[4])
+            result[path] = "\n".join(lines) + "\n"
     return result
 
 
