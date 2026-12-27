@@ -27,11 +27,24 @@ export interface PlacesBookmarks {
   search(query: string): Promise<BookmarkItem[]>;
   getRecent(numberOfItems: number): Promise<BookmarkItem[]>;
   TYPE_BOOKMARK: number;
+  rootGuid: string;
+}
+
+export interface BookmarkTreeNode {
+  guid: string;
+  title: string;
+  type: string;
+  uri?: string;
+  children?: BookmarkTreeNode[];
 }
 
 export interface PlacesUtilsModule {
   PlacesUtils: {
     bookmarks: PlacesBookmarks;
+    promiseBookmarksTree?: (
+      guid: string,
+      options?: { includeItemIds?: boolean },
+    ) => Promise<BookmarkTreeNode | null>;
   } & {
     history: PlacesHistory;
   };

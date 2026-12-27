@@ -1,28 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import type { PaletteCommand } from "./types.ts";
-import type { PlacesUtilsModule, UrlLike } from "./types.ts";
+import type {
+  BookmarkItem,
+  BookmarkTreeNode,
+  PlacesUtilsModule,
+  UrlLike,
+} from "./types.ts";
+import { containsJapaneseKana } from "./utils/sudachiReadings.ts";
+import { searchReadingAwareCommands } from "./utils/readingAwareSearch.ts";
+import { navigateToUrl, uniqueStrings } from "./utils/providerUtils.ts";
 
 const BOOKMARK_COMMAND_PREFIX = "__bookmark__";
-
-interface ChromeWindow extends Window {
-  gBrowser?: {
-    selectedBrowser?: { contentPrincipal?: unknown };
-    loadURI?(uri: nsIURI, options: { triggeringPrincipal?: unknown }): void;
-  };
-}
-
-function navigateToUrl(win: Window, url: string): void {
-  try {
-    const { gBrowser } = win as ChromeWindow;
-    const principal = gBrowser?.selectedBrowser?.contentPrincipal;
-    gBrowser?.loadURI?.(Services.io.newURI(url), {
-      triggeringPrincipal: principal,
-    });
-  } catch (e) {
-    console.error("[command-palette] Bookmark navigation failed", e);
-  }
-}
+const BOOKMARK_TREE_CACHE_TTL_MS = 30_000;
+const MAX_BOOKMARK_READING_CANDIDATES = 5_000;
 
 function toUrlString(url: UrlLike | null): string {
   if (!url) return "";
@@ -32,30 +23,138 @@ function toUrlString(url: UrlLike | null): string {
   return String(url);
 }
 
+function createBookmarkCommand(
+  title: string,
+  url: string,
+  aliases: readonly string[] = [],
+): PaletteCommand {
+  return {
+    id: `${BOOKMARK_COMMAND_PREFIX}${encodeURIComponent(url)}`,
+    label: title || url,
+    description: url,
+    category: "bookmark-suggestions",
+    keywords: uniqueStrings([url, title, ...aliases]),
+    fn: (win) => navigateToUrl(win, url),
+  };
+}
+
+interface BookmarkTitlesForUrl {
+  url: string;
+  title: string;
+  aliases: Set<string>;
+}
+
+function addBookmarkTitle(
+  entries: Map<string, BookmarkTitlesForUrl>,
+  url: string,
+  title: string,
+  maxEntries: number,
+): boolean {
+  let entry = entries.get(url);
+  if (!entry) {
+    if (entries.size >= maxEntries) return false;
+    entry = { url, title: title || url, aliases: new Set<string>() };
+    entries.set(url, entry);
+  }
+  if (title) entry.aliases.add(title);
+  return true;
+}
+
+function commandsFromBookmarkEntries(
+  entries: Map<string, BookmarkTitlesForUrl>,
+  limit: number,
+): PaletteCommand[] {
+  const commands: PaletteCommand[] = [];
+  for (const entry of entries.values()) {
+    commands.push(
+      createBookmarkCommand(entry.title, entry.url, [...entry.aliases]),
+    );
+    if (commands.length >= limit) break;
+  }
+  return commands;
+}
+
+function commandsFromBookmarkItems(
+  items: readonly BookmarkItem[],
+  limit: number,
+  typeBookmark: number,
+): PaletteCommand[] {
+  const entries = new Map<string, BookmarkTitlesForUrl>();
+
+  for (const item of items) {
+    if (item.type !== typeBookmark) continue;
+    const urlString = toUrlString(item.url);
+    if (!urlString) continue;
+    addBookmarkTitle(
+      entries,
+      urlString,
+      item.title || "",
+      Number.MAX_SAFE_INTEGER,
+    );
+  }
+  return commandsFromBookmarkEntries(entries, limit);
+}
+
+function collectBookmarkTreeTitles(
+  node: BookmarkTreeNode,
+  entries: Map<string, BookmarkTitlesForUrl>,
+): void {
+  if (entries.size >= MAX_BOOKMARK_READING_CANDIDATES) return;
+
+  if (node.uri) {
+    addBookmarkTitle(
+      entries,
+      node.uri,
+      node.title || "",
+      MAX_BOOKMARK_READING_CANDIDATES,
+    );
+  }
+  for (const child of node.children ?? []) {
+    collectBookmarkTreeTitles(child, entries);
+    if (entries.size >= MAX_BOOKMARK_READING_CANDIDATES) return;
+  }
+}
+
+let bookmarkReadingCandidatesCache: {
+  createdAt: number;
+  commands: PaletteCommand[];
+} | null = null;
+
+async function loadBookmarkReadingCandidates(
+  PlacesUtils: PlacesUtilsModule["PlacesUtils"],
+): Promise<PaletteCommand[]> {
+  const now = Date.now();
+  if (
+    bookmarkReadingCandidatesCache &&
+    now - bookmarkReadingCandidatesCache.createdAt < BOOKMARK_TREE_CACHE_TTL_MS
+  ) {
+    return bookmarkReadingCandidatesCache.commands;
+  }
+  if (typeof PlacesUtils.promiseBookmarksTree !== "function") return [];
+
+  const tree = await PlacesUtils.promiseBookmarksTree(
+    PlacesUtils.bookmarks.rootGuid,
+  );
+  if (!tree) return [];
+
+  const entries = new Map<string, BookmarkTitlesForUrl>();
+  collectBookmarkTreeTitles(tree, entries);
+  const commands = commandsFromBookmarkEntries(
+    entries,
+    MAX_BOOKMARK_READING_CANDIDATES,
+  );
+  bookmarkReadingCandidatesCache = { createdAt: now, commands };
+  return commands;
+}
+
 export async function searchBookmarks(
   query: string,
   limit: number = 10,
 ): Promise<PaletteCommand[]> {
-  console.debug(
-    "[command-palette/bookmark] searchBookmarks called",
-  );
   try {
     const { PlacesUtils } = ChromeUtils.importESModule(
       "resource://gre/modules/PlacesUtils.sys.mjs",
     ) as PlacesUtilsModule;
-
-    console.debug(
-      "[command-palette/bookmark] PlacesUtils.bookmarks available:",
-      !!PlacesUtils.bookmarks,
-    );
-    console.debug(
-      "[command-palette/bookmark] PlacesUtils.bookmarks.search available:",
-      typeof PlacesUtils.bookmarks?.search,
-    );
-    console.debug(
-      "[command-palette/bookmark] TYPE_BOOKMARK value:",
-      PlacesUtils.bookmarks?.TYPE_BOOKMARK,
-    );
 
     // An empty query means "list recent bookmarks" (used by the @b command
     // palette mode when only the "@b " prefix is typed). PlacesUtils.bookmarks
@@ -67,55 +166,40 @@ export async function searchBookmarks(
       // getRecent counts folders/separators toward its limit; over-fetch so
       // the TYPE_BOOKMARK filter below still yields `limit` real bookmarks.
       : await PlacesUtils.bookmarks.getRecent(Math.max(limit * 4, limit + 10));
-    console.debug(
-      "[command-palette/bookmark] Raw results count:",
-      results.length,
-    );
 
     // Use TYPE_BOOKMARK constant if available, otherwise fall back to value 1
     const TYPE_BOOKMARK = PlacesUtils.bookmarks?.TYPE_BOOKMARK ?? 1;
+    const directResults = commandsFromBookmarkItems(
+      results,
+      limit,
+      TYPE_BOOKMARK,
+    );
 
-    const seenUrls = new Set<string>();
-    const commands: PaletteCommand[] = [];
-
-    for (const item of results) {
-      if (item.type !== TYPE_BOOKMARK) {
-        console.debug(
-          "[command-palette/bookmark] Skipping non-bookmark item, type:",
-          item.type,
-        );
-        continue;
-      }
-      const urlString = toUrlString(item.url);
-      if (!urlString) {
-        console.debug(
-          "[command-palette/bookmark] Skipping item with empty url",
-        );
-        continue;
-      }
-      if (seenUrls.has(urlString)) continue;
-      seenUrls.add(urlString);
-
-      const title = item.title || urlString;
-      commands.push({
-        id: `${BOOKMARK_COMMAND_PREFIX}${encodeURIComponent(urlString)}`,
-        label: title,
-        description: urlString,
-        category: "bookmark-suggestions",
-        keywords: [urlString, item.title].filter((k): k is string => !!k),
-        fn: (win) => navigateToUrl(win, urlString),
-      });
-
-      if (commands.length >= limit) break;
+    if (!query.trim() || !containsJapaneseKana(query)) {
+      return directResults;
     }
 
-    console.debug(
-      "[command-palette/bookmark] Final commands count:",
-      commands.length,
-    );
-    return commands;
+    try {
+      // Places cannot look up a kanji bookmark title by its hiragana reading.
+      // Scan the bookmark tree locally and let fuzzySearch use Sudachi readings.
+      const readingCandidates = await loadBookmarkReadingCandidates(
+        PlacesUtils,
+      );
+      return searchReadingAwareCommands(
+        query,
+        directResults,
+        readingCandidates,
+        limit,
+      );
+    } catch (error) {
+      console.error(
+        "[command-palette] Reading-aware bookmark search failed",
+        error,
+      );
+      return directResults;
+    }
   } catch (e) {
-    console.error("[command-palette/bookmark] Bookmark search failed:", e);
+    console.error("[command-palette] Bookmark search failed", e);
     return [];
   }
 }
