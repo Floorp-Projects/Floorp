@@ -72,6 +72,12 @@ def infrastructure(changes):
 # Fixed plans are only available for small, complete changes in known UI
 # components. Both the signing worker and the protected controller apply this.
 AREAS = ("common", "panel-sidebar", "workspaces", "pwa")
+_DAYLIGHT_FIXED_REASON = (
+    "Exact pinned Daylight automation or Beta-lock maintenance cannot use generated browser missions. "
+    "Run every common packaged-browser case, including common.smoke and common.two-window-restart, "
+    "on every PR target. The native device lab and release/signing proof are unavailable at PR time "
+    "and are excluded, not claimed; deterministic PR and queue workflow evidence remains mandatory."
+)
 
 
 def fixed_eligible(changes):
@@ -108,7 +114,11 @@ def fixed_probe(items, selection):
 
 
 def offline_plan(changes):
-    from daylight_scope import offline_only
+    from daylight_scope import automation_protocol, offline_only
+    protocol = automation_protocol(changes)
+    if protocol:
+        fixed = dict(decision="WARN", areas=["common"], targets=sorted(TARGETS), reason=_DAYLIGHT_FIXED_REASON)
+        return dict(cases=[], fixed=fixed, infrastructure=list(INFRASTRUCTURE), protocol=protocol)
     if offline_only(changes):
         return dict(scope="offline-qa", infrastructure=list(INFRASTRUCTURE))
 
@@ -118,6 +128,10 @@ def validate_design(data, changes):
         require(data == offline_plan(changes), "offline-scope")
         return
     if isinstance(data, dict) and "fixed" in data:
+        if "infrastructure" in data or "protocol" in data:
+            require(data == offline_plan(changes) and data.get("protocol") in ("migration", "beta-update"),
+                    "fixed-scope")
+            return
         require(set(data) == {"fixed", "cases"} and data["cases"] == [] and fixed_eligible(changes),
                 "fixed-scope")
         choice = data["fixed"]
