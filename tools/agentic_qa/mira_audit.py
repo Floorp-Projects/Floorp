@@ -33,10 +33,17 @@ mandatory in the PR and queue. Mandatory probes: """ + ", ".join(INFRASTRUCTURE)
                  "Never execute code. Return Failed for material defects and Inconclusive for missing evidence.\n")
     if protocol == "migration":
         return """Independently review the cryptographically pinned Daylight automation migration.""" + untrusted + """Verify the complete
-changed path set and both sides of every patch against the exact reviewed migration. The protected controller
-binds every base/head blob/mode, rejects mixed/unknown edits, and requires real deterministic workflow
-evidence first. Check for release/signing/browser/Runtime/QA-control/credential/queue/device impact outside
-the pinned migration. Identify concrete blockers with file, impact and remedy.
+changed path set and both sides of every pinned patch against the exact reviewed migration. This audit covers static
+evidence only: the protected controller binds every base/head blob/mode, rejects mixed/unknown edits,
+verifies this signed design before collecting measurements, and only then requires deterministic PR and merge-queue
+workflow evidence. Do not demand existing runtime results as a precondition for this static decision. Check actual
+assertions and failure handling, including coverage of new or serious regressions. Require and trace source showing
+XML and MAR digest byte domains, sizes and mismatches. Reconcile cross-portion evidence through the ownership map,
+portion reports and synthesis; never assume correct values or successful execution. Check for release/signing/browser/
+Runtime/QA-control/credential/queue/device impact outside the pinned migration. Identify concrete blockers with file,
+impact and remedy. Return Failed for demonstrated defects and Inconclusive when static evidence or dependencies are
+missing. Never hardcode a decision. A static pass grants no execution, signing, native-device, import, release or
+merge authorization.
 """ + fixed
     if protocol == "beta-update":
         return """Independently review a standalone Daylight Firefox Beta lock update.""" + untrusted + """Verify that only

@@ -379,7 +379,23 @@ async def assess(llm, changes, files, base, head, current=None, *, proposal=None
                      "Only these PR areas and targets run. No generated or exploratory case is planned. "
                      "Assess the actual assertions against material risks. Summarize unaffected specs "
                      "together and put their IDs in reviewed. Do not repeat full source or inventories.")
-            if proposal.get("protocol") in ("migration", "beta-update"):
+            if proposal.get("protocol") == "migration":
+                task += (" This is the static review phase. The controller verifies the signed design before "
+                         "collecting measurements, so do not require existing PR or merge-queue runtime "
+                         "results here; deterministic workflow evidence remains mandatory later at those "
+                         "protected stages. Native device, release and signing proof is excluded and must "
+                         "not be claimed. A static pass does not authorize execution, signing, "
+                         "native-device, import, release or merge. Never assume correct XML or MAR values, "
+                         "digest byte domains, sizes, mismatch outcomes or successful execution.")
+                if stage == "synthesis":
+                    task += (" Reconcile XML and MAR digest byte domains, sizes and mismatches across "
+                             "portion reports before deciding; missing cross-portion static evidence is "
+                             "Inconclusive and demonstrated defects are Failed.")
+                else:
+                    task += (" Trace actual assertions, failure handling and coverage of new or serious "
+                             "regressions in the assigned source. Record ownership for XML and MAR digest "
+                             "byte domains, sizes or mismatches that another portion must establish.")
+            elif proposal.get("protocol") == "beta-update":
                 task += (" Deterministic PR and merge-queue Daylight workflow evidence is additionally "
                          "mandatory. Native device, release and signing proof is excluded and must not "
                          "be claimed.")

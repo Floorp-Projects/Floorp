@@ -792,6 +792,41 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(schema.offline_plan(old))
         self.assertFalse(day.automation_tree_valid("migration", old, base, head))
 
+    def test_migration_static_policy_separates_static_and_execution_phases(self):
+        rows = automation_rows()
+        policy = audit.policy_for(rows)
+        compact = " ".join(policy.split())
+        for required in (
+            "both sides of every pinned patch",
+            "This audit covers static evidence only",
+            "verifies this signed design before collecting measurements",
+            "only then requires deterministic PR and merge-queue workflow evidence",
+            "Do not demand existing runtime results as a precondition for this static decision",
+            "actual assertions and failure handling",
+            "coverage of new or serious regressions",
+            "XML and MAR digest byte domains, sizes and mismatches",
+            "ownership map, portion reports and synthesis",
+            "never assume correct values or successful execution",
+            "Failed for demonstrated defects",
+            "Inconclusive when static evidence or dependencies are missing",
+            "Never hardcode a decision",
+            "grants no execution, signing, native-device, import, release or merge authorization",
+            "Deterministic Python, shell and host-tool evidence is mandatory in the PR and queue",
+        ):
+            self.assertIn(required, compact)
+        self.assertNotIn("evidence first", compact)
+        self.assertIn(hashlib.sha256(policy.encode()).hexdigest(),
+                      audit.header(9, BASE, HEAD, rows, "Passed"))
+
+        def digest(changes):
+            return hashlib.sha256(audit.policy_for(changes).encode()).hexdigest()
+        offline = [dict(CHANGE, filename="tools/agentic_qa/controller.py")]
+        self.assertEqual(digest([beta_row()]),
+                         "49fafa7d28d5180c56c0d330e89179523f76f580bc957df1ea30fc3198a76101")
+        self.assertEqual(digest(offline),
+                         "709990ffe739c781fdba9ded88b8af38e47c62d121f6c9d04629150fe76904f7")
+        self.assertEqual(digest([CHANGE]), hashlib.sha256(audit.POLICY.encode()).hexdigest())
+
     def real_no_newline_fixture_row(self):
         path = ".github/daylight/fixtures/daylight-update-feed.json"
         return next(row for row in automation_rows() if row["filename"] == path)
@@ -987,6 +1022,77 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertIn("never claim native, release or signing proof", system)
         self.assertIn("must not be claimed", system)
         self.assertNotIn("confirm no shipping or device impact", system)
+
+    async def test_migration_portion_and_synthesis_prompts_keep_runtime_evidence_downstream(self):
+        rows = automation_rows()
+        files = {
+            "_qa/cases.yaml": "matrix",
+            "xml-evidence.md": "x" * 90000,
+            "mar-evidence.md": "y" * 90000,
+        }
+        prompts = {}
+
+        async def answer(messages, _tools):
+            data = json.loads(messages[1]["content"])
+            if "manifest" in data:
+                stage = "synthesis"
+                reviewed = [str(portion["portion"]) for portion in data["manifest"]]
+                first = data["manifest"][0]["assigned"][0]["path"]
+            else:
+                stage = f"portion-{data['portion']}"
+                reviewed = [entry["id"] for entry in data["assigned"]]
+                first = data["assigned"][0]["path"]
+            prompts[stage] = messages[0]["content"]
+            return json.dumps(dict(
+                verdict="Passed",
+                report=Path(first).name + ": static XML and MAR evidence traced",
+                reviewed=reviewed))
+
+        llm = AsyncMock()
+        llm.complete_with_tools.side_effect = answer
+        verdict, _ = await worker.assess(llm, rows, files, BASE, HEAD,
+                                         proposal=schema.offline_plan(rows))
+        self.assertEqual(verdict, "Passed")
+        portions = sorted(stage for stage in prompts if stage.startswith("portion-"))
+        self.assertGreaterEqual(len(portions), 2)
+        self.assertIn("synthesis", prompts)
+        for stage in portions:
+            prompt = prompts[stage]
+            self.assertTrue(prompt.startswith(audit.policy_for(rows) + "\n"), stage)
+            for required in (
+                "This is the static review phase",
+                "verifies the signed design before collecting measurements",
+                "do not require existing PR or merge-queue runtime results here",
+                "deterministic workflow evidence remains mandatory later",
+                "Record ownership for XML and MAR digest byte domains, sizes or mismatches",
+                "A static pass does not authorize execution, signing, native-device, import, release or merge",
+            ):
+                self.assertIn(required, prompt, stage)
+            self.assertNotIn("evidence first", prompt, stage)
+        synthesis = prompts["synthesis"]
+        self.assertTrue(synthesis.startswith(audit.policy_for(rows) + "\n"))
+        for required in (
+            "Reconcile XML and MAR digest byte domains, sizes and mismatches across portion reports",
+            "missing cross-portion static evidence is Inconclusive",
+            "demonstrated defects are Failed",
+            "A static pass does not authorize execution, signing, native-device, import, release or merge",
+        ):
+            self.assertIn(required, synthesis)
+        self.assertNotIn("evidence first", synthesis)
+
+    async def test_beta_prompt_preserves_existing_downstream_wording(self):
+        rows = [beta_row()]
+        llm = AsyncMock()
+        llm.complete_with_tools.return_value = json.dumps(dict(
+            verdict="Passed", report="beta.json: pinned deterministic automation reviewed",
+            reviewed=[f"1.{index}" for index in range(1, len(rows) + 1)]))
+        verdict, _ = await worker.assess(llm, rows, {"_qa/cases.yaml": "matrix"}, BASE, HEAD,
+                                         proposal=schema.offline_plan(rows))
+        self.assertEqual(verdict, "Passed")
+        system = llm.complete_with_tools.call_args.args[0][0]["content"]
+        self.assertIn("Deterministic PR and merge-queue Daylight workflow evidence is additionally mandatory",
+                      system)
+        self.assertNotIn("This is the static review phase", system)
 
     async def test_migration_companion_source_is_separate_and_pinned(self):
         candidate = "tools/src/experimental_candidate.ts"
