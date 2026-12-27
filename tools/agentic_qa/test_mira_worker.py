@@ -988,13 +988,102 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertIn("must not be claimed", system)
         self.assertNotIn("confirm no shipping or device impact", system)
 
+    async def test_migration_companion_source_is_separate_and_pinned(self):
+        candidate = "tools/src/experimental_candidate.ts"
+        rows = automation_rows()
+        original = json.loads(json.dumps(rows))
+        smoke = "tools/agentic_qa/packaged-smoke.md"
+        restart = "tools/agentic_qa/packaged-restart.md"
+        contents = {
+            smoke: "common.smoke\nstartup / ready\n",
+            restart: "common.two-window-restart\ncriterion\n",
+            candidate: "complete candidate source\n",
+        }
+        matrix = "automation: browser\n" + "".join("  spec: " + path + "\n" for path in (smoke, restart))
+        calls = []
+
+        async def blob(_get, _head, path, expected=None):
+            calls.append((path, expected))
+            return HEAD, contents.get(path, "assertion\n")[:-1].split("\n")
+
+        with patch.object(worker, "text_blob", AsyncMock(side_effect=blob)):
+            files = await worker.offline_sources(None, rows, {"_qa/cases.yaml": matrix}, HEAD)
+            beta_files = await worker.offline_sources(None, [beta_row()], {"_qa/cases.yaml": matrix}, HEAD)
+            ordinary = dict(CHANGE, filename="tools/agentic_qa/controller.py")
+            ordinary_files = await worker.offline_sources(None, [ordinary], {"_qa/cases.yaml": matrix}, HEAD)
+        self.assertEqual(rows, original)
+        self.assertEqual(files[candidate], contents[candidate])
+        self.assertIn((candidate, day._DAYLIGHT_AUTOMATION[candidate][4]), calls)
+        self.assertNotIn(candidate, beta_files)
+        self.assertNotIn(candidate, ordinary_files)
+
+    async def test_migration_companion_wrong_head_blob_fails_before_content_read(self):
+        candidate = "tools/src/experimental_candidate.ts"
+        rows = automation_rows()
+        smoke = "tools/agentic_qa/packaged-smoke.md"
+        restart = "tools/agentic_qa/packaged-restart.md"
+        matrix = "automation: browser\n" + "".join("  spec: " + path + "\n" for path in (smoke, restart))
+        tree = "e" * 40
+        responses = {
+            "git/commits/" + HEAD: dict(sha=HEAD, tree=dict(sha=tree)),
+        }
+        nodes = []
+
+        def put(path, text):
+            raw = text.encode()
+            sha = hashlib.sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest()
+            nodes.append(dict(path=path, type="blob", mode="100644", sha=sha, size=len(raw)))
+            responses["git/blobs/" + sha] = dict(
+                sha=sha, size=len(raw), encoding="base64", content=base64.b64encode(raw).decode())
+            return sha
+
+        put("tools/agentic_qa/infra_checks.py", "assertion\n")
+        put(restart, "common.two-window-restart\ncriterion\n")
+        put(smoke, "common.smoke\nstartup / ready\n")
+        wrong = put(candidate, "candidate source at the wrong blob\n")
+        self.assertNotEqual(wrong, day._DAYLIGHT_AUTOMATION[candidate][4])
+        responses[f"git/trees/{tree}?recursive=1"] = dict(sha=tree, truncated=False, tree=nodes)
+        get = AsyncMock(side_effect=responses.__getitem__)
+        with self.assertRaisesRegex(worker.AuditError, "unsupported-blob"):
+            await worker.offline_sources(get, rows, {"_qa/cases.yaml": matrix}, HEAD)
+        self.assertNotIn("git/blobs/" + wrong, [call.args[0] for call in get.await_args_list])
+
+    async def test_migration_companion_source_and_patch_have_distinct_assignments(self):
+        candidate = "tools/src/experimental_candidate.ts"
+        rows = automation_rows()
+        files = {"_qa/cases.yaml": "matrix", candidate: "complete candidate source\n"}
+        llm = AsyncMock()
+        seen = []
+
+        async def answer(messages, _tools):
+            data = json.loads(messages[1]["content"])
+            seen.append(data)
+            if "manifest" in data:
+                reviewed = [str(portion["portion"]) for portion in data["manifest"]]
+            else:
+                reviewed = [entry["id"] for entry in data["assigned"]]
+            return json.dumps(dict(
+                verdict="Passed", report=candidate + ": complete input evidence", reviewed=reviewed))
+
+        llm.complete_with_tools.side_effect = answer
+        verdict, _ = await worker.assess(llm, rows, files, BASE, HEAD, proposal=schema.offline_plan(rows))
+        self.assertEqual(verdict, "Passed")
+        portion = next(data for data in seen if "inputs" in data)
+        same = [item for item in portion["inputs"]
+                if item.get("file") == candidate or item.get("filename") == candidate]
+        self.assertEqual(len(same), 2)
+        self.assertEqual(sum("file" in item for item in same), 1)
+        self.assertEqual(sum("filename" in item for item in same), 1)
+        entries = [entry for entry in portion["assigned"] if entry["path"] == candidate]
+        self.assertEqual(sorted(entry["kind"] for entry in entries), ["patch", "spec"])
+
     async def test_signed_daylight_automation_scope_uses_honest_automation_marker(self):
         beta = beta_row()
         smoke = "tools/agentic_qa/packaged-smoke.md"
         restart = "tools/agentic_qa/packaged-restart.md"
         specs = {smoke: "common.smoke\nstartup / ready\n", restart: "common.two-window-restart\ncriterion\n"}
         matrix = "automation: browser\n" + "".join("  spec: " + path + "\n" for path in specs)
-        blob = lambda _get, _head, path: (HEAD, specs.get(path, "assertion\n")[:-1].split("\n"))
+        blob = lambda _get, _head, path, expected=None: (HEAD, specs.get(path, "assertion\n")[:-1].split("\n"))
         model = self.model.complete_with_tools
         for rows, protocol in ((automation_rows(), "migration"), ([beta], "beta-update")):
             self.rows.clear()
@@ -1004,7 +1093,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             model.reset_mock()
             model.return_value = json.dumps(dict(
                 verdict="Passed", report="beta.json packaged-smoke.md: deterministic evidence",
-                reviewed=[f"1.{i}" for i in range(1, len(rows) + 4)]))
+                reviewed=[f"1.{i}" for i in range(1, len(rows) + (5 if protocol == "migration" else 4))]))
             with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": matrix})), \
                     patch("design.generate", side_effect=AssertionError("unexpected generation")), \
                     patch.object(worker, "text_blob", AsyncMock(side_effect=blob)), \
