@@ -85,6 +85,20 @@ floorp.panelSidebar.config while changing only its overlay boolean. panel_float_
 and panel_float_off click the fixed float control once from the opposite state;
 they measure the resulting mode and require a changed nonempty label rather than
 hardcoding a locale.
+oneliner_on and oneliner_off preserve floorp.design.configs while changing only
+uiCustomization.chromeExtras.tabbarOneLiner, then wait for the generated sheet and
+nav/tab row transition. inspect_oneliner_layout measures the fixed nav, tab-strip
+and urlbar rectangles for row state, geometric overlap, visibility and usable width.
+close_hover_on and close_hover_off preserve floorp.design.configs while changing
+only uiCustomization.chromeExtras.clippedTabCloseButtonOnHover. close_hover_probe
+uses InspectorUtils' fixed :hover lock on the first eligible unpinned background
+tab and close_hover_clear removes that lock. inspect_close_hover measures the
+setting, generated rule, horizontal/non-multirow eligibility, target presence,
+restored display, hidden/shown visibility and opacity, button containment and unchanged tab geometry.
+Use ordinary vertical or multirow operations before the inspection for exclusion
+states. inspect_scrollbar_nodrag uses InspectorUtils only to verify that exactly
+one fixed data-URI agent sheet is registered with a bare scrollbar rule whose
+-moz-window-dragging value is important no-drag.
 rounded_page_on and rounded_page_off preserve floorp.design.configs while changing
 only uiCustomization.display.deleteBrowserBorder. split_view_fixture uses the fixed
 browser API to split the first two existing tabs after tab creation. Use it before

@@ -67,6 +67,39 @@ byte. Changes to the runner require a separate migration. It rechecks before pub
 latest signed review and measurements again. A missing observation blocks
 this route. No browser or device pass is inferred from these measurements.
 
+### Pinned Daylight automation evidence in a normal PR pass
+
+Only the exact reviewed 33-file release-automation migration pinned in `_DAYLIGHT_AUTOMATION`, or one
+complete standalone `.github/daylight/beta.json` modification, qualifies; no `daylight-tests` verdict
+or plain-verdict bypass exists. Both use sealed `mode="pr"` product QA plus mandatory proof. Mixed,
+unknown, renamed, deleted, duplicate, truncated, incomplete or non-regular-file changes are ineligible;
+pins never approve code. Limits: 256 KiB migration, 8 KiB/80 lines Beta lock.
+
+Mira must sign the exact fixed design for the full comparison: `common.smoke` startup/navigate/tabs and
+`common.two-window-restart`, all required observations/images, on `linux-x64`, `windows-x64` and
+`macos-arm64`. Generated missions are unsupported. Only the seven presently reviewed keys frozen in
+`AUTOMATION_DEVICE_EXCLUSIONS` are excluded because the native device lab is unavailable; future, missing
+or replaced device cases fail closed. Never report this as native, release or signing proof. Receipt reuse
+requires exact fixed design, protocol, comparison and description.
+
+The controller binds migration paths to exact base/head blobs and regular-file modes. A Beta lock must be
+one regular-file blob transition with the pinned verification workflow unchanged on both sides. Candidate
+content is never executed. The 18 probes and byte-identical runner apply. Pins come from Git objects
+`6bbe0046f654465207e52dabd9950d92a017618c` and `22ccf972dcbcaf1c5098d7238b01d35831c15fe6`. If the
+implementation head moves, regenerate them with `python3 tools/agentic_qa/daylight_scope.py
+print-automation-pins <base> <head>` in the same reviewed edit. The nested no-newline fixture is the sole
+exact patch-syntax exception enforced by the pin tests.
+
+Deterministic proof requires genuine `pull_request` proof and independent `merge_group` proof with exact
+repository, SHA, branch, association and attempt; successful `check`/`beta-review` jobs; and the protected
+smoke job's successful `Run host tool tests` step. `workflow_dispatch` is not `pull_request` evidence.
+Before the queue verdict and after its wait, recollect the signed review, infrastructure measurement and PR
+proof; compare the original merge-group proof once without waiting and validate the current integration run
+inventory. Missing, partial, skipped, failed, stale, mixed, replaced or ambiguous evidence fails closed.
+
+Residual gaps: this pass does not approve Daylight for release, prove signing, native-device behavior or
+update correctness beyond the tests that ran, or add the separately tracked missing feature case. Human,
+implementation-PR, release and remaining maintainer review stay mandatory.
 
 Each new PR head starts a fresh comparison. The design service proposes tests
 for the change, Mira challenges the plan, and packaged Floorp runs both the
@@ -279,6 +312,24 @@ Stable retains its [execution role](../../.agents/skills/floorp-qa-run/SKILL.md)
   only its overlay boolean. `panel_float_on` and `panel_float_off` click the
   fixed float control once from the opposite state and require both the mode
   transition and a changed nonempty label; they do not hardcode a locale.
+  `oneliner_on` and `oneliner_off` preserve the design configuration while
+  changing only `uiCustomization.chromeExtras.tabbarOneLiner`, then wait for
+  the generated sheet and nav/tab row transition. `inspect_oneliner_layout`
+  requires the generated `--uc-oneliner-toolbar-reserve` declaration and its
+  use, then reads fixed nav, tab-strip and urlbar rectangles for row state,
+  geometric overlap, visibility (including opacity) and usable width.
+  `close_hover_on` and `close_hover_off` preserve the design configuration
+  while changing only
+  `uiCustomization.chromeExtras.clippedTabCloseButtonOnHover`.
+  `close_hover_probe` applies the fixed inspector `:hover` lock to the first
+  eligible unpinned background tab after releasing any earlier probe lock, and
+  `close_hover_clear` removes it. `inspect_close_hover` reads the setting,
+  generated rule, eligibility, close-button display/visibility/opacity,
+  containment and unchanged full tab geometry; stability is null rather than
+  true before any probe or after the probed tab disappears. Ordinary
+  vertical and multirow operations can express the exclusion states.
+  `inspect_scrollbar_nodrag` verifies exactly one fixed data-URI agent sheet
+  with a bare `scrollbar` rule and important `-moz-window-dragging: no-drag`.
   `rounded_page_on` and `rounded_page_off` preserve the design configuration
   while changing only `uiCustomization.display.deleteBrowserBorder`.
   `split_view_fixture` uses the fixed browser split-view API on the first two
