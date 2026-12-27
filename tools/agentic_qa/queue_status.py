@@ -151,6 +151,21 @@ def fresh_daylight(record, proof, automation):
     return current
 
 
+def current_integration(source, base, number):
+    endpoint = f"actions/workflows/{CI.split('/')[-1]}/runs?event=merge_group&head_sha={source['head_sha']}&per_page=100"
+    listing = github_api(endpoint)
+    rows = listing.get("workflow_runs")
+    total = listing.get("total_count")
+    require(type(rows) is list and positive(total) and total == len(rows) == 1,
+            "Incomplete integration inventory")
+    row = rows[0]
+    require(type(row) is dict and row.get("id") == source["id"]
+            and row.get("run_attempt") == source["run_attempt"]
+            and row.get("head_sha") == source["head_sha"]
+            and row.get("conclusion") == "success" and candidate(row, base) == number,
+            "Superseded integration")
+
+
 def validate_daylight(identity, record, proof, automation, queue_source):
     import controller
     require(type(automation) is dict and automation.get("schema") == 1
@@ -174,6 +189,7 @@ def validate_daylight(identity, record, proof, automation, queue_source):
         *args, pr, integration, event="merge_group", queue_sha=queue_source["head_sha"],
         queue_branch=queue_source["head_branch"], wait=False)) == canonical(queued),
         "Superseded merge-group Daylight test evidence")
+    current_integration(queue_source, identity["base"], identity["pr"])
 
 
 def evidence(identity, mode, status_id, run, attempt, root, queue_source):

@@ -391,7 +391,7 @@ class Controller(unittest.TestCase):
             self.pr.sources[f"contents/.github/workflows/colocated_runner_test.yml?ref={ref}"] = trusted
         return run, responses
 
-    def automation_evidence(self, responses, wait=False, clock=None, delay=0, **kwargs):
+    def automation_evidence(self, responses, wait=False, clock=None, delay=0, artifact=77, **kwargs):
         def get(endpoint, **_options):
             if clock:
                 clock[0] += delay
@@ -400,7 +400,7 @@ class Controller(unittest.TestCase):
             return self.get(endpoint)
         with self.daylight_api(get):
             return ci.collect_daylight_tests(9, MAIN, HEAD, self.pr.pr,
-                                             self.host(artifact=77), wait=wait, **kwargs)
+                                             self.host(artifact=artifact), wait=wait, **kwargs)
 
     def test_daylight_test_evidence_waits_only_for_the_same_current_pending_run(self):
         queue = "d" * 40
@@ -527,21 +527,14 @@ class Controller(unittest.TestCase):
         branch = "gh-readonly-queue/main/pr-9-" + MAIN
         run, responses = self.automation_evidence_fixture(event="merge_group", sha=queue)
         run.update(head_branch=branch, head_repository=dict(id=1, full_name=ci.pr_build.REPOSITORY), pull_requests=[])
-        def get(path, **_options):
-            if path in responses:
-                return responses[path]
-            return self.get(path)
         def collect():
-            return ci.collect_daylight_tests(9, MAIN, HEAD, self.pr.pr, self.host(artifact=0),
-                                             event="merge_group", queue_sha=queue, queue_branch=branch)
-        with self.daylight_api(get):
-            evidence = collect()
+            return self.automation_evidence(responses, artifact=0, event="merge_group", queue_sha=queue, queue_branch=branch)
+        evidence = collect()
         self.assertEqual(evidence["event"], "merge_group")
         self.assertEqual(evidence["host"], self.host(job=301, step=7))
         for edit in (dict(head_branch="gh-readonly-queue/main/pr-8-" + MAIN),
                      dict(event="workflow_dispatch"), dict(event="pull_request")):
-            with self.subTest(edit=edit), patch.dict(run, edit), \
-                    self.daylight_api(get), self.assertRaises(ValueError):
+            with self.subTest(edit=edit), patch.dict(run, edit), self.assertRaises(ValueError):
                 collect()
 
     def daylight_fixtures(self, rows, base_nodes, head_nodes, marker):
@@ -662,15 +655,9 @@ class Controller(unittest.TestCase):
         self.ask.assert_not_called()
 
     def test_daylight_beta_update_uses_the_same_product_evidence_contract(self):
-        beta = ".github/daylight/beta.json"
-        row = dict(filename=beta, status="modified", additions=5, deletions=5,
-                   patch="@@ -1,5 +1,5 @@\n-old\n+new\n-old2\n+new2\n-old3\n+new3\n-old4\n+new4\n-old5\n+new5")
-        workflow = self.WORKFLOW
-        _status, _base_mode, _base_blob, mode, blob = ci.daylight_scope._DAYLIGHT_AUTOMATION[workflow]
-        base_nodes = [dict(path=beta, mode="100644", type="blob", sha="1" * 40),
-                      dict(path=workflow, mode=mode, type="blob", sha=blob)]
-        head_nodes = [dict(path=beta, mode="100644", type="blob", sha="2" * 40),
-                      dict(path=workflow, mode=mode, type="blob", sha=blob)]
+        from test_mira_worker import beta_nodes, beta_row
+        row = beta_row()
+        base_nodes, head_nodes = beta_nodes()
         signed, proof, automation = self.daylight_fixtures([row], base_nodes, head_nodes, ["AUTOMATION"])
         with self.daylight_mocks(signed, proof, automation) as tests:
             plan = self.assert_daylight_product_plan(self.pr_input(), signed, proof, automation, tests)

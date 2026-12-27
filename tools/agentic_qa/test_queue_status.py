@@ -137,8 +137,8 @@ class QueueContract(unittest.TestCase):
             from test_mira_worker import automation_rows
             rows = automation_rows()
         else:
-            rows = [dict(filename=".github/daylight/beta.json", status="modified", additions=5, deletions=5,
-                         patch="@@ -1,5 +1,5 @@\n-old\n+new\n-old2\n+new2\n-old3\n+new3\n-old4\n+new4\n-old5\n+new5")]
+            from test_mira_worker import beta_row
+            rows = [beta_row()]
         design = design_schema.offline_plan(rows)
         items = [dict(TRACKED[key]) for key in ("common.smoke", "common.two-window-restart")]
         fixed = design["fixed"]
@@ -187,6 +187,11 @@ class QueueContract(unittest.TestCase):
         proof, automation = self.use_daylight_plan("migration")
         queued = dict(automation, event="merge_group", run=789,
                       host=dict(run=77, attempt=1, tree=TREE, job=301, step=7))
+        integration = dict(self.source)
+        page = dict(total_count=1, workflow_runs=[integration])
+        endpoint = f"actions/workflows/colocated_runner_test.yml/runs?event=merge_group&head_sha={QUEUE}&per_page=100"
+        api = self.api.side_effect
+        self.api.side_effect = lambda path: page if path == endpoint else api(path)
         def stream(final=queued):
             return [automation, queued, automation, final]
         with patch("queue_status.current_review") as review, \
@@ -195,17 +200,35 @@ class QueueContract(unittest.TestCase):
             self.run_event()
             self.assertIn("state=success", self.posts[-1])
             self.assertEqual(tests.call_count, 4)
-            self.assertEqual(tests.call_args_list[0].args[:3], (123, BASE, HEAD))
-            self.assertEqual(tests.call_args_list[0].args[4], proof)
-            self.assertEqual(tests.call_args_list[0].kwargs, {})
-            self.assertEqual(tests.call_args_list[1].args[4], dict(run=77, attempt=1, tree=TREE))
-            self.assertEqual(tests.call_args_list[1].kwargs,
-                             dict(event="merge_group", queue_sha=QUEUE, wait=True,
-                                  queue_branch="gh-readonly-queue/main/pr-123-" + BASE))
-            self.assertEqual(tests.call_args_list[2].kwargs, {})
-            self.assertEqual(tests.call_args_list[3].kwargs,
-                             {**tests.call_args_list[1].kwargs, "wait": False})
+            calls = tests.call_args_list
+            self.assertEqual(calls[0].args[:3], (123, BASE, HEAD))
+            self.assertEqual(calls[0].args[4], proof)
+            self.assertEqual(calls[0].kwargs, {})
+            self.assertEqual(calls[1].args[4], dict(run=77, attempt=1, tree=TREE))
+            self.assertEqual(calls[1].kwargs, dict(event="merge_group", queue_sha=QUEUE, wait=True,
+                                                   queue_branch="gh-readonly-queue/main/pr-123-" + BASE))
+            self.assertEqual(calls[2].kwargs, {})
+            self.assertEqual(calls[3].kwargs, {**calls[1].kwargs, "wait": False})
             infra.assert_called_with(123, BASE, HEAD)
+            edits = (
+                dict(run_attempt=2), dict(run_attempt=2, status="in_progress", conclusion=None),
+                dict(status="in_progress", conclusion=None),
+                dict(id=78), dict(conclusion="failure"), dict(event="pull_request"), dict(path="other"),
+                dict(head_sha=BASE), dict(head_branch="gh-readonly-queue/main/pr-122-" + BASE),
+                dict(head_branch="gh-readonly-queue/main/pr-123-" + HEAD),
+                dict(repository=dict(id=30, full_name="other/repo")),
+                dict(head_repository=dict(id=31, full_name=q.REPOSITORY)),
+            )
+            for edit in edits:
+                with self.subTest(protocol="migration", edit=edit), patch.dict(integration, edit):
+                    tests.side_effect = stream()
+                    self.blocked()
+            replacement = [integration, dict(integration, id=78)]
+            for total, rows in ((0, []), (2, page["workflow_runs"]), (2, replacement)):
+                tests.side_effect = stream()
+                with self.subTest(inventory=(total, len(rows))), patch.dict(
+                        page, total_count=total, workflow_runs=rows):
+                    self.blocked()
             tests.side_effect = [dict(automation, run=457), queued]
             self.blocked()
             tests.side_effect = [automation, ValueError("missing queue evidence")]
@@ -251,11 +274,16 @@ class QueueContract(unittest.TestCase):
             self.use_daylight_plan("beta-update")
             tests.side_effect = stream()
             self.run_event()
+            with self.subTest(protocol="beta-update", integration="rerun"), patch.dict(integration,
+                    dict(run_attempt=2, status="in_progress", conclusion=None)):
+                tests.side_effect = stream()
+                self.blocked()
             review.side_effect = ValueError("superseded")
             self.blocked()
             review.side_effect = None
             infra.return_value = dict(proof, attempt=2)
             self.blocked()
+            self.sleep.assert_not_called()
 
     def test_machine_review_recheck_revalidates_automation_tree_pins(self):
         import mira_audit

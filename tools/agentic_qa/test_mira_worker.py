@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import daylight_scope as day
+import design_schema as schema
 import mira_audit as audit
 import mira_worker as worker
 
@@ -47,30 +49,39 @@ l|dd&wQRWPzxuv(RB`lae$O7Z;e
 
 
 def automation_rows():
-    import daylight_scope as day
     rows = []
-    for path, (status, _base_mode, _base, _head_mode, _head) in day._DAYLIGHT_AUTOMATION.items():
+    for path, (status, *_pins) in day._DAYLIGHT_AUTOMATION.items():
+        row = dict(filename=path, status=status, additions=1, deletions=0, patch="@@ -0,0 +1 @@\n+new")
+        if status != "added":
+            row.update(deletions=1, patch="@@ -1 +1 @@\n-old\n+new")
         if path == ".github/daylight/fixtures/daylight-update-feed.json":
-            rows.append(dict(filename=path, status="added", additions=1, deletions=0, changes=1,
-                             sha="0beb8f60c034dab42a83f35c722eafd129810ebe",
-                             patch=actual_no_newline_fixture_patch()))
-        elif status == "added":
-            rows.append(dict(filename=path, status="added", additions=1, deletions=0,
-                             patch="@@ -0,0 +1 @@\n+new"))
-        else:
-            rows.append(dict(filename=path, status="modified", additions=1, deletions=1,
-                             patch="@@ -1 +1 @@\n-old\n+new"))
+            row.update(changes=1, sha="0beb8f60c034dab42a83f35c722eafd129810ebe",
+                       patch=actual_no_newline_fixture_patch())
+        rows.append(row)
     return rows
 
 
 def automation_trees():
-    import daylight_scope as day
     base, head = dict(tree=[], truncated=False), dict(tree=[], truncated=False)
     for path, (_status, base_mode, base_blob, head_mode, head_blob) in day._DAYLIGHT_AUTOMATION.items():
         if base_blob:
             base["tree"].append(dict(path=path, mode=base_mode, type="blob", sha=base_blob))
         head["tree"].append(dict(path=path, mode=head_mode, type="blob", sha=head_blob))
     return base, head
+
+
+def beta_row():
+    return dict(filename=".github/daylight/beta.json", status="modified", additions=5, deletions=5,
+                patch="@@ -1,5 +1,5 @@\n-old\n+new\n-old2\n+new2\n-old3\n+new3\n-old4\n+new4\n-old5\n+new5")
+
+
+def beta_nodes():
+    workflow = ".github/workflows/daylight-os-tests.yml"
+    _status, _base_mode, _base_blob, mode, blob = day._DAYLIGHT_AUTOMATION[workflow]
+    pinned = dict(path=workflow, mode=mode, type="blob", sha=blob)
+    base = dict(path=".github/daylight/beta.json", mode="100644", type="blob", sha="1" * 40)
+    head = dict(base, sha="2" * 40)
+    return [base, pinned], [head, dict(pinned)]
 
 
 class DesignFailureTest(unittest.TestCase):
@@ -726,18 +737,12 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(schema.offline_plan([rows[0], rows[1], rows[1]]))
 
     def test_daylight_automation_pin_inventory_is_closed_and_regular(self):
-        import hashlib
-        import json
-        import daylight_scope as day
         self.assertEqual(len(day._DAYLIGHT_AUTOMATION), 33)
         encoded = json.dumps(day._DAYLIGHT_AUTOMATION, sort_keys=True, separators=(",", ":")).encode()
         self.assertEqual(hashlib.sha256(encoded).hexdigest(),
                          "5467b2f87bc1bc98649aa05bba8f6f4eccc368347c2f570ddd75d1f234b86fbb")
-        import re
         readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
-        count = re.search(r"(\d+)-file release-automation migration", readme)
-        self.assertTrue(count)
-        self.assertEqual(int(count.group(1)), len(day._DAYLIGHT_AUTOMATION))
+        self.assertRegex(readme, rf"(?<!\d){len(day._DAYLIGHT_AUTOMATION)}-file release-automation migration")
         self.assertNotIn("tools/agentic_qa/test_daylight_scope.py", day._DAYLIGHT_AUTOMATION)
         for path, (status, base_mode, base_blob, head_mode, head_blob) in day._DAYLIGHT_AUTOMATION.items():
             self.assertNotIn("/_qa/", path)
@@ -755,8 +760,6 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(base_blob, "0" * 40)
 
     def test_daylight_automation_protocol_requires_exact_complete_migration(self):
-        import daylight_scope as day
-        import design_schema as schema
         rows = automation_rows()
         plan = schema.offline_plan(rows[::-1])
         self.assertEqual((plan["protocol"], plan["cases"], plan["fixed"]["areas"]), ("migration", [], ["common"]))
@@ -790,17 +793,12 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(day.automation_tree_valid("migration", old, base, head))
 
     def real_no_newline_fixture_row(self):
-        return dict(filename=".github/daylight/fixtures/daylight-update-feed.json",
-                    status="added", additions=1, deletions=0, changes=1,
-                    sha="0beb8f60c034dab42a83f35c722eafd129810ebe",
-                    patch=actual_no_newline_fixture_patch())
+        path = ".github/daylight/fixtures/daylight-update-feed.json"
+        return next(row for row in automation_rows() if row["filename"] == path)
 
     def test_real_no_newline_fixture_patch_is_bound_to_the_exact_pinned_blob(self):
-        import daylight_scope as day
-        import design_schema as schema
         fixture = self.real_no_newline_fixture_row()
-        rows = [fixture if row["filename"] == fixture["filename"] else row
-                for row in automation_rows()]
+        rows = automation_rows()
         self.assertEqual(len(fixture["patch"]), 4851)
         self.assertTrue(fixture["patch"].endswith("\n\\ No newline at end of file"))
         self.assertFalse(day._complete(fixture, scan=False, product=True))
@@ -852,7 +850,6 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         get.assert_not_called()
 
     def test_daylight_automation_tree_pins_reject_substitution_and_bad_modes(self):
-        import daylight_scope as day
         rows = automation_rows()
         base, head = automation_trees()
         path = ".github/workflows/daylight-os-tests.yml"
@@ -880,20 +877,12 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(day.automation_tree_valid("migration", rows, current_base, current_head))
 
     def test_standalone_beta_lock_requires_pinned_verification_workflow(self):
-        import daylight_scope as day
-        import design_schema as schema
-        beta = ".github/daylight/beta.json"
-        row = dict(filename=beta, status="modified", additions=5, deletions=5,
-                   patch="@@ -1,5 +1,5 @@\n-old\n+new\n-old2\n+new2\n-old3\n+new3\n-old4\n+new4\n-old5\n+new5")
+        row = beta_row()
         plan = schema.offline_plan([row])
         self.assertEqual((plan["protocol"], plan["cases"], plan["fixed"]["areas"]), ("beta-update", [], ["common"]))
         self.assertEqual(set(plan["fixed"]["targets"]), schema.TARGETS)
-        workflow = ".github/workflows/daylight-os-tests.yml"
-        _status, _base_mode, _base_blob, mode, blob = day._DAYLIGHT_AUTOMATION[workflow]
-        base = dict(truncated=False, tree=[dict(path=beta, mode="100644", type="blob", sha="1" * 40),
-                                           dict(path=workflow, mode=mode, type="blob", sha=blob)])
-        head = dict(truncated=False, tree=[dict(path=beta, mode="100644", type="blob", sha="2" * 40),
-                                           dict(path=workflow, mode=mode, type="blob", sha=blob)])
+        base_nodes, head_nodes = beta_nodes()
+        base, head = dict(truncated=False, tree=base_nodes), dict(truncated=False, tree=head_nodes)
         self.assertTrue(day.automation_tree_valid("beta-update", [row], base, head))
         self.assertIsNone(schema.offline_plan([dict(row, patch=None)]))
         self.assertEqual(audit.policy_for([dict(row, patch=None)]), audit.policy_for([row]))
@@ -913,7 +902,6 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
 
     def test_automation_pin_literal_uses_exact_git_objects_and_rejects_drift(self):
         import ast
-        import daylight_scope as day
         base, head = "c" * 40, "d" * 40
         raw = "".join(
             ":{} {} {} {} {}\t{}\n".format(
@@ -921,14 +909,17 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 base_blob or "0" * 40, head_blob, "A" if status == "added" else "M", path)
             for path, (status, base_mode, base_blob, head_mode, head_blob) in day._DAYLIGHT_AUTOMATION.items())
         calls = []
-        def run(args, **_kwargs):
-            calls.append(args)
-            if args[:3] == ["git", "cat-file", "-e"]:
-                return b""
-            if args == ["git", "merge-base", base, head]:
-                return (base + "\n").encode()
-            self.assertEqual(args, ["git", "diff", "--raw", "--no-abbrev", "--no-renames", base, head, "--"])
-            return raw.encode()
+        def responder(data, merge_base=base):
+            def run(args, **_kwargs):
+                calls.append(args)
+                if args[:3] == ["git", "cat-file", "-e"]:
+                    return b""
+                if args == ["git", "merge-base", base, head]:
+                    return (merge_base + "\n").encode()
+                self.assertEqual(args, ["git", "diff", "--raw", "--no-abbrev", "--no-renames", base, head, "--"])
+                return data.encode()
+            return run
+        run = responder(raw)
         text = day.automation_pin_literal(base, head, run=run)
         self.assertEqual(ast.literal_eval(text.split("=", 1)[1]), day._DAYLIGHT_AUTOMATION)
         self.assertEqual(calls[0][:3], ["git", "cat-file", "-e"])
@@ -946,22 +937,10 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                              (raw.replace("100644", "120000", 1), "mode"),
                              (raw.replace("653c1ad2ee53056622911ba4ae8a1f46203044a9", "653c1ad", 1), "blob"),
                              (bad_added, "added-base"), (bad_zero, "zero-head")):
-            def bad_run(args, **_kwargs):
-                if args[:3] == ["git", "cat-file", "-e"]:
-                    return b""
-                if args == ["git", "merge-base", base, head]:
-                    return (base + "\n").encode()
-                return data.encode()
             with self.subTest(reason=reason), self.assertRaises(ValueError):
-                day.automation_pin_literal(base, head, run=bad_run)
-        def wrong_base_run(args, **_kwargs):
-            if args[:3] == ["git", "cat-file", "-e"]:
-                return b""
-            if args == ["git", "merge-base", base, head]:
-                return ("e" * 40 + "\n").encode()
-            return raw.encode()
+                day.automation_pin_literal(base, head, run=responder(data))
         with self.assertRaisesRegex(ValueError, "merge base"):
-            day.automation_pin_literal(base, head, run=wrong_base_run)
+            day.automation_pin_literal(base, head, run=responder(raw, "e" * 40))
         for invalid in ("x" * 40, head[:-1] + "g"):
             with self.assertRaises(ValueError):
                 day.automation_pin_literal(invalid, head, run=run)
@@ -994,9 +973,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(verified, check.await_args.kwargs["proposal"])
 
     async def test_daylight_reviewer_prompt_does_not_claim_device_unaffectedness(self):
-        import design_schema
         rows = automation_rows()
-        proposal = design_schema.offline_plan(rows)
+        proposal = schema.offline_plan(rows)
         llm = AsyncMock()
         reviewed = [f"1.{index}" for index in range(1, len(rows) + 1)]
         llm.complete_with_tools.return_value = json.dumps(dict(
@@ -1012,8 +990,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("confirm no shipping or device impact", system)
 
     async def test_signed_daylight_automation_scope_uses_honest_automation_marker(self):
-        beta = dict(filename=".github/daylight/beta.json", status="modified", additions=1,
-                    deletions=1, patch="@@ -1 +1 @@\n-old\n+new")
+        beta = beta_row()
         smoke = "tools/agentic_qa/packaged-smoke.md"
         restart = "tools/agentic_qa/packaged-restart.md"
         specs = {smoke: "common.smoke\nstartup / ready\n", restart: "common.two-window-restart\ncriterion\n"}
@@ -1052,7 +1029,6 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 await worker.review(*self.args)
                 self.assertEqual((len(self.rows), model.call_count), (2, 2))
                 # Wrong-protocol signed evidence is never reused even with a valid signature.
-                import design_schema as schema
                 plan = schema.offline_plan(rows)
                 other = "beta-update" if plan["protocol"] == "migration" else "migration"
                 payload = json.dumps(dict(design=dict(plan, protocol=other), description=hashlib.sha256(
