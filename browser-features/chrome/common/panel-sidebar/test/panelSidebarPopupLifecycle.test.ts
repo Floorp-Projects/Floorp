@@ -192,11 +192,11 @@ async function testStalePanelCommands(owner: PopupWindow): Promise<void> {
         if (variant.extensionId && !variant.type) await pause();
         else {await waitFor(() =>
             !!host() && host() !== oldHost, "replacement host mounts");}
-        // A native popup may hold a new container's chrome initialization. Reject
-        // the captured action first, then verify its queued content after hiding.
-        if (replacement.type === "web" && !replacement.userContextId) {
-          await waitFor(ready, `replacement ${fixtureId} page initializes`);
-        }
+        // Native menus can defer child startup even in the default container.
+        // Never wait for readiness while holding the menu that can block it.
+        // Check initialized documents below or wait for the queued load after
+        // the real command dismisses the popup.
+        if (replacement.type === "web") await pause();
         if (replacement.type === "static") {
           await waitFor(
             () =>
@@ -313,6 +313,11 @@ async function testStalePanelCommands(owner: PopupWindow): Promise<void> {
           );
         }
         if (replacement.type === "web") {
+          assertEquals(
+            inner()?.currentURI?.spec,
+            replacement.url,
+            "stale command preserves replacement destination",
+          );
           assertEquals(
             inner()?.browsingContext?.currentWindowGlobal?.documentPrincipal
               ?.userContextId,
