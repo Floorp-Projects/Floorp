@@ -14,6 +14,7 @@ import {
   SsbWindowContainerIndicator,
 } from "./SsbWindowContainerIndicator.tsx";
 import { isContainerExperimentEnabled } from "./containerUtils.ts";
+import { configurePwaAddress } from "./readonlyAddress.ts";
 import { updatePwaToolbarVisibility } from "./toolbarVisibility.ts";
 import { redirectViewSourceToBrowserWindow } from "./viewSourceRedirect.ts";
 
@@ -428,8 +429,7 @@ export class PwaWindowSupport {
         "urlbar-input",
       ) as HTMLInputElement | null;
       if (urlbarInput) {
-        urlbarInput.readOnly = true;
-        urlbarInput.setAttribute("aria-readonly", "true");
+        configurePwaAddress(urlbarInput);
       }
     } catch (error) {
       console.error(
