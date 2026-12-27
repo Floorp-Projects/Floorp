@@ -327,9 +327,13 @@ class Recovery(unittest.TestCase):
                 kind, numbers = "package", parts[3:]
             else:
                 kind, numbers = "integration", parts[2:]
-            run, attempt, pr, waiting = map(int, numbers)
-            payload = dict(schema=1, mode="waiting", waiting_kind=kind, run=run, attempt=attempt,
-                           base=BASE, head=HEAD, pr=pr, waiting=waiting)
+            if len(numbers) == 3:
+                run, pr, waiting = map(int, numbers)
+                payload = dict(mode="waiting", pr=pr, integration=waiting)
+            else:
+                run, attempt, pr, waiting = map(int, numbers)
+                payload = dict(schema=1, mode="waiting", waiting_kind=kind, run=run, attempt=attempt,
+                               base=BASE, head=HEAD, pr=pr, waiting=waiting)
             payload.update(self.waiting_payload_edits)
             (folder / (expected_name or "waiting.json")).write_bytes(canonical(payload))
 
@@ -500,6 +504,50 @@ class Recovery(unittest.TestCase):
                          dict(kind="integration", run=23, attempt=1, pr=9, waiting=7))
         self.assertEqual(contract.parse_waiting_marker("qa-package-waiting-23-1-9-7"),
                          dict(kind="package", run=23, attempt=1, pr=9, waiting=7))
+        self.assertIsNone(contract.parse_waiting_marker("qa-waiting-23-9-7"))
+        self.assertEqual(contract.parse_legacy_waiting_marker("qa-waiting-23-9-7"),
+                         dict(kind="integration", run=23, pr=9, waiting=7))
+        self.assertIsNone(contract.parse_legacy_waiting_marker("qa-package-waiting-23-9-7"))
+
+    def test_legacy_waiting_recovers_at_the_real_recovery_entrypoint(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
+        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
+                                     GITHUB_REPOSITORY=q.REPOSITORY, GITHUB_EVENT_NAME="workflow_run",
+                                     GITHUB_REF="refs/heads/main", GITHUB_REF_PROTECTED="true", QA_ROLLOUT="enforce"))
+        self.enterContext(patch.object(q, "current_main", return_value=BASE))
+        send = self.enterContext(patch.object(q, "gh"))
+        self.api["actions/runs/7"] = self.run
+        self.marker["name"] = "qa-waiting-23-9-7"
+        backing = dict(id=23, path=q.PR_QA, event="workflow_run")
+        path.write_bytes(canonical(dict(action="completed", workflow_run=backing)))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            q.recover()
+        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        self.assertIn("CI 7, attempt 1: runs/23/rerun", out.getvalue())
+
+    def test_legacy_waiting_rejects_reuse_mixed_forged_and_inconsistent_evidence(self):
+        self.marker["name"] = "qa-waiting-23-9-7"
+        with patch.dict(self.marker, expired=True), self.assertRaisesRegex(q.StaleRecovery, "expired legacy waiting binding"):
+            self.target()
+        current = dict(self.marker, id=92, name="qa-waiting-23-1-9-7")
+        endpoint = "actions/runs/23/artifacts?per_page=100"
+        with patch.dict(self.api, {endpoint: dict(total_count=2, artifacts=[self.marker, current])}):
+            with self.assertRaisesRegex(ValueError, "Mixed waiting evidence"):
+                self.target()
+        for name, edit, message in [
+            ("base provenance", dict(workflow_run=dict(id=23, head_sha=HEAD)), "Unverifiable legacy waiting evidence"),
+            ("digest", dict(digest="md5:" + "2" * 64), "Unverifiable legacy waiting evidence"),
+        ]:
+            with self.subTest(name), patch.dict(self.marker, edit), self.assertRaisesRegex(ValueError, message):
+                self.target()
+        with patch.dict(self.waiting_payload_edits, integration=8), \
+                self.assertRaisesRegex(ValueError, "Unbound legacy waiting evidence"):
+            self.target()
+        self.writer.return_value = 2
+        with self.assertRaisesRegex(ValueError, "Legacy waiting evidence cannot start a new attempt"):
+            self.target()
+        self.writer.return_value = 1
 
     def test_two_stage_entrypoint_success_and_repeat_rejection(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
@@ -632,6 +680,9 @@ class Recovery(unittest.TestCase):
                                        dict(workflow_runs=[self.package, newer])}):
                 self.assertIsNone(self.package_target())
             with patch.dict(self.api, {"actions/runs/23/artifacts?per_page=100": dict(total_count=0, artifacts=[])}):
+                self.assertIsNone(self.package_target())
+            legacy_only = dict(total_count=1, artifacts=[dict(self.marker, name=f"qa-waiting-23-9-{package}")])
+            with patch.dict(self.api, {"actions/runs/23/artifacts?per_page=100": legacy_only}):
                 self.assertIsNone(self.package_target())
             self.writer.return_value = 2
             self.assertIsNone(self.package_target())

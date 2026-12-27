@@ -1014,12 +1014,33 @@ class Controller(unittest.TestCase):
         event, package, get = self.metadata_fixture()
         packaging = package["referenced_workflows"][0]
         packaging["ref"] = "refs/pull/9/merge"
-        event["pull_requests"] = []
         package["pull_requests"] = []
         self.github.side_effect = get
         result = ci.prepare(RUN, 1, MAIN, event["id"], None)
         self.assertEqual(result, dict(schema=1, mode="waiting", waiting_kind="package", run=RUN, attempt=1,
                                       base=MAIN, head=HEAD, pr=9, waiting=package["id"]))
+
+    def test_same_package_association_requires_verifiable_fork_reference(self):
+        event, package, get = self.metadata_fixture()
+        packaging = package["referenced_workflows"][0]
+        packaging["ref"] = "refs/pull/9/merge"
+        package["pull_requests"] = []
+        event["referenced_workflows"] = [dict(packaging)]
+        event["pull_requests"] = []
+        self.assertTrue(ci.same_package_association(event, package))
+        merge = "e" * 40
+        changed_merge = dict(sha=merge, path=packaging["path"].rsplit("@", 1)[0] + "@" + merge)
+        for edit in (dict(ref="refs/pull/10/merge"), changed_merge):
+            bad = dict(package, referenced_workflows=[dict(packaging, **edit)])
+            self.assertFalse(ci.same_package_association(event, bad))
+        for refs in ([], [dict(packaging, ref=None)], [dict(packaging, sha=None)]):
+            self.assertFalse(ci.same_package_association(event, dict(package, referenced_workflows=refs)))
+
+        event["referenced_workflows"] = []
+        self.assertFalse(ci.same_package_association(event, package))
+        self.github.side_effect = get
+        with self.assertRaisesRegex(ValueError, "Different metadata association"):
+            ci.prepare(RUN, 1, MAIN, event["id"], None)
 
     def test_metadata_only_package_wait_is_not_repeated_on_a_retry(self):
         event, package, get = self.metadata_fixture()

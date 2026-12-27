@@ -224,12 +224,48 @@ def latest_package(event):
     return latest
 
 
+def packaging_reference(row):
+    """Return the validated packaging PR and merge revision, if present."""
+    try:
+        entry = pr_build._packaging(row)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return None
+    ref = entry.get("ref")
+    match = isinstance(ref, str) and re.fullmatch(r"refs/pull/([1-9][0-9]{0,18})/merge", ref)
+    return (int(match[1]), entry["sha"]) if match else None
+
+
+def pull_association(row):
+    refs = row.get("pull_requests")
+    if not refs:
+        return 0
+    first = refs[0] if isinstance(refs, list) and len(refs) == 1 else None
+    number = first.get("number") if isinstance(first, dict) else 0
+    return number if positive(number) else -1
+
+
 def same_package_association(event, row):
-    return (event["workflow_id"] == row["workflow_id"]
+    if not (event["workflow_id"] == row["workflow_id"]
             and event["head_branch"] == row["head_branch"]
             and event["head_sha"] == row["head_sha"]
-            and event["head_repository"]["id"] == row["head_repository"]["id"]
-            and event["pull_requests"] == row["pull_requests"])
+            and event["head_repository"]["id"] == row["head_repository"]["id"]):
+        return False
+    event_pr, row_pr = pull_association(event), pull_association(row)
+    if event_pr < 0 or row_pr < 0:
+        return False
+    event_ref, row_ref = packaging_reference(event), packaging_reference(row)
+    if event_pr and row_pr:
+        if event["pull_requests"] != row["pull_requests"]:
+            return False
+        if any(ref and ref[0] != event_pr for ref in (event_ref, row_ref)):
+            return False
+        return not (event_ref and row_ref) or event_ref == row_ref
+    if event_pr or row_pr:
+        number = event_pr or row_pr
+        ref = row_ref if event_pr else event_ref
+        own = event_ref if event_pr else row_ref
+        return bool(ref and ref[0] == number and (own is None or own == ref))
+    return bool(event_ref and event_ref == row_ref)
 
 
 ACTIVE_PACKAGE_STATUSES = {"queued", "in_progress", "waiting", "requested", "pending"}
@@ -262,12 +298,15 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
     if source_run:
         require(positive(source_run), "Invalid PR build run")
         source = github_api(f"actions/runs/{source_run}")
+        metadata_pr = None
         if source.get("display_title") == "Metadata only":
             event = source
             package = latest_package(event)
             require(same_package_association(event, package), "Different metadata association")
             if package["status"] in ACTIVE_PACKAGE_STATUSES:
                 number = pr_build.associated_pr(package)
+                metadata_pr = pr_build.associated_pr(event)
+                require(number == metadata_pr, "Different metadata association")
                 require_current_main(sha)
                 require(attempt == 1, "Package wait cannot be recovered again")
                 return waiting_record("package", run, attempt, sha, event["head_sha"],
@@ -278,7 +317,9 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
             source = github_api(f"actions/runs/{source_run}")
             require(source["id"] == source_run and same_package_association(event, source),
                     "Different metadata association")
+            metadata_pr = pr_build.associated_pr(event)
         number = pr_build.associated_pr(source)
+        require(metadata_pr in (None, number), "Different metadata association")
         require_current_main(sha)
         candidates, pr, merge = pr_build.resolve_for_base(number, source_run, sha)
         head = pr["head"]["sha"]

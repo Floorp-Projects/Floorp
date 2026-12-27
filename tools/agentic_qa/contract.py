@@ -100,6 +100,15 @@ def parse_waiting_marker(name):
     return None
 
 
+def parse_legacy_waiting_marker(name):
+    """Recognize the pre-attempt integration-only marker."""
+    match = isinstance(name, str) and re.fullmatch(r"qa-waiting-([1-9][0-9]*)-([1-9][0-9]*)-([1-9][0-9]*)", name)
+    if not match:
+        return None
+    run, pr, waiting = map(int, match.groups())
+    return dict(kind="integration", run=run, pr=pr, waiting=waiting)
+
+
 def waiting_record(kind, run, attempt, base, head, pr, waiting):
     require(kind in WAITING_PREFIXES and all(positive(value) for value in (run, attempt, pr, waiting))
             and re.fullmatch(r"[a-f0-9]{40}", base) and re.fullmatch(r"[a-f0-9]{40}", head),

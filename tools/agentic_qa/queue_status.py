@@ -13,7 +13,7 @@ import time
 
 from cases import require
 from contract import (canonical, check_plan, commit_status_history, digest,
-                      parse_waiting_marker, positive, read_json, waiting_marker_name,
+                      parse_legacy_waiting_marker, parse_waiting_marker, positive, read_json, waiting_marker_name,
                       waiting_record, waiting_transition_allowed)
 from pr_build import REPOSITORY, WORKFLOW as PR_CANDIDATE, current_main, github_api
 import transport
@@ -126,6 +126,16 @@ def artifact(items, run, base, name, root, limit, filename=None):
     return item["id"]
 
 
+def waiting_json(item, name):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        archive = root / (name + ".zip")
+        transport.download(f"actions/artifacts/{item['id']}/zip", archive, item["digest"][7:], WAITING_LIMIT)
+        require(archive.stat().st_size == item["size_in_bytes"], "Changed waiting evidence archive")
+        transport.unpack(archive, root, WAITING_LIMIT, "waiting.json")
+        return read_json(root / "waiting.json", WAITING_LIMIT)
+
+
 def waiting_artifact(items, expected):
     """Verify the exact immutable waiting artifact, when present and unexpired."""
     kind, run, attempt = expected["waiting_kind"], expected["run"], expected["attempt"]
@@ -141,13 +151,7 @@ def waiting_artifact(items, expected):
     require(positive(item["id"]) and positive(item["size_in_bytes"]) and item["size_in_bytes"] <= WAITING_LIMIT
             and item["workflow_run"]["id"] == run and item["workflow_run"]["head_sha"] == base
             and re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"]), "Unverifiable waiting evidence")
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        archive = root / (name + ".zip")
-        transport.download(f"actions/artifacts/{item['id']}/zip", archive, item["digest"][7:], WAITING_LIMIT)
-        require(archive.stat().st_size == item["size_in_bytes"], "Changed waiting evidence archive")
-        transport.unpack(archive, root, WAITING_LIMIT, "waiting.json")
-        payload = read_json(root / "waiting.json", WAITING_LIMIT)
+    payload = waiting_json(item, name)
     require(canonical(payload) == canonical(expected), "Unbound waiting evidence")
     return True
 
@@ -249,13 +253,40 @@ def unassigned(job):
                for a in annotations)
 
 
+def legacy_waiting_artifact(items, qa, base, pr, waiting):
+    """Verify one unexpired pre-attempt integration artifact for migration."""
+    name = f"qa-waiting-{qa}-{pr}-{waiting}"
+    matches = [item for item in items if item["name"] == name]
+    if not matches:
+        return False
+    require(len(matches) == 1, "Duplicate legacy waiting evidence")
+    item = matches[0]
+    if item["expired"]:
+        raise StaleRecovery("expired legacy waiting binding")
+    require(positive(item["id"]) and positive(item["size_in_bytes"]) and item["size_in_bytes"] <= WAITING_LIMIT
+            and item["workflow_run"]["id"] == qa and item["workflow_run"]["head_sha"] == base
+            and re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"]), "Unverifiable legacy waiting evidence")
+    payload = waiting_json(item, name)
+    expected = dict(mode="waiting", pr=pr, integration=waiting)
+    require(canonical(payload) == canonical(expected), "Unbound legacy waiting evidence")
+    return True
+
+
 def valid_waiting(qa, attempt, base, head, number, waiting_id, kind, statuses):
     """Validate the current artifact and the durable one-pass stage sequence."""
     expected = waiting_record(kind, qa, attempt, base, head, number, waiting_id)
     listing = github_api(f"actions/runs/{qa}/artifacts?per_page=100")
     require(len(listing["artifacts"]) == listing["total_count"], "Incomplete waiting artifact inventory")
-    if not waiting_artifact(listing["artifacts"], expected):
-        return False
+    artifacts = listing["artifacts"]
+    legacy_name = f"qa-waiting-{qa}-{number}-{waiting_id}"
+    legacy = kind == "integration" and any(item["name"] == legacy_name for item in artifacts)
+    current_name = waiting_marker_name(kind, qa, attempt, number, waiting_id)
+    require(not (legacy and any(item["name"] == current_name for item in artifacts)), "Mixed waiting evidence")
+    current = waiting_artifact(artifacts, expected)
+    if not current:
+        if kind != "integration" or not legacy_waiting_artifact(artifacts, qa, base, number, waiting_id):
+            return False
+        require(attempt == 1, "Legacy waiting evidence cannot start a new attempt")
     return waiting_transition_allowed(statuses, RUNS + str(qa), kind, attempt)
 
 
@@ -454,6 +485,9 @@ def recover():
         markers = [marker for item in listing["artifacts"]
                    if (marker := parse_waiting_marker(item["name"])) and marker["run"] == qa]
         ids = list(dict.fromkeys(marker["waiting"] for marker in markers if marker["kind"] == "integration"))
+        legacy = [marker for item in listing["artifacts"]
+                  if (marker := parse_legacy_waiting_marker(item["name"])) and marker["run"] == qa]
+        ids = list(dict.fromkeys(ids + [marker["waiting"] for marker in legacy]))
         package_ids = list(dict.fromkeys(marker["waiting"] for marker in markers if marker["kind"] == "package"))
     elif source["path"] == CI and source["event"] == "pull_request":
         ids = [source["id"]]
