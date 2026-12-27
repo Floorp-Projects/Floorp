@@ -438,7 +438,9 @@ def scenario_module(key):
     import auto_layout
     import auto_apps
     import auto_address
+    import auto_cws
     return {
+        "chrome-web-store.header-control": auto_cws,
         "workspaces.reopen-recent-backup": auto_history,
         "workspaces.upgrade-workspace-backup": auto_history,
         "workspaces.container-history": auto_history,

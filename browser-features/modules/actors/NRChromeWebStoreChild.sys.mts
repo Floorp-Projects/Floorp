@@ -16,6 +16,7 @@
 
 import type {
   ExtensionMetadata,
+  InstallResult,
   MutableExtensionMetadata,
 } from "../modules/chrome-web-store/types.ts";
 import {
@@ -24,7 +25,10 @@ import {
   isChromeWebStoreUrl,
 } from "../modules/chrome-web-store/Constants.sys.mts";
 import {
-  findPrimaryVisibleActionButton,
+  captureExtensionHeaderSnapshot,
+  type ExtensionHeaderSnapshot,
+  placeFloorpControlInExtensionHeader,
+  removeFloorpControls,
 } from "../modules/chrome-web-store/DOMUtils.sys.mts";
 
 const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
@@ -44,11 +48,15 @@ const BUTTON_RESET_DELAY = 3000;
 /** Error notice auto-hide delay in milliseconds */
 const ERROR_NOTICE_TIMEOUT = 10000;
 
-/** Marker used to restore the store action after SPA navigation */
-const ORIGINAL_ADD_BUTTON_ATTRIBUTE = "data-floorp-cws-original-button";
-
 /** Button states */
 type ButtonState = "default" | "installing" | "success" | "error" | "installed";
+
+type PageVisitToken = {
+  readonly revision: number;
+  readonly installAttemptRevision: number;
+  readonly url: string | null;
+  readonly extensionId: string;
+};
 
 /**
  * Cache for translations to avoid repeated lookups
@@ -79,22 +87,11 @@ const DEFAULT_TRANSLATIONS: Record<string, string> = {
 // =============================================================================
 // Chrome Web Store uses a consistent DOM structure:
 // - main > div > section (first section contains the extension header)
-// - The header section contains: h1 (extension name), img (logo), button (Add to Chrome)
+// - The header section contains: h1 (extension name) and img (logo)
 // - Other sections contain: 概要/Overview, 詳細/Details, プライバシー/Privacy, etc.
 //
 // This approach uses structural selectors instead of text-based patterns,
 // making it work across all languages and UI changes.
-
-/**
- * Primary selector for the extension header containing the action button.
- * Uses DOM structure so it does not depend on localized button text.
- */
-const EXTENSION_HEADER_SELECTOR = "main section:has(h1)";
-
-/**
- * Fallback selector using the first section approach
- */
-const EXTENSION_HEADER_FALLBACK_SELECTOR = "main > div > section:first-of-type";
 
 /**
  * Selector for extension logo image (fallback for extractExtensionMetadata)
@@ -133,11 +130,14 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
   private styleInjected = false;
   private currentExtensionId: string | null = null;
   private installInProgress = false;
+  private buttonState: ButtonState = "default";
   private lastUrl: string | null = null;
   private mainLoopInterval: number | null = null;
-  private hiddenAddToChromeButton = false;
   private experimentEnabled: boolean | null = null;
   private isInstalled = false;
+  private destroyed = false;
+  private pageVisitRevision = 0;
+  private installAttemptRevision = 0;
 
   /**
    * Get a translation for a key, using cache or default values
@@ -288,28 +288,79 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
     }
   }
 
+  private capturePageVisitToken(extensionId: string): PageVisitToken {
+    return {
+      revision: this.pageVisitRevision,
+      installAttemptRevision: this.installAttemptRevision,
+      url: this.document?.location?.href ?? null,
+      extensionId,
+    };
+  }
+
+  private isCurrentPageVisit(token: PageVisitToken): boolean {
+    return !this.destroyed &&
+      token.revision === this.pageVisitRevision &&
+      token.installAttemptRevision === this.installAttemptRevision &&
+      token.url === (this.document?.location?.href ?? null) &&
+      token.extensionId === this.currentExtensionId;
+  }
+
+  private captureVisibleHeaderSnapshot(): ExtensionHeaderSnapshot | null {
+    const doc = this.document;
+    if (!doc) return null;
+
+    return captureExtensionHeaderSnapshot(
+      doc,
+      (element) => this.isElementVisible(element),
+    );
+  }
+
+  private hasCurrentExtensionSignal(
+    url: string,
+    headerSnapshot: ExtensionHeaderSnapshot,
+  ): boolean {
+    const extensionId = extractExtensionId(url);
+    return extensionId !== null &&
+      headerSnapshot.detailExtensionId === extensionId;
+  }
+
+  private isCurrentExtensionPageReady(extensionId: string): boolean {
+    const doc = this.document;
+    const url = doc?.location?.href;
+    if (!doc || !url || extractExtensionId(url) !== extensionId) {
+      return false;
+    }
+
+    const headerSnapshot = this.captureVisibleHeaderSnapshot();
+    return !!headerSnapshot &&
+      this.hasCurrentExtensionSignal(url, headerSnapshot);
+  }
+
   /**
    * Check if the extension is already installed
    * @param extensionId - Chrome extension ID
    */
   private async checkInstallationStatus(extensionId: string): Promise<void> {
+    if (this.destroyed) return;
+
+    const pageVisit = this.capturePageVisitToken(extensionId);
     try {
       const result = (await this.sendQuery("CWS:CheckAddonInstalled", {
         extensionId,
       })) as { installed: boolean };
+      if (!this.isCurrentPageVisit(pageVisit)) {
+        return;
+      }
       this.isInstalled = result.installed;
 
       // Update button if it's already injected
       if (this.buttonInjected && this.isInstalled) {
-        const doc = this.document;
-        if (doc) {
-          const button = doc.getElementById("floorp-add-extension-btn");
-          if (button) {
-            this.updateButtonState(button, "installed");
-          }
-        }
+        this.updateButtonState(this.getFloorpButton(), "installed");
       }
     } catch {
+      if (!this.isCurrentPageVisit(pageVisit)) {
+        return;
+      }
       this.isInstalled = false;
     }
   }
@@ -353,6 +404,10 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
         return;
       }
 
+      if (this.destroyed) {
+        return;
+      }
+
       // Inject styles
       this.injectStyles();
 
@@ -373,12 +428,13 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
     }
 
     this.lastUrl = url ?? null;
+    this.pageVisitRevision += 1;
 
     // Reset state for new page
     this.buttonInjected = false;
     this.currentExtensionId = null;
     this.installInProgress = false;
-    this.hiddenAddToChromeButton = false;
+    this.buttonState = "default";
     this.isInstalled = false;
 
     // Remove existing button when navigating away
@@ -390,6 +446,8 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
    * Following Fire-CWS's simple interval-based approach
    */
   private startMainLoop(): void {
+    if (this.destroyed) return;
+
     if (this.mainLoopInterval) {
       clearTimeout(this.mainLoopInterval);
     }
@@ -400,9 +458,6 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
       if (currentUrl && currentUrl !== this.lastUrl) {
         this.onUrlChange();
       }
-
-      // Hide "Add to Chrome" button after our button is injected
-      this.hideAddToChromeButton();
 
       // Inject button on extension pages
       if (currentUrl && this.isChromeWebStoreExtensionPage(currentUrl)) {
@@ -424,74 +479,13 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
   }
 
   /**
-   * Hide the original "Add to Chrome" button
-   * This replaces the Chrome button with the Floorp button
-   */
-  private hideAddToChromeButton(): void {
-    if (this.hiddenAddToChromeButton) return;
-
-    const doc = this.document;
-    if (!doc) return;
-
-    // Only hide after we've injected our button
-    if (!this.buttonInjected) return;
-
-    // Find and hide the Add to Chrome button
-    const addToChromeButton = this.findOriginalAddToChromeButton();
-    if (addToChromeButton) {
-      addToChromeButton.setAttribute(ORIGINAL_ADD_BUTTON_ATTRIBUTE, "true");
-      (addToChromeButton as HTMLElement).style.setProperty(
-        "display",
-        "none",
-        "important",
-      );
-      this.hiddenAddToChromeButton = true;
-    }
-  }
-
-  /**
-   * Find the original "Add to Chrome" button (not our Floorp button)
-   */
-  private findOriginalAddToChromeButton(): Element | null {
-    const doc = this.document;
-    if (!doc) return null;
-
-    // Find the visible h1's section and get the button
-    const allH1s = doc.querySelectorAll("h1");
-    for (const h1 of allH1s) {
-      if (!this.isElementVisible(h1)) continue;
-
-      const section = h1.closest("section");
-      if (!section) continue;
-
-      const button = this.findVisibleHeaderActionButton(section);
-      if (button) {
-        return button;
-      }
-    }
-
-    return null;
-  }
-
-  /**
    * Remove the existing Floorp button
    */
   private removeExistingButton(): void {
     const doc = this.document;
     if (!doc) return;
 
-    const existingButton = doc.getElementById("floorp-add-extension-btn");
-    if (existingButton) {
-      existingButton.remove();
-    }
-
-    const originalButton = doc.querySelector(
-      `[${ORIGINAL_ADD_BUTTON_ATTRIBUTE}="true"]`,
-    );
-    if (originalButton instanceof HTMLElement) {
-      originalButton.style.removeProperty("display");
-      originalButton.removeAttribute(ORIGINAL_ADD_BUTTON_ATTRIBUTE);
-    }
+    removeFloorpControls(doc);
 
     const existingError = doc.getElementById("floorp-cws-error");
     if (existingError) {
@@ -652,217 +646,54 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
   }
 
   /**
-   * Check if the page is ready for button injection.
-   * For SPA navigation, the URL changes before the DOM is fully updated.
-   * We need to verify that the displayed content matches the current URL.
+   * Attempt to inject or reconcile the Floorp button in the extension header.
+   * The helper is intentionally executed on every pass so a store redraw can
+   * recreate a removed control while stale duplicates are cleaned up.
    *
-   * @returns true if the page is ready, false otherwise
-   */
-  private isPageReadyForInjection(): boolean {
-    const doc = this.document;
-    if (!doc) return false;
-
-    const locationHref = doc.location?.href;
-    if (!locationHref) return false;
-
-    const extensionId = extractExtensionId(locationHref);
-    if (!extensionId) return false;
-
-    // Find the visible h1 (extension name)
-    const allH1s = doc.querySelectorAll("h1");
-    let visibleH1: HTMLHeadingElement | null = null;
-    for (const h1 of allH1s) {
-      if (this.isElementVisible(h1)) {
-        visibleH1 = h1 as HTMLHeadingElement;
-        break;
-      }
-    }
-
-    if (!visibleH1) {
-      return false;
-    }
-
-    // Check if the h1 is in a section
-    const section = visibleH1.closest("section");
-    if (!section) {
-      return false;
-    }
-
-    // Chrome Web Store may prepend hidden utility buttons to the header.
-    // Verify that the actual visible action button is ready instead of only
-    // checking the first button in DOM order.
-    if (!this.findVisibleHeaderActionButton(section)) {
-      return false;
-    }
-
-    // Note: The new Chrome Web Store doesn't include the extension ID in visible text anymore.
-    // We trust the URL contains the extension ID and the page has the expected structure (h1 + button).
-    return true;
-  }
-
-  /**
-   * Attempt to inject the Floorp button
-   * Following Fire-CWS approach: simple button detection and injection
-   * @returns true if injection was successful, false otherwise
+   * @returns true if the control is present in the header, false otherwise
    */
   private attemptButtonInjection(): boolean {
-    if (this.buttonInjected) return true;
-
     const doc = this.document;
     if (!doc) return false;
 
-    // For SPA navigation: verify the page is ready before injecting
-    if (!this.isPageReadyForInjection()) {
+    const url = doc.location?.href;
+    const extensionId = url ? extractExtensionId(url) : null;
+    if (!extensionId) {
+      this.buttonInjected = false;
+      return false;
+    }
+
+    const headerSnapshot = this.captureVisibleHeaderSnapshot();
+    if (
+      !headerSnapshot || !this.hasCurrentExtensionSignal(url, headerSnapshot)
+    ) {
+      removeFloorpControls(doc);
+      this.buttonInjected = false;
+      return false;
+    }
+
+    // Header discovery, delayed rendering and redraw reconciliation share the
+    // same production helper. Null means there is no valid header target.
+    const placement = placeFloorpControlInExtensionHeader(
+      doc,
+      extensionId,
+      (element) => this.isElementVisible(element),
+      () => this.createFloorpButton(),
+    );
+
+    if (!placement) {
+      this.buttonInjected = false;
       return false;
     }
 
     // Check installation status if needed
-    const url = doc.location?.href;
-    if (url) {
-      const extensionId = extractExtensionId(url);
-      if (extensionId && this.currentExtensionId !== extensionId) {
-        this.currentExtensionId = extensionId;
-        this.checkInstallationStatus(extensionId).catch(() => {});
-      }
+    if (this.currentExtensionId !== extensionId) {
+      this.currentExtensionId = extensionId;
+      this.checkInstallationStatus(extensionId).catch(() => {});
     }
 
-    // Find the "Add to Chrome" button using multiple strategies
-    const addToChromeButton = this.findAddToChromeButton();
-
-    if (addToChromeButton) {
-      return this.injectButtonNextTo(addToChromeButton);
-    }
-
-    // Fallback: try to find any suitable container
-    const fallbackContainer = this.findFallbackContainer();
-    if (fallbackContainer) {
-      return this.injectButtonInContainer(fallbackContainer);
-    }
-
-    return false;
-  }
-
-  /**
-   * Find the "Add to Chrome" button using DOM structure-based selectors.
-   *
-   * Chrome Web Store has a consistent DOM structure:
-   * - main > div > section (first section = header with extension info)
-   * - Header section contains: img (logo), h1 (name), and button (Add to Chrome)
-   * - The "Add to Chrome" button is the last visible button in the header
-   *
-   * This approach is language-independent and doesn't rely on button text.
-   *
-   * NOTE: For SPA navigation, Chrome Web Store may have multiple h1 elements
-   * from different "pages". We need to find the VISIBLE h1 element.
-   */
-  private findAddToChromeButton(): Element | null {
-    const doc = this.document;
-    if (!doc) return null;
-
-    // Strategy 1: Find the VISIBLE h1 element and its nearby button
-    // This is the most reliable approach for SPA navigation
-    const allH1s = doc.querySelectorAll("h1");
-    for (const h1 of allH1s) {
-      if (!this.isElementVisible(h1)) continue;
-
-      // Check if this h1 is inside a section
-      const section = h1.closest("section");
-      if (!section) continue;
-
-      const button = this.findVisibleHeaderActionButton(section);
-      if (button) {
-        return button;
-      }
-    }
-
-    // Strategy 2: Use direct CSS selector (may not work with SPA)
-    const headerViaSelector = doc.querySelector(EXTENSION_HEADER_SELECTOR);
-    const buttonViaSelector = headerViaSelector
-      ? this.findVisibleHeaderActionButton(headerViaSelector)
-      : null;
-    if (buttonViaSelector) {
-      return buttonViaSelector;
-    }
-
-    // Strategy 3: Fallback to the first section's primary visible action
-    const fallbackHeader = doc.querySelector(
-      EXTENSION_HEADER_FALLBACK_SELECTOR,
-    );
-    const fallbackButton = fallbackHeader
-      ? this.findVisibleHeaderActionButton(fallbackHeader)
-      : null;
-    if (fallbackButton) {
-      return fallbackButton;
-    }
-
-    return null;
-  }
-
-  /**
-   * Find the primary visible action button in an extension header.
-   *
-   * The store currently places hidden utility controls and the Share button
-   * before the install button. The install action is the last visible button
-   * in the header, so scan in reverse without depending on localized text or
-   * generated class names.
-   */
-  private findVisibleHeaderActionButton(
-    header: Element,
-  ): HTMLButtonElement | null {
-    return findPrimaryVisibleActionButton(
-      header,
-      (button) => this.isElementVisible(button),
-    );
-  }
-
-  /**
-   * Find a fallback container for button injection.
-   * Uses the header section structure if the Add to Chrome button is not found.
-   *
-   * NOTE: For SPA navigation, we need to find the VISIBLE h1 element's section.
-   */
-  private findFallbackContainer(): Element | null {
-    const doc = this.document;
-    if (!doc) return null;
-
-    // Strategy 1: Find the VISIBLE h1 element's container
-    const allH1s = doc.querySelectorAll("h1");
-    for (const h1 of allH1s) {
-      if (!this.isElementVisible(h1)) continue;
-
-      const section = h1.closest("section");
-      if (!section) continue;
-
-      // The button container is typically a sibling of the h1 container
-      const h1Container = h1.closest("div");
-      const siblingDiv = h1Container?.nextElementSibling;
-      if (siblingDiv && this.isElementVisible(siblingDiv)) {
-        return siblingDiv;
-      }
-      // If no sibling, use the parent of h1 container
-      if (h1Container?.parentElement) {
-        return h1Container.parentElement;
-      }
-    }
-
-    // Strategy 2: First visible section in main
-    const sections = doc.querySelectorAll("main section");
-    for (const section of sections) {
-      if (!this.isElementVisible(section)) continue;
-
-      // Find a div that contains or would contain action buttons
-      const divs = section.querySelectorAll("div");
-      for (const div of divs) {
-        if (
-          div.querySelector("button") ||
-          div.querySelector('a[role="button"]')
-        ) {
-          return div;
-        }
-      }
-    }
-
-    return null;
+    this.buttonInjected = true;
+    return true;
   }
 
   /**
@@ -883,64 +714,6 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
   }
 
   /**
-   * Inject the Floorp button next to the Add to Chrome button
-   */
-  private injectButtonNextTo(targetButton: Element): boolean {
-    const doc = this.document;
-    if (!doc || this.buttonInjected) return false;
-
-    const locationHref = doc.location?.href;
-    if (!locationHref) {
-      return false;
-    }
-
-    const extensionId = extractExtensionId(locationHref);
-    if (!extensionId) {
-      return false;
-    }
-
-    this.currentExtensionId = extensionId;
-
-    // Create the Floorp button
-    const button = this.createFloorpButton();
-
-    // Insert after the Add to Chrome button
-    targetButton.insertAdjacentElement("afterend", button);
-    this.buttonInjected = true;
-
-    return true;
-  }
-
-  /**
-   * Inject the Floorp button in a container
-   */
-  private injectButtonInContainer(container: Element): boolean {
-    const doc = this.document;
-    if (!doc || this.buttonInjected) return false;
-
-    const locationHref = doc.location?.href;
-    if (!locationHref) {
-      return false;
-    }
-
-    const extensionId = extractExtensionId(locationHref);
-    if (!extensionId) {
-      return false;
-    }
-
-    this.currentExtensionId = extensionId;
-
-    // Create the Floorp button
-    const button = this.createFloorpButton();
-
-    // Append to container
-    container.appendChild(button);
-    this.buttonInjected = true;
-
-    return true;
-  }
-
-  /**
    * Create the Floorp add extension button
    */
   private createFloorpButton(): HTMLButtonElement {
@@ -949,27 +722,48 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
     button.id = "floorp-add-extension-btn";
     button.className = "floorp-add-button";
 
-    if (this.isInstalled) {
-      this.updateButtonState(button, "installed");
-    } else {
-      const buttonText = this.t(CWS_I18N_KEYS.button.addToFloorp);
-      const content = this.createButtonContent(SVG_PATH_PLUS, buttonText);
-      button.appendChild(content);
-    }
+    const initialState = this.buttonState === "default" && this.isInstalled
+      ? "installed"
+      : this.buttonState;
+    this.updateButtonState(button, initialState);
 
     button.addEventListener("click", () => this.handleInstallClick());
     return button;
   }
 
   /**
+   * Get the currently connected Floorp button, if one is present
+   */
+  private getFloorpButton(): HTMLButtonElement | null {
+    const button = this.document?.getElementById("floorp-add-extension-btn") ??
+      null;
+    return button as HTMLButtonElement | null;
+  }
+
+  private scheduleButtonReset(reset: () => void): void {
+    if (this.destroyed) return;
+
+    setTimeout(() => {
+      if (!this.destroyed) {
+        reset();
+      }
+    }, BUTTON_RESET_DELAY);
+  }
+
+  /**
    * Handle click on the "Add to Floorp" button
    */
   private async handleInstallClick(): Promise<void> {
-    if (this.installInProgress || !this.currentExtensionId) return;
+    const extensionId = this.currentExtensionId;
+    if (
+      this.destroyed || this.installInProgress || !extensionId ||
+      !this.isCurrentExtensionPageReady(extensionId)
+    ) return;
 
+    this.installAttemptRevision += 1;
+    const pageVisit = this.capturePageVisitToken(extensionId);
     this.installInProgress = true;
-    const button = this.document?.getElementById("floorp-add-extension-btn") ??
-      null;
+    const button = this.getFloorpButton();
 
     try {
       // Update button state to installing
@@ -980,35 +774,48 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
 
       // Send install request to parent
       const result = (await this.sendQuery("CWS:InstallExtension", {
-        extensionId: this.currentExtensionId,
+        extensionId,
         metadata,
-      })) as { success: boolean; error?: string };
+      })) as InstallResult;
+
+      if (!this.isCurrentPageVisit(pageVisit)) {
+        return;
+      }
 
       if (result.success) {
-        this.updateButtonState(button, "success");
+        this.updateButtonState(this.getFloorpButton(), "success");
         this.isInstalled = true;
+      } else if (result.alreadyInstalled) {
+        this.isInstalled = true;
+        this.updateButtonState(this.getFloorpButton(), "installed");
       } else {
-        this.updateButtonState(button, "error");
+        this.updateButtonState(this.getFloorpButton(), "error");
         this.showError(
           result.error || this.t(CWS_I18N_KEYS.error.installFailed),
         );
       }
     } catch (error) {
-      this.updateButtonState(button, "error");
+      if (!this.isCurrentPageVisit(pageVisit)) {
+        return;
+      }
+      this.updateButtonState(this.getFloorpButton(), "error");
       const errorMessage = error instanceof Error
         ? error.message
         : String(error);
       this.showError(errorMessage);
     } finally {
       // Reset button state after delay
-      setTimeout(() => {
+      this.scheduleButtonReset(() => {
+        if (!this.isCurrentPageVisit(pageVisit)) {
+          return;
+        }
         if (this.isInstalled) {
-          this.updateButtonState(button, "installed");
+          this.updateButtonState(this.getFloorpButton(), "installed");
         } else {
-          this.updateButtonState(button, "default");
+          this.updateButtonState(this.getFloorpButton(), "default");
         }
         this.installInProgress = false;
-      }, BUTTON_RESET_DELAY);
+      });
     }
   }
 
@@ -1016,6 +823,7 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
    * Update the button visual state
    */
   private updateButtonState(button: Element | null, state: ButtonState): void {
+    this.buttonState = state;
     if (!button) return;
 
     // Remove all state classes
@@ -1106,24 +914,17 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
     if (!main) return metadata;
 
     // Extract extension name from VISIBLE h1
-    // Chrome Web Store SPA keeps old page elements, so we need to find the visible one
-    const allH1s = doc.querySelectorAll("h1");
-    let visibleH1: HTMLHeadingElement | null = null;
-    for (const h1 of allH1s) {
-      if (this.isElementVisible(h1)) {
-        visibleH1 = h1 as HTMLHeadingElement;
-        break;
-      }
+    // Chrome Web Store SPA keeps old page elements, so use the structural extension header
+    const headerSnapshot = this.captureVisibleHeaderSnapshot();
+    if (headerSnapshot?.headingText) {
+      metadata.name = headerSnapshot.headingText;
     }
 
-    if (visibleH1?.textContent) {
-      metadata.name = visibleH1.textContent.trim();
-    }
-
-    // Extract icon URL from img in the same section as visible h1
-    if (visibleH1) {
-      const section = visibleH1.closest("section");
-      const logoImg = section?.querySelector("img") as HTMLImageElement | null;
+    // Extract icon URL from img in the same structural header as the visible h1.
+    if (headerSnapshot) {
+      const logoImg = headerSnapshot.header.querySelector(
+        "img",
+      ) as HTMLImageElement | null;
       if (logoImg?.src) {
         metadata.iconUrl = logoImg.src;
       }
@@ -1321,6 +1122,9 @@ export class NRChromeWebStoreChild extends JSWindowActorChild {
    * Clean up when the actor is destroyed
    */
   didDestroy(): void {
+    this.destroyed = true;
+    this.pageVisitRevision += 1;
+
     // Stop the main loop
     if (this.mainLoopInterval) {
       clearTimeout(this.mainLoopInterval);

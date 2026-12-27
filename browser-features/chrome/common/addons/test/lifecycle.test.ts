@@ -55,8 +55,16 @@ function createPrompt(win: ChromeWebStoreWindow, text: string): HTMLElement {
   return notification;
 }
 
-function promptSubject(win: ChromeWebStoreWindow) {
-  return { wrappedJSObject: { target: { documentGlobal: win } } };
+function promptSubject(
+  win: ChromeWebStoreWindow,
+  addon = { id: "package-extension@floorp", name: "Package Extension" },
+) {
+  return {
+    wrappedJSObject: {
+      target: { documentGlobal: win },
+      info: { addon },
+    },
+  };
 }
 
 function startInstall(
@@ -186,8 +194,16 @@ function testPromptRoutingAndNativeContent(): void {
       firstContext?.observer && secondContext?.observer,
       "both owners have observers",
     );
-    const a = { name: "Chrome Extension A", id: "extension-a" };
-    const b = { name: "Chrome Extension B", id: "extension-b" };
+    const a = {
+      name: "Package Extension A",
+      id: "extension-a",
+      addonId: "package-a@floorp",
+    };
+    const b = {
+      name: "Package Extension B",
+      id: "extension-b",
+      addonId: "package-b@floorp",
+    };
     startInstall(first.win, a);
     assertEquals(
       secondContext.state.pendingChromeWebStoreInstall,
@@ -195,7 +211,15 @@ function testPromptRoutingAndNativeContent(): void {
       "shared CWS notification does not update another owner",
     );
     startInstall(second.win, b);
-    const subject = promptSubject(second.win);
+    assertEquals(
+      secondContext.state.pendingChromeWebStoreInstall?.addonId,
+      b.addonId,
+      "install-started state preserves the package addon id",
+    );
+    const subject = promptSubject(second.win, {
+      id: "package-b@floorp",
+      name: "Package Extension B",
+    });
     firstContext.observer.observe(subject, PERMISSION_TOPIC, null);
     secondContext.observer.observe(subject, PERMISSION_TOPIC, null);
     assertEquals(
@@ -264,6 +288,9 @@ function testPromptRoutingAndNativeContent(): void {
             },
           },
         },
+        info: {
+          addon: { id: "package-a@floorp", name: "Package Extension A" },
+        },
       },
     };
     firstContext.observer.observe(nestedSubject, PERMISSION_TOPIC, null);
@@ -282,6 +309,9 @@ function testPromptRoutingAndNativeContent(): void {
             browsingContext: { topChromeWindow: second.win },
           },
           getAttribute: () => "sidebar",
+        },
+        info: {
+          addon: { id: "package-b@floorp", name: "Package Extension B" },
         },
       },
     };
