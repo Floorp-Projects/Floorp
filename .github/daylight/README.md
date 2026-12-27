@@ -27,9 +27,9 @@ immutable protected checkout. These protected read-only checks are the
 automatic supplemental preview. A dispatch ref is only a mutable branch or tag
 and can move after validation, so automation never uses `workflow_dispatch`
 against the proposal branch or executes selection or verification code from it.
-Manual dispatch of `daylight-beta.yml` remains read-only apart from its preview
-artifact, and manual `workflow_dispatch` check runs are non-qualifying
-previews. Only the scheduled path opens a same-repository draft.
+Manual `daylight-beta.yml` dispatch only adds the read-only preview artifact;
+manual `workflow_dispatch` check runs are non-qualifying previews. Only the
+scheduled path opens a same-repository draft.
 
 The bot branch is unique to that major. It is not force-updated after review,
 and a closed unmerged proposal for the same major is not repeated automatically;
@@ -38,14 +38,14 @@ after opening the draft, a later protected schedule only revalidates that the
 same-repository draft head is still a bot commit containing only the reviewed
 lock change over a trusted main ancestor. It never pushes, rewrites or
 dispatches for the existing branch, even when no preview exists. The repository
-must allow GitHub Actions to create pull requests. Token-created pull requests
-do create `pull_request` opened, synchronize and reopened workflow runs, but
-those runs require approval by a user with write access before they execute.
-That approval is explicit and never automatic. Qualifying evidence is the real
-approved PR evidence and separate `merge_group` evidence. The proposal job has
-only the narrow `contents` and `pull-requests` writes needed to create the
-branch and draft; it has no Actions write permission. The observe job only
-needs contents read.
+must allow GitHub Actions to create pull requests. Opening a token-created pull
+request creates a real `pull_request` opened event; synchronizing or reopening
+it are separate events. Matching workflows for token-created or token-updated
+pull requests require writer approval before execution. Approval is explicit,
+never automatic. Qualifying evidence is approved real PR evidence and separate
+`merge_group` evidence. The proposal job has only the `contents` and
+`pull-requests` writes needed for creation, no Actions write; observe needs
+only contents read.
 
 Branch existence uses an exact ref query that distinguishes confirmed absence
 from transport or malformed responses. Creation uses a creation-only lease and

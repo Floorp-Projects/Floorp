@@ -157,19 +157,17 @@ jobs:
           open_info="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
             --head "$branch" --json number,state,isDraft,isCrossRepository,headRefOid,headRepositoryOwner,headRepository \
             --jq 'length as $n | if $n == 1 and (.[0].number|type) == "number" then "1\t" + (.[0] | [.number, (.state | ascii_downcase), .isDraft, .isCrossRepository, .headRefOid, .headRepositoryOwner.login, .headRepository.name] | @tsv) else ($n | tostring) end')"
-          IFS=$'\t' read -r open_count pr_number pr_state pr_draft pr_cross head_sha owner head_repo extra <<<"$open_info"
-          [[ "$open_count" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "Malformed open proposal count for $branch."; exit 1; }
-          if (( open_count > 1 )); then
-            echo "Multiple open proposals exist for $branch; manual review is required."
-            exit 1
-          fi
-          if [[ "$open_count" == 0 && -n "$pr_number$pr_state$pr_draft$pr_cross$head_sha$owner$head_repo$extra" ]]; then
-            echo "Malformed open proposal metadata for $branch."
-            exit 1
-          fi
-          if [[ "$open_count" == 1 ]]; then
+          [[ "$open_info" != *$'\n'* && "$open_info" != *$'\r'* ]] ||
+            { echo "Malformed open proposal response for $branch."; exit 1; }
+          [[ ! "$open_info" =~ ^([2-9][0-9]*|1[0-9]+)$ ]] ||
+            { echo "Multiple open proposals exist for $branch."; exit 1; }
+          if [[ "$open_info" != 0 ]]; then
+            open_tabs="${open_info//[^$'\t']/}"
+            [[ "$open_info" == 1$'\t'* && "${#open_tabs}" == 7 ]] ||
+              { echo "Malformed open proposal response for $branch."; exit 1; }
+            IFS=$'\t' read -r open_count pr_number pr_state pr_draft pr_cross head_sha owner head_repo <<<"$open_info"
             if [[ ! "$pr_number" =~ ^[1-9][0-9]*$ || "$pr_state" != open || "$pr_draft" != true ||
-                  "$pr_cross" != false || "$owner" != Floorp-Projects || "$head_repo" != Floorp || -n "$extra" ]]; then
+                  "$pr_cross" != false || "$owner" != Floorp-Projects || "$head_repo" != Floorp ]]; then
               echo "The open $branch proposal is not a same-repository draft; manual review is required."
               exit 1
             fi
@@ -204,10 +202,11 @@ jobs:
 
           - Reproduce the combined tree in CI and inspect upstream updater, signing and packaging changes.
           - Confirm private verifier compatibility before merging. Native qualification is still required.
-          - Opening this same-repository draft creates real \`pull_request\` opened, synchronize and reopened workflow events.
-            Those \`pull_request\` workflows require approval by a user with write access before they
-            start; maintainer approval is required and is never automatic. Qualifying evidence is the
-            approved real PR evidence and separate \`merge_group\` evidence.
+          - Opening this token-created same-repository draft creates a real \`pull_request\` opened
+            event; synchronizing or reopening it are separate events. For token-created or token-updated
+            PRs, matching \`pull_request\` workflows require approval by a user with write access before
+            execution, which is never automatic. Qualifying evidence is approved real PR
+            evidence and separate \`merge_group\` evidence.
           - The producer never dispatches checks against this mutable branch. Before opening the draft,
             the protected schedule ran read-only Daylight contract and shell checks on this exact immutable
             handoff. Manual \`workflow_dispatch\` runs are non-qualifying previews only; they never

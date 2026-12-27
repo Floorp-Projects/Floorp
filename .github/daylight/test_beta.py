@@ -658,12 +658,13 @@ die()
         head = self.start_job()
         refs = self.bare("for-each-ref", "--format=%(refname) %(objectname)")
         valid_tail = "\topen\ttrue\tfalse\t" + head + "\tFloorp-Projects\tFloorp"
-        cases = (("open-count", "--state open", "junk"),
-                 ("open-leading-zero", "--state open", "00"),
-                 ("closed-count", "--state closed", "junk"),
-                 ("pr-number", "--state open", "1\tx" + valid_tail))
-        for name, key, output in cases:
-            with self.subTest(name=name):
+        row = "1\t1" + valid_tail
+        bad_open = ["junk", "00", "1\tx" + valid_tail, "0\nEXTRA", row + "\nEXTRA",
+                    row + "\rEXTRA", "0\tjunk", row + "\t", row + "\textra",
+                    "9223372036854775808"]
+        cases = [("--state open", x) for x in bad_open] + [("--state closed", "junk")]
+        for key, output in cases:
+            with self.subTest(output=output):
                 state = self.state()
                 state["out"] = {key: output}
                 self.save_state(state)
