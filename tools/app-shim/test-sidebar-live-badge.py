@@ -2,6 +2,7 @@
 """Account-free mounted badge regression using an isolated HTTPS fixture."""
 from sidebar_build_provenance import verify_build, functional_success, require_same_build
 from pathlib import Path
+import os
 import argparse, http.server, importlib.util, json, platform
 import shutil, socket, ssl, subprocess, tempfile, threading, time
 
@@ -9,6 +10,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('app', type=Path)
 parser.add_argument('--expected-build-kind', choices=['pr-chrome-overlay','release-overlay'], default='pr-chrome-overlay')
 parser.add_argument('--expected-revision', help='Expected custom chrome source commit/snapshot; defaults to this checkout HEAD')
+parser.add_argument('--restore-scale', action='store_true', help='Run the separate 500-tab restart measurement')
 args = parser.parse_args()
 root = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('runtime', root/'test-runtime.py')
@@ -30,6 +32,7 @@ signal = {'count': 3}
 release_page = threading.Event()
 release_page.set()
 requested = threading.Event()
+session_ready = threading.Event()
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
@@ -38,6 +41,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
     def do_CONNECT(self):
         if self.path != 'messages.google.com:443':
             self.send_error(403)
+            return
+        if not session_ready.wait(45):
+            self.send_error(504)
             return
         self.send_response(200, 'Connection Established')
         self.end_headers()
@@ -67,9 +73,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     return
             # This is the fixture's own page script, not injected feature code.
             body = '<title>'+title+'</title>'+"""
-              <script>setInterval(async()=>{document.title=await(await fetch('/fixture-count'+location.search,
-              {cache:'no-store'})).text();},200)</script>"""
+              <script>setInterval(async()=>{const res=await fetch('/fixture-count'+location.search,
+              {cache:'no-store'});
+              if(res.headers.get('X-Fixture-Route')==='settings'){
+                history.replaceState(null,'','/settings');
+              } else {
+                const next=await res.text(); if(document.title!==next)document.title=next;
+              }},200)</script>"""
         self.send_response(200)
+        if self.path.startswith('/fixture-count') and signal.get('off_route'):
+            self.send_header('X-Fixture-Route', 'settings')
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
@@ -83,6 +96,7 @@ class Marionette(h.Marionette):
         self.buffer, self.sequence = b'', 0
         assert self.receive()['marionetteProtocol'] == 3
         self.session = self.command('WebDriver:NewSession', {'acceptInsecureCerts': True})
+        session_ready.set()
 
 proxy = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Fixture)
 threading.Thread(target=proxy.serve_forever, daemon=True).start()
@@ -115,6 +129,7 @@ with (run/'browser.log').open('w') as log:
             report['status']='unverified'
             raise SystemExit(2)
         require_same_build(app, report)
+        session_ready.clear()
         host = h.HostProcess(app, app/'Contents/MacOS/floorp', profile, run, log)
         report['native_started']=True
         def connect():
@@ -127,6 +142,81 @@ with (run/'browser.log').open('w') as log:
         badge = lambda: client.script('return document.getElementById("live-fixture")?.querySelector(".panel-sidebar-unread-badge")?.textContent ?? ""')
         h.wait_for('mounted live badge',lambda:badge()=='3',30)
         h.wait_for('saved live count',lambda:client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected,15)
+        if args.restore_scale:
+            # Separate attempt in a fresh profile. SessionStore seeds lazy tabs
+            # without issuing 500 network requests or creating 500 processes.
+            report.update(attempt=run.name, case='restore-500', status='unverified')
+            urls = [f'about:robots#fixture-{i}' for i in range(500)]
+            def restored():
+                return client.script("""
+                  return [Array.from(gBrowser.tabs, t => t.linkedBrowser.currentURI.spec),
+                          gBrowser.selectedTab.linkedBrowser.currentURI.spec,
+                          gBrowser.tabContainer.verticalMode,
+                          JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data"))
+                            .data[0].loadAtStartupForBadges];
+                """) == [urls, urls[249], True, True] and badge() == str(signal['count'])
+            client.script("""
+              Services.prefs.setBoolPref("sidebar.verticalTabs", true);
+              Services.prefs.setBoolPref("sidebar.revamp", true);
+              Services.prefs.setIntPref("browser.startup.page", 3);
+              const tabs = arguments[0].map(url => ({entries:[{url}], index:1}));
+              SessionStore.setWindowState(window, JSON.stringify({windows:[{tabs, selected:250}]}), true);
+            """, urls)
+            h.wait_for('500 ordered tabs and panel ready before quit', restored, 60)
+            # Do not reseed the sidebar on restart. Require the stored setting.
+            prefs.pop('floorp.panelSidebar.data')
+            prefs['browser.startup.page'] = 3
+            (profile/'user.js').write_text(''.join(
+                f'user_pref({json.dumps(k)},{json.dumps(v)});\n' for k,v in prefs.items()))
+            client.script('window.setTimeout(()=>Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit),250)')
+            client.close()
+            client = None
+            h.wait_for('clean scale shutdown', lambda: host.poll() is not None, 45)
+            host.close()
+            require_same_build(app, report)
+            signal['count'] = 5
+            env = dict(os.environ, MOZ_PROFILER_STARTUP='1', MOZ_PROFILER_STARTUP_INTERVAL='5',
+                       MOZ_PROFILER_STARTUP_FEATURES='leaf',
+                       MOZ_PROFILER_STARTUP_FILTERS='GeckoMain', MOZ_PROFILER_STARTUP_ENTRIES='4194304')
+            # Wait for the disposable session's local fixture certificate override.
+            session_ready.clear()
+            host = h.HostProcess(app, app/'Contents/MacOS/floorp', profile, run, log, env=env, open_blank=False)
+            client = h.wait_for('scale restart', connect, 60)
+            host.verify_session(client.session)
+            require_same_build(app, report)
+            client.context('chrome')
+            h.wait_for('500 restored tabs with a fresh live badge', restored, 60)
+            # Collect from process startup, including the part before Marionette connects.
+            client.script("""
+              window.__scale = null;
+              Services.profiler.getProfileDataAsync().then(profile => {
+                const samples = profile.threads.find(t => t.name === "GeckoMain")?.samples;
+                const delays = samples?.data.map(row => row[samples.schema.eventDelay]).filter(Number.isFinite);
+                const times = samples.data.map(row=>row[samples.schema.time]);
+                const startup = Services.startup.getStartupInfo();
+                const gaps = times.slice(1).map((t,i)=>t-times[i]);
+                window.__scale = {count:delays.length, total:times.length,
+                  largestGap:gaps.reduce((a,b)=>Math.max(a,b),0),
+                  restoreEnd:startup.sessionRestored-startup.process,
+                  first:samples?.data[0]?.[samples.schema.time], last:samples?.data.at(-1)?.[samples.schema.time],
+                  max:delays?.reduce((a,b)=>Math.max(a,b),0)};
+              }).catch(error => window.__scale = {error:String(error)});
+            """)
+            measurement = h.wait_for('main thread event delays', lambda: client.script('return window.__scale'), 30)
+            report['restore_measurement'] = measurement
+            if (not measurement.get('count') or not measurement.get('restoreEnd') or
+                    not 0 <= measurement['first'] < 1000 or
+                    not measurement['first'] < measurement['restoreEnd'] <= measurement['last'] or
+                    measurement['largestGap'] > 1000):
+                report['measurement_error'] = 'Incomplete GeckoMain startup trace'
+                raise SystemExit(2)
+            report.update(restored_tabs=500, selected_index=249, max_ui_stall_ms=measurement['max'])
+            require_same_build(app, report, completed=True)
+            if measurement['max'] > 1000:
+                report.update(status='failed', functional_status='failed')
+                raise AssertionError(measurement)
+            functional_success(report)
+            raise SystemExit(0)
         original = client.command('WebDriver:GetWindowHandle')
         original = original.get('value',original) if isinstance(original,dict) else original
         before = set(client.handles())
@@ -265,6 +355,7 @@ with (run/'browser.log').open('w') as log:
         host.close()
         signal['count'] = None
         require_same_build(app, report)
+        session_ready.clear()
         host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
         client = h.wait_for('restarted browser',connect,40)
         host.verify_session(client.session)
@@ -290,6 +381,7 @@ with (run/'browser.log').open('w') as log:
         host.close()
         signal['count'] = None
         require_same_build(app, report)
+        session_ready.clear()
         host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
         client = h.wait_for('second restarted browser',connect,40)
         host.verify_session(client.session)
@@ -314,6 +406,7 @@ with (run/'browser.log').open('w') as log:
         client.close(); client = None; host.close()
         signal['count'] = None
         require_same_build(app, report)
+        session_ready.clear()
         host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
         client = h.wait_for('neutral restored browser',connect,40)
         host.verify_session(client.session)
@@ -326,6 +419,7 @@ with (run/'browser.log').open('w') as log:
         client.script('Services.prefs.savePrefFile(null);')
         client.close(); client = None; host.close()
         require_same_build(app, report)
+        session_ready.clear()
         host = h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
         client = h.wait_for('restart after clearing restored count',connect,40)
         host.verify_session(client.session)
@@ -474,6 +568,7 @@ with (run/'browser.log').open('w') as log:
         h.wait_for('clean browser shutdown',lambda:host.poll() is not None,30)
         host.close()
         require_same_build(app, report)
+        session_ready.clear()
         host=h.HostProcess(app,app/'Contents/MacOS/floorp',profile,run,log)
         client=h.wait_for('session restart',connect,40)
         host.verify_session(client.session)
@@ -536,6 +631,63 @@ with (run/'browser.log').open('w') as log:
             h.wait_for('navigation after close stops background page',lambda:client.script('return !window.__approvedHost.isConnected && !window.__approvedBrowser.browsingContext && !document.getElementById("sidebar-panel-live-fixture")'),15)
         report['pending_and_error_recovery']=True
         report['auto_unload_checks_committed_page']=True
+        # The local fixture can change route with history.replaceState, without
+        # replacing its document or assigning a new title.
+        def silent_navigation(background):
+            client.script("""
+              const b=window.__approvedBrowser, page=b.browsingContext.currentWindowGlobal;
+              if (page.documentURI.prePath !== "https://messages.google.com" ||
+                  !page.documentURI.pathQueryRef.startsWith("/web/") ||
+                  window.__approvedHost.getAttribute("data-panel-background-only") !== arguments[0])
+                throw Error("Missing supported route or unexpected ownership");
+              window.__titleEvents=0;
+              window.__routePage=page.innerWindowId;
+              window.__routeTitle=page.documentTitle;
+              window.__recordTitle=()=>window.__titleEvents++;
+              b.addEventListener("pagetitlechanged",window.__recordTitle);
+              window.__samePageRoute=false;
+              window.__routeTimer=window.setInterval(()=>{
+                const current=b.browsingContext?.currentWindowGlobal;
+                if(current?.documentURI.spec==="https://messages.google.com/settings" &&
+                   current.innerWindowId===window.__routePage && current.documentTitle===window.__routeTitle)
+                  window.__samePageRoute=true;
+              },10);
+            """, 'true' if background else 'false')
+            signal['off_route'] = True
+            try:
+                h.wait_for('same document entered settings', lambda: client.script('return window.__samePageRoute'), 8)
+                if background:
+                    h.wait_for('poll retires unsupported background document', lambda: client.script("""
+                      return !window.__approvedHost.isConnected && !window.__approvedBrowser.browsingContext &&
+                        !document.getElementById("sidebar-panel-live-fixture");
+                    """), 3)
+                else:
+                    time.sleep(2.2)
+                    assert client.script("""
+                      const page=window.__approvedBrowser.browsingContext?.currentWindowGlobal;
+                      return window.__approvedHost.isConnected && page?.innerWindowId===window.__routePage &&
+                        page.documentURI.spec==="https://messages.google.com/settings";
+                    """)
+                assert client.script('return window.__titleEvents') == 0
+            finally:
+                signal['off_route'] = False
+                client.script("""
+                  window.clearInterval(window.__routeTimer);
+                  window.__approvedBrowser.removeEventListener("pagetitlechanged",window.__recordTitle);
+                """)
+        open_fixture()
+        h.wait_for('manual supported fixture',lambda:badge()=='9',15)
+        capture_host()
+        silent_navigation(False)
+        explicit_close()
+        h.wait_for('manual settings unloaded on close',lambda:client.script('return !window.__approvedHost.isConnected'),10)
+        open_fixture()
+        h.wait_for('background control ready',lambda:badge()=='9' and mounted()[0]==2,15)
+        capture_host()
+        explicit_close()
+        silent_navigation(True)
+        report['silent_navigation_ownership'] = True
+        client.script('window.__approvedData=Services.prefs.getStringPref("floorp.panelSidebar.data")')
         # Revoke via the actual menu while only the approved background page is alive.
         signal['count'] = 7
         open_fixture()
@@ -567,6 +719,46 @@ with (run/'browser.log').open('w') as log:
             !Services.prefs.prefHasUserValue(arguments[0]);
         """, saved) and not badge(), 15)
         report['background_revocation_clears_host_and_snapshot'] = True
+        # Dismissing a floating panel keeps manual ownership even after opt-out.
+        client.script("""
+          Services.prefs.setStringPref("floorp.panelSidebar.data",window.__approvedData);
+        """)
+        open_fixture()
+        h.wait_for('reapproved panel',lambda:badge()=='7' and mounted()[2].endswith(',2]:7'),15)
+        capture_host()
+        client.script("""
+          window.__manualPage=window.__approvedBrowser.browsingContext.currentWindowGlobal.innerWindowId;
+          document.getElementById("panel-sidebar-float").dispatchEvent(new Event("command"));
+          window.requestAnimationFrame(()=>window.requestAnimationFrame(()=>{
+            const outside=document.getElementById("urlbar-input");
+            outside.focus();
+            outside.dispatchEvent(new MouseEvent("mousedown",{bubbles:true}));
+          }));
+        """)
+        h.wait_for('dismiss floating panel',lambda:client.script("""
+          return document.getElementById("panel-sidebar-box").getAttribute("data-floating")==="true" &&
+            window.gFloorpPanelSidebarCurrentPanel===null;
+        """),10)
+        client.script("""
+          document.getElementById("live-fixture").dispatchEvent(new MouseEvent("contextmenu", {bubbles:true}));
+        """)
+        h.wait_for('approved floating menu',lambda:client.script(
+            'return document.querySelector(arguments[0])?.getAttribute("checked")==="true"',selector),10)
+        client.script("""
+          document.querySelector(arguments[0]).dispatchEvent(new Event("command"));
+          document.getElementById("webpanel-context").hidePopup();
+        """,selector)
+        h.wait_for('dismissed opt-out clears saved count',lambda:not mounted()[2],10)
+        def manual_session():
+            return client.script("""
+              return window.__approvedHost.isConnected && window.__approvedBrowser.isConnected &&
+                window.__approvedBrowser.browsingContext.currentWindowGlobal.innerWindowId===window.__manualPage &&
+                !JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data")).data[0].loadAtStartupForBadges;
+            """)
+        assert manual_session()
+        open_fixture()
+        assert manual_session()
+        report['floating_revocation_preserves_manual_document'] = True
         require_same_build(app, report, completed=True)
         functional_success(report)
         report.update(unsupported_route_is_window_local=True,mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=5,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)

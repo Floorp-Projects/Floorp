@@ -895,6 +895,7 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
           "revocation unloads a closed badge-only host",
         );
       }
+      await testStalePanelCommands(normal);
       // Auto Unload applies to explicit close, not ordinary panel switches or
       // enabling the setting while an existing panel is hidden.
       const first = {
@@ -982,6 +983,54 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
         w.document.querySelector('[data-panel-id="switch-first"]')
           ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
         const state = sessions[index];
+        const toggleFloat = () =>
+          w.document.getElementById("panel-sidebar-float")!.dispatchEvent(
+            new Event("command"),
+          );
+        toggleFloat();
+        try {
+          await waitFor(
+            () =>
+              w.document.getElementById("panel-sidebar-box")?.getAttribute(
+                "data-floating",
+              ) === "true",
+            "floating mode",
+          );
+          await new Promise<void>((resolve) =>
+            w.requestAnimationFrame(() =>
+              w.requestAnimationFrame(() => resolve())
+            )
+          );
+          const outside = w.gBrowser!.selectedBrowser!;
+          outside.focus();
+          outside.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+          await waitFor(
+            () => w.gFloorpPanelSidebarCurrentPanel === null,
+            "outside dismissal",
+          );
+          assert(
+            firstHosts[index].isConnected && state.browser.isConnected,
+            "floating dismissal retains host and browser",
+          );
+          assertEquals(
+            state.browser.browsingContext!.id,
+            state.context,
+            "dismissed context",
+          );
+          const page = state.browser.browsingContext!.currentWindowGlobal!;
+          assertEquals(page.innerWindowId, state.window, "dismissed document");
+          assertEquals(page.documentTitle, state.pageState, "dismissed marker");
+          w.document.getElementById(first.id)!.dispatchEvent(
+            new MouseEvent("click", { bubbles: true }),
+          );
+          await waitFor(
+            () => w.gFloorpPanelSidebarCurrentPanel === first.id,
+            "reopen dismissed panel",
+          );
+        } finally {
+          toggleFloat();
+        }
+
         const browser = ChromeUtils.waiveXrays(
           (firstHosts[index] as unknown as XULBrowserElement).contentWindow,
         ).floorpWebPanelContentBrowser as XULBrowserElement;
@@ -1037,7 +1086,6 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
           "closing the next panel preserves the earlier hidden panel",
         );
       }
-      await testStalePanelCommands(normal);
     } finally {
       if (oldConfigOwned) {
         Services.prefs.setStringPref("floorp.panelSidebar.config", oldConfig);
@@ -1409,6 +1457,87 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
         );
       }
       if (mode === "disabled") {
+        // Fail the first approved child during setup, before its content browser exists.
+        let injected = false;
+        const failOnce = (subject: nsISupports) => {
+          const win = ChromeUtils.waiveXrays(subject) as unknown as PopupWindow;
+          if (
+            injected || win.frameElement?.ownerDocument !== owner.document ||
+            !win.location.href.includes("floorpWebPanelId=privacy-fixture")
+          ) return;
+          injected = true;
+          Object.defineProperty(win, "bmsLoadedURI", {
+            configurable: true,
+            set() {
+              throw new Error("fixture initialization failure");
+            },
+          });
+        };
+        Services.obs.addObserver(failOnce, "chrome-document-global-created");
+        try {
+          Services.prefs.setBoolPref(enabledName, true);
+          const getHost = () =>
+            owner.document.getElementById("sidebar-panel-privacy-fixture") as
+              | XULBrowserElement
+              | null;
+          await waitFor(
+            () => !!getHost()?.contentWindow && injected,
+            "startup failure injected",
+          );
+          const broken = getHost()!;
+          const win = ChromeUtils.waiveXrays(
+            broken.contentWindow,
+          ) as PopupWindow;
+          await waitFor(
+            () => !!win.floorpWebPanelInitialization,
+            "startup promise published",
+          );
+          let result = "";
+          void win.floorpWebPanelInitialization!.then(() => {
+            result = "resolved";
+          }, (error) => {
+            result = String(error);
+          });
+          await waitFor(() => !!result, "initialization settled");
+          assert(
+            result.includes("fixture initialization failure"),
+            "child initialization rejected",
+          );
+          await waitFor(
+            () => broken.getAttribute("data-panel-init-failed") === "true",
+            "production failure marker",
+          );
+          owner.document.getElementById("privacy-fixture")!.dispatchEvent(
+            new MouseEvent("click", { bubbles: true }),
+          );
+          await waitFor(
+            () => !broken.isConnected && !!getHost() && getHost() !== broken,
+            "replace failed host",
+          );
+          await initializedPanelContent(owner, "sidebar-panel-privacy-fixture");
+          assertEquals(
+            owner.document.querySelectorAll(".sidebar-panel-browser").length,
+            1,
+            "one retry host",
+          );
+        } finally {
+          Services.obs.removeObserver(
+            failOnce,
+            "chrome-document-global-created",
+          );
+        }
+        owner.document.getElementById("panel-sidebar-close")!.dispatchEvent(
+          new Event("command"),
+        );
+        await waitFor(
+          () => owner.gFloorpPanelSidebarCurrentPanel === null,
+          "close successful retry",
+        );
+        Services.prefs.setBoolPref(enabledName, false);
+        await waitFor(
+          () => !owner.document.getElementById("sidebar-panel-privacy-fixture"),
+          "reset startup",
+        );
         Services.prefs.setBoolPref(enabledName, true);
         const { browser } = await initializedPanelContent(
           owner,

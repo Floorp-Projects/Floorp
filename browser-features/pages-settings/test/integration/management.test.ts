@@ -436,6 +436,54 @@ export async function runManagementTests() {
         );
       };
       try {
+        const edited = { ...a, width: 444 };
+        const operations: [
+          () => Promise<unknown>,
+          (latest: Panel) => Panel[],
+        ][] = [
+          [() => data.addPanel(d), (latest) => [a, latest, c, d]],
+          [() => data.updatePanel(edited, a), (latest) => [edited, latest, c]],
+          [() => data.deletePanel(a), (latest) => [latest, c]],
+          [() => data.reorderPanel("C", "A"), (latest) => [c, a, latest]],
+        ];
+        const countConflicts = rpc.compareAndSetStringPref;
+        for (const [run, recovered] of operations) {
+          let attempts = 0;
+          let latest = b;
+          prefs.set(key, JSON.stringify({ data: [a, b, c] }));
+          rpc.compareAndSetStringPref = async (...args) => {
+            if (args[0] === key) {
+              if (++attempts > 5) throw new Error("retry limit exceeded");
+              latest = { ...b, width: b.width + attempts };
+              prefs.set(key, JSON.stringify({ data: [a, latest, c] }));
+            }
+            return compare(...args);
+          };
+          try {
+            const message = await run().then(
+              () => "",
+              (error) => String(error),
+            );
+            assert(
+              message.includes("settings changed while saving"),
+              "bounded conflict rejection",
+            );
+            assertEquals(attempts, 5, "exact comparison budget");
+            assertEquals(
+              String(prefs.get(key)),
+              JSON.stringify({ data: [a, latest, c] }),
+              "last writer preserved",
+            );
+          } finally {
+            rpc.compareAndSetStringPref = countConflicts;
+          }
+          await run();
+          assertEquals(
+            JSON.stringify(panels()),
+            JSON.stringify(recovered(latest)),
+            "retry after contention",
+          );
+        }
         for (const remaining of [[a, b], [b, c]]) {
           await conflict(
             async () => {

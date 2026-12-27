@@ -50,6 +50,30 @@ Source checks, fixture behavior and the broader platform/scale acceptance matrix
 are separate evidence. Do not infer Windows/Linux or 500-tab performance from a
 macOS fixture pass.
 
+## Restore 500 tabs
+
+Run the scale case separately so other tests do not contend for the UI thread.
+Use the same revision and build kind as for the live badge test.
+
+```sh
+python3 tools/app-shim/test-sidebar-live-badge.py /path/to/Candidate.app \
+  --expected-revision COMMIT_OR_SNAPSHOT --expected-build-kind pr-chrome-overlay \
+  --restore-scale
+```
+
+The fixture saves 500 ordered local tabs with tab 250 selected, vertical tabs
+enabled and one approved web panel. After a clean quit it checks the entire
+order, selection, layout, startup approval and a fresh count. The parent
+GeckoMain profiler samples event delay from startup through restoration. The
+limit is 1,000 ms for the maximum sampled delay. The report records the build,
+platform, attempt and measurement range. Missing timing evidence or a gap
+over one second leaves the run unverified. This measures UI responsiveness
+with lazy tabs. It cannot establish network load time for 500 sites.
+
+The native badge fixtures are separate from the shared Agentic QA matrix.
+Its controller needs a reviewed operation for local badge delivery and
+inspection before the matrix can report these observations.
+
 ## Dismissal scope
 
 “Dismiss badge in this window” suppresses that browser's current display. It is
