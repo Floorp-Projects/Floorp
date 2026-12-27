@@ -22,7 +22,7 @@ import visual
 import verification
 import daylight_scope
 import device_delivery
-from contract import DAYLIGHT
+from contract import AUTOMATION_DEVICE_EXCLUSIONS, DAYLIGHT
 import mira_audit
 from evidence_summary import write_summary
 import pr_build
@@ -151,7 +151,8 @@ def pr_cases(items, number, base, head, changes, review, *, report=False, offlin
                 and all(item["source"] == ".github/daylight/_qa/cases.yaml"
                         and item["required"] is True and item["automation"] == "device"
                         for item in daylight), "Device inventory changed: manual review required")
-        minimum = (frozenset() if offline and daylight_scope.offline_only(changes)
+        protocol = daylight_scope.automation_protocol(changes) if offline else None
+        minimum = (frozenset() if offline and (daylight_scope.offline_only(changes) or protocol)
                    else device_floor(changes, base, head))
         receipt = github_api(f"pulls/{number}/reviews/{review}")
         require(receipt["id"] == review
@@ -166,6 +167,11 @@ def pr_cases(items, number, base, head, changes, review, *, report=False, offlin
             require(marker[0] == "FULL", "Product scope disagreement")
             required = minimum
             reason = "Product or delivery dependencies require all device checks."
+        elif protocol:
+            require(minimum == frozenset() and marker[0] == "AUTOMATION",
+                    "Daylight automation scope disagreement")
+            required = set(DAYLIGHT) - set(AUTOMATION_DEVICE_EXCLUSIONS)
+            reason = "Pinned automation requires deterministic proof; the unavailable device lab is excluded, not claimed."
         else:
             required = minimum | daylight_scope.selected(marker[0])
             reason = ("Reviewed dependencies have no device impact." if not required else
@@ -271,6 +277,132 @@ def same_package_association(event, row):
 ACTIVE_PACKAGE_STATUSES = {"queued", "in_progress", "waiting", "requested", "pending"}
 
 
+def _successful_job_steps(job):
+    steps = job.get("steps")
+    return (type(steps) is list and bool(steps) and all(
+        type(step) is dict and positive(step.get("number"))
+        and step.get("status") == "completed" and step.get("conclusion") == "success"
+        for step in steps))
+
+
+def _daylight_run_once(endpoint, number, pr, event, sha, branch, *, pending=False, deadline=None):
+    rows = infra_evidence.inventory(endpoint, deadline=deadline)["workflow_runs"]
+    require(deadline is None or time.monotonic() < deadline, "Daylight test wait timed out")
+    if event == "pull_request":
+        rows = [row for row in rows if infra_evidence.possibly_current(row, number)]
+    require(rows, "No deterministic Daylight test run")
+    row = max(rows, key=lambda item: item["id"])
+    require(row["path"] == daylight_scope.DAYLIGHT_TEST_WORKFLOW and row["event"] == event
+            and row["repository"]["full_name"] == pr_build.REPOSITORY
+            and positive(row["repository"]["id"]) and row["head_sha"] == sha
+            and row["head_branch"] == branch and positive(row["id"]) and positive(row["run_attempt"])
+            and ((row["status"] == "completed" and row["conclusion"] == "success")
+                 or (pending and row["conclusion"] is None
+                     and row["status"] in ("queued", "pending", "in_progress"))),
+            "Current deterministic Daylight test run does not qualify")
+    if event == "pull_request":
+        refs = row["pull_requests"]
+        require(type(refs) is list and len(refs) == 1 and type(refs[0]) is dict and refs[0].get("number") == number,
+                "Ambiguous Daylight PR association")
+        pr_build.verify_pr_identity(row, pr, number)
+    else:
+        require(row["head_repository"]["full_name"] == pr_build.REPOSITORY
+                and row["head_repository"]["id"] == row["repository"]["id"],
+                "Queue test run is outside the trusted repository")
+    return row
+
+
+def _host_tool_evidence(integration):
+    run, attempt, tree = integration.get("run"), integration.get("attempt"), integration.get("tree")
+    require(positive(run) and positive(attempt) and type(tree) is str and re.fullmatch("[0-9a-f]{40}", tree),
+            "Invalid integration measurement")
+    jobs = infra_evidence._pages(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100", "jobs")
+    smoke = [job for job in jobs if job.get("name") == "smoke"]
+    require(len(smoke) == 1, "Expected exactly one protected smoke job")
+    job = smoke[0]
+    require(positive(job.get("id")) and job.get("run_id") == run and job.get("run_attempt") == attempt
+            and job.get("status") == "completed" and job.get("conclusion") == "success"
+            and type(job.get("steps")) is list, "Protected smoke job did not succeed")
+    host = [step for step in job["steps"] if step.get("name") == "Run host tool tests"]
+    require(len(host) == 1 and positive(host[0].get("number"))
+            and host[0].get("status") == "completed" and host[0].get("conclusion") == "success",
+            "Missing successful host tool test evidence")
+    return dict(run=run, attempt=attempt, tree=tree, job=job["id"], step=host[0]["number"])
+
+
+def collect_daylight_tests(number, base, head, pr, integration, *, event="pull_request",
+                           queue_sha=None, queue_branch=None, wait=False):
+    """Collect metadata evidence; never execute or trust candidate content here."""
+    require(positive(number) and event in ("pull_request", "merge_group")
+            and all(type(v) is str and re.fullmatch("[0-9a-f]{40}", v) for v in (base, head)),
+            "Invalid Daylight test evidence comparison")
+    pr_base = pr.get("base") if isinstance(pr, dict) else None
+    require(type(pr_base) is dict and pr_base.get("sha") == base,
+            "Daylight test evidence is not bound to the current PR base")
+    if event == "pull_request":
+        sha, branch = head, pr["head"]["ref"]
+    else:
+        sha, branch = queue_sha, queue_branch
+        require(type(sha) is str and re.fullmatch("[0-9a-f]{40}", sha)
+                and branch == f"gh-readonly-queue/main/pr-{number}-{base}",
+                "Invalid Daylight queue evidence identity")
+    trusted = (pr_build.ROOT / ".github/workflows/colocated_runner_test.yml").read_bytes()
+    for ref in (base, head):
+        require(pr_build._source(".github/workflows/colocated_runner_test.yml", ref) == trusted,
+                "Protected host test workflow changed")
+    endpoint = ("actions/workflows/daylight-os-tests.yml/runs?event=" + event
+                + f"&head_sha={sha}&per_page=100")
+
+    deadline = time.monotonic() + (240 if event == "merge_group" else 720)
+
+    def select(*, pending=False):
+        return _daylight_run_once(endpoint, number, pr, event, sha, branch, pending=pending,
+                                  deadline=deadline if pending else None)
+
+    row = select(pending=wait)
+    # Wait only for the same validated run and attempt; replacement, failure,
+    # mismatch or a late response remains a hard failure. Stored proof never waits.
+    identity = row["id"], row["run_attempt"]
+    while row["status"] != "completed":
+        time.sleep(min(15, max(0, deadline - time.monotonic())))
+        row = select(pending=True)
+        require((row["id"], row["run_attempt"]) == identity, "Daylight test run replaced")
+    run, attempt = row["id"], row["run_attempt"]
+    jobs = infra_evidence._pages(f"actions/runs/{run}/attempts/{attempt}/jobs?per_page=100", "jobs")
+    require(len(jobs) == 2 and {job.get("name") for job in jobs} == {"check", "beta-review"},
+            "Unexpected deterministic Daylight test jobs")
+    ids = {}
+    for job in jobs:
+        require(positive(job.get("id")) and job.get("run_id") == run and job.get("run_attempt") == attempt
+                and job.get("status") == "completed" and job.get("conclusion") == "success"
+                and _successful_job_steps(job), "Deterministic Daylight test job did not succeed")
+        ids[job["name"]] = job["id"]
+    require(len(set(ids.values())) == 2, "Ambiguous deterministic test job evidence")
+    host = _host_tool_evidence(integration)
+    result = dict(schema=1, workflow=daylight_scope.DAYLIGHT_TEST_WORKFLOW, event=event,
+                  run=run, attempt=attempt, tree=host["tree"], jobs=ids, host=host)
+    require(select() == row, "Deterministic Daylight test run changed")
+    return result
+
+
+def machine_binding(context, changes, omitted, base, head, protocol):
+    runner = "tools/agentic_qa/infra_checks.py"
+    require(pr_build._source(runner, head) == Path(__file__).with_name("infra_checks.py").read_bytes(),
+            "Offline measurement runner differs from protected controller")
+    require(context["design"] == design_schema.offline_plan(changes)
+            and omitted == sorted(AUTOMATION_DEVICE_EXCLUSIONS if protocol else DAYLIGHT) and omitted
+            and context["infrastructure"]["tree"] == build_tree(dict(mode="pr", head=head)),
+            "Machine QA evidence requires complete pinned patches and the signed scope")
+    require_current_main(base)
+
+
+def automation_tree_binding(protocol, changes, base, head):
+    base_tree = github_api(f"git/trees/{base}?recursive=1")
+    head_tree = github_api(f"git/trees/{head}?recursive=1")
+    require(daylight_scope.automation_tree_valid(protocol, changes, base_tree, head_tree),
+            "Daylight automation blob or mode pin mismatch")
+
+
 def pending_integration(number, base, head):
     """Defer only a verified live run. A failed or ambiguous run is still a failure."""
     endpoint = ("actions/workflows/colocated_runner_test.yml/runs?event=pull_request"
@@ -340,7 +472,8 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
         signed = mira_audit.signed_design(
             github_api(f"pulls/{number}/reviews/{review}"), number, base, head, changes, pr, github_api)
         items, omitted = pr_cases(items, number, base, head, changes, review, report=True,
-                                  offline=signed.get("scope") == "offline-qa")
+                                  offline=signed.get("scope") == "offline-qa"
+                                  or signed.get("protocol") in ("migration", "beta-update"))
     else:
         candidates = stable.resolve(bundle, sha, run, attempt)
         head, base = sha, candidates["linux-x64"]["previous"]["head"]
@@ -370,18 +503,17 @@ def prepare(run, attempt, sha, source_run, bundle, *, fresh=False, defer=False):
             context["infrastructure"] = infra_evidence.collect(
                 number, base, head, wait=inline_wait or not (fresh or defer))
         if context["design"].get("scope") == "offline-qa":
-            runner = "tools/agentic_qa/infra_checks.py"
-            require(pr_build._source(runner, head) == Path(__file__).with_name("infra_checks.py").read_bytes(),
-                    "Offline measurement runner differs from protected controller")
-            require(context["design"] == design_schema.offline_plan(changes)
-                    and omitted == sorted(DAYLIGHT) and omitted
-                    and context["infrastructure"]["tree"] == build_tree(dict(mode="pr", head=head)),
-                    "Offline QA requires complete tool-only patches and signed unaffected scope")
-            require_current_main(base)
+            machine_binding(context, changes, omitted, base, head, None)
             return dict(mode="offline-qa", run=run, attempt=attempt, pr=number, base=base, head=head,
                         merge_binding=merge, source_run=source_run, candidates=digest(candidates),
                         review_id=review, design=context["design"], measurement=context["infrastructure"],
                         description_sha=hashlib.sha256(mira_audit.description(pr).encode()).hexdigest())
+        protocol = context["design"].get("protocol")
+        if protocol:
+            machine_binding(context, changes, omitted, base, head, protocol)
+            automation_tree_binding(protocol, changes, base, head)
+            context["automation"] = collect_daylight_tests(number, base, head, pr, context["infrastructure"],
+                                                           wait=not fresh)
         context["description"] = (pr.get("title", "") + "\n" + (pr.get("body") or ""))[:12000]
     if mode == "stable":
         context.update(base=base, head=head)
@@ -491,6 +623,8 @@ def instructions(plan):
         audit.update(review_id=plan["review_id"], design=design)
         if "infrastructure" in design:
             audit["infrastructure"] = context["infrastructure"]
+        if "automation" in context:
+            audit["daylight_tests"] = context["automation"]
         plan["probe"] = (design_schema.fixed_probe(items, fixed) if fixed else
                          dict(generated[0], targets=generated[0]["targets"][:1]))
         plan["change"] = dict(diff=context["diff"], description=context["description"])
@@ -565,18 +699,29 @@ def recheck(plan):
         require(pr["state"] == "open" and pr["head"]["sha"] == plan["head"]
                 and pr["user"]["id"] == plan["pr_author"]
                 and merge == plan["merge_binding"], "PR head or base changed")
-        expected, omitted = pr_cases(inventory(plan["head"]), plan["pr"], plan["base"],
-                                     plan["head"], changes, plan["audit"]["review_id"])
         review_id = plan["audit"]["review_id"]
         design = mira_audit.signed_design(github_api(f"pulls/{plan['pr']}/reviews/{review_id}"),
                                           plan["pr"], plan["base"], plan["head"], changes, pr, github_api)
         require(design == plan["audit"]["design"], "Test design changed")
+        protocol = design.get("protocol")
+        expected, omitted = pr_cases(inventory(plan["head"]), plan["pr"], plan["base"],
+                                     plan["head"], changes, review_id,
+                                     offline=design.get("scope") == "offline-qa"
+                                     or protocol in ("migration", "beta-update"))
+        proof = None
         if "infrastructure" in design:
             proof = infra_evidence.collect(plan["pr"], plan["base"], plan["head"])
             require(canonical(proof) == canonical(plan["audit"].get("infrastructure")),
                     "Infrastructure measurements changed")
         else:
             require("infrastructure" not in plan["audit"], "Unexpected infrastructure evidence")
+        if protocol:
+            require(protocol in ("migration", "beta-update"), "Unknown Daylight test protocol")
+            automation = collect_daylight_tests(plan["pr"], plan["base"], plan["head"], pr, proof)
+            require(canonical(automation) == canonical(plan["audit"].get("daylight_tests")),
+                    "Daylight test evidence changed")
+        else:
+            require("daylight_tests" not in plan["audit"], "Unexpected Daylight test evidence")
         if fixed:
             expected = design_schema.fixed_cases(expected, fixed)
         expected.extend(design_schema.compile_case(c) for c in design["cases"])

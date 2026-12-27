@@ -165,6 +165,7 @@ def check_plan(plan, expected, run, attempt):
                              deletions=sum(l.startswith("-") for l in lines)))
         design_schema.validate_design(plan["audit"]["design"], rows)
         targets = set(fixed["targets"])
+        require(any(item["key"] == "common.smoke" for item in plan["cases"]), "Changed fixed selection")
         require(design_schema.fixed_cases(plan["cases"], fixed) == plan["cases"]
                 and plan["probe"] == design_schema.fixed_probe(plan["cases"], fixed),
                 "Changed fixed selection")
@@ -195,8 +196,15 @@ def check_plan(plan, expected, run, attempt):
                 and all(positive(proof[k]) for k in ("run", "attempt", "artifact"))
                 and isinstance(proof["tree"], str) and re.fullmatch("[a-f0-9]{40}", proof["tree"]),
                 "Missing signed infrastructure requirement or measurements")
+    special = signed.get("protocol") in ("migration", "beta-update")
+    if special:
+        require({"common.smoke", "common.two-window-restart"} <= keys
+                and set(AUTOMATION_DEVICE_EXCLUSIONS) <= set(DAYLIGHT)
+                and not (set(DAYLIGHT) - set(AUTOMATION_DEVICE_EXCLUSIONS) - keys)
+                and "daylight_excluded" in audit and "daylight_tests" in audit,
+                "Missing pinned Daylight evidence")
     if "daylight_excluded" in audit:
-        omitted = sorted(set(DAYLIGHT) - keys)
+        omitted = sorted(AUTOMATION_DEVICE_EXCLUSIONS) if special else sorted(set(DAYLIGHT) - keys)
         require(mode == "pr" and omitted and audit["daylight_excluded"] == omitted,
                 "Invalid Daylight exclusion")
     order = plan.get("order")
@@ -531,6 +539,15 @@ CHECKPOINT_VIEWS = {
     "workspaces.reopen-layout": "initial cleared reopened collapsed expanded panes",
     "common.two-window-restart": "before before_b after after_b",
 }
+
+
+# The two pinned automation protocols were reviewed only against these existing
+# native cases. A future matrix addition is never covered by this frozen list.
+AUTOMATION_DEVICE_EXCLUSIONS = (
+    "daylight.elevated-channel", "daylight.full-mar-package", "daylight.macos-channel",
+    "daylight.product-isolation", "daylight.scheduled-delivery", "daylight.signed-full-update",
+    "daylight.update-route",
+)
 
 
 # A maintainer must retain the native logs behind each digest for independent

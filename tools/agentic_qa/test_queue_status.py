@@ -128,6 +128,37 @@ class QueueContract(unittest.TestCase):
         self.event.write_bytes(canonical(dict(action="completed", workflow_run=self.source)))
         q.main()
 
+    def bind_plan(self):
+        self.receipt["plan_sha"] = digest(self.plan)
+        self.verdict["plan"] = digest(self.plan)
+
+    def use_daylight_plan(self, protocol):
+        import design_schema
+        from contract import AUTOMATION_DEVICE_EXCLUSIONS
+        from test_cases import TRACKED
+        if protocol == "migration":
+            from test_mira_worker import automation_rows
+            rows = automation_rows()
+        else:
+            from test_mira_worker import beta_row
+            rows = [beta_row()]
+        design = design_schema.offline_plan(rows)
+        items = [dict(TRACKED[key]) for key in ("common.smoke", "common.two-window-restart")]
+        fixed = design["fixed"]
+        proof = dict(artifact=333, attempt=1, run=23, tree=TREE)
+        automation = dict(schema=1, workflow=".github/workflows/daylight-os-tests.yml", event="pull_request",
+                          run=456, attempt=1, tree=TREE, jobs={"check": 501, "beta-review": 502},
+                          host=dict(run=23, attempt=1, tree=TREE, job=301, step=7))
+        audit = dict(self.plan["audit"], design=design, infrastructure=proof,
+                     daylight_tests=automation, daylight_excluded=sorted(AUTOMATION_DEVICE_EXCLUSIONS),
+                     digest=digest(items), candidates=digest(self.plan["candidates"]))
+        self.plan.update(cases=items, audit=audit, order=[item["key"] for item in items],
+                         probe=design_schema.fixed_probe(items, fixed))
+        self.plan["change"]["diff"] = [dict(path=row["filename"], status=row["status"],
+                                            patch=row["patch"], incomplete=False) for row in rows]
+        self.bind_plan()
+        return proof, automation
+
     def test_publishes_only_to_live_queue_sha(self):
         self.run_event()
         self.assertEqual(len(self.posts), 1)
@@ -154,6 +185,143 @@ class QueueContract(unittest.TestCase):
             review.side_effect = None
             collect.return_value = dict(proof, attempt=2)
             self.blocked()
+
+    def test_daylight_queue_rechecks_pr_and_merge_group_test_evidence(self):
+        proof, automation = self.use_daylight_plan("migration")
+        queued = dict(automation, event="merge_group", run=789,
+                      host=dict(run=77, attempt=1, tree=TREE, job=301, step=7))
+        integration = dict(self.source)
+        page = dict(total_count=1, workflow_runs=[integration])
+        endpoint = f"actions/workflows/colocated_runner_test.yml/runs?event=merge_group&head_sha={QUEUE}&per_page=100"
+        api = self.api.side_effect
+        self.api.side_effect = lambda path: page if path == endpoint else api(path)
+        def stream(final=queued):
+            return [automation, queued, automation, final]
+        with patch("queue_status.current_review") as review, \
+                patch("infra_evidence.collect", return_value=proof) as infra, \
+                patch("controller.collect_daylight_tests", side_effect=stream()) as tests:
+            self.run_event()
+            self.assertIn("state=success", self.posts[-1])
+            self.assertEqual(tests.call_count, 4)
+            calls = tests.call_args_list
+            self.assertEqual(calls[0].args[:3], (123, BASE, HEAD))
+            self.assertEqual(calls[0].args[4], proof)
+            self.assertEqual(calls[0].kwargs, {})
+            self.assertEqual(calls[1].args[4], dict(run=77, attempt=1, tree=TREE))
+            self.assertEqual(calls[1].kwargs, dict(event="merge_group", queue_sha=QUEUE, wait=True,
+                                                   queue_branch="gh-readonly-queue/main/pr-123-" + BASE))
+            self.assertEqual(calls[2].kwargs, {})
+            self.assertEqual(calls[3].kwargs, {**calls[1].kwargs, "wait": False})
+            infra.assert_called_with(123, BASE, HEAD)
+            def reset():
+                tests.side_effect = stream()
+            edits = (
+                dict(run_attempt=2), dict(run_attempt=2, status="in_progress", conclusion=None),
+                dict(status="in_progress", conclusion=None),
+                dict(id=78), dict(conclusion="failure"), dict(event="pull_request"), dict(path="other"),
+                dict(head_sha=BASE), dict(head_branch="gh-readonly-queue/main/pr-122-" + BASE),
+                dict(head_branch="gh-readonly-queue/main/pr-123-" + HEAD),
+                dict(repository=dict(id=30, full_name="other/repo")),
+                dict(head_repository=dict(id=31, full_name=q.REPOSITORY)),
+                dict(repository=dict(id=31, full_name=q.REPOSITORY),
+                     head_repository=dict(id=31, full_name=q.REPOSITORY)),
+            )
+            for edit in edits:
+                with self.subTest(protocol="migration", edit=edit), patch.dict(integration, edit):
+                    reset()
+                    self.blocked()
+            replacement = [integration, dict(integration, id=78)]
+            for total, rows in ((0, []), (2, page["workflow_runs"]), (2, replacement)):
+                reset()
+                with self.subTest(inventory=(total, len(rows))), patch.dict(
+                        page, total_count=total, workflow_runs=rows):
+                    self.blocked()
+            tests.side_effect = [dict(automation, run=457), queued]
+            self.blocked()
+            tests.side_effect = [automation, ValueError]
+            self.blocked()
+            tests.side_effect = [automation, dict(queued, event="pull_request")]
+            self.blocked()
+            for replacement in (dict(automation, attempt=2), dict(automation, run=457), ValueError):
+                tests.side_effect = [automation, queued, replacement]
+                self.blocked()
+            for replacement in (dict(queued, attempt=2), dict(queued, run=790),
+                                dict(queued, event="pull_request"), ValueError("failed"),
+                                ValueError("pending")):
+                tests.side_effect = stream(replacement)
+                self.blocked()
+            reset()
+            review.side_effect = [None, ValueError]
+            self.blocked()
+            review.side_effect = None
+            reset()
+            infra.side_effect = [proof, dict(proof, attempt=2)]
+            self.blocked()
+            infra.side_effect = None
+            from contract import DAYLIGHT
+            with patch.dict(DAYLIGHT, {"daylight.future-device": {}}):
+                self.blocked()
+            for key in ("daylight_tests", "infrastructure"):
+                saved = self.plan["audit"].pop(key)
+                self.bind_plan()
+                self.blocked()
+                self.plan["audit"][key] = saved
+                self.bind_plan()
+                reset()
+            for key in ("common.smoke", "common.two-window-restart"):
+                cases = self.plan["cases"]
+                self.plan["cases"] = [item for item in cases if item["key"] != key]
+                self.plan["audit"]["digest"] = digest(self.plan["cases"])
+                self.bind_plan()
+                self.blocked()
+                self.plan["cases"] = cases
+                self.plan["audit"]["digest"] = digest(cases)
+                self.bind_plan()
+                reset()
+            self.use_daylight_plan("beta-update")
+            reset()
+            self.run_event()
+            with self.subTest(protocol="beta-update", integration="rerun"), patch.dict(integration,
+                    dict(run_attempt=2, status="in_progress", conclusion=None)):
+                reset()
+                self.blocked()
+            review.side_effect = ValueError
+            self.blocked()
+            review.side_effect = None
+            infra.return_value = dict(proof, attempt=2)
+            self.blocked()
+            self.sleep.assert_not_called()
+
+    def test_machine_review_recheck_revalidates_automation_tree_pins(self):
+        import mira_audit
+        record = dict(pr=123, base=BASE, head=HEAD, review_id=91,
+                      design=dict(cases=[], fixed=dict(areas=["common"]), protocol="migration", infrastructure=[]))
+        pr = dict(number=123)
+        changes = [dict(filename=".github/daylight/beta.json")]
+        responses = {
+            "pulls/123": pr,
+            "pulls/123/reviews/91": dict(id=91, body="header\nDAYLIGHT_SCOPE=AUTOMATION\n<pre>review</pre>"),
+        }
+        with patch.object(q, "github_api", side_effect=lambda endpoint: responses[endpoint]), \
+                patch("controller.pr_changes", return_value=changes), \
+                patch("mira_audit.verify", return_value=91), \
+                patch("mira_audit.header", return_value="header\n"), \
+                patch("mira_audit.signed_design", return_value=record["design"]), \
+                patch("controller.recovered_changes", return_value=changes) as recovered, \
+                patch("controller.automation_tree_binding") as binding:
+            self.assertIs(q.current_review(record), pr)
+        recovered.assert_called_once_with(changes, BASE, HEAD)
+        binding.assert_called_once_with("migration", changes, BASE, HEAD)
+        record["design"] = dict(scope="offline-qa", infrastructure=[])
+        responses["pulls/123/reviews/91"]["body"] = "header\nDAYLIGHT_SCOPE=UNAFFECTED\n<pre>review</pre>"
+        with patch.object(q, "github_api", side_effect=lambda endpoint: responses[endpoint]), \
+                patch("controller.pr_changes", return_value=changes), \
+                patch("mira_audit.verify", return_value=91), \
+                patch("mira_audit.header", return_value="header\n"), \
+                patch("mira_audit.signed_design", return_value=record["design"]), \
+                patch("controller.automation_tree_binding") as binding:
+            q.current_review(record)
+        binding.assert_not_called()
 
     def test_exempt_still_requires_a_bound_receipt(self):
         self.receipt.update(verdict="exempt", plan_sha="", verdict_id=0)
@@ -189,6 +357,7 @@ class QueueContract(unittest.TestCase):
             (self.receipt, dict(status_id=55)), (self.receipt, dict(mode="shadow")), (self.receipt, dict(pr=124)),
             (self.receipt, dict(head=QUEUE)), (self.receipt, dict(plan_sha="0"*64)),
             (self.receipt, dict(attempt=4)), (self.receipt, dict(verdict="failure")),
+            (self.receipt, dict(verdict="daylight-tests")),
             (self.plan, dict(base=QUEUE)), (self.visual, dict(findings=["unresolved"])),
             (self.verdict, dict(verdict="failure")),
         ]:
