@@ -280,7 +280,7 @@ _FIXTURE_PROTOCOL = {
 # null because the file is added. Keep this list exact: a mixed, renamed,
 # removed, symbolic-link, QA-control or unknown-path change is not eligible.
 _DAYLIGHT_AUTOMATION = {
-    '.github/daylight/README.md': ('modified', '100644', '653c1ad2ee53056622911ba4ae8a1f46203044a9', '100644', 'cda21d9475aca45e3587154be94adc1735051d11'),
+    '.github/daylight/README.md': ('modified', '100644', '653c1ad2ee53056622911ba4ae8a1f46203044a9', '100644', '10cb745501c284766221a723aa99635f586da1f3'),
     '.github/daylight/beta.json': ('added', None, None, '100644', '0210713652c294c49fdcd8afa179104d0110c157'),
     '.github/daylight/beta.py': ('added', None, None, '100644', '8d391675b3ed89a62473c3e7ea02df102b0a3a7f'),
     '.github/daylight/beta_pin.py': ('added', None, None, '100644', 'ea4b721877393252dbdb0848f946444643485e0d'),
@@ -293,7 +293,7 @@ _DAYLIGHT_AUTOMATION = {
     '.github/daylight/native.py': ('modified', '100644', '6afde61da5589eb6e4c9f6fa2fa00fbc73d96c1d', '100644', 'a6778cecacf8900720038a07dd444c5d8833e882'),
     '.github/daylight/release_feed.py': ('added', None, None, '100644', '57ed95f7691d97c1a890bc4831fc1d9d2d12dcbc'),
     '.github/daylight/test_admission.py': ('modified', '100644', '9037b931c08453432685018be1398f6ab495881d', '100644', 'a3a19178af9ffbb03573ccd875c0b2a1c32f2ef6'),
-    '.github/daylight/test_beta.py': ('added', None, None, '100644', 'f1a895b3c1533b5ffe1a54e03270f3e4ec9c287a'),
+    '.github/daylight/test_beta.py': ('added', None, None, '100644', '2cdab18b15922d55ebcf4a92ab19bd9230d9d8f2'),
     '.github/daylight/test_cycle.py': ('modified', '100644', '9d3766c5ac9a2d2a69e3643b8694db0f288271ce', '100644', 'a8a9291eb96d3b52c006ec8475272cf368b5baac'),
     '.github/daylight/test_delivery_proof.py': ('added', None, None, '100644', '6303906db818e5d42bb9ebc1645a5bcbe8c0fcdc'),
     '.github/daylight/test_fortnight.py': ('modified', '100644', '11e23d69ec7c96c9d531c8ed35a73fa1ae636905', '100644', '20a0ff9e1518f6b6a174f553fe24ba4da46c442c'),
@@ -304,7 +304,7 @@ _DAYLIGHT_AUTOMATION = {
     '.github/daylight/test_update_feed.py': ('added', None, None, '100644', '1be39b4efac102bb76b2b32b9384245d79be2ba0'),
     '.github/daylight/universal.sh': ('modified', '100644', 'dfcc2500c6985b8b878b99a461b22ae6637c1125', '100644', '8b12dc7e546c229647c3190d01656bdfa633a8a1'),
     '.github/daylight/update_feed.py': ('added', None, None, '100644', '8504a6a15cc2a25137e11d1b267f4be0631b2f02'),
-    '.github/workflows/daylight-beta.yml': ('added', None, None, '100644', 'b9139a345e2145167dc692ae7d55646b47c15456'),
+    '.github/workflows/daylight-beta.yml': ('added', None, None, '100644', '4d4dbbefa27ed75570aff9a1fb8c1ca02f57255c'),
     '.github/workflows/daylight-deliver.yml': ('modified', '100644', '6616fa0a1398a0df405ef8fc510ccc60ca95e975', '100644', '1b33961bc1b64e4ce27ef0c83ab1fac83ea81016'),
     '.github/workflows/daylight-feed-signal.yml': ('added', None, None, '100644', 'e17093d9ecb088d591e68551c4c2bafa282ef8cf'),
     '.github/workflows/daylight-os-tests.yml': ('modified', '100644', 'be50e7c18ad967a33d8578d974f0552cbe6a01f5', '100644', '205b01c32ccd67a9ee2657cc4b53a7faa9d7f9df'),

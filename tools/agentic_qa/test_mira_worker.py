@@ -732,7 +732,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(day._DAYLIGHT_AUTOMATION), 33)
         encoded = json.dumps(day._DAYLIGHT_AUTOMATION, sort_keys=True, separators=(",", ":")).encode()
         self.assertEqual(hashlib.sha256(encoded).hexdigest(),
-                         "12c8b73cc619bdf4b1b5810d5aa762759c4c7f4d43dd4524177b0c341dad9df7")
+                         "5467b2f87bc1bc98649aa05bba8f6f4eccc368347c2f570ddd75d1f234b86fbb")
         import re
         readme = Path(__file__).with_name("README.md").read_text(encoding="utf-8")
         count = re.search(r"(\d+)-file release-automation migration", readme)
@@ -937,7 +937,7 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         added_line = next(line for line in raw.splitlines() if line.endswith("A\t.github/daylight/beta.json"))
         modified_line = next(line for line in raw.splitlines() if line.endswith("M\t.github/daylight/README.md"))
         bad_added = raw.replace(added_line, added_line.replace("0" * 40, "3" * 40, 1), 1)
-        bad_zero = raw.replace(modified_line, modified_line.replace("cda21d9475aca45e3587154be94adc1735051d11", "0" * 40), 1)
+        bad_zero = raw.replace(modified_line, modified_line.replace("10cb745501c284766221a723aa99635f586da1f3", "0" * 40), 1)
         readme_head = day._DAYLIGHT_AUTOMATION[".github/daylight/README.md"][4]
         wrong_status = raw.replace(modified_line,
             ":000000 100644 " + "0" * 40 + " " + readme_head + " A\t.github/daylight/README.md", 1)
