@@ -281,6 +281,12 @@ class QueueContract(unittest.TestCase):
 
 
 class Recovery(unittest.TestCase):
+    PACKAGE_ENDPOINT = (f"actions/workflows/pr_qa_candidate.yml/runs?event=pull_request"
+                        f"&head_sha={HEAD}&per_page=100")
+    ACTIVE_ENDPOINT = (f"actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run"
+                       f"&head_sha={BASE}&per_page=100")
+    ARTIFACTS = "actions/runs/23/artifacts?per_page=100"
+
     def setUp(self):
         import infra_evidence as ev
         repo = dict(full_name=q.REPOSITORY, id=1)
@@ -302,7 +308,7 @@ class Recovery(unittest.TestCase):
         self.metadata = dict(self.package, id=51956933801, display_title="Metadata only")
         self.api = {
             "pulls/9": self.pr, f"commits/{HEAD}/statuses?per_page=100": self.statuses,
-            "actions/runs/23/artifacts?per_page=100": dict(total_count=1, artifacts=[self.marker]),
+            self.ARTIFACTS: dict(total_count=1, artifacts=[self.marker]),
             (f"actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run&head_sha={BASE}&per_page=100"):
                 dict(total_count=0, workflow_runs=[]),
             "check-runs/80/annotations?per_page=100": [
@@ -351,13 +357,25 @@ class Recovery(unittest.TestCase):
     def unrelated_status(self, status_id):
         return dict(id=status_id, context="unrelated", state="success")
 
-    def test_both_completion_orders_scheduled_fallback_and_last_second_change(self):
+    def entrypoint(self, base=BASE):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
-        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
+        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=base,
                                      GITHUB_REPOSITORY=q.REPOSITORY, GITHUB_EVENT_NAME="workflow_run",
                                      GITHUB_REF="refs/heads/main", GITHUB_REF_PROTECTED="true", QA_ROLLOUT="enforce"))
-        self.enterContext(patch.object(q, "current_main", return_value=BASE))
-        send = self.enterContext(patch.object(q, "gh"))
+        self.enterContext(patch.object(q, "current_main", return_value=base))
+        return path, self.enterContext(patch.object(q, "gh"))
+
+    def package_wait(self):
+        package = self.package["id"]
+        self.status["description"] = f"Waiting for package {package}"
+        self.marker["name"] = f"qa-package-waiting-23-1-9-{package}"
+        return package
+
+    def assert_qa_rerun(self, send):
+        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+
+    def test_both_completion_orders_scheduled_fallback_and_last_second_change(self):
+        path, send = self.entrypoint()
         self.api["actions/runs/7"] = self.run
 
         def lookup(endpoint):
@@ -377,13 +395,13 @@ class Recovery(unittest.TestCase):
         send.assert_not_called()
         self.run.update(status="completed")
         dispatch(self.run)
-        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        self.assert_qa_rerun(send)
         with patch.dict(self.status, description="Evaluating current PR and test design"):
             dispatch(self.run)
             send.assert_not_called()
         for source in [qa, dict(id=99, path=q.CI, event="schedule")]:
             dispatch(source)
-            send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+            self.assert_qa_rerun(send)
         self.writer.side_effect = [1, 2]
         dispatch(self.run)
         send.assert_not_called()
@@ -404,7 +422,7 @@ class Recovery(unittest.TestCase):
                                 (self.run, "path", q.PR_QA), (self.run, "event", "push")]:
             with self.subTest(field=field), patch.dict(obj, {field: bad}):
                 self.assertIsNone(self.target())
-        with patch.dict(self.api, {"actions/runs/23/artifacts?per_page=100": dict(total_count=0, artifacts=[])}):
+        with self.artifact_listing([]):
             self.assertIsNone(self.target())
         with patch.dict(self.pr["base"], sha=TREE):
             self.assertEqual(self.target(), "runs/23/rerun")
@@ -510,12 +528,7 @@ class Recovery(unittest.TestCase):
         self.assertIsNone(contract.parse_legacy_waiting_marker("qa-package-waiting-23-9-7"))
 
     def test_legacy_waiting_recovers_at_the_real_recovery_entrypoint(self):
-        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
-        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
-                                     GITHUB_REPOSITORY=q.REPOSITORY, GITHUB_EVENT_NAME="workflow_run",
-                                     GITHUB_REF="refs/heads/main", GITHUB_REF_PROTECTED="true", QA_ROLLOUT="enforce"))
-        self.enterContext(patch.object(q, "current_main", return_value=BASE))
-        send = self.enterContext(patch.object(q, "gh"))
+        path, send = self.entrypoint()
         self.api["actions/runs/7"] = self.run
         self.marker["name"] = "qa-waiting-23-9-7"
         backing = dict(id=23, path=q.PR_QA, event="workflow_run")
@@ -523,7 +536,7 @@ class Recovery(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out):
             q.recover()
-        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        self.assert_qa_rerun(send)
         self.assertIn("CI 7, attempt 1: runs/23/rerun", out.getvalue())
 
     def test_legacy_waiting_rejects_reuse_mixed_forged_and_inconsistent_evidence(self):
@@ -531,7 +544,7 @@ class Recovery(unittest.TestCase):
         with patch.dict(self.marker, expired=True), self.assertRaisesRegex(q.StaleRecovery, "expired legacy waiting binding"):
             self.target()
         current = dict(self.marker, id=92, name="qa-waiting-23-1-9-7")
-        endpoint = "actions/runs/23/artifacts?per_page=100"
+        endpoint = self.ARTIFACTS
         with patch.dict(self.api, {endpoint: dict(total_count=2, artifacts=[self.marker, current])}):
             with self.assertRaisesRegex(ValueError, "Mixed waiting evidence"):
                 self.target()
@@ -550,12 +563,7 @@ class Recovery(unittest.TestCase):
         self.writer.return_value = 1
 
     def test_two_stage_entrypoint_success_and_repeat_rejection(self):
-        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
-        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
-                                     GITHUB_REPOSITORY=q.REPOSITORY, GITHUB_EVENT_NAME="workflow_run",
-                                     GITHUB_REF="refs/heads/main", GITHUB_REF_PROTECTED="true", QA_ROLLOUT="enforce"))
-        self.enterContext(patch.object(q, "current_main", return_value=BASE))
-        send = self.enterContext(patch.object(q, "gh"))
+        path, send = self.entrypoint()
         self.api["actions/runs/7"] = self.run
         package = self.package["id"]
         prior = self.waiting_status(100, "package", package)
@@ -564,7 +572,7 @@ class Recovery(unittest.TestCase):
         self.writer.return_value = 2
         path.write_bytes(canonical(dict(action="completed", workflow_run=self.run)))
         q.recover()
-        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        self.assert_qa_rerun(send)
 
         send.reset_mock()
         self.statuses[:] = [self.status, self.waiting_status(100, "integration", 7)]
@@ -589,7 +597,7 @@ class Recovery(unittest.TestCase):
 
     def test_waiting_artifact_rejects_duplicate_bad_provenance_digest_and_size(self):
         self.assertEqual(self.target(), "runs/23/rerun")
-        endpoint = "actions/runs/23/artifacts?per_page=100"
+        endpoint = self.ARTIFACTS
         duplicate = dict(self.marker, id=92)
         with patch.dict(self.api, {endpoint: dict(total_count=2, artifacts=[self.marker, duplicate])}):
             with self.assertRaisesRegex(ValueError, "Duplicate waiting evidence"):
@@ -635,13 +643,67 @@ class Recovery(unittest.TestCase):
         return q.package_recovery_target(self.package, "enforce", BASE)
 
     def package_listing(self, rows):
-        endpoint = f"actions/workflows/pr_qa_candidate.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100"
-        return patch.dict(self.api, {endpoint: dict(workflow_runs=rows)})
+        return patch.dict(self.api, {self.PACKAGE_ENDPOINT: dict(total_count=len(rows), workflow_runs=rows)})
+
+    def active_qa_row(self, run_id, title, status="in_progress"):
+        return dict(id=run_id, event="workflow_run", path=q.PR_QA, head_branch="main", head_sha=BASE,
+                    repository=dict(full_name=q.REPOSITORY), head_repository=dict(full_name=q.REPOSITORY),
+                    status=status, conclusion=None, display_title=title)
+
+    def active_qa_listing(self, rows):
+        return patch.dict(self.api, {self.ACTIVE_ENDPOINT: dict(total_count=len(rows), workflow_runs=rows)})
+
+    def set_active_qa(self, rows):
+        self.api[self.ACTIVE_ENDPOINT] = dict(total_count=len(rows), workflow_runs=rows)
+
+    def artifact_listing(self, artifacts):
+        return patch.dict(self.api, {self.ARTIFACTS: dict(total_count=len(artifacts), artifacts=artifacts)})
+
+    def test_active_pr_qa_separates_unknown_titles_from_candidate_matches(self):
+        package = self.package["id"]
+        matching = self.active_qa_row(24, f"PR Agentic QA for candidate {package}")
+        unrelated = self.active_qa_row(25, "PR Agentic QA for candidate 999")
+        with self.active_qa_listing([]):
+            self.assertFalse(q.active_pr_qa(BASE, {package}))
+        with self.active_qa_listing([unrelated]):
+            self.assertFalse(q.active_pr_qa(BASE, {package}))
+        with self.active_qa_listing([matching]):
+            self.assertTrue(q.active_pr_qa(BASE, {package}))
+        with self.active_qa_listing([self.active_qa_row(26, "PR Agentic QA")]):
+            self.assertTrue(q.active_pr_qa(BASE, {package}))
+        with self.active_qa_listing([dict(matching, status="completed", conclusion="cancelled")]):
+            self.assertFalse(q.active_pr_qa(BASE, {package}))
+
+    def test_same_head_collision_and_package_association_are_distinct(self):
+        package = self.package_wait()
+        packaging = dict(path=f"{q.REPOSITORY}/.github/workflows/package.yml@{TREE}",
+                         ref="refs/pull/9/merge", sha=TREE)
+        other_packaging = dict(path=f"{q.REPOSITORY}/.github/workflows/package.yml@{'e' * 40}",
+                               ref="refs/pull/10/merge", sha="e" * 40)
+        fork = dict(self.package, pull_requests=[], referenced_workflows=[packaging])
+        newer_other_pr = dict(fork, id=package + 1, referenced_workflows=[other_packaging])
+        with patch.dict(self.package, pull_requests=[], referenced_workflows=[packaging]), \
+                self.package_listing([fork, newer_other_pr]):
+            self.assertEqual(self.package_target(), "runs/23/rerun")
+
+            active = self.active_qa_row(24, f"PR Agentic QA for candidate {newer_other_pr['id']}")
+            with self.active_qa_listing([active]):
+                self.assertIsNone(self.package_target())
+
+    def test_package_collision_inventory_reads_every_page(self):
+        package = self.package_wait()
+        other = dict(self.package, id=package + 1, head_branch="other-pr",
+                     pull_requests=[dict(number=10)])
+        fillers = [dict(other, id=package - 99 + index, head_branch=f"noise-{index}")
+                   for index in range(99)]
+        pages = {self.PACKAGE_ENDPOINT: dict(total_count=101, workflow_runs=[self.package] + fillers),
+                 self.PACKAGE_ENDPOINT + "&page=2": dict(total_count=101, workflow_runs=[other])}
+        active = self.active_qa_row(24, f"PR Agentic QA for candidate {other['id']}")
+        with patch.dict(self.api, pages), self.active_qa_listing([active]):
+            self.assertIsNone(self.package_target())
 
     def test_package_waiting_recovery_is_bounded_to_the_current_completed_package(self):
-        package = self.package["id"]
-        self.status["description"] = f"Waiting for package {package}"
-        self.marker["name"] = f"qa-package-waiting-23-1-9-{package}"
+        package = self.package_wait()
         with self.package_listing([self.metadata, self.package]):
             self.assertEqual(self.package_target(), "runs/23/rerun")
             with patch.dict(self.status, description=f"Waiting for package {package - 1}"), \
@@ -676,13 +738,13 @@ class Recovery(unittest.TestCase):
                     self.assertIsNone(self.package_target())
 
             newer = dict(self.package, id=package + 1)
-            with patch.dict(self.api, {f"actions/workflows/pr_qa_candidate.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100":
-                                       dict(workflow_runs=[self.package, newer])}):
+            with patch.dict(self.api, {self.PACKAGE_ENDPOINT:
+                                       dict(total_count=2, workflow_runs=[self.package, newer])}):
                 self.assertIsNone(self.package_target())
-            with patch.dict(self.api, {"actions/runs/23/artifacts?per_page=100": dict(total_count=0, artifacts=[])}):
+            with self.artifact_listing([]):
                 self.assertIsNone(self.package_target())
             legacy_only = dict(total_count=1, artifacts=[dict(self.marker, name=f"qa-waiting-23-9-{package}")])
-            with patch.dict(self.api, {"actions/runs/23/artifacts?per_page=100": legacy_only}):
+            with patch.dict(self.api, {self.ARTIFACTS: legacy_only}):
                 self.assertIsNone(self.package_target())
             self.writer.return_value = 2
             self.assertIsNone(self.package_target())
@@ -704,18 +766,10 @@ class Recovery(unittest.TestCase):
                         self.assertEqual(self.package_target(), "runs/23/rerun")
 
     def test_package_completion_is_not_a_backing_recovery_trigger(self):
-        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
-        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
-                                     GITHUB_REPOSITORY=q.REPOSITORY, GITHUB_EVENT_NAME="workflow_run",
-                                     GITHUB_REF="refs/heads/main", GITHUB_REF_PROTECTED="true", QA_ROLLOUT="enforce"))
-        self.enterContext(patch.object(q, "current_main", return_value=BASE))
-        send = self.enterContext(patch.object(q, "gh"))
-        package = self.package["id"]
-        self.status["description"] = f"Waiting for package {package}"
-        self.marker["name"] = f"qa-package-waiting-23-1-9-{package}"
+        path, send = self.entrypoint()
+        package = self.package_wait()
         self.api[f"actions/runs/{package}"] = self.package
-        endpoint = f"actions/workflows/pr_qa_candidate.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100"
-        self.api[endpoint] = dict(workflow_runs=[self.metadata, self.package])
+        self.api[self.PACKAGE_ENDPOINT] = dict(total_count=2, workflow_runs=[self.metadata, self.package])
         path.write_bytes(canonical(dict(action="completed", workflow_run=self.package)))
         with self.assertRaisesRegex(ValueError, "Unexpected recovery event"):
             q.recover()
@@ -727,31 +781,20 @@ class Recovery(unittest.TestCase):
         backing = dict(id=23, path=q.PR_QA, event="workflow_run")
         path.write_bytes(canonical(dict(action="completed", workflow_run=backing)))
         q.recover()
-        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        self.assert_qa_rerun(send)
 
-        active_endpoint = f"actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run&head_sha={BASE}&per_page=100"
-        fresh = dict(id=24, event="workflow_run", path=q.PR_QA, head_branch="main", head_sha=BASE,
-                     repository=dict(full_name=q.REPOSITORY), head_repository=dict(full_name=q.REPOSITORY),
-                     status="in_progress", conclusion=None,
-                     display_title=f"PR Agentic QA for candidate {package}")
-        self.api[active_endpoint] = dict(total_count=1, workflow_runs=[fresh])
+        fresh = self.active_qa_row(24, f"PR Agentic QA for candidate {package}")
+        self.set_active_qa([fresh])
         send.reset_mock()
         q.recover()
         send.assert_not_called()
 
     def test_scheduled_fallback_scans_recent_package_completions(self):
-        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
-        self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=BASE,
-                                     GITHUB_REPOSITORY=q.REPOSITORY, GITHUB_EVENT_NAME="workflow_run",
-                                     GITHUB_REF="refs/heads/main", GITHUB_REF_PROTECTED="true", QA_ROLLOUT="enforce"))
-        self.enterContext(patch.object(q, "current_main", return_value=BASE))
-        send = self.enterContext(patch.object(q, "gh"))
-        package = self.package["id"]
-        self.status["description"] = f"Waiting for package {package}"
-        self.marker["name"] = f"qa-package-waiting-23-1-9-{package}"
+        path, send = self.entrypoint()
+        package = self.package_wait()
         self.api[f"actions/runs/{package}"] = self.package
-        current = f"actions/workflows/pr_qa_candidate.yml/runs?event=pull_request&head_sha={HEAD}&per_page=100"
-        self.api[current] = dict(workflow_runs=[self.metadata, self.package])
+        current = self.PACKAGE_ENDPOINT
+        self.api[current] = dict(total_count=2, workflow_runs=[self.metadata, self.package])
 
         def lookup(endpoint):
             if endpoint.startswith("actions/workflows/colocated_runner_test.yml/runs?event=pull_request&created="):
@@ -763,37 +806,41 @@ class Recovery(unittest.TestCase):
 
         source = dict(id=99, path=q.CI, event="schedule")
         path.write_bytes(canonical(dict(action="completed", workflow_run=source)))
-        active_endpoint = f"actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run&head_sha={BASE}&per_page=100"
-        self.api[active_endpoint] = dict(total_count=0, workflow_runs=[])
+        active_endpoint = self.ACTIVE_ENDPOINT
+        self.set_active_qa([])
         q.recover()
-        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        self.assert_qa_rerun(send)
 
-        fresh = dict(id=24, event="workflow_run", path=q.PR_QA, head_branch="main", head_sha=BASE,
-                     repository=dict(full_name=q.REPOSITORY), head_repository=dict(full_name=q.REPOSITORY),
-                     status="in_progress", conclusion=None,
-                     display_title=f"PR Agentic QA for candidate {package}")
+        fresh = self.active_qa_row(24, f"PR Agentic QA for candidate {package}")
         unrelated = dict(fresh, id=25, display_title="PR Agentic QA for candidate 999")
-        self.api[active_endpoint] = dict(total_count=1, workflow_runs=[unrelated])
+        self.set_active_qa([unrelated])
         send.reset_mock()
         q.recover()
-        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
-        self.api[active_endpoint] = dict(total_count=2, workflow_runs=[unrelated, fresh])
+        self.assert_qa_rerun(send)
+        self.set_active_qa([unrelated, fresh])
         send.reset_mock()
         q.recover()
         send.assert_not_called()
         other_package = dict(fresh, id=26, display_title=f"PR Agentic QA for candidate {self.metadata['id']}")
-        self.api[active_endpoint] = dict(total_count=1, workflow_runs=[other_package])
+        self.set_active_qa([other_package])
+        q.recover()
+        send.assert_not_called()
+        other_pr_package = dict(self.package, id=package + 2, head_branch="other-pr",
+                                pull_requests=[dict(number=10)])
+        self.api[current] = dict(total_count=3, workflow_runs=[self.metadata, self.package, other_pr_package])
+        other_pr_qa = dict(fresh, id=28, display_title=f"PR Agentic QA for candidate {other_pr_package['id']}")
+        self.set_active_qa([other_pr_qa])
         q.recover()
         send.assert_not_called()
         legacy = dict(fresh, id=27, display_title="PR Agentic QA")
-        self.api[active_endpoint] = dict(total_count=1, workflow_runs=[legacy])
+        self.set_active_qa([legacy])
         q.recover()
         send.assert_not_called()
         fresh["status"] = "completed"
         fresh["conclusion"] = "cancelled"
-        self.api[active_endpoint] = dict(total_count=1, workflow_runs=[fresh])
+        self.set_active_qa([fresh])
         q.recover()
-        send.assert_called_once_with("-X", "POST", f"repos/{q.REPOSITORY}/actions/runs/23/rerun")
+        self.assert_qa_rerun(send)
 
         # Read every inventory page: an older active requested-action
         # evaluation can be hidden behind 100 newer completed rows.
@@ -830,13 +877,7 @@ class Recovery(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "stale integration merge binding"):
                 self.target()
 
-            path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "event.json"
-            self.enterContext(patch.dict(os.environ, GITHUB_EVENT_PATH=str(path), GITHUB_SHA=new_base,
-                                         GITHUB_REPOSITORY=q.REPOSITORY, GITHUB_EVENT_NAME="workflow_run",
-                                         GITHUB_REF="refs/heads/main", GITHUB_REF_PROTECTED="true",
-                                         QA_ROLLOUT="enforce"))
-            self.enterContext(patch.object(q, "current_main", return_value=new_base))
-            send = self.enterContext(patch.object(q, "gh"))
+            path, send = self.entrypoint(new_base)
             path.write_bytes(canonical(dict(action="completed", workflow_run=self.run)))
             out = io.StringIO()
             with redirect_stdout(out):

@@ -241,7 +241,10 @@ class Workflows(unittest.TestCase):
         self.assertEqual(qa["jobs"]["verify"]["outputs"]["verified_binding"],
                          "${{ steps.publish.outputs.verified_binding }}")
         script = writer["steps"][0]["with"]["script"]
-        self.assertIn("workflow_run.head_sha", trigger["concurrency"]["group"])
+        group = trigger["concurrency"]["group"]
+        self.assertIn("workflow_run.head_repository.id", group)
+        self.assertIn("workflow_run.head_sha", group)
+        self.assertNotIn("pull_requests", group)
         self.assertIn("pr.head.sha !== source.head_sha", script)
         self.assertIn("const ok = pr.base.sha === context.sha", script)
         self.assertIn("Floorp / Agentic QA (shadow)", script)
@@ -347,62 +350,43 @@ class Workflows(unittest.TestCase):
                       {WAITING:"123", WAITING_KIND:"package"});
           await check("failure", main, "", merge, "false", "success", "enforce", "Original", {WAITING:"NaN"});
           const shadowContext = "Floorp / Agentic QA (shadow)";
-          const statusAt = (state, run, id, created_at) => ({id, created_at, context:shadowContext, state,
+          const statusAt = (state, run, id) => ({id, context:shadowContext, state,
             target_url:`https://github.com/Floorp-Projects/Floorp/actions/runs/${run}`});
-          const newer = state => [statusAt(state, 777, 20, "2026-12-26T00:00:01Z")];
-          const older = state => [statusAt(state, 511, 10, "2026-12-26T00:00:00Z")];
-          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927, newer("success"));
-          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927, newer("pending"));
-          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927, newer("failure"));
+          const newer = state => [statusAt(state, 777, 20)];
+          const older = state => [statusAt(state, 511, 10)];
+          const waitingPackage = (expected, statuses, statusId = 927, runId = 512, waiting = "123") =>
+            check(expected, main, "", merge, "false", "success", "shadow", "Original",
+                  {WAITING:waiting, WAITING_KIND:"package"}, statusId, statuses, runId);
+          for (const state of ["success", "pending", "failure"]) await waitingPackage("skip", newer(state));
           const unrelatedStatuses = (count, start = 1000) => Array.from({length:count}, (_, index) => ({
             id:start - index, context:"unrelated", state:"success"}));
           for (const position of [100, 101]) {
-            await check("skip", main, "", merge, "false", "success", "shadow", "Original",
-                        {WAITING:"123", WAITING_KIND:"package"}, 927,
-                        [...unrelatedStatuses(position - 1), statusAt("success", 777, 20, "2026-12-26T00:00:01Z")]);
+            await waitingPackage("skip", [...unrelatedStatuses(position - 1), statusAt("success", 777, 20)]);
           }
-          await check("error", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927, unrelatedStatuses(1000));
+          await waitingPackage("error", unrelatedStatuses(1000));
           const olderThenUnrelated = count => [
-            statusAt("success", 511, 2001, "2026-12-26T00:00:00Z"), ...unrelatedStatuses(count - 1, 2000)];
-          await check("error", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927, olderThenUnrelated(1000));
-          await check("error", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927, olderThenUnrelated(999));
-          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927, olderThenUnrelated(998));
+            statusAt("success", 511, 2001), ...unrelatedStatuses(count - 1, 2000)];
+          await waitingPackage("error", olderThenUnrelated(1000));
+          await waitingPackage("error", olderThenUnrelated(999));
+          await waitingPackage("pending", olderThenUnrelated(998));
           const newerThenUnrelated = count => [
-            statusAt("success", 777, 2001, "2026-12-26T00:00:01Z"), ...unrelatedStatuses(count - 1, 2000)];
-          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927, newerThenUnrelated(999));
-          await check("error", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927,
-                      [statusAt("success", 777, 20, "2026-12-26T00:00:01Z"),
-                       statusAt("failure", 778, 20, "2026-12-26T00:00:02Z")]);
-          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927,
-                      [{id:30, context:shadowContext, state:"pending",
+            statusAt("success", 777, 2001), ...unrelatedStatuses(count - 1, 2000)];
+          await waitingPackage("skip", newerThenUnrelated(999));
+          await waitingPackage("error", [statusAt("success", 777, 20),
+                       statusAt("failure", 778, 20)]);
+          await waitingPackage("pending", [{id:30, context:shadowContext, state:"pending",
                         target_url:"https://github.com/Floorp-Projects/Floorp/actions/runs/512"}]);
-          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927,
-                      [{id:31, context:shadowContext, state:"success", target_url:"https://example.invalid/status"}]);
-          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927, older("success"));
-          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"123", WAITING_KIND:"package"}, 927,
-                      [statusAt("pending", 777, 10, "2026-12-26T00:00:00Z"),
-                       statusAt("success", 511, 20, "2026-12-26T00:00:00Z")]);
-          await check("pending", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"51998531526", WAITING_KIND:"package"}, 51999406981,
-                      [statusAt("pending", 51998869855, 10, "2026-12-26T19:43:18Z")], 51999406981);
-          await check("skip", main, "", merge, "false", "success", "shadow", "Original",
-                      {WAITING:"51998531526", WAITING_KIND:"package"}, 51998869855,
-                      [statusAt("success", 51999406981, 20, "2026-12-26T19:50:00Z")], 51998869855);
-          await check("skip", main, "", merge, "true", "success", "shadow", "Original", {}, 927, newer("success"));
-          await check("skip", main, "", merge, "true", "success", "shadow", "Original", {}, 927, newer("failure"));
+          await waitingPackage("skip", [{id:31, context:shadowContext, state:"success", target_url:"https://example.invalid/status"}]);
+          await waitingPackage("pending", older("success"));
+          await waitingPackage("pending", [statusAt("pending", 777, 10),
+                       statusAt("success", 511, 20)]);
+          await waitingPackage("pending", [statusAt("pending", 51998869855, 10)],
+            51999406981, 51999406981, "51998531526");
+          await waitingPackage("skip", [statusAt("success", 51999406981, 20)],
+            51998869855, 51998869855, "51998531526");
+          for (const state of ["success", "failure"]) {
+            await check("skip", main, "", merge, "true", "success", "shadow", "Original", {}, 927, newer(state));
+          }
           await check("failure", main, "", merge, "true", "success", "shadow", "Edited");
           await check("success", main, "");
           await check("success", main, "", merge, "true", "success", "enforce");

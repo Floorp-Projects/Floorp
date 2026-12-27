@@ -136,22 +136,30 @@ def waiting_json(item, name):
         return read_json(root / "waiting.json", WAITING_LIMIT)
 
 
+def waiting_item(items, name, run, base, label):
+    """Return verified metadata and payload for one named waiting artifact."""
+    matches = [item for item in items if item["name"] == name]
+    if not matches:
+        return None
+    require(len(matches) == 1, f"Duplicate {label}waiting evidence")
+    item = matches[0]
+    require(positive(item["id"]) and positive(item["size_in_bytes"]) and item["size_in_bytes"] <= WAITING_LIMIT
+            and item["workflow_run"]["id"] == run and item["workflow_run"]["head_sha"] == base
+            and re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"]), f"Unverifiable {label}waiting evidence")
+    return item, waiting_json(item, name)
+
+
 def waiting_artifact(items, expected):
     """Verify the exact immutable waiting artifact, when present and unexpired."""
     kind, run, attempt = expected["waiting_kind"], expected["run"], expected["attempt"]
     pr, waiting, base = expected["pr"], expected["waiting"], expected["base"]
     name = waiting_marker_name(kind, run, attempt, pr, waiting)
-    matches = [item for item in items if item["name"] == name]
-    if not matches:
+    found = waiting_item(items, name, run, base, "")
+    if not found:
         return False
-    require(len(matches) == 1, "Duplicate waiting evidence")
-    item = matches[0]
+    item, payload = found
     if item["expired"]:
         return False
-    require(positive(item["id"]) and positive(item["size_in_bytes"]) and item["size_in_bytes"] <= WAITING_LIMIT
-            and item["workflow_run"]["id"] == run and item["workflow_run"]["head_sha"] == base
-            and re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"]), "Unverifiable waiting evidence")
-    payload = waiting_json(item, name)
     require(canonical(payload) == canonical(expected), "Unbound waiting evidence")
     return True
 
@@ -255,18 +263,12 @@ def unassigned(job):
 
 def legacy_waiting_artifact(items, qa, base, pr, waiting):
     """Verify one unexpired pre-attempt integration artifact for migration."""
-    name = f"qa-waiting-{qa}-{pr}-{waiting}"
-    matches = [item for item in items if item["name"] == name]
-    if not matches:
+    found = waiting_item(items, f"qa-waiting-{qa}-{pr}-{waiting}", qa, base, "legacy ")
+    if not found:
         return False
-    require(len(matches) == 1, "Duplicate legacy waiting evidence")
-    item = matches[0]
+    item, payload = found
     if item["expired"]:
         raise StaleRecovery("expired legacy waiting binding")
-    require(positive(item["id"]) and positive(item["size_in_bytes"]) and item["size_in_bytes"] <= WAITING_LIMIT
-            and item["workflow_run"]["id"] == qa and item["workflow_run"]["head_sha"] == base
-            and re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"]), "Unverifiable legacy waiting evidence")
-    payload = waiting_json(item, name)
     expected = dict(mode="waiting", pr=pr, integration=waiting)
     require(canonical(payload) == canonical(expected), "Unbound legacy waiting evidence")
     return True
@@ -288,6 +290,20 @@ def valid_waiting(qa, attempt, base, head, number, waiting_id, kind, statuses):
             return False
         require(attempt == 1, "Legacy waiting evidence cannot start a new attempt")
     return waiting_transition_allowed(statuses, RUNS + str(qa), kind, attempt)
+
+
+def pending_wait(head, mode, kind, completed):
+    """Return the status chain and backing QA for the current pending wait."""
+    statuses = commit_status_history(github_api, head)
+    status = next((s for s in statuses if s["context"] == CONTEXT[mode]), None)
+    match = status and re.fullmatch(rf"Waiting for {kind} ([1-9][0-9]*)", status["description"] or "")
+    waiting_id = int(match[1]) if match else None
+    if not (status and status["state"] == "pending" and status["creator"]["id"] == 41898282
+            and status["creator"]["login"] == "github-actions[bot]"
+            and waiting_id is not None and waiting_id <= completed):
+        return None
+    target = re.fullmatch(re.escape(RUNS) + r"([1-9][0-9]*)", status["target_url"] or "")
+    return (statuses, int(target[1]), waiting_id) if target else None
 
 
 def recovery_target(run, mode, base):
@@ -347,42 +363,37 @@ def recovery_target(run, mode, base):
                         and measures[0]["conclusion"] == "success"):
                     return f"jobs/{measures[0]['id']}/rerun"
 
-    statuses = commit_status_history(github_api, head)
-    status = next((s for s in statuses if s["context"] == CONTEXT[mode]), None)
-    waiting_id = None
-    if status:
-        match = re.fullmatch(r"Waiting for integration ([1-9][0-9]*)", status["description"] or "")
-        if match:
-            waiting_id = int(match[1])
-    if not (status and status["state"] == "pending" and status["creator"]["id"] == 41898282
-            and status["creator"]["login"] == "github-actions[bot]"
-            and waiting_id is not None and waiting_id <= rid):
-        return
-    target = re.fullmatch(re.escape(RUNS) + r"([1-9][0-9]*)", status["target_url"] or "")
-    if target:
-        qa = int(target[1])
+    pending = pending_wait(head, mode, "integration", rid)
+    if pending:
+        statuses, qa, waiting_id = pending
         attempt = writer(qa, base)
         # A pending status alone is not authority to rerun arbitrary workflows.
         if attempt and valid_waiting(qa, attempt, base, head, number, waiting_id, "integration", statuses):
             return f"runs/{qa}/rerun"
 
 
-def active_pr_qa(base, candidates):
-    """Whether a same-head candidate evaluation is still active."""
-    endpoint = ("actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run"
-                f"&head_sha={base}&per_page=100")
+def workflow_inventory(endpoint, label):
+    """Read one bounded workflow inventory without accepting a silent prefix."""
     first = github_api(endpoint)
     total = first["total_count"]
-    require(type(total) is int and 0 <= total <= 1000, "Invalid fresh QA inventory")
+    require(type(total) is int and 0 <= total <= 1000, f"Invalid {label} inventory")
     rows = []
     for offset in range(0, total, 100):
         page = first if not offset else github_api(f"{endpoint}&page={offset // 100 + 1}")
         batch = page["workflow_runs"]
         require(page["total_count"] == total and len(batch) == min(100, total - offset),
-                "Changed fresh QA inventory")
+                f"Changed {label} inventory")
         rows.extend(batch)
-    require(all(positive(row.get("id")) for row in rows)
-            and len({row["id"] for row in rows}) == len(rows), "Duplicate fresh QA inventory")
+    require(all(isinstance(row, dict) and positive(row.get("id")) for row in rows)
+            and len({row["id"] for row in rows}) == len(rows), f"Duplicate {label} inventory")
+    return rows
+
+
+def active_pr_qa(base, collision_candidates):
+    """Whether protected QA is active for any same-repository same-head candidate."""
+    endpoint = ("actions/workflows/agentic_qa_pr.yml/runs?event=workflow_run"
+                f"&head_sha={base}&per_page=100")
+    rows = workflow_inventory(endpoint, "fresh QA")
     prefix = "PR Agentic QA for candidate "
     for row in rows:
         if not (row.get("status") != "completed" and row.get("event") == "workflow_run"
@@ -393,7 +404,11 @@ def active_pr_qa(base, candidates):
             continue
         display = row.get("display_title")
         match = isinstance(display, str) and re.fullmatch(re.escape(prefix) + r"([1-9][0-9]*)", display)
-        if not match or int(match[1]) in candidates:
+        if not match:
+            # Legacy or requested-action titles cannot be mapped back to a
+            # candidate. Keep recovery suppressed rather than inferring safety.
+            return True
+        if int(match[1]) in collision_candidates:
             return True
     return False
 
@@ -431,37 +446,30 @@ def package_recovery_target(run, mode, base):
 
     endpoint = ("actions/workflows/pr_qa_candidate.yml/runs?event=pull_request"
                 f"&head_sha={head}&per_page=100")
-    rows = github_api(endpoint)["workflow_runs"]
-    related = [row for row in rows if row.get("workflow_id") == run.get("workflow_id")
-               and row.get("head_repository", {}).get("id") == run["head_repository"]["id"]
-               and row.get("head_sha") == head]
-    candidates = {row["id"] for row in related if positive(row.get("id"))}
-    packages = [row for row in related if row.get("display_title") not in {"Metadata only", "Unrelated edit"}
-                and row.get("head_branch") == run["head_branch"]
-                and row.get("pull_requests") == refs]
-    if not packages or max(row["id"] for row in packages) != rid:
+    rows = workflow_inventory(endpoint, "same-head package")
+    same_head = [row for row in rows if row.get("workflow_id") == run.get("workflow_id")
+                 and row.get("head_repository", {}).get("id") == run["head_repository"]["id"]
+                 and row.get("head_sha") == head]
+    # Evidence linkage and collision prevention intentionally differ. Only the
+    # exact package association can make this run the newest evidence for the
+    # waiting PR. Completed-action QA runs for every association share the
+    # repository-id/head concurrency group, so the collision set stays broader.
+    import controller
+    evidence_family = [row for row in same_head if row.get("display_title") not in {"Metadata only", "Unrelated edit"}
+                       and controller.same_package_association(run, row)]
+    collision_candidates = {row["id"] for row in same_head if positive(row.get("id"))}
+    if not evidence_family or max(row["id"] for row in evidence_family) != rid:
         return
 
-    statuses = commit_status_history(github_api, head)
-    status = next((s for s in statuses if s["context"] == CONTEXT[mode]), None)
-    waiting_id = None
-    if status:
-        match = re.fullmatch(r"Waiting for package ([1-9][0-9]*)", status["description"] or "")
-        if match:
-            waiting_id = int(match[1])
-    if not (status and status["state"] == "pending" and status["creator"]["id"] == 41898282
-            and status["creator"]["login"] == "github-actions[bot]"
-            and waiting_id is not None and waiting_id <= rid):
+    pending = pending_wait(head, mode, "package", rid)
+    if not pending:
         return
-    target = re.fullmatch(re.escape(RUNS) + r"([1-9][0-9]*)", status["target_url"] or "")
-    if not target:
-        return
-    qa = int(target[1])
+    statuses, qa, waiting_id = pending
     attempt = writer(qa, base)
     if not attempt:
         return
     if valid_waiting(qa, attempt, base, head, number, waiting_id, "package", statuses):
-        if not active_pr_qa(base, candidates):
+        if not active_pr_qa(base, collision_candidates):
             return f"runs/{qa}/rerun"
 
 

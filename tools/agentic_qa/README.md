@@ -12,63 +12,49 @@ unassigned runners and failed jobs are reported separately. Annotations
 are untrusted diagnostics and never influence the verdict.
 
 When signed PR QA needs infrastructure measurements, a verified active
-integration run leaves a pending status and a waiting artifact instead of
-holding a runner. A metadata-only PR edit uses the same bounded form when
-the newest package for the same repository, branch, PR association and
-current head is still active. When GitHub omits `pull_requests` for a fork,
-the packaging merge ref and SHA must independently verify that same PR;
-branch or head equality alone is never enough. Only a completed, successful
-newest package can be used; a failed, cancelled, unknown-state or superseded
-package stops intake. The controller never searches backward to an older green package.
-The waiting artifact names are `qa-waiting-<backing run>-<attempt>-<pr>-<run>`
+integration run leaves a pending status and waiting artifact instead of
+holding a runner. A metadata-only edit uses the same bounded form while the
+newest package for the same repository, branch, PR association and head is
+active. If a fork omits `pull_requests`, the packaging merge ref and SHA
+must independently verify that PR; branch or head equality is insufficient.
+Only the newest completed successful package is evidence. Failed, cancelled,
+unknown-state or superseded packages block intake; never use an older green
+package. Waiting artifacts are `qa-waiting-<backing run>-<attempt>-<pr>-<run>`
 for integration and `qa-package-waiting-<backing run>-<attempt>-<pr>-<run>`
-for a package, and the status names the exact kind and run ID.
+for package, and the status names the exact kind and run ID.
 
 Package and integration are separate one-pass stages. A package wait exists
-only on the first QA attempt. After that recovery, the second attempt may
-defer to an integration run once only when the immutable same-run protected
-status chain contains the earlier package stage and no integration stage.
-An integration stage that was already used, an integration-first retry and
-any later attempt perform the bounded in-job verification instead of
-emitting a pending state that recovery could never consume. The protected
-recovery job listens for integration and PR QA completion. Package
-completion is not a recovery trigger: that completion already starts a
-fresh PR QA evaluation, and rerunning the old backing QA at the same time
-can cancel it through the shared concurrency group. Each daily scheduled
-integration completion also checks up to 100 recent integration runs and
-up to 100 recent package runs created in the last 36 hours for missed
-events. The package fallback first verifies through the complete paginated
-inventory that no evaluation for a candidate with the same head is active.
-Recovery validates the unexpired artifact for the exact backing run and
-attempt, its ZIP digest and size, its run and base provenance, and the
-canonical payload binding to the kind, run, attempt, base, head, PR and
-waited run. It also validates the protected status sequence before a rerun,
-then repeats intake and validation before issuing a receipt. During migration,
-an unexpired legacy integration artifact `qa-waiting-<backing run>-<pr>-<run>`
-may complete only its already pending first-attempt wait. Its exact legacy
-payload (`mode=waiting`, the same PR and integration run), digest, size,
-backing run and current-base provenance are required. It cannot prove a
-package wait or later attempt. Mixed evidence, expiration or a base change
-blocks recovery; update the PR and collect fresh evidence. If a newer
-completed integration or package has superseded the run named by the
-pending status, the fallback may use that newer completion only to rerun
-the backing QA; the older success is never evidence. Missing artifacts,
-wrong provenance, a stale or repeated stage, mutated payload content, an
-already consumed attempt and every validation failure remain blocking.
+only on the first QA attempt. The second attempt may defer to integration
+once only when the immutable same-run status chain contains that package
+stage and no integration stage; otherwise it verifies in job. Recovery
+listens for integration and PR QA completion. Package completion is not a
+trigger: it already starts fresh PR QA, and rerunning the old backing QA can
+cancel it through the shared concurrency group. The scheduled fallback scans
+up to 100 recent integration and package runs from the last 36 hours and
+reads the complete bounded inventories; incomplete, duplicate or changing
+inventories fail closed. Exact branch, PR and merge association selects the
+newest evidence family. Collision suppression is broader because completed
+PR QA runs share concurrency by head repository and head SHA: an active
+evaluation for any same-head candidate, including another PR association,
+suppresses rerun. An unknown or legacy active QA title also suppresses it
+because the candidate cannot be ruled out.
 
-If main advances and the measured merge no longer matches, update the
-branch against main. The old pending status cannot attest the new tree.
-Recovery classifies that stale binding as needing a PR update and fresh
-package and integration evidence. It does not retry the stale measurement
-or issue a substitute verdict. The status writer and the recovery reader
-use the same bounded newest-first commit-status history: at most ten pages
-of 100 rows, terminating only on a short page, with duplicate, malformed
-or concurrently changing rows rejected. The writer scans the complete
-bounded history rather than stopping at the first same-context row. It
-does not post when a newer same-context status already supersedes it.
-Before adding a status it fails closed if that write would make the
-history reach 1,000 rows, because the reader then could not reach the
-required short page within ten pages.
+Recovery validates the exact unexpired artifact, archive digest and size,
+provenance, canonical identity binding and protected status sequence before
+repeating intake. A newer completed integration or package may rerun the
+backing QA, but the older success is never evidence. During migration only,
+an exact unexpired legacy `qa-waiting-<backing run>-<pr>-<run>` artifact may
+complete an already pending first-attempt integration wait; it cannot prove
+a package wait or later attempt. Mixed evidence, expiration, mutation, a
+base change, a repeated stage or a consumed attempt remains blocking.
+
+If main advances and the measured merge no longer matches, update the branch.
+Recovery classifies the stale binding as needing fresh package and integration
+evidence and never substitutes a verdict. Writer and reader share the bounded
+newest-first commit-status history: at most ten pages of 100 rows, ending
+only on a short page, with inconsistent rows rejected. The writer scans that
+complete history, suppresses writes superseded by a newer same-context status,
+and fails closed before its write would make the history reach 1,000 rows.
 
 For same-repository PRs, the recovery job can rerun a cancelled, unassigned
 Intel job once when GitHub explicitly reports hosted acquisition failure.
