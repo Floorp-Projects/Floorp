@@ -1014,16 +1014,25 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
     async def test_signed_daylight_automation_scope_uses_honest_automation_marker(self):
         beta = dict(filename=".github/daylight/beta.json", status="modified", additions=1,
                     deletions=1, patch="@@ -1 +1 @@\n-old\n+new")
+        smoke = "tools/agentic_qa/packaged-smoke.md"
+        restart = "tools/agentic_qa/packaged-restart.md"
+        specs = {smoke: "common.smoke\nstartup / ready\n", restart: "common.two-window-restart\ncriterion\n"}
+        matrix = "automation: browser\n" + "".join("  spec: " + path + "\n" for path in specs)
+        blob = lambda _get, _head, path: (HEAD, specs.get(path, "assertion\n")[:-1].split("\n"))
+        model = self.model.complete_with_tools
         for rows, protocol in ((automation_rows(), "migration"), ([beta], "beta-update")):
             self.rows.clear()
             self.files = rows
             self.pr.update(changed_files=len(rows), additions=sum(r["additions"] for r in rows),
                            deletions=sum(r["deletions"] for r in rows))
-            with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+            model.reset_mock()
+            model.return_value = json.dumps(dict(
+                verdict="Passed", report="beta.json packaged-smoke.md: deterministic evidence",
+                reviewed=[f"1.{i}" for i in range(1, len(rows) + 4)]))
+            with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": matrix})), \
                     patch("design.generate", side_effect=AssertionError("unexpected generation")), \
-                    patch.object(worker, "text_blob", AsyncMock(return_value=(HEAD, ["assertion"]))), \
-                    patch.object(worker, "daylight_assessment", side_effect=AssertionError("unexpected assessment")), \
-                    patch.object(worker, "assess", AsyncMock(return_value=("Passed", "pinned deterministic evidence"))) as check:
+                    patch.object(worker, "text_blob", AsyncMock(side_effect=blob)), \
+                    patch.object(worker, "daylight_assessment", side_effect=AssertionError("unexpected assessment")):
                 await worker.review(*self.args)
                 receipt, = self.rows
                 self.assertIn("DAYLIGHT_SCOPE=AUTOMATION\n<pre>", receipt["body"])
@@ -1031,14 +1040,17 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 verified = await asyncio.to_thread(audit.signed_design, receipt, 9, BASE, HEAD, rows, self.pr, None)
                 self.assertEqual((verified["protocol"], verified["cases"], verified["fixed"]["areas"]),
                                  (protocol, [], ["common"]))
-                self.assertEqual(verified, check.await_args.kwargs["proposal"])
+                data = json.loads(model.call_args.args[0][1]["content"])
+                self.assertEqual(verified, data["generated_plan"])
+                received = {item["file"]: item["source"] for item in data["inputs"] if "file" in item}
+                self.assertEqual({p: received.get(p) for p in specs}, specs)
                 # An unchanged redelivery reuses the signed automation evidence.
                 await worker.review(*self.args)
-                self.assertEqual((len(self.rows), check.await_count), (1, 1))
+                self.assertEqual((len(self.rows), model.call_count), (1, 1))
                 # A changed description requires a fresh audit.
                 self.pr["title"] = "reworded"
                 await worker.review(*self.args)
-                self.assertEqual((len(self.rows), check.await_count), (2, 2))
+                self.assertEqual((len(self.rows), model.call_count), (2, 2))
                 # Wrong-protocol signed evidence is never reused even with a valid signature.
                 import design_schema as schema
                 plan = schema.offline_plan(rows)
@@ -1050,8 +1062,13 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 self.rows[-1]["body"] = body + audit.MARK + self.sign(body.encode()).hex() + " -->"
                 self.assertEqual(audit.receipt_verdict(self.rows[-1], 9, BASE, HEAD, rows), "Passed")
                 await worker.review(*self.args)
-                self.assertEqual((len(self.rows), check.await_count), (3, 3))
+                self.assertEqual((len(self.rows), model.call_count), (3, 3))
                 self.pr.pop("title")
+        specs[smoke] = "startup / ready\n"
+        with patch.object(worker, "text_blob", AsyncMock(side_effect=blob)):
+            for files in (matrix, ""):
+                with self.assertRaises(worker.AuditError):
+                    await worker.offline_sources(None, [beta], {"_qa/cases.yaml": files}, HEAD)
 
     async def test_signed_fixed_scope_requires_independent_audit(self):
         from test_flexible import CHANGE, CHOICE, DESIGN

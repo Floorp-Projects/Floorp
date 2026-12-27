@@ -169,7 +169,11 @@ def validate_daylight(identity, record, proof, automation, queue_source):
             and queued.get("tree") == identity["tree"]
             and positive(queued.get("run")) and positive(queued.get("attempt")),
             "Missing merge-group Daylight test evidence")
-    fresh_daylight(record, proof, automation)
+    pr = fresh_daylight(record, proof, automation)
+    require(canonical(controller.collect_daylight_tests(
+        *args, pr, integration, event="merge_group", queue_sha=queue_source["head_sha"],
+        queue_branch=queue_source["head_branch"], wait=False)) == canonical(queued),
+        "Superseded merge-group Daylight test evidence")
 
 
 def evidence(identity, mode, status_id, run, attempt, root, queue_source):

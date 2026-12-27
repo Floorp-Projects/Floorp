@@ -187,12 +187,14 @@ class QueueContract(unittest.TestCase):
         proof, automation = self.use_daylight_plan("migration")
         queued = dict(automation, event="merge_group", run=789,
                       host=dict(run=77, attempt=1, tree=TREE, job=301, step=7))
+        def stream(final=queued):
+            return [automation, queued, automation, final]
         with patch("queue_status.current_review") as review, \
                 patch("infra_evidence.collect", return_value=proof) as infra, \
-                patch("controller.collect_daylight_tests", side_effect=[automation, queued, automation]) as tests:
+                patch("controller.collect_daylight_tests", side_effect=stream()) as tests:
             self.run_event()
             self.assertIn("state=success", self.posts[-1])
-            self.assertEqual(tests.call_count, 3)
+            self.assertEqual(tests.call_count, 4)
             self.assertEqual(tests.call_args_list[0].args[:3], (123, BASE, HEAD))
             self.assertEqual(tests.call_args_list[0].args[4], proof)
             self.assertEqual(tests.call_args_list[0].kwargs, {})
@@ -201,6 +203,8 @@ class QueueContract(unittest.TestCase):
                              dict(event="merge_group", queue_sha=QUEUE, wait=True,
                                   queue_branch="gh-readonly-queue/main/pr-123-" + BASE))
             self.assertEqual(tests.call_args_list[2].kwargs, {})
+            self.assertEqual(tests.call_args_list[3].kwargs,
+                             {**tests.call_args_list[1].kwargs, "wait": False})
             infra.assert_called_with(123, BASE, HEAD)
             tests.side_effect = [dict(automation, run=457), queued]
             self.blocked()
@@ -211,11 +215,16 @@ class QueueContract(unittest.TestCase):
             for replacement in (dict(automation, attempt=2), dict(automation, run=457), ValueError("missing proof")):
                 tests.side_effect = [automation, queued, replacement]
                 self.blocked()
-            tests.side_effect = [automation, queued, automation]
+            for replacement in (dict(queued, attempt=2), dict(queued, run=790),
+                                dict(queued, event="pull_request"), ValueError("queue failed"),
+                                ValueError("queue pending")):
+                tests.side_effect = stream(replacement)
+                self.blocked()
+            tests.side_effect = stream()
             review.side_effect = [None, ValueError("superseded")]
             self.blocked()
             review.side_effect = None
-            tests.side_effect = [automation, queued, automation]
+            tests.side_effect = stream()
             infra.side_effect = [proof, dict(proof, attempt=2)]
             self.blocked()
             infra.side_effect = None
@@ -228,7 +237,7 @@ class QueueContract(unittest.TestCase):
                 self.blocked()
                 self.plan["audit"][key] = saved
                 self.bind_plan()
-                tests.side_effect = [automation, queued, automation]
+                tests.side_effect = stream()
             for key in ("common.smoke", "common.two-window-restart"):
                 cases = self.plan["cases"]
                 self.plan["cases"] = [item for item in cases if item["key"] != key]
@@ -238,9 +247,9 @@ class QueueContract(unittest.TestCase):
                 self.plan["cases"] = cases
                 self.plan["audit"]["digest"] = digest(cases)
                 self.bind_plan()
-                tests.side_effect = [automation, queued, automation]
+                tests.side_effect = stream()
             self.use_daylight_plan("beta-update")
-            tests.side_effect = [automation, queued, automation]
+            tests.side_effect = stream()
             self.run_event()
             review.side_effect = ValueError("superseded")
             self.blocked()
