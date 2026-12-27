@@ -162,6 +162,9 @@ def current_integration(source, base, number):
     require(type(row) is dict and row.get("id") == source["id"]
             and row.get("run_attempt") == source["run_attempt"]
             and row.get("head_sha") == source["head_sha"]
+            and positive(row["repository"]["id"])
+            and (row["repository"]["id"], row["head_repository"]["id"])
+            == (source["repository"]["id"], source["head_repository"]["id"])
             and row.get("conclusion") == "success" and candidate(row, base) == number,
             "Superseded integration")
 

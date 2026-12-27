@@ -520,7 +520,7 @@ def automation_pin_literal(base, head, *, run=subprocess.check_output):
         raise ValueError("Daylight automation path set changed")
     lines = ["_DAYLIGHT_AUTOMATION = {"]
     for path in _DAYLIGHT_AUTOMATION:
-        lines.append(f"    {path!r}: {rows[path]!r},")
+        lines.append(f"  {path!r}: ({','.join(map(repr, rows[path]))}),")
     lines.append("}")
     return "\n".join(lines)
 

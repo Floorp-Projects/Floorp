@@ -452,7 +452,9 @@ class Controller(unittest.TestCase):
 
     def test_daylight_test_evidence_requires_exact_successful_bound_jobs(self):
         run, responses = self.automation_evidence_fixture()
-        evidence = self.automation_evidence(responses)
+        def check():
+            return self.automation_evidence(responses)
+        evidence = check()
         self.assertEqual(evidence, self.automation_result(2))
         for obj, edit in (
             (run, dict(path=".github/workflows/other.yml")), (run, dict(event="push")),
@@ -465,17 +467,17 @@ class Controller(unittest.TestCase):
         ):
             with self.subTest(edit=edit), patch.dict(obj, edit):
                 with self.assertRaises(ValueError):
-                    self.automation_evidence(responses)
+                    check()
         stale = "0" * 40
         with patch.dict(self.pr.pr["base"], sha=stale), \
                 patch.dict(run["pull_requests"][0]["base"], sha=stale), \
                 self.assertRaisesRegex(ValueError, "current PR base"):
-            self.automation_evidence(responses)
+            check()
         endpoint = self.automation_endpoint()
         original_inventory = responses[endpoint]
         responses[endpoint] = dict(total_count=0, workflow_runs=[])
         with self.assertRaises(ValueError):
-            self.automation_evidence(responses)
+            check()
         responses[endpoint] = original_inventory
         jobs_endpoint = "actions/runs/456/attempts/1/jobs?per_page=100"
         for index, edit in ((0, dict(conclusion="failure")), (1, dict(status="in_progress")),
@@ -485,23 +487,23 @@ class Controller(unittest.TestCase):
                 original = dict(responses[jobs_endpoint]["jobs"][index])
                 responses[jobs_endpoint]["jobs"][index].update(edit)
                 with self.assertRaises(ValueError):
-                    self.automation_evidence(responses)
+                    check()
                 responses[jobs_endpoint]["jobs"][index].update(original)
         smoke_job = responses["actions/runs/123/attempts/2/jobs?per_page=100"]["jobs"][0]
         original_steps = smoke_job["steps"]
         smoke_job["steps"] = [original_steps[0]]
         with self.assertRaisesRegex(ValueError, "host tool"):
-            self.automation_evidence(responses)
+            check()
         smoke_job["steps"] = original_steps
         with patch.dict(smoke_job, run_id=999), self.assertRaises(ValueError):
-            self.automation_evidence(responses)
+            check()
         with patch.dict(smoke_job, name="other"), self.assertRaisesRegex(ValueError, "smoke job"):
-            self.automation_evidence(responses)
+            check()
         smoke_endpoint = "actions/runs/123/attempts/2/jobs?per_page=100"
         original_smoke_page = responses[smoke_endpoint]
         responses[smoke_endpoint] = dict(total_count=2, jobs=[smoke_job, dict(smoke_job, id=302)])
         with self.assertRaisesRegex(ValueError, "exactly one protected smoke"):
-            self.automation_evidence(responses)
+            check()
         responses[smoke_endpoint] = original_smoke_page
 
     def test_daylight_test_evidence_rejects_stale_replacement_run(self):
@@ -561,7 +563,9 @@ class Controller(unittest.TestCase):
         self.github.side_effect = get
         self.pr.sources[f"contents/tools/agentic_qa/infra_checks.py?ref={HEAD}"] = \
             ci.Path(ci.__file__).with_name("infra_checks.py").read_bytes()
-        return signed, proof, automation
+        def mocks():
+            return self.daylight_mocks(signed, proof, automation)
+        return signed, proof, automation, mocks
 
     @contextmanager
     def daylight_mocks(self, signed, proof, automation):
@@ -618,8 +622,8 @@ class Controller(unittest.TestCase):
         rows = automation_rows()
         base_nodes, head_nodes = (tree["tree"] for tree in automation_trees())
         marker = ["AUTOMATION"]
-        signed, proof, automation = self.daylight_fixtures(rows, base_nodes, head_nodes, marker)
-        with self.daylight_mocks(signed, proof, automation) as tests:
+        signed, proof, automation, mocks = self.daylight_fixtures(rows, base_nodes, head_nodes, marker)
+        with mocks() as tests:
             marker[0] = "UNAFFECTED"
             with self.assertRaisesRegex(ValueError, "manual review"):
                 self.pr_input()
@@ -633,7 +637,7 @@ class Controller(unittest.TestCase):
         workflow = self.WORKFLOW
         node = next(n for n in head_nodes if n["path"] == workflow)
         node["sha"] = "0" * 40
-        with self.daylight_mocks(signed, proof, automation):
+        with mocks():
             with self.assertRaisesRegex(ValueError, "blob"):
                 self.pr_input()
         future = dict(TRACKED["daylight.update-route"], key="daylight.future-device")
@@ -658,13 +662,13 @@ class Controller(unittest.TestCase):
         from test_mira_worker import beta_nodes, beta_row
         row = beta_row()
         base_nodes, head_nodes = beta_nodes()
-        signed, proof, automation = self.daylight_fixtures([row], base_nodes, head_nodes, ["AUTOMATION"])
-        with self.daylight_mocks(signed, proof, automation) as tests:
+        signed, proof, automation, mocks = self.daylight_fixtures([row], base_nodes, head_nodes, ["AUTOMATION"])
+        with mocks() as tests:
             plan = self.assert_daylight_product_plan(self.pr_input(), signed, proof, automation, tests)
             self.assertEqual(plan["audit"]["design"]["protocol"], "beta-update")
             ci.recheck(plan)
         base_nodes[1]["sha"] = "0" * 40
-        with self.daylight_mocks(signed, proof, automation):
+        with mocks():
             with self.assertRaisesRegex(ValueError, "blob"):
                 self.pr_input()
 

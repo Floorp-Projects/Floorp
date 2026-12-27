@@ -861,14 +861,11 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
             (base, base_node, dict(sha="0" * 40)), (base, base_node, dict(mode="000000")),
         ):
             with self.subTest(edit=edit):
-                original = {key: node.get(key) for key in edit}
+                original = dict(node)
                 node.update(edit)
                 self.assertFalse(day.automation_tree_valid("migration", rows, base, head))
-                for key, value in original.items():
-                    if value is None:
-                        node.pop(key, None)
-                    else:
-                        node[key] = value
+                node.clear()
+                node.update(original)
         for current_base, current_head in (
             (dict(base, truncated=True), head), (base, dict(head, truncated=True)),
             (dict(base, tree=base["tree"] + [base["tree"][0]]), head),
@@ -922,6 +919,8 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         run = responder(raw)
         text = day.automation_pin_literal(base, head, run=run)
         self.assertEqual(ast.literal_eval(text.split("=", 1)[1]), day._DAYLIGHT_AUTOMATION)
+        source = Path(day.__file__).read_text()
+        self.assertIn(text + "\n\nDAYLIGHT_TEST_WORKFLOW", source)
         self.assertEqual(calls[0][:3], ["git", "cat-file", "-e"])
         self.assertIn(["git", "merge-base", base, head], calls)
         broken = raw.replace("M\t.github/daylight/README.md", "D\t.github/daylight/README.md", 1)

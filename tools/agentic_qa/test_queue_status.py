@@ -210,6 +210,8 @@ class QueueContract(unittest.TestCase):
             self.assertEqual(calls[2].kwargs, {})
             self.assertEqual(calls[3].kwargs, {**calls[1].kwargs, "wait": False})
             infra.assert_called_with(123, BASE, HEAD)
+            def reset():
+                tests.side_effect = stream()
             edits = (
                 dict(run_attempt=2), dict(run_attempt=2, status="in_progress", conclusion=None),
                 dict(status="in_progress", conclusion=None),
@@ -218,36 +220,38 @@ class QueueContract(unittest.TestCase):
                 dict(head_branch="gh-readonly-queue/main/pr-123-" + HEAD),
                 dict(repository=dict(id=30, full_name="other/repo")),
                 dict(head_repository=dict(id=31, full_name=q.REPOSITORY)),
+                dict(repository=dict(id=31, full_name=q.REPOSITORY),
+                     head_repository=dict(id=31, full_name=q.REPOSITORY)),
             )
             for edit in edits:
                 with self.subTest(protocol="migration", edit=edit), patch.dict(integration, edit):
-                    tests.side_effect = stream()
+                    reset()
                     self.blocked()
             replacement = [integration, dict(integration, id=78)]
             for total, rows in ((0, []), (2, page["workflow_runs"]), (2, replacement)):
-                tests.side_effect = stream()
+                reset()
                 with self.subTest(inventory=(total, len(rows))), patch.dict(
                         page, total_count=total, workflow_runs=rows):
                     self.blocked()
             tests.side_effect = [dict(automation, run=457), queued]
             self.blocked()
-            tests.side_effect = [automation, ValueError("missing queue evidence")]
+            tests.side_effect = [automation, ValueError]
             self.blocked()
             tests.side_effect = [automation, dict(queued, event="pull_request")]
             self.blocked()
-            for replacement in (dict(automation, attempt=2), dict(automation, run=457), ValueError("missing proof")):
+            for replacement in (dict(automation, attempt=2), dict(automation, run=457), ValueError):
                 tests.side_effect = [automation, queued, replacement]
                 self.blocked()
             for replacement in (dict(queued, attempt=2), dict(queued, run=790),
-                                dict(queued, event="pull_request"), ValueError("queue failed"),
-                                ValueError("queue pending")):
+                                dict(queued, event="pull_request"), ValueError("failed"),
+                                ValueError("pending")):
                 tests.side_effect = stream(replacement)
                 self.blocked()
-            tests.side_effect = stream()
-            review.side_effect = [None, ValueError("superseded")]
+            reset()
+            review.side_effect = [None, ValueError]
             self.blocked()
             review.side_effect = None
-            tests.side_effect = stream()
+            reset()
             infra.side_effect = [proof, dict(proof, attempt=2)]
             self.blocked()
             infra.side_effect = None
@@ -260,7 +264,7 @@ class QueueContract(unittest.TestCase):
                 self.blocked()
                 self.plan["audit"][key] = saved
                 self.bind_plan()
-                tests.side_effect = stream()
+                reset()
             for key in ("common.smoke", "common.two-window-restart"):
                 cases = self.plan["cases"]
                 self.plan["cases"] = [item for item in cases if item["key"] != key]
@@ -270,15 +274,15 @@ class QueueContract(unittest.TestCase):
                 self.plan["cases"] = cases
                 self.plan["audit"]["digest"] = digest(cases)
                 self.bind_plan()
-                tests.side_effect = stream()
+                reset()
             self.use_daylight_plan("beta-update")
-            tests.side_effect = stream()
+            reset()
             self.run_event()
             with self.subTest(protocol="beta-update", integration="rerun"), patch.dict(integration,
                     dict(run_attempt=2, status="in_progress", conclusion=None)):
-                tests.side_effect = stream()
+                reset()
                 self.blocked()
-            review.side_effect = ValueError("superseded")
+            review.side_effect = ValueError
             self.blocked()
             review.side_effect = None
             infra.return_value = dict(proof, attempt=2)
