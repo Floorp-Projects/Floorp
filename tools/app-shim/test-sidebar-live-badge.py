@@ -50,8 +50,10 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             self.send_error(403)
             return
         fixture_count = 7 if 'private=1' in self.path else signal['count']
+        service_title = 'Google Messages' if signal.get('short_title') else 'Google Messages for web: Conversations'
+        title = (f'({fixture_count}) ' if fixture_count is not None else '') + service_title
         if self.path.startswith('/fixture-count'):
-            body = '' if fixture_count is None else str(fixture_count)
+            body = title
         elif self.path.startswith('/settings'):
             body = '<title>Google Messages Settings</title>'
         else:
@@ -64,10 +66,9 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                     self.close_connection = True
                     return
             # This is the fixture's own page script, not injected feature code.
-            title = ('('+str(fixture_count)+') ' if fixture_count is not None else '')+'Google Messages for web: Conversations'
             body = '<title>'+title+'</title>'+"""
-              <script>setInterval(async()=>{const n=await(await fetch('/fixture-count'+location.search,
-              {cache:'no-store'})).text(); document.title=(n?'('+n+') ':'')+'Google Messages for web: Conversations';},200)</script>"""
+              <script>setInterval(async()=>{document.title=await(await fetch('/fixture-count'+location.search,
+              {cache:'no-store'})).text();},200)</script>"""
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
@@ -219,6 +220,24 @@ with (run/'browser.log').open('w') as log:
         h.wait_for('dismissed mounted badge',lambda:badge()=='',10)
         h.wait_for('other owning window may repopulate the shared live cache',lambda:client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected,15)
         client.script('const name=arguments[0];window.__badgeSavedChanges=[];window.__badgeSavedObserver={observe(){window.__badgeSavedChanges.push(Services.prefs.getStringPref(name,""));}};Services.prefs.addObserver(name,window.__badgeSavedObserver);',saved)
+        # Exercise a trusted title event with the same count in the dismissed window.
+        client.script("""
+          const browser = ChromeUtils.waiveXrays(document.getElementById("sidebar-panel-live-fixture")
+            .contentWindow).floorpWebPanelContentBrowser;
+          window.__sameCountDelivered = false;
+          function onTitle(event) {
+            if (event.isTrusted && event.target === browser &&
+                browser.browsingContext.currentWindowGlobal.documentTitle === "(3) Google Messages") {
+              window.__sameCountDelivered = true;
+              browser.removeEventListener("pagetitlechanged", onTitle);
+            }
+          }
+          browser.addEventListener("pagetitlechanged", onTitle);
+        """)
+        signal['short_title'] = True
+        h.wait_for('same count delivered to dismissed window', lambda: client.script(
+            'return window.__sameCountDelivered'), 15)
+        signal['short_title'] = False
         time.sleep(2.2)
         assert client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected, 'dismissed window must not erase the other window’s republished last-seen snapshot'
         changes=client.script('const name=arguments[0];Services.prefs.removeObserver(name,window.__badgeSavedObserver);return window.__badgeSavedChanges;',saved)
@@ -517,6 +536,37 @@ with (run/'browser.log').open('w') as log:
             h.wait_for('navigation after close stops background page',lambda:client.script('return !window.__approvedHost.isConnected && !window.__approvedBrowser.browsingContext && !document.getElementById("sidebar-panel-live-fixture")'),15)
         report['pending_and_error_recovery']=True
         report['auto_unload_checks_committed_page']=True
+        # Revoke via the actual menu while only the approved background page is alive.
+        signal['count'] = 7
+        open_fixture()
+        h.wait_for('fresh live count before revocation', lambda: badge() == '7', 20)
+        capture_host()
+        explicit_close()
+        h.wait_for('hidden approved page and saved count', lambda: client.script("""
+          return window.gFloorpPanelSidebarCurrentPanel === null &&
+            window.__approvedHost.getAttribute("data-panel-background-only") === "true" &&
+            !!window.__approvedBrowser.browsingContext &&
+            Services.prefs.getStringPref(arguments[0], "").endsWith(",2]:7");
+        """, saved), 15)
+        client.script("""
+          document.getElementById("live-fixture").dispatchEvent(new MouseEvent("contextmenu", {bubbles:true}));
+        """)
+        selector = '[data-floorp-context-menu-key="floorp.webpanel.load-at-startup-for-badges"]'
+        h.wait_for('checked startup choice', lambda: client.script(
+            'return document.querySelector(arguments[0])?.getAttribute("checked") === "true"', selector), 10)
+        client.script("""
+          document.querySelector(arguments[0]).dispatchEvent(new Event("command"));
+          document.getElementById("webpanel-context").hidePopup();
+        """, selector)
+        h.wait_for('revocation destroys background browser and clears saved count', lambda: client.script("""
+          const panel = JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data")).data[0];
+          return panel.id === "live-fixture" && !panel.loadAtStartupForBadges &&
+            !!document.getElementById("live-fixture") &&
+            !window.__approvedHost.isConnected && !window.__approvedBrowser.browsingContext &&
+            !document.getElementById("sidebar-panel-live-fixture") &&
+            !Services.prefs.prefHasUserValue(arguments[0]);
+        """, saved) and not badge(), 15)
+        report['background_revocation_clears_host_and_snapshot'] = True
         require_same_build(app, report, completed=True)
         functional_success(report)
         report.update(unsupported_route_is_window_local=True,mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=5,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
