@@ -77,9 +77,8 @@ export const RichTextEditor = ({ onChange, initialContent }: RichTextEditorProps
                 spellcheck: "false",
             },
             handleKeyDown: (view, event) => {
-                // In chrome:// context (production sidebar), the XUL <browser>
-                // element runs without type="content", so Firefox's nsIFocusManager
-                // intercepts arrow key default actions and moves focus to adjacent
+                // In chrome:// context (production sidebar), Firefox's nsIFocusManager
+                // can intercept arrow key default actions and move focus to adjacent
                 // elements. stopPropagation() is ineffective because nsIFocusManager
                 // operates outside DOM event propagation.
                 //
