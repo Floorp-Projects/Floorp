@@ -93,7 +93,7 @@ the pinned verification workflow unchanged on both sides. It never executes
 candidate content. The 18 infrastructure
 probes and byte-identical probe runner still apply. Pins come directly from Git
 objects `6bbe0046f654465207e52dabd9950d92a017618c` and
-`1940d3594c2188c7873643f7fd77aff19a597018`. If the implementation head moves,
+`deb41d52e81df04b6d0a23c10bbd623a1bfac9ee`. If the implementation head moves,
 regenerate them with
 `python3 tools/agentic_qa/daylight_scope.py print-automation-pins <base> <head>`
 in the same reviewed edit. The nested no-newline fixture remains the sole exact
