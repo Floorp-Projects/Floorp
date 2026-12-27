@@ -126,13 +126,76 @@ def current_review(record):
     review = mira_audit.verify(number, base, head, changes, github_api)
     require(review == record["review_id"], "Superseded offline review")
     row = github_api(f"pulls/{number}/reviews/{review}")
-    prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE=UNAFFECTED\n<pre>"
+    protocol = record["design"].get("protocol")
+    require(protocol is None or protocol in ("migration", "beta-update"), "Unknown Daylight test protocol")
+    scope = "AUTOMATION" if protocol else "UNAFFECTED"
+    prefix = mira_audit.header(number, base, head, changes, "Passed") + "DAYLIGHT_SCOPE=" + scope + "\n<pre>"
     require(row["id"] == review and row["body"].replace("\r\n", "\n").startswith(prefix)
             and mira_audit.signed_design(row, number, base, head, changes, pr, github_api) == record["design"],
             "Offline review no longer matches")
+    if protocol:
+        complete = controller.recovered_changes(changes, base, head)
+        controller.automation_tree_binding(protocol, complete, base, head)
+    return pr
 
 
-def evidence(identity, mode, status_id, run, attempt, root):
+def fresh_daylight(record, proof, automation):
+    import controller
+    from infra_evidence import collect
+    require(type(proof) is dict and type(automation) is dict, "Missing pinned Daylight evidence")
+    args = record["pr"], record["base"], record["head"]
+    current = current_review(record)
+    require(canonical(collect(*args)) == canonical(proof), "Superseded offline measurements")
+    require(canonical(controller.collect_daylight_tests(*args, current, proof)) == canonical(automation),
+            "Superseded Daylight test evidence")
+    return current
+
+
+def current_integration(source, base, number):
+    endpoint = f"actions/workflows/{CI.split('/')[-1]}/runs?event=merge_group&head_sha={source['head_sha']}&per_page=100"
+    listing = github_api(endpoint)
+    rows = listing.get("workflow_runs")
+    total = listing.get("total_count")
+    require(type(rows) is list and positive(total) and total == len(rows) == 1,
+            "Incomplete integration inventory")
+    row = rows[0]
+    require(type(row) is dict and row.get("id") == source["id"]
+            and row.get("run_attempt") == source["run_attempt"]
+            and row.get("head_sha") == source["head_sha"]
+            and positive(row["repository"]["id"])
+            and (row["repository"]["id"], row["head_repository"]["id"])
+            == (source["repository"]["id"], source["head_repository"]["id"])
+            and row.get("conclusion") == "success" and candidate(row, base) == number,
+            "Superseded integration")
+
+
+def validate_daylight(identity, record, proof, automation, queue_source):
+    import controller
+    require(type(automation) is dict and automation.get("schema") == 1
+            and automation.get("workflow") == controller.daylight_scope.DAYLIGHT_TEST_WORKFLOW
+            and automation.get("event") == "pull_request" and automation.get("tree") == identity["tree"]
+            and positive(automation.get("run")) and positive(automation.get("attempt")),
+            "Unbound Daylight test evidence")
+    pr = fresh_daylight(record, proof, automation)
+    args = identity["pr"], identity["base"], identity["head"]
+    integration = dict(run=queue_source["id"], attempt=queue_source["run_attempt"], tree=identity["tree"])
+    queued = controller.collect_daylight_tests(
+        *args, pr, integration, event="merge_group", queue_sha=queue_source["head_sha"],
+        queue_branch=queue_source["head_branch"], wait=True)
+    require(queued.get("schema") == 1 and queued.get("event") == "merge_group"
+            and queued.get("workflow") == controller.daylight_scope.DAYLIGHT_TEST_WORKFLOW
+            and queued.get("tree") == identity["tree"]
+            and positive(queued.get("run")) and positive(queued.get("attempt")),
+            "Missing merge-group Daylight test evidence")
+    pr = fresh_daylight(record, proof, automation)
+    require(canonical(controller.collect_daylight_tests(
+        *args, pr, integration, event="merge_group", queue_sha=queue_source["head_sha"],
+        queue_branch=queue_source["head_branch"], wait=False)) == canonical(queued),
+        "Superseded merge-group Daylight test evidence")
+    current_integration(queue_source, identity["base"], identity["pr"])
+
+
+def evidence(identity, mode, status_id, run, attempt, root, queue_source):
     items = github_api(f"actions/runs/{run}/artifacts?per_page=100")
     require(len(items["artifacts"]) == items["total_count"], "Partial artifact inventory")
     suffix = f"{run}-{attempt}"
@@ -176,6 +239,12 @@ def evidence(identity, mode, status_id, run, attempt, root):
         require(observation["findings"] == [] and set(observation["visual"]) == set(plan["candidates"])
                 and canonical(verdict) == canonical(dict(verified, verdict="pass", plan=digest(plan),
                      observer=observation["session"], observation_sha=digest(observation))), "Changed verdict")
+        design = plan["audit"].get("design", {})
+        if type(design) is dict and design.get("protocol") is not None:
+            record = dict(pr=identity["pr"], base=identity["base"], head=identity["head"],
+                          review_id=plan["review_id"], design=design)
+            validate_daylight(identity, record, plan["audit"].get("infrastructure"),
+                              plan["audit"].get("daylight_tests"), queue_source)
         expected.update(verdict="pass", plan_sha=digest(plan), verdict_id=verdict_id)
     require(canonical(expected) == canonical(receipt), "Receipt does not bind the current queue tree and status")
 
@@ -195,7 +264,7 @@ def verify(source, base, number, mode):
     else:
         raise ValueError("Timed out waiting for protected status")
     with tempfile.TemporaryDirectory() as tmp:
-        evidence(identity, mode, status_id, run, attempt, Path(tmp))
+        evidence(identity, mode, status_id, run, attempt, Path(tmp), source)
     require(snapshot(source, base, number) == identity and writer(run, base) == attempt
             and latest(identity["head"], mode) == status, "Stale queue evidence")
 
