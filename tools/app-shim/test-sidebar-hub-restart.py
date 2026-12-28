@@ -41,7 +41,7 @@ run = Path(tempfile.mkdtemp(prefix="sidebar-hub-restart-"))
 profile = run / "profile"
 profile.mkdir()
 case_revision = source_revision(root.parents[1])
-sha = args.expected_revision or case_revision
+sha = args.expected_revision
 report = {
     **verify_build(app, sha, args.expected_build_kind),
     "attempt": run.name,
@@ -60,7 +60,8 @@ def save_report():
 
 
 if (
-    report["build_provenance"] != "verified"
+    not sha
+    or report["build_provenance"] != "verified"
     or case_revision != report["expected_case_revision"]
 ):
     report["status"] = "unverified"

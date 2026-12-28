@@ -8,11 +8,14 @@ import http.server, importlib.util, json, socket, sys, tempfile, threading, time
 root = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--expected-build-kind', choices=['pr-chrome-overlay','release-overlay'], default='pr-chrome-overlay')
-parser.add_argument('--expected-revision', help='Expected custom chrome source commit/snapshot; defaults to this checkout HEAD')
+parser.add_argument('--expected-revision', help='Expected custom chrome source commit/snapshot; required for verified QA')
 parser.add_argument('app', type=Path, help='Disposable macOS Floorp app built from the revision being tested')
 parser.add_argument('--expect-popup-panels', type=int, default=0, choices=[0, 1], help='Use 1 only for the unguarded negative control')
 parser.add_argument('--expected-case-revision', help='Approved test checkout, defaults to the candidate revision')
 args = parser.parse_args()
+if not args.expected_revision:
+    print(json.dumps({"status":"unverified","reason":"Supply an approved --expected-revision"}))
+    raise SystemExit(2)
 if not __debug__: raise SystemExit('Assertions required')
 spec = importlib.util.spec_from_file_location('test_runtime', root/'test-runtime.py')
 h = importlib.util.module_from_spec(spec)
@@ -85,7 +88,7 @@ log = None
 host = None
 client = None
 case_revision = source_revision(root.parents[1])
-expected_revision = args.expected_revision or case_revision
+expected_revision = args.expected_revision
 report = {**verify_build(app,expected_revision,args.expected_build_kind), 'status': 'failed', 'functional_status':'not_run', 'native_started':False, 'profile': str(profile), 'test_pages': 'loopback fixtures only', 'expected_popup_panels': expected_panel_count, 'platform': platform.platform(),
           'coverage_scope': 'macOS loopback popup fixture only',
           'test_checkout_revision': case_revision, 'expected_case_revision':args.expected_case_revision or expected_revision}

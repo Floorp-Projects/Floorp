@@ -35,7 +35,8 @@ python3 -B tools/app-shim/test-sidebar-suite.py /path/to/Candidate.app \
   --expected-revision COMMIT_OR_SNAPSHOT --expected-build-kind pr-chrome-overlay
 ```
 
-Each case owns a fresh profile and a build-verified report. A failed or
+Use the approved revision from the review record as the expected revision.
+Omitting it exits with code 2 before opening a browser. Each case owns a fresh profile and a build-verified report. A failed or
 unverified case stops the suite. Preserve the attempt names and reports.
 
 - `test-sidebar-live-badge.py` serves synthetic counts over loopback. Require

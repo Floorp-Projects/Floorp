@@ -9,10 +9,13 @@ import shutil, socket, ssl, subprocess, tempfile, threading, time
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('app', type=Path)
 parser.add_argument('--expected-build-kind', choices=['pr-chrome-overlay','release-overlay'], default='pr-chrome-overlay')
-parser.add_argument('--expected-revision', help='Expected custom chrome source commit/snapshot; defaults to this checkout HEAD')
+parser.add_argument('--expected-revision', help='Expected custom chrome source commit/snapshot; required for verified QA')
 parser.add_argument('--restore-scale', action='store_true', help='Run the separate 500-tab restart measurement')
 parser.add_argument('--expected-case-revision', help='Approved test checkout, defaults to the candidate revision')
 args = parser.parse_args()
+if not args.expected_revision:
+    print(json.dumps({"status":"unverified","reason":"Supply an approved --expected-revision"}))
+    raise SystemExit(2)
 if not __debug__: raise SystemExit('Assertions required')
 root = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('runtime', root/'test-runtime.py')
@@ -119,7 +122,7 @@ prefs = {'marionette.port':port, 'browser.shell.checkDefaultBrowser':False,
 app = args.app.resolve()
 client = None
 case_revision = source_revision(root.parents[1])
-expected_revision = args.expected_revision or case_revision
+expected_revision = args.expected_revision
 report = {**verify_build(app,expected_revision,args.expected_build_kind),'status':'failed','platform':platform.platform(),
           'functional_status':'not_run','native_started':False,'profile':str(profile),
           'test_checkout_revision':case_revision, 'expected_case_revision':args.expected_case_revision or expected_revision,

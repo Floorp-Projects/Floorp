@@ -32,9 +32,7 @@ def main():
     revision = source_revision(checkout)
     candidate = args.candidate.resolve()
     receipt = verify_build(candidate, revision, args.expected_build_kind)
-    if (args.expected_revision and args.expected_revision != revision) or receipt[
-        "build_provenance"
-    ] != "verified":
+    if args.expected_revision != revision or receipt["build_provenance"] != "verified":
         print(
             "Candidate and checkout must match the requested revision", file=sys.stderr
         )

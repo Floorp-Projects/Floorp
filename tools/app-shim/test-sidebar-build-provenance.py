@@ -4,6 +4,7 @@ import plistlib
 import subprocess
 import tempfile
 import unittest
+import sys
 from unittest.mock import Mock, patch
 from sidebar_build_provenance import finish_fixture
 from pathlib import Path
@@ -106,6 +107,17 @@ class ProvenanceTests(unittest.TestCase):
                     self.assertEqual(attempt['status'], 'unverified')
                     self.assertEqual(attempt['build_provenance'], 'unverified')
                     self.assertEqual(attempt['functional_status'], 'passed' if completed else 'not_run')
+
+    def test_missing_approval_cannot_launch_packaged_cases(self):
+        for case,extra in [('suite',[]),('hub-restart',[]),('payment-popup',[]),
+                           ('live-badge',[]),('live-badge',['--restore-scale'])]:
+            with self.subTest(case=case,options=extra),tempfile.TemporaryDirectory() as folder:
+                app=self.fixture(folder)
+                root=Path(__file__).resolve().parent
+                record_build(app, source_revision(root.parents[1]), 'pr-chrome-overlay')
+                result=subprocess.run([sys.executable,'-B',str(root/f'test-sidebar-{case}.py'),str(app),*extra],
+                    capture_output=True,text=True,timeout=20)
+                self.assertEqual(result.returncode,2,result.stderr)
 
     def test_runner_rejects_missing_build_and_changed_checkout_before_launch(self):
         with tempfile.TemporaryDirectory() as folder:
