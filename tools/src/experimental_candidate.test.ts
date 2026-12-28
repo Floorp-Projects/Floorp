@@ -2,6 +2,7 @@
 
 import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import {
+  betaProduct,
   candidateReceipt,
   parseDaylightBetaPin,
   parsePrivateCandidatePin,
@@ -289,12 +290,22 @@ Deno.test("preview output is absent on receipt failure and never replaces an exi
 
 Deno.test("Linux previews include startup hooks and keep 163 changes isolated", async () => {
   const root = new URL("../", import.meta.url);
-  const standard = (await previewPatchPaths(root, "162.0")).map((x) =>
-    x.replaceAll("\\", "/")
-  );
-  const beta = (await previewPatchPaths(root, "163.0")).map((x) =>
-    x.replaceAll("\\", "/")
-  );
+  const release = { flavor: "starlight", train: "release" } as const;
+  const normalize = (file: string) => file.replaceAll("\\", "/");
+  const standard = (await previewPatchPaths(root, {
+    ...release,
+    geckoVersion: "162.0",
+  })).map(normalize);
+  const beta = (await previewPatchPaths(root, {
+    flavor: "starlight",
+    train: "beta",
+    geckoVersion: "163.0",
+  })).map(normalize);
+  const legacy = await previewPatchPaths(root, {
+    ...release,
+    geckoVersion: "163.0",
+  });
+  assertEquals(legacy.map(normalize), beta);
   for (const files of [standard, beta]) {
     assertEquals(
       files.at(-1)?.endsWith("/preview-patches/preview-removal.patch"),
@@ -326,7 +337,10 @@ Deno.test("Linux previews include startup hooks and keep 163 changes isolated", 
     standard.map((x) => x.split("/").pop()),
   );
   await assertRejects(() =>
-    previewPatchPaths(new URL("./missing/", root), "163.0")
+    previewPatchPaths(new URL("./missing/", root), {
+      ...release,
+      geckoVersion: "163.0",
+    })
   );
 });
 
@@ -379,7 +393,7 @@ Deno.test("Daylight Beta identity requires the exact reviewed lock shape", () =>
   }
 });
 
-Deno.test("Daylight selects only the matching major's patch overrides", async () => {
+Deno.test("Daylight and Starlight Beta select only matching major overrides", async () => {
   const root = await Deno.makeTempDir();
   try {
     const name = "browser-modules-BrowserGlue.sys.patch";
@@ -390,20 +404,69 @@ Deno.test("Daylight selects only the matching major's patch overrides", async ()
     const base = new URL(
       "file:///" + root.replaceAll("\\", "/").replace(/^\//, "") + "/",
     );
+    const daylight = { flavor: "daylight" } as const;
+    const beta = { flavor: "starlight", train: "beta" } as const;
+    const release = { flavor: "starlight", train: "release" } as const;
     for (
-      const [version, daylight, expected] of [
-        ["164.0", true, "preview-patches/164"],
-        ["164.0", false, "patches"],
-        ["165.0", true, "patches"],
+      const [geckoVersion, product, expected] of [
+        ["164.0", daylight, "preview-patches/164"],
+        ["164.0", beta, "preview-patches/164"],
+        ["164.0", release, "patches"],
+        ["165.0", daylight, "patches"],
+        ["165.0", beta, "patches"],
       ] as const
     ) {
-      const files = await previewPatchPaths(base, version, daylight);
+      const files = await previewPatchPaths(base, { ...product, geckoVersion });
       assertEquals(
         files[0].replaceAll("\\", "/").endsWith(`/${expected}/${name}`),
         true,
       );
     }
+    await Deno.writeTextFile(`${root}/preview-patches/164/unknown.patch`, "");
+    await assertRejects(
+      () => previewPatchPaths(base, { ...beta, geckoVersion: "164.0" }),
+      Error,
+      "Unmatched preview patch",
+    );
   } finally {
     await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("native previews share one Beta pin and keep separate product identities", () => {
+  const lock = {
+    version: "163.0",
+    display: "163.0b5",
+    tree: runtime,
+    commit: floorp,
+    combined: "c".repeat(40),
+  };
+  for (const flavor of ["daylight", "starlight"] as const) {
+    const make = (
+      seq: string,
+      pin = lock,
+      stamp = buildId,
+      uuid = pinValue.buildId2,
+    ) => betaProduct(flavor, pin, "12.21.6", stamp, uuid, seq);
+    const { pin, version } = make("65535");
+    assertEquals(pin.flavor, flavor);
+    assertEquals(pin.train, "beta");
+    assertEquals(pin.displayVersion, lock.display);
+    assertEquals(version.geckoVersion, lock.version);
+    assertEquals(
+      version.machineVersion,
+      flavor === "daylight"
+        ? "12.21.6-daylight.65535"
+        : "0.1.0-starlight.65535",
+    );
+    for (const invalid of ["", "0", "01", "-1", "1.0", "65536", "1\n"]) {
+      assertThrows(() => make(invalid));
+    }
+    assertThrows(() => make("1", { ...lock, display: "164.0b1" }));
+    assertThrows(() => make("1", lock, "bad"));
+    assertThrows(() => make("1", lock, buildId, "bad"));
+    const next = make("1", { ...lock, version: "164.0", display: "164.0b1" });
+    assertEquals(next.pin.geckoVersion, "164.0");
+    assertEquals(next.pin.displayVersion, "164.0b1");
   }
 });

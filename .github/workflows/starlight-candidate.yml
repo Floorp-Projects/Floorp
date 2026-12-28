@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Verify Starlight Beta candidate
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Run checks or build a disposable native preview
+        type: choice
+        options: [check, linux]
+        required: true
+        default: check
+  push:
+    branches: [main]
+    paths: [.github/daylight/beta.json]
+
+permissions:
+  contents: read
+concurrency:
+  group: starlight-beta-candidate
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: >-
+      github.repository_id == '437505831' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 &&
+      github.workflow_ref == 'Floorp-Projects/Floorp/.github/workflows/starlight-candidate.yml@refs/heads/main' &&
+      ((github.event_name == 'push' && vars.STARLIGHT_CANDIDATE_ENABLED == 'true') ||
+       (github.event_name == 'workflow_dispatch' && github.event.sender.type == 'User' &&
+        (github.actor_id == '73892113' || github.actor_id == '50088655' || github.actor_id == '56744841') &&
+        (inputs.target == 'linux' || inputs.target == 'check')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/daylight
+      - run: python3 -B -m unittest discover -s .github/starlight
+      - run: bash -n .github/starlight/build.sh
+      - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
+        with:
+          deno-version: v2.x
+      - run: |
+          deno check --frozen --node-modules-dir=none tools/experimental-candidate.ts
+          deno test --frozen --node-modules-dir=none --allow-read --allow-write --allow-run=tar tools/src/experimental_candidate.test.ts .github/starlight/test_candidate.ts
+  linux:
+    needs: check
+    if: >-
+      needs.check.result == 'success' &&
+      (github.event_name == 'push' || inputs.target == 'linux')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: Floorp-Projects/Floorp-Runtime
+          ref: 89636e493a61cfabe77203fbedafba3f2c6c5cb0
+          path: runtime
+          submodules: true
+          persist-credentials: false
+      - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
+        with:
+          deno-version: v2.x
+      - name: Build and probe the private Linux preview
+        env:
+          ENABLED: ${{ vars.STARLIGHT_CANDIDATE_ENABLED }}
+          TARGET: ${{ inputs.target }}
+        run: bash .github/starlight/build.sh

@@ -2,13 +2,11 @@
 
 import * as path from "@std/path";
 import { cp } from "node:fs/promises";
-import { derivePackageVersionMetadata } from "./src/package_version_metadata.ts";
-import { validateBuildId, validateUuidV7 } from "./src/release_provenance.ts";
 import * as Builder from "./src/builder.ts";
 import { PROJECT_ROOT } from "./src/defines.ts";
 import {
+  betaProduct,
   candidateReceipt,
-  parseDaylightBetaPin,
   parsePrivateCandidatePin,
   PREVIEW_PACKAGE,
   PREVIEW_RUNTIME_ARTIFACT,
@@ -51,6 +49,7 @@ type ProductPin =
   & Pick<PrivateCandidatePin, "buildId" | "buildId2" | "geckoVersion">
   & ({ flavor: "daylight"; displayVersion: string } | {
     flavor: "starlight";
+    train: PrivateCandidatePin["train"];
     displayVersion?: string;
   });
 
@@ -173,8 +172,7 @@ async function assembleProductFiles(
 ) {
   const patchFiles = await previewPatchPaths(
     new URL("./", import.meta.url),
-    pin.geckoVersion,
-    pin.flavor === "daylight",
+    pin,
   );
   for (const file of patchFiles) {
     const options = {
@@ -261,6 +259,27 @@ async function applyFloorpProduct(
   );
 }
 
+async function nativeBeta(
+  flavor: "daylight" | "starlight",
+  buildId: string,
+  buildId2: string,
+  sequence: string,
+) {
+  const lock = JSON.parse(
+    await Deno.readTextFile(
+      new URL("../.github/daylight/beta.json", import.meta.url),
+    ),
+  );
+  return betaProduct(
+    flavor,
+    lock,
+    Builder.packageVersion(),
+    buildId,
+    buildId2,
+    sequence,
+  );
+}
+
 /** Only for a freshly built, signature-verifying Runtime on the product train. */
 export async function assembleDaylightProduct(
   floorp: string,
@@ -269,32 +288,64 @@ export async function assembleDaylightProduct(
   snapshotSequence: string,
   workspace: string,
 ) {
-  const beta = parseDaylightBetaPin(JSON.parse(
-    await Deno.readTextFile(
-      new URL("../.github/daylight/beta.json", import.meta.url),
-    ),
-  ));
-  const pin = {
-    flavor: "daylight" as const,
-    geckoVersion: beta.version,
-    displayVersion: beta.display,
-    buildId: validateBuildId(buildId, "Daylight BuildID"),
-    buildId2: validateUuidV7(buildId2),
-  };
-  const version = derivePackageVersionMetadata(Builder.packageVersion(), {
-    schemaVersion: 1,
-    flavor: pin.flavor,
-    geckoVersion: pin.geckoVersion,
-    buildDate: buildId.slice(0, 4) + "-" + buildId.slice(4, 6) + "-" +
-      buildId.slice(6, 8),
+  const { pin, version } = await nativeBeta(
+    "daylight",
+    buildId,
+    buildId2,
     snapshotSequence,
-  });
+  );
   requireIniIdentity(
     await Deno.readTextFile(path.join(floorp, "application.ini")),
     pin,
   );
   await assembleProductFiles(floorp, pin, version.machineVersion, workspace);
   return version;
+}
+
+/** Only for a same-job Linux Runtime. Never accepted by the release writer. */
+export async function assembleStarlightPreview(
+  archive: string,
+  buildId: string,
+  buildId2: string,
+  sequence: string,
+  workspace: string,
+  output: string,
+) {
+  if (Deno.build.os !== "linux" || Deno.build.arch !== "x86_64") {
+    throw new Error("Starlight Beta preview requires Linux x86_64");
+  }
+  const { pin, version } = await nativeBeta(
+    "starlight",
+    buildId,
+    buildId2,
+    sequence,
+  );
+  const appRoot = path.join(workspace, "product");
+  await Deno.mkdir(appRoot);
+  await extractTarXzSafely(archive, appRoot, "floorp");
+  const floorp = path.join(appRoot, "floorp");
+  requireIniIdentity(
+    await Deno.readTextFile(path.join(floorp, "application.ini")),
+    pin,
+  );
+  await assertSafeFilesystemTree(floorp);
+  await applyFloorpProduct(floorp, pin, version.machineVersion, workspace);
+  await provePrivateBuild(floorp, pin, version.machineVersion, workspace);
+  await assertSafeFilesystemTree(floorp);
+  await stagePreviewOutput(output, async (staged) => {
+    const file = path.join(staged, PREVIEW_PACKAGE);
+    await checked("tar", ["-cJf", file, "-C", appRoot, "floorp"]);
+    const report = {
+      pin,
+      version,
+      archive: { filename: PREVIEW_PACKAGE, ...await sha256File(file) },
+    };
+    await Deno.writeTextFile(
+      path.join(staged, "assembly.json"),
+      JSON.stringify(report),
+      { createNew: true },
+    );
+  });
 }
 
 async function provePrivateBuild(

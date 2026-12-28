@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from beta_pin import PIN, parse, validate
+from beta_pin import PIN, parse, unique_object, validate
 from check import require
 from native import REV, TREE
 
@@ -75,7 +75,7 @@ def compose(repo, pin):
 
 def runtime_metadata(repo, pin):
     path = repo / ".github/runtime-upstream.json"
-    metadata = json.loads(path.read_bytes())
+    metadata = json.loads(path.read_bytes(), object_pairs_hook=unique_object)
     require(metadata.get("schema_version") == 1, "Unexpected Runtime metadata schema")
     old = metadata["upstream"]
     require(old["repository"] == MOZILLA and old["tracking_ref"] == "refs/heads/beta"
@@ -84,6 +84,22 @@ def runtime_metadata(repo, pin):
         old.update(version=pin["version"], display_version=pin["display"],
                    commit=pin["commit"], tree=pin["tree"], previous_commit=BASE)
         path.write_text(json.dumps(metadata, indent=2) + "\n")
+
+
+def verify_checkout(repo, pin):
+    """Re-read the file consumed by Runtime's channel identity adapter."""
+    metadata = json.loads((repo / ".github/runtime-upstream.json").read_bytes(),
+                          object_pairs_hook=unique_object)
+    upstream = metadata["upstream"]
+    expected = dict(repository=MOZILLA, tracking_ref="refs/heads/beta",
+                    commit=pin["commit"], tree=pin["tree"],
+                    version=pin["version"], display_version=pin["display"])
+    require(type(metadata.get("schema_version")) is int and metadata["schema_version"] == 1
+            and all(upstream.get(k) == v for k, v in expected.items()),
+            "Runtime metadata does not match approved Beta")
+    # The generated upstream metadata is the only allowed unstaged tracked edit.
+    require(not git(repo, "diff", "--name-only", "--", ".", ":(exclude).github/runtime-upstream.json"),
+            "Runtime sources changed after composition")
 
 
 def apply(repo):
@@ -99,6 +115,7 @@ def apply(repo):
     require(git(repo, "write-tree") == PIN["combined"], "Wrong checkout")
     verify_versions(repo, PIN["combined"], PIN)
     runtime_metadata(repo, PIN)
+    verify_checkout(repo, PIN)
 
 
 def api(path):
