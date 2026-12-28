@@ -67,6 +67,21 @@ function getSurfaceLabel(
     ?.label;
 }
 
+/**
+ * NRSettingsChild reaches the page through `this.contentWindow`; the native
+ * JSWindowActorChild getter has no window slotted on a prototype-only object,
+ * so give the synthetic actor its own live/stale window value explicitly.
+ */
+function setSyntheticContentWindow(
+  child: NRSettingsChild,
+  contentWindow: unknown,
+): void {
+  Object.defineProperty(child, "contentWindow", {
+    value: contentWindow,
+    configurable: true,
+  });
+}
+
 async function testParentActorCatalogQuery(): Promise<void> {
   const service = getCatalogService();
   let refreshCount = 0;
@@ -365,6 +380,7 @@ async function testParentActorPreferenceReadsReportType(): Promise<void> {
 
 async function testChildActorCompareAndSetQueryRouting(): Promise<void> {
   const child = Object.create(NRSettingsChild.prototype) as NRSettingsChild;
+  setSyntheticContentWindow(child, { closed: false });
   const queries: Array<{ name: string; data: unknown }> = [];
   Object.defineProperty(child, "sendQuery", {
     value: (name: string, data: unknown): Promise<unknown> => {
@@ -454,6 +470,28 @@ async function testChildActorCompareAndSetQueryRouting(): Promise<void> {
   );
 }
 
+function testChildActorSettingsSendSkipsUnavailableWindow(): void {
+  // Pending birpc replies can outlive their page. With no live content window
+  // the send must become a no-op instead of calling into a dead global.
+  const cases: Array<{ label: string; value: unknown }> = [
+    { label: "null", value: null },
+    { label: "undefined", value: undefined },
+    { label: "closed", value: { closed: true } },
+  ];
+  for (const { label, value } of cases) {
+    const child = Object.create(NRSettingsChild.prototype) as NRSettingsChild;
+    setSyntheticContentWindow(child, value);
+    const responses: string[] = [];
+    child.NRSettingsRegisterReceiveCallback((data) => responses.push(data));
+    child.NRSettingsSend(JSON.stringify({ t: "s", i: "gone", r: null }));
+    assertEquals(
+      responses.length,
+      0,
+      `a reply is dropped when contentWindow is ${label}`,
+    );
+  }
+}
+
 async function testProductionDirectCatalogRoute(): Promise<void> {
   const service = getCatalogService();
   service.report(OWNER_ID, makeSnapshot());
@@ -534,6 +572,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "child actor compare-and-set query routing",
       fn: testChildActorCompareAndSetQueryRouting,
+    },
+    {
+      name: "child actor settings send skips unavailable window",
+      fn: testChildActorSettingsSendSkipsUnavailableWindow,
     },
     {
       name: "production direct catalog route",
