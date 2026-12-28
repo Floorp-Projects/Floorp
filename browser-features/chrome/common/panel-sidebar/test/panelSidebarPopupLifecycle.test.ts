@@ -1530,6 +1530,21 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
         );
       }
       if (mode === "disabled") {
+        const navigated = async (
+          browser: XULBrowserElement,
+          url: string,
+          container: number,
+        ) => {
+          await waitFor(
+            () => browser.currentURI?.spec === new URL(url).href,
+            "retry attempted approved destination " + url,
+          );
+          assertEquals(
+            browser.browsingContext?.originAttributes.userContextId,
+            container,
+            "retry container",
+          );
+        };
         // Fail the first approved child during setup, before its content browser exists.
         let injected = false;
         const failOnce = (subject: nsISupports) => {
@@ -1644,7 +1659,11 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
             () => !broken.isConnected && !!getHost() && getHost() !== broken,
             "replace failed host",
           );
-          await initializedPanelContent(owner, "sidebar-panel-privacy-fixture");
+          const recovered = await initializedPanelContent(
+            owner,
+            "sidebar-panel-privacy-fixture",
+          );
+          await navigated(recovered.browser, panel.url, panel.userContextId);
           assertEquals(
             owner.document.querySelectorAll(".sidebar-panel-browser").length,
             1,
@@ -1700,6 +1719,7 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
           "sidebar-panel-privacy-fixture",
         );
         assert(retry.browser !== browser, "fresh content after failed preload");
+        await navigated(retry.browser, panel.url, panel.userContextId);
         // Keep the same default ID, URL and container across repair. A stale
         // rejection must not leave a permanently blank manual panel.
         const id = "default-panel-translate-google-com";
@@ -1736,9 +1756,21 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
             }],
           }),
         );
+        const rejectedWindow = ChromeUtils.waiveXrays(
+          (rejected as unknown as XULBrowserElement).contentWindow,
+        ) as PopupWindow;
+        await new Promise<void>((resolve) =>
+          globalThis.setTimeout(resolve, 200)
+        );
         assert(
-          current() === rejected,
-          "repair does not automatically navigate",
+          current() === rejected &&
+            !rejectedWindow.floorpWebPanelContentBrowser,
+          "repair preserves rejected blank host",
+        );
+        assertEquals(
+          rejectedWindow.gBrowser?.selectedBrowser?.currentURI?.spec,
+          "about:blank",
+          "repair alone does not navigate",
         );
         if (owner.gFloorpPanelSidebarCurrentPanel === id) {
           owner.document.getElementById("panel-sidebar-close")!.dispatchEvent(
@@ -1754,7 +1786,8 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
           () => !rejected.isConnected && !!current(),
           "manual retry after repair",
         );
-        await initializedPanelContent(owner, hostId);
+        const repaired = await initializedPanelContent(owner, hostId);
+        await navigated(repaired.browser, "https://translate.google.com/", 0);
         Services.prefs.setStringPref(
           dataName,
           JSON.stringify({ data: [panel] }),

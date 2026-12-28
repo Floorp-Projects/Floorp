@@ -119,6 +119,10 @@ class ProvenanceTests(unittest.TestCase):
             head = git('rev-parse', 'HEAD')
             self.assertEqual(source_revision(root), head)
             path.write_text('edited')
+            edited = source_revision(root)
+            path.write_text('second edit')
+            changed = source_revision(root)
+            self.assertNotEqual(edited, changed)
             for state in ('unstaged', 'staged', 'deleted'):
                 if state == 'staged':
                     git('add', path.name)
@@ -127,6 +131,10 @@ class ProvenanceTests(unittest.TestCase):
                 snapshot = source_revision(root)
                 self.assertTrue(snapshot.startswith(head + '+snapshot:'), state)
                 self.assertEqual(snapshot, source_revision(root), state)
+                if state == 'deleted':
+                    self.assertNotEqual(snapshot, changed)
+                else:
+                    self.assertEqual(snapshot, changed, state)
             git('restore', '--source=HEAD', '--staged', '--worktree', path.name)
             self.assertEqual(source_revision(root), head)
 

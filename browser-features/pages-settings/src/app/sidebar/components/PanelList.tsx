@@ -287,10 +287,20 @@ export const PanelList: React.FC = () => {
       if (
         !(error instanceof Error) || error.name !== "PanelTargetChangedError"
       ) throw error;
-      await refreshPanels();
       setIsDeleteModalOpen(false);
       setPanelToDelete(null);
-      globalThis.alert(t("panelSidebar.targetChanged"));
+      // Retire the stale targets even if the conflict refresh also fails.
+      setPanels([]);
+      try {
+        await refreshPanels();
+        globalThis.alert(t("panelSidebar.targetChanged"));
+      } catch (refreshError) {
+        console.error(
+          "[PanelSidebar] Could not reload changed panels",
+          refreshError,
+        );
+        globalThis.alert(t("panelSidebar.orderRefreshFailed"));
+      }
       return;
     }
     setIsDeleteModalOpen(false);

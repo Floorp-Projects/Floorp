@@ -869,24 +869,22 @@ export async function runManagementTests() {
           }
           const saved = panels();
           if (action === "add") {
-            assert(
-              saved.length === 1 &&
-                saved[0].url === "https://example.invalid/created",
-              "created exactly once",
-            );
+            assert(saved[0]?.id.startsWith("panel-"), "generated panel ID");
+            checkApprovals([{
+              id: saved[0].id,
+              type: "web",
+              width: 300,
+              url: "https://example.invalid/created",
+              icon: "",
+              userContextId: null,
+              zoomLevel: null,
+              userAgent: null,
+              extensionId: null,
+            }]);
           } else if (action === "delete") {
-            assertEquals(
-              JSON.stringify(saved),
-              JSON.stringify([b, c]),
-              "delete committed",
-            );
+            checkApprovals([b, c]);
           } else {
-            assertEquals(saved[0].width, 405, "edit committed");
-            assertEquals(
-              JSON.stringify(saved.slice(1)),
-              JSON.stringify([b, c]),
-              "other records intact",
-            );
+            checkApprovals([{ ...a, width: 405 }, b, c]);
           }
           await route("features/design", 'a[href="/features/sidebar"]');
           await route("features/sidebar", "#enable-panel");
@@ -909,6 +907,48 @@ export async function runManagementTests() {
             "no duplicated or stale record",
           );
         }
+        await route("features/design", 'a[href="/features/sidebar"]');
+        prefs.set(key, JSON.stringify({ data: [a, b, c] }));
+        await route("features/sidebar", "#enable-panel");
+        await until(() => handles().length === 3, "conflict setup");
+        await click('button[aria-label="Delete"]');
+        const replacement = approvedFixture({ ...a, userContextId: 2 });
+        prefs.set(key, JSON.stringify({ data: [replacement, b, c] }));
+        const beforeConflict = alerts.length;
+        let reads = 0;
+        rpc.getStringPref = async (...args) => {
+          if (args[0] === key && ++reads === 2) {
+            throw new Error("conflict refresh failed");
+          }
+          return read(...args);
+        };
+        try {
+          await button("Delete");
+          await until(
+            () =>
+              alerts.length > beforeConflict &&
+              !document.querySelector("[role=dialog]") &&
+              handles().length === 0,
+            "conflict refresh failure retires stale actions",
+          );
+          assert(
+            alerts.at(-1)?.includes("refresh the panel list"),
+            "conflict recovery guidance",
+          );
+          checkApprovals([replacement, b, c]);
+        } finally {
+          rpc.getStringPref = read;
+        }
+        await route("features/design", 'a[href="/features/sidebar"]');
+        await route("features/sidebar", "#enable-panel");
+        await until(() => handles().length === 3, "latest targets reloaded");
+        await click('button[aria-label="Delete"]');
+        await button("Delete");
+        await until(
+          () => handles().length === 2,
+          "fresh confirmation after conflict",
+        );
+        checkApprovals([b, c]);
         for (const mode of ["write", "read", "failure", "missing"]) {
           await route("features/design", 'a[href="/features/sidebar"]');
           prefs.set(key, JSON.stringify({ data: [a, b, c] }));
