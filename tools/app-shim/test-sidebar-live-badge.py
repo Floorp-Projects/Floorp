@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Account-free mounted badge regression using an isolated HTTPS fixture."""
-from sidebar_build_provenance import verify_build, functional_success, require_same_build
+from sidebar_build_provenance import verify_build, functional_success, require_same_build, source_revision, finish_fixture
 from pathlib import Path
 import os
 import argparse, http.server, importlib.util, json, platform
@@ -11,7 +11,9 @@ parser.add_argument('app', type=Path)
 parser.add_argument('--expected-build-kind', choices=['pr-chrome-overlay','release-overlay'], default='pr-chrome-overlay')
 parser.add_argument('--expected-revision', help='Expected custom chrome source commit/snapshot; defaults to this checkout HEAD')
 parser.add_argument('--restore-scale', action='store_true', help='Run the separate 500-tab restart measurement')
+parser.add_argument('--expected-case-revision', help='Approved test checkout, defaults to the candidate revision')
 args = parser.parse_args()
+if not __debug__: raise SystemExit('Assertions required')
 root = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('runtime', root/'test-runtime.py')
 h = importlib.util.module_from_spec(spec)
@@ -116,17 +118,18 @@ prefs = {'marionette.port':port, 'browser.shell.checkDefaultBrowser':False,
 (profile/'user.js').write_text(''.join(f'user_pref({json.dumps(k)},{json.dumps(v)});\n' for k,v in prefs.items()))
 app = args.app.resolve()
 client = None
-expected_revision = args.expected_revision or subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
+case_revision = source_revision(root.parents[1])
+expected_revision = args.expected_revision or case_revision
 report = {**verify_build(app,expected_revision,args.expected_build_kind),'status':'failed','platform':platform.platform(),
           'functional_status':'not_run','native_started':False,'profile':str(profile),
-          'test_checkout_revision':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip(),
+          'test_checkout_revision':case_revision, 'expected_case_revision':args.expected_case_revision or expected_revision,
           'network':'local rejecting proxy; only own Messages fixture served'}
 saved = 'floorp.panelSidebar.savedUnread.live-fixture'
 expected = json.dumps([panel['url'],0],separators=(',',':'))+':3'
 with (run/'browser.log').open('w') as log:
     host = None
     try:
-        if 'bundle_sha256' not in report:
+        if report.get('build_provenance') != 'verified':
             report['status']='unverified'
             raise SystemExit(2)
         require_same_build(app, report)
@@ -825,12 +828,8 @@ with (run/'browser.log').open('w') as log:
         functional_success(report)
         report.update(unsupported_route_is_window_local=True,mounted_shared_count=True,dismissal_survives_resize=True,new_count_after_dismissal=True,real_profile_restarts=5,restored_badge_without_live_signal=True,english_and_japanese_labels=True,restored_to_live_transition=True,clear_restored_badge=True,private_live_count_isolation=True,clear_restored_same_live_suppressed=True,clear_restored_survives_restart=True)
     finally:
-        if client: client.close()
-        if host: host.close()
-        proxy.shutdown()
-        proxy.server_close()
-        (run/'report.json').write_text(json.dumps(report,indent=2))
-        print(json.dumps(report))
+        finish_fixture(report, run/'report.json', client.close if client else None,
+                       host.close if host else None, proxy.shutdown, proxy.server_close)
 
 if report.get("status") == "unverified":
     raise SystemExit(2)

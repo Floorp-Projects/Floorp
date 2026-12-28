@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Account-free popup regression against the packaged candidate, never Shop."""
-from sidebar_build_provenance import verify_build, functional_success, require_same_build
+from sidebar_build_provenance import verify_build, functional_success, require_same_build, source_revision, finish_fixture
 from pathlib import Path
 import argparse, platform, subprocess
 import http.server, importlib.util, json, socket, sys, tempfile, threading, time
@@ -11,7 +11,9 @@ parser.add_argument('--expected-build-kind', choices=['pr-chrome-overlay','relea
 parser.add_argument('--expected-revision', help='Expected custom chrome source commit/snapshot; defaults to this checkout HEAD')
 parser.add_argument('app', type=Path, help='Disposable macOS Floorp app built from the revision being tested')
 parser.add_argument('--expect-popup-panels', type=int, default=0, choices=[0, 1], help='Use 1 only for the unguarded negative control')
+parser.add_argument('--expected-case-revision', help='Approved test checkout, defaults to the candidate revision')
 args = parser.parse_args()
+if not __debug__: raise SystemExit('Assertions required')
 spec = importlib.util.spec_from_file_location('test_runtime', root/'test-runtime.py')
 h = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(h)
@@ -82,12 +84,13 @@ expected_panel_count = args.expect_popup_panels
 log = None
 host = None
 client = None
-expected_revision = args.expected_revision or subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()
+case_revision = source_revision(root.parents[1])
+expected_revision = args.expected_revision or case_revision
 report = {**verify_build(app,expected_revision,args.expected_build_kind), 'status': 'failed', 'functional_status':'not_run', 'native_started':False, 'profile': str(profile), 'test_pages': 'loopback fixtures only', 'expected_popup_panels': expected_panel_count, 'platform': platform.platform(),
           'coverage_scope': 'macOS loopback popup fixture only',
-          'test_checkout_revision': subprocess.check_output(['git','rev-parse','HEAD'],cwd=root,text=True).strip()}
+          'test_checkout_revision': case_revision, 'expected_case_revision':args.expected_case_revision or expected_revision}
 try:
-    if 'bundle_sha256' not in report:
+    if report.get('build_provenance') != 'verified':
         report['status']='unverified'
         raise SystemExit(2)
     log = (run/'browser.log').open('w')
@@ -162,14 +165,9 @@ except Exception as error:
     report["error"]=str(error)
     raise
 finally:
-    if client:
-        client.close()
-    if host: host.close()
-    if log: log.close()
-    server.shutdown()
-    server.server_close()
-    (run/'report.json').write_text(json.dumps(report, indent=2))
-    print(json.dumps(report))
+    finish_fixture(report, run/'report.json', client.close if client else None,
+                   host.close if host else None, log.close if log else None,
+                   server.shutdown, server.server_close)
 
 if report.get("status") == "unverified":
     raise SystemExit(2)

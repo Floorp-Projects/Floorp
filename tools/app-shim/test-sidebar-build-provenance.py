@@ -4,6 +4,8 @@ import plistlib
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
+from sidebar_build_provenance import finish_fixture
 from pathlib import Path
 from sidebar_build_provenance import require_same_build, record_build, verify_build, functional_success, receipt_path, source_revision
 
@@ -104,6 +106,39 @@ class ProvenanceTests(unittest.TestCase):
                     self.assertEqual(attempt['status'], 'unverified')
                     self.assertEqual(attempt['build_provenance'], 'unverified')
                     self.assertEqual(attempt['functional_status'], 'passed' if completed else 'not_run')
+
+    def test_runner_rejects_missing_build_and_changed_checkout_before_launch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = self.fixture(folder)
+            report = verify_build(app, "approved")
+            report["expected_case_revision"] = "approved"
+            with patch("sidebar_build_provenance.source_revision", return_value="approved"):
+                with self.assertRaises(SystemExit) as error:
+                    require_same_build(app, report)
+                self.assertEqual(error.exception.code, 2)
+            record_build(app, "approved", "pr-chrome-overlay")
+            result = verify_build(app, "approved")
+            result["expected_case_revision"] = "approved"
+            with patch("sidebar_build_provenance.source_revision", return_value="stale"):
+                with self.assertRaises(SystemExit) as error:
+                    require_same_build(app, result)
+                self.assertEqual(error.exception.code, 2)
+                self.assertEqual(result["case_revision"], "stale")
+                self.assertEqual(result["status"], "unverified")
+
+    def test_close_failure_preserves_evidence_and_continues_cleanup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def timeout():
+                raise subprocess.TimeoutExpired("test browser", 1)
+            output = Path(folder)/"report.json"
+            for status in ("passed", "unverified"):
+                close_proxy = Mock()
+                with self.assertRaises(RuntimeError) if status=="passed" else self.subTest(status=status):
+                    finish_fixture({"status":status},output,timeout,close_proxy)
+                close_proxy.assert_called_once()
+                result = json.loads(output.read_text())
+                self.assertEqual(result["status"], "failed" if status=="passed" else status)
+                self.assertTrue(result["cleanup_errors"])
 
     def test_tracked_snapshot_states(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -89,6 +89,17 @@ def require_same_build(app, report, *, completed=False):
     """Compare each launch against the original bytes, even if the receipt changed too."""
     if completed:
         report["functional_status"] = "passed"
+    if "expected_case_revision" in report:
+        try:
+            current_case = source_revision(Path(__file__).resolve().parents[2])
+        except (OSError, subprocess.CalledProcessError) as error:
+            report["provenance_reason"] = str(error)
+            current_case = None
+        report["case_revision"] = current_case
+        if (not current_case or current_case != report["expected_case_revision"]
+                or report.get("build_provenance") != "verified"):
+            report.update(status="unverified", build_provenance="unverified")
+            raise SystemExit(2)
     current = verify_build(app, report['expected_source_revision'], report['expected_build_kind'])
     fields = ('bundle_sha256', 'native_runtime', 'build_provenance', 'build_kind', 'app_source_revision')
     if any(current.get(key) != report.get(key) for key in fields):
@@ -100,3 +111,21 @@ def require_same_build(app, report, *, completed=False):
 def functional_success(report):
     report['functional_status'] = 'passed'
     report['status'] = 'passed' if report.get('build_provenance') == 'verified' else 'unverified'
+
+def finish_fixture(report, output, *callbacks):
+    """Run all cleanup steps and keep the results if a child times out on exit."""
+    failures = []
+    for callback in callbacks:
+        if callback:
+            try:
+                callback()
+            except Exception as exc:
+                failures.append(f"{callback.__name__}: {exc}")
+    if failures:
+        report["cleanup_errors"] = failures
+        if report.get("status") != "unverified":
+            report["status"] = "failed"
+    output.write_text(json.dumps(report, indent=2))
+    print(json.dumps(report))
+    if failures and report["status"] != "unverified":
+        raise RuntimeError("; ".join(failures))

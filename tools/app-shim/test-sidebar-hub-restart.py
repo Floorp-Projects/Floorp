@@ -184,16 +184,20 @@ for step in range(2):
     client = None
     report["phase"] = "restore" if step else "setup"
     with (run / "browser.log").open("a") as log:
-        host = h.HostProcess(
-            app, app / "Contents/MacOS/floorp", profile, run, log, open_blank=not step
-        )
+        host = None
         try:
+            require_same_build(app, report)
+            host = h.HostProcess(
+                app,
+                app / "Contents/MacOS/floorp",
+                profile,
+                run,
+                log,
+                open_blank=not step,
+            )
             client = wait("connect", connect, 50)
             host.verify_session(client.session)
             require_same_build(app, report)
-            if source_revision(root.parents[1]) != case_revision:
-                report["status"] = "unverified"
-                raise SystemExit(2)
             if not step:
                 chrome(
                     """
@@ -430,7 +434,7 @@ for step in range(2):
                         """
                      const tab=SessionStore.undoCloseTab(window,arguments[0],window);
                      if(!tab || !gBrowser.tabs.includes(tab)) throw Error("Incorrect restore owner");
-                     gBrowser.selectedTab=tab;
+
                     """,
                         position,
                     )
@@ -441,9 +445,6 @@ for step in range(2):
                     assert state()[0] == current[0] + [uri], state()
                     assert [uri] not in closed_history()
                 assert len(seen) == 2 and sorted(seen) == sorted(wanted), seen
-                if source_revision(root.parents[1]) != case_revision:
-                    report["status"] = "unverified"
-                    raise SystemExit(2)
                 report.update(
                     after=seen, records=saved(), owners=len(windows), phase="complete"
                 )
@@ -455,6 +456,7 @@ for step in range(2):
                     client.close()
             finally:
                 try:
-                    host.close()
+                    if host:
+                        host.close()
                 finally:
                     save_report()
