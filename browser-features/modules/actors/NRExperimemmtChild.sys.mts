@@ -15,18 +15,12 @@ export class NRExperimemmtChild extends JSWindowActorChild {
   }
 
   actorCreated() {
-    console.debug("NRExperimemmtChild created!");
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, HUB_DEV_PAGES) ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRExperimemmtChild ${
-          launchDevPort.portString("settings")
-        } ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.NRExperimemmtPing.bind(this), window, {
         defineAs: "NRExperimemmtPing",
       });

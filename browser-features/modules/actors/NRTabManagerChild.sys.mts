@@ -11,18 +11,12 @@ const launchDevPort = launchDevPorts();
 
 export class NRTabManagerChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRTabManagerChild created!");
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, ["settings"]) ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRTabManager ${
-          launchDevPort.portString("settings")
-        } ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.NRAddTab.bind(this), window, {
         defineAs: "NRAddTab",
       });

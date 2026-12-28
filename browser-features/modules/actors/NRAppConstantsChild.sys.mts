@@ -11,18 +11,12 @@ const launchDevPort = launchDevPorts();
 
 export class NRAppConstantsChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRAppConstantsChild created!");
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, ["settings"]) ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRAppConstants ${
-          launchDevPort.portString("settings")
-        } ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.NRGetConstants.bind(this), window, {
         defineAs: "NRGetConstants",
       });

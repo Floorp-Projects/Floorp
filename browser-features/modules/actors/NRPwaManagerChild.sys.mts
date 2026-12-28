@@ -11,18 +11,12 @@ const launchDevPort = launchDevPorts();
 
 export class NRPwaManagerChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRPwaManagerChild created!");
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, ["settings"]) ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRPwaManager ${
-          launchDevPort.portString("settings")
-        } ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.NRGetInstalledApps.bind(this), window, {
         defineAs: "NRGetInstalledApps",
       });

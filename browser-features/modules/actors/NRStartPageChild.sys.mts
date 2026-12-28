@@ -11,16 +11,12 @@ const launchDevPort = launchDevPorts();
 
 export class NRStartPageChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRStartPageChild created!");
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, ["newtab"]) ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRStartPage ${launchDevPort.portString("newtab")} ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.GetCurrentTopSites.bind(this), window, {
         defineAs: "NRGetCurrentTopSites",
       });

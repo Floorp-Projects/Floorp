@@ -11,7 +11,6 @@ const launchDevPort = launchDevPorts();
 
 export class NRSearchEngineChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRSearchEngineChild created!");
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, [
@@ -21,11 +20,6 @@ export class NRSearchEngineChild extends JSWindowActorChild {
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRSearchEngine ${
-          launchDevPort.portString("welcome")
-        } ! or Chrome Page!`,
-      );
 
       Cu.exportFunction(this.getSearchEngines.bind(this), window, {
         defineAs: "NRGetSearchEngines",

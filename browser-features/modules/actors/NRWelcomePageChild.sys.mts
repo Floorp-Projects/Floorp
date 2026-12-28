@@ -11,18 +11,12 @@ const launchDevPort = launchDevPorts();
 
 export class NRWelcomePageChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRWelcomePageChild created!");
     const window = this.contentWindow;
     if (
       window?.location.port === launchDevPort.portString("welcome") ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRWelcomePage ${
-          launchDevPort.portString("welcome")
-        } ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.getLocaleInfo.bind(this), window, {
         defineAs: "NRGetLocaleInfo",
       });

@@ -11,18 +11,12 @@ const launchDevPort = launchDevPorts();
 
 export class NRSyncManagerChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRSyncManagerChild created!");
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, ["settings"]) ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRSyncManager ${
-          launchDevPort.portString("settings")
-        } ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.NRGetAccountInfo.bind(this), window, {
         defineAs: "NRGetAccountInfo",
       });

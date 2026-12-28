@@ -89,7 +89,6 @@ export class NRSettingsChild extends JSWindowActorChild {
   }
 
   actorCreated() {
-    console.debug("NRSettingsChild created!");
     this.retryInstallPageApi();
   }
   NRSPing() {
