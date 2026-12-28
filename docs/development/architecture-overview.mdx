@@ -1,7 +1,7 @@
 ---
 title: "Architecture Overview"
 sidebar_label: "Architecture"
-floorp_commit: "a97195da4b28984431b36722ef44263782a0e588"
+floorp_commit: "e6701802959ead640296f1ca5f8d33f7d0fb4185"
 generated: true
 ---
 # Architecture Overview
@@ -163,6 +163,7 @@ CI workflows recorded in the docs inventory:
 - `.github/workflows/publish_release.yml` - triggers: `workflow_call`
 - `.github/workflows/purge_ppa_cache.yml` - triggers: `workflow_dispatch`
 - `.github/workflows/qa_infrastructure.yml` - triggers: `workflow_call`
+- `.github/workflows/starlight-candidate.yml` - triggers: `push`, `workflow_dispatch`
 - `.github/workflows/update_lepton.yml` - triggers: `schedule`, `workflow_dispatch`
 - `.github/workflows/validate-runtime-provenance.yml` - triggers: `workflow_call`
 - `.github/workflows/verify-release-artifact.yml` - triggers: `workflow_call`

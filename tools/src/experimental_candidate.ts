@@ -87,6 +87,42 @@ export function parseDaylightBetaPin(value: unknown): {
   return { version, display };
 }
 
+/** Both native builds use the reviewed Beta snapshot, with separate sequence spaces. */
+export function betaProduct(
+  flavor: "daylight" | "starlight",
+  lock: unknown,
+  packageVersion: string,
+  buildId: string,
+  buildId2: string,
+  snapshotSequence: string,
+) {
+  if (flavor !== "daylight" && flavor !== "starlight") {
+    throw new Error("Unexpected Beta product");
+  }
+  const beta = parseDaylightBetaPin(lock);
+  exact(snapshotSequence, /^[1-9][0-9]{0,4}$/, "snapshot sequence");
+  if (Number(snapshotSequence) > 65535) {
+    throw new Error("Invalid snapshot sequence");
+  }
+  const pin = {
+    flavor,
+    train: "beta" as const,
+    geckoVersion: beta.version,
+    displayVersion: beta.display,
+    buildId: validateBuildId(buildId, "Beta BuildID"),
+    buildId2: validateUuidV7(buildId2),
+  };
+  const version = derivePackageVersionMetadata(packageVersion, {
+    schemaVersion: 1,
+    flavor,
+    geckoVersion: pin.geckoVersion,
+    buildDate: buildId.slice(0, 4) + "-" + buildId.slice(4, 6) + "-" +
+      buildId.slice(6, 8),
+    snapshotSequence,
+  });
+  return { pin, version };
+}
+
 function expect(value: unknown, approved: unknown, label: string): void {
   if (value !== approved) throw new Error(`Unexpected ${label}`);
 }
@@ -393,8 +429,12 @@ export async function stagePreviewOutput(
 // never open the release blog, so leave Gecko's extension guards unchanged.
 export async function previewPatchPaths(
   root: URL,
-  geckoVersion: string,
-  daylight = false,
+  pin:
+    & { geckoVersion: string }
+    & (
+      | { flavor: "daylight" }
+      | { flavor: "starlight"; train: PrivateCandidatePin["train"] }
+    ),
 ): Promise<string[]> {
   const names: string[] = [];
   for await (const entry of Deno.readDir(new URL("patches/", root))) {
@@ -410,11 +450,12 @@ export async function previewPatchPaths(
     throw Error("Missing Floorp startup patch");
   }
   const variants = new Set<string>();
-  const major = /^([1-9][0-9]*)\./.exec(geckoVersion)?.[1];
+  const major = /^([1-9][0-9]*)\./.exec(pin.geckoVersion)?.[1];
   if (!major) throw new Error("Invalid preview Gecko version");
   const directory = `preview-patches/${major}/`;
   let useVariants = major === "163";
-  if (daylight && !useVariants) {
+  const beta = pin.flavor === "daylight" || pin.train === "beta";
+  if (beta && !useVariants) {
     for await (const entry of Deno.readDir(new URL("preview-patches/", root))) {
       if (entry.name === major) {
         if (!entry.isDirectory) throw new Error("Invalid Beta patch directory");

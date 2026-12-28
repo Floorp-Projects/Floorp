@@ -98,7 +98,7 @@ class Beta(unittest.TestCase):
         metadata = root / ".github/runtime-upstream.json"
         metadata.write_text(json.dumps({"schema_version": 1, "upstream": dict(
             repository=beta.MOZILLA, tracking_ref="refs/heads/beta", commit=base,
-            tree=base_tree)}))
+            tree=base_tree, version=self.current["version"], display_version=self.current["display"])}))
         rev, tree = commit("runtime")
         git("checkout", "-q", base)
         version(self.next)
@@ -141,6 +141,30 @@ class Beta(unittest.TestCase):
                 beta.apply(root)
             self.assertEqual(git("write-tree"), tree)
             self.assertEqual(json.loads(metadata.read_bytes())["upstream"]["commit"], base)
+
+    def test_adapter_cannot_use_a_different_beta_or_dirty_source(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / ".github").mkdir()
+        path = root / ".github/runtime-upstream.json"
+        expected = dict(repository=beta.MOZILLA, tracking_ref="refs/heads/beta",
+                        commit=self.current["commit"], tree=self.current["tree"],
+                        version=self.current["version"], display_version=self.current["display"])
+        def write(data):
+            path.write_text(json.dumps(dict(schema_version=1, upstream=data)))
+        with patch.object(beta, "git", return_value="") as diff:
+            write(expected)
+            beta.verify_checkout(root, self.current)
+            for key in expected:
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "approved Beta"):
+                    write(dict(expected, **{key: "wrong"}))
+                    beta.verify_checkout(root, self.current)
+            write(expected)
+            diff.return_value = "browser/config/version.txt"
+            with self.assertRaisesRegex(ValueError, "sources changed"):
+                beta.verify_checkout(root, self.current)
+            path.write_text('{"upstream":{}, "upstream":{}}')
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                beta.verify_checkout(root, self.current)
 
     def test_no_proposal_for_same_major(self):
         with patch.object(beta, "observe", return_value=dict(self.next, version="163.0", display="163.0b9")), \
