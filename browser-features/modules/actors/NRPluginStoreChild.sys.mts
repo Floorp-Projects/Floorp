@@ -2,6 +2,7 @@
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+import { callContentCallback } from "../common/content-callback.ts";
 
 /**
  * NRPluginStoreChild - Content process actor for Floorp OS Plugin Store integration
@@ -79,8 +80,20 @@ export class NRPluginStoreChild extends JSWindowActorChild {
 
   private getVersion(callback: (result: string) => void): void {
     this.sendQuery("PluginStore:GetVersion", {})
-      .then((result) => callback(JSON.stringify(result)))
-      .catch((error) => callback(JSON.stringify({ error: String(error) })));
+      .then((result) =>
+        callContentCallback(
+          this.contentWindow,
+          callback,
+          JSON.stringify(result),
+        ),
+      )
+      .catch((error) =>
+        callContentCallback(
+          this.contentWindow,
+          callback,
+          JSON.stringify({ error: String(error) }),
+        ),
+      );
   }
 
   private installPlugin(
@@ -90,9 +103,19 @@ export class NRPluginStoreChild extends JSWindowActorChild {
   ): void {
     const metadata = metadataJson ? JSON.parse(metadataJson) : undefined;
     this.sendQuery("PluginStore:Install", { pluginId, metadata })
-      .then((result) => callback(JSON.stringify(result)))
+      .then((result) =>
+        callContentCallback(
+          this.contentWindow,
+          callback,
+          JSON.stringify(result),
+        ),
+      )
       .catch((error) =>
-        callback(JSON.stringify({ success: false, error: String(error) })),
+        callContentCallback(
+          this.contentWindow,
+          callback,
+          JSON.stringify({ success: false, error: String(error) }),
+        ),
       );
   }
 
@@ -101,9 +124,19 @@ export class NRPluginStoreChild extends JSWindowActorChild {
     callback: (result: string) => void,
   ): void {
     this.sendQuery("PluginStore:Uninstall", { pluginId })
-      .then((result) => callback(JSON.stringify(result)))
+      .then((result) =>
+        callContentCallback(
+          this.contentWindow,
+          callback,
+          JSON.stringify(result),
+        ),
+      )
       .catch((error) =>
-        callback(JSON.stringify({ success: false, error: String(error) })),
+        callContentCallback(
+          this.contentWindow,
+          callback,
+          JSON.stringify({ success: false, error: String(error) }),
+        ),
       );
   }
 
@@ -112,9 +145,19 @@ export class NRPluginStoreChild extends JSWindowActorChild {
     callback: (result: string) => void,
   ): void {
     this.sendQuery("PluginStore:IsInstalled", { pluginId })
-      .then((result) => callback(JSON.stringify(result)))
+      .then((result) =>
+        callContentCallback(
+          this.contentWindow,
+          callback,
+          JSON.stringify(result),
+        ),
+      )
       .catch((error) =>
-        callback(JSON.stringify({ installed: false, error: String(error) })),
+        callContentCallback(
+          this.contentWindow,
+          callback,
+          JSON.stringify({ installed: false, error: String(error) }),
+        ),
       );
   }
 

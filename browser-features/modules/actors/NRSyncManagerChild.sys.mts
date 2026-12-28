@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -27,7 +28,9 @@ export class NRSyncManagerChild extends JSWindowActorChild {
       this.resolveGetAccountInfo = resolve;
     });
     this.sendAsyncMessage("SyncManager:GetAccountInfo");
-    promise.then((accountInfo) => callback(accountInfo));
+    promise.then((accountInfo) =>
+      callContentCallback(this.contentWindow, callback, accountInfo),
+    );
   }
 
   resolveGetAccountInfo: ((accountInfo: string) => void) | null = null;

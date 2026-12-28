@@ -2,6 +2,7 @@ import { createBirpc } from "birpc";
 import type { NRExperimemmtParentFunctions } from "../common/defines.ts";
 import { HUB_DEV_PAGES } from "#libs/shared/dev-ports/defines.ts";
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -44,9 +45,7 @@ export class NRExperimemmtChild extends JSWindowActorChild {
   sendToPage: ((data: string) => void) | null = null;
 
   NRExperimemmtSend(data: string) {
-    if (this.sendToPage) {
-      this.sendToPage(data);
-    }
+    callContentCallback(this.contentWindow, this.sendToPage, data);
   }
 
   NRExperimemmtRegisterReceiveCallback(callback: (data: string) => void) {
@@ -81,7 +80,8 @@ export class NRExperimemmtChild extends JSWindowActorChild {
         },
       },
       {
-        post: (data) => callback(data),
+        post: (data) =>
+          callContentCallback(this.contentWindow, callback, data),
         on: (postback) => {
           this.sendToPage = postback;
         },

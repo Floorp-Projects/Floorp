@@ -1,4 +1,5 @@
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -23,7 +24,9 @@ export class NRRestartBrowserChild extends JSWindowActorChild {
       this.resolveRestartBrowser = resolve;
     });
     this.sendAsyncMessage("RestartBrowser:Restart");
-    promise.then((result) => callback(result));
+    promise.then((result) =>
+      callContentCallback(this.contentWindow, callback, result),
+    );
   }
 
   resolveRestartBrowser: ((result: boolean) => void) | null = null;

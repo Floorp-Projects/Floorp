@@ -8,6 +8,7 @@ import {
   HUB_DEV_PAGES_PLUS_PROFILE,
 } from "#libs/shared/dev-ports/defines.ts";
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -36,6 +37,10 @@ export class NRI18nChild extends JSWindowActorChild {
           name: string,
           fn: (...args: any[]) => any,
         ) => {
+          // Settlements cross into the content compartment; a closed page
+          // must be skipped instead of raising NotSupportedError here.
+          const settle = (cb: (value: unknown) => void, value: unknown) =>
+            callContentCallback(window, cb, value);
           Cu.exportFunction(
             (...argsWrapped: unknown[]) => {
               return new window.Promise(
@@ -45,24 +50,29 @@ export class NRI18nChild extends JSWindowActorChild {
                 ) => {
                   try {
                     const result = fn(...argsWrapped);
-                    Promise.resolve(result).then(resolve, (err: unknown) => {
-                      try {
-                        if (err && typeof err === "object") {
-                          const msg = (err as any).message ?? String(err);
-                          reject(String(msg));
-                        } else {
-                          reject(
-                            typeof err === "undefined"
-                              ? "Unknown error"
-                              : String(err),
-                          );
+                    Promise.resolve(result).then(
+                      (value) => settle(resolve, value),
+                      (err: unknown) => {
+                        try {
+                          if (err && typeof err === "object") {
+                            const msg = (err as any).message ?? String(err);
+                            settle(reject, String(msg));
+                          } else {
+                            settle(
+                              reject,
+                              typeof err === "undefined"
+                                ? "Unknown error"
+                                : String(err),
+                            );
+                          }
+                        } catch {
+                          settle(reject, "Unknown error");
                         }
-                      } catch {
-                        reject("Unknown error");
-                      }
-                    });
+                      },
+                    );
                   } catch (err) {
-                    reject(
+                    settle(
+                      reject,
                       err && typeof err === "object"
                         ? String((err as any).message ?? err)
                         : String(err),
@@ -110,7 +120,7 @@ export class NRI18nChild extends JSWindowActorChild {
                 const newLocale = message.data;
                 for (const cb of this._localeListeners) {
                   try {
-                    cb(newLocale);
+                    callContentCallback(this.contentWindow, cb, newLocale);
                   } catch (e) {
                     // swallow callback errors
                     console.error("NRI18nChild listener error:", e);
@@ -202,7 +212,7 @@ export class NRI18nChild extends JSWindowActorChild {
           const newLocale = message.data;
           for (const cb of this._localeListeners) {
             try {
-              cb(newLocale);
+              callContentCallback(this.contentWindow, cb, newLocale);
             } catch (e) {
               // swallow callback errors
               console.error("NRI18nChild listener error:", e);

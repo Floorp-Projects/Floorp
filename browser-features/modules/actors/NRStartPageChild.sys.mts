@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -37,7 +38,9 @@ export class NRStartPageChild extends JSWindowActorChild {
       this.resolveGetCurrentTopSites = resolve;
     });
     this.sendAsyncMessage("NRStartPage:GetCurrentTopSites");
-    promise.then((topSites) => callback(topSites));
+    promise.then((topSites) =>
+      callContentCallback(this.contentWindow, callback, topSites),
+    );
   }
 
   resolveGetCurrentTopSites: ((topSites: string) => void) | null = null;
@@ -47,7 +50,9 @@ export class NRStartPageChild extends JSWindowActorChild {
       this.resolveGetFolderPathFromDialog = resolve;
     });
     this.sendAsyncMessage("NRStartPage:GetFolderPathFromDialog");
-    promise.then((folderPath) => callback(folderPath));
+    promise.then((folderPath) =>
+      callContentCallback(this.contentWindow, callback, folderPath),
+    );
   }
 
   resolveGetFolderPathFromDialog: ((folderPath: string) => void) | null = null;
@@ -62,7 +67,9 @@ export class NRStartPageChild extends JSWindowActorChild {
     this.sendAsyncMessage("NRStartPage:GetRandomImageFromFolder", {
       folderPath,
     });
-    promise.then((image) => callback(image));
+    promise.then((image) =>
+      callContentCallback(this.contentWindow, callback, image),
+    );
   }
 
   resolveGetRandomImageFromFolder: ((image: string) => void) | null = null;

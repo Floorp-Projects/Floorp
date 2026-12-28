@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -52,7 +53,9 @@ export class NRSearchEngineChild extends JSWindowActorChild {
       this.resolveGetSearchEngines = resolve;
     });
     this.sendAsyncMessage("SearchEngine:getSearchEngines");
-    promise.then((data) => callback(data));
+    promise.then((data) =>
+      callContentCallback(this.contentWindow, callback, data),
+    );
   }
 
   resolveGetSearchEngines: ((data: string) => void) | null = null;
@@ -62,7 +65,9 @@ export class NRSearchEngineChild extends JSWindowActorChild {
       this.resolveGetDefaultEngine = resolve;
     });
     this.sendAsyncMessage("SearchEngine:getDefaultEngine");
-    promise.then((data) => callback(data));
+    promise.then((data) =>
+      callContentCallback(this.contentWindow, callback, data),
+    );
   }
 
   resolveGetDefaultEngine: ((data: string) => void) | null = null;
@@ -75,7 +80,9 @@ export class NRSearchEngineChild extends JSWindowActorChild {
       this.resolveSetDefaultEngine = resolve;
     });
     this.sendAsyncMessage("SearchEngine:setDefaultEngine", { engineId });
-    promise.then((response) => callback(response));
+    promise.then((response) =>
+      callContentCallback(this.contentWindow, callback, response),
+    );
   }
 
   resolveSetDefaultEngine: ((response: string) => void) | null = null;
@@ -85,7 +92,9 @@ export class NRSearchEngineChild extends JSWindowActorChild {
       this.resolveGetDefaultPrivateEngine = resolve;
     });
     this.sendAsyncMessage("SearchEngine:getDefaultPrivateEngine");
-    promise.then((data) => callback(data));
+    promise.then((data) =>
+      callContentCallback(this.contentWindow, callback, data),
+    );
   }
 
   resolveGetDefaultPrivateEngine: ((data: string) => void) | null = null;
@@ -98,7 +107,9 @@ export class NRSearchEngineChild extends JSWindowActorChild {
       this.resolveSetDefaultPrivateEngine = resolve;
     });
     this.sendAsyncMessage("SearchEngine:setDefaultPrivateEngine", { engineId });
-    promise.then((response) => callback(response));
+    promise.then((response) =>
+      callContentCallback(this.contentWindow, callback, response),
+    );
   }
 
   resolveSetDefaultPrivateEngine: ((response: string) => void) | null = null;
@@ -112,7 +123,9 @@ export class NRSearchEngineChild extends JSWindowActorChild {
       this.resolveGetSuggestions = resolve;
     });
     this.sendAsyncMessage("SearchEngine:getSuggestions", { query, engineId });
-    promise.then((data) => callback(data));
+    promise.then((data) =>
+      callContentCallback(this.contentWindow, callback, data),
+    );
   }
 
   resolveGetSuggestions: ((data: string) => void) | null = null;

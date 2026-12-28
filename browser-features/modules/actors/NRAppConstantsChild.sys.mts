@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -28,7 +29,9 @@ export class NRAppConstantsChild extends JSWindowActorChild {
       this.resolveGetConstants = resolve;
     });
     this.sendAsyncMessage("AppConstants:GetConstants");
-    promise.then((constants) => callback(constants));
+    promise.then((constants) =>
+      callContentCallback(this.contentWindow, callback, constants),
+    );
   }
 
   resolveGetConstants: ((constants: string) => void) | null = null;
