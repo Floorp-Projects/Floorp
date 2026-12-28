@@ -3,7 +3,5 @@
 /.github/workflows/ @Ryosuke-Asano
 /.github/actions/ @Ryosuke-Asano
 
-# Controller, adapters, mandatory common coverage and reviewer instructions.
-/tools/agentic_qa/ @Ryosuke-Asano
+# Optional explicitly invoked QA helper instructions.
 /.agents/skills/floorp-qa-*/ @Ryosuke-Asano
-/_qa/ @Ryosuke-Asano

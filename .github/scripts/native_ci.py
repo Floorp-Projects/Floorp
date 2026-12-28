@@ -15,7 +15,7 @@ def plan(paths, full=False, platform_edits=False):
     mac = windows = full or not paths or platform_edits
     for path in paths:
         path = path.lower()
-        if path.startswith(("docs/", "i18n/", "_qa/")) or path.endswith(".md"):
+        if path.startswith(("docs/", "i18n/")) or path.endswith(".md"):
             continue
         if path.startswith("native/windows-profile-token/"):
             windows = True
@@ -25,7 +25,7 @@ def plan(paths, full=False, platform_edits=False):
             mac = windows = True
         elif not path.startswith((
             "browser-features/pages-", "browser-features/chrome/common/",
-            "browser-features/skin/", "tools/agentic_qa/",
+            "browser-features/skin/",
         )):
             # Shared code, build inputs, CI changes and unknown paths.
             mac = windows = True

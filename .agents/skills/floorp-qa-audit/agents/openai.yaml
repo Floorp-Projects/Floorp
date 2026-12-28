@@ -1,0 +1,6 @@
+interface:
+  display_name: "Floorp QA Audit"
+  short_description: "明示起動のみ。base/head差分と証拠を根拠行つきでレビュー"
+  default_prompt: "$floorp-qa-audit を使って、指定base/head差分の呼出元・影響・回帰・テストを根拠行つきでレビューして。"
+policy:
+  allow_implicit_invocation: false
