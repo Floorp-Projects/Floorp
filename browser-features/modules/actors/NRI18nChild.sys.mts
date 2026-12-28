@@ -112,56 +112,9 @@ export class NRI18nChild extends JSWindowActorChild {
         // Internal map to store callbacks so we can call them when messages arrive
         this._localeListeners = new Set();
 
-        // When parent forwards locale change messages, call registered listeners
-        this.receiveMessage = (message) => {
-          try {
-            switch (message.name) {
-              case "I18n:LocaleChanged": {
-                const newLocale = message.data;
-                for (const cb of this._localeListeners) {
-                  try {
-                    callContentCallback(this.contentWindow, cb, newLocale);
-                  } catch (e) {
-                    // swallow callback errors
-                    console.error("NRI18nChild listener error:", e);
-                  }
-                }
-                break;
-              }
-              case "I18n:RegisterListener:Ack": {
-                // resolve pending register promise
-                if (this._pendingRegisterResolve) {
-                  this._pendingRegisterResolve();
-                  this._pendingRegisterResolve = null;
-                }
-                break;
-              }
-              case "I18n:RegisterListener:Error": {
-                if (this._pendingRegisterReject) {
-                  this._pendingRegisterReject(message.data);
-                  this._pendingRegisterReject = null;
-                }
-                break;
-              }
-              case "I18n:UnregisterListener:Ack": {
-                if (this._pendingUnregisterResolve) {
-                  this._pendingUnregisterResolve();
-                  this._pendingUnregisterResolve = null;
-                }
-                break;
-              }
-              case "I18n:UnregisterListener:Error": {
-                if (this._pendingUnregisterReject) {
-                  this._pendingUnregisterReject(message.data);
-                  this._pendingUnregisterReject = null;
-                }
-                break;
-              }
-            }
-          } catch (e) {
-            console.error("Error in NRI18nChild.receiveMessage:", e);
-          }
-        };
+        // Message dispatch uses the prototype receiveMessage below; it used to
+        // be shadowed by an identical instance assignment here, which let the
+        // two copies drift.
 
         // Expose addLocaleChangeListener and removeLocaleChangeListener
         exportAsync(

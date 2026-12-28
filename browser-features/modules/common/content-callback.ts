@@ -23,6 +23,24 @@ function isContentWindowAlive(contentWindow: unknown): boolean {
 }
 
 /**
+ * Teardown call failures carry no information: the consumer document is gone,
+ * so there is nobody left to receive the result. Everything else is a real
+ * exception from the callback and must stay visible to the caller's own error
+ * handling (for example the NRI18nChild listener log).
+ */
+function isContentTeardownError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const { name, message } = error as { name?: unknown; message?: unknown };
+  if (name === "NotSupportedError") {
+    return true;
+  }
+  return typeof message === "string" &&
+    message.includes("Refusing to execute function from global");
+}
+
+/**
  * Invoke a callback that was handed to chrome by a content page.
  *
  * Parent replies are asynchronous, so a page can close or navigate while its
@@ -31,7 +49,8 @@ function isContentWindowAlive(contentWindow: unknown): boolean {
  * which script is disabled") out of whichever chrome task called it. That
  * surfaced as uncaught exceptions during window teardown, one per pending
  * reply. When the consumer is gone there is nobody left to receive the result,
- * so dropping the delivery is the only correct outcome.
+ * so dropping the delivery is the only correct outcome. Unexpected callback
+ * exceptions are rethrown so they keep reaching the existing error logging.
  */
 export function callContentCallback<TArgs extends unknown[]>(
   contentWindow: unknown,
@@ -43,8 +62,12 @@ export function callContentCallback<TArgs extends unknown[]>(
   }
   try {
     callback(...args);
-  } catch {
-    // Expected when script execution is disabled on the content global
-    // (document destroyed / window closing after the reply was queued).
+  } catch (error) {
+    if (isContentTeardownError(error)) {
+      // Expected when script execution is disabled on the content global
+      // (document destroyed / window closing after the reply was queued).
+      return;
+    }
+    throw error;
   }
 }
