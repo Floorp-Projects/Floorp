@@ -6,7 +6,7 @@
 import { onCleanup } from "solid-js";
 import i18next from "i18next";
 import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
-import type { SplitViewTab } from "../data/types.js";
+import type { SplitViewTab, SplitViewWrapper } from "../data/types.js";
 import { getGBrowser, getTabContextMenu } from "../data/types.js";
 import { splitViewConfig } from "../data/config.js";
 import { swapPanesByTab } from "../utils/reorder-panes.js";
@@ -77,19 +77,11 @@ export function initContextMenu(logger: ConsoleInstance): void {
     }
 
     const activeSplitView = gBrowser?.activeSplitView;
-    const hasSplitViewTab = contextTabs.some(
-      (tab: SplitViewTab) => tab.splitview,
+    const hasSplitViewTab = logSplitViewContextState(
+      logger,
+      activeSplitView,
+      contextTabs,
     );
-
-    // Only worth a console line when split view is actually part of the menu;
-    // otherwise this repeats on every right-click of the tab strip.
-    if (activeSplitView || hasSplitViewTab) {
-      logger.debug(
-        `[contextMenu] activeSplitView=${!!activeSplitView}, ` +
-          `contextTabs=${contextTabs.length}, hasSplitViewTab=${hasSplitViewTab}, ` +
-          `activeTabs=${activeSplitView?.tabs?.length ?? 0}`,
-      );
-    }
 
     // === Add Pane to Split View ===
     const shouldShowAddPane = hasSplitViewTab &&
@@ -219,6 +211,29 @@ export function initContextMenu(logger: ConsoleInstance): void {
     openInSplitItem.removeAttribute("tooltiptext");
   });
   logger.debug("[patch] context menu listener attached");
+}
+
+/**
+ * Only worth a console line when split view is actually part of the menu;
+ * otherwise this repeats on every right-click of the tab strip.
+ *
+ * Returns whether the right-clicked tabs include a split-view member, which
+ * the caller also needs for the Add Pane / Move to Pane visibility decisions.
+ */
+export function logSplitViewContextState(
+  logger: ConsoleInstance,
+  activeSplitView: SplitViewWrapper | null | undefined,
+  contextTabs: ReadonlyArray<Pick<SplitViewTab, "splitview">>,
+): boolean {
+  const hasSplitViewTab = contextTabs.some((tab) => tab.splitview);
+  if (activeSplitView || hasSplitViewTab) {
+    logger.debug(
+      `[contextMenu] activeSplitView=${!!activeSplitView}, ` +
+        `contextTabs=${contextTabs.length}, hasSplitViewTab=${hasSplitViewTab}, ` +
+        `activeTabs=${activeSplitView?.tabs?.length ?? 0}`,
+    );
+  }
+  return hasSplitViewTab;
 }
 
 // ===== Move to Pane helpers =====
