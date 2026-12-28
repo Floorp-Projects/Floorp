@@ -9,6 +9,7 @@ import type {
   SplitViewWrapper,
 } from "../data/types.ts";
 import {
+  assert,
   assertEquals,
   runTests,
   type TestCase,
@@ -28,6 +29,39 @@ function makeTab(label: string): SplitViewTab {
     selected: false,
     label,
   };
+}
+
+type WarmBrowser = {
+  mDestroyed: boolean;
+  isRemoteBrowser: boolean;
+  docShellIsActive: boolean;
+  renderLayers: boolean;
+  preserveLayers(value: boolean): void;
+  frameLoader: { remoteTab: { priorityHint: boolean } };
+};
+
+function makeRestoredTab(label: string, panelId: string): {
+  tab: SplitViewTab;
+  browser: WarmBrowser;
+} {
+  const browser: WarmBrowser = {
+    mDestroyed: false,
+    isRemoteBrowser: true,
+    docShellIsActive: false,
+    renderLayers: false,
+    preserveLayers() {},
+    frameLoader: { remoteTab: { priorityHint: false } },
+  };
+  const tab = {
+    linkedBrowser: browser as unknown as XULElement,
+    linkedPanel: panelId,
+    splitview: null,
+    selected: false,
+    label,
+    // The warm helper skips tabs whose embedding window document is hidden.
+    ownerGlobal: { document: { hidden: false } },
+  } as unknown as SplitViewTab;
+  return { tab, browser };
 }
 
 function makeWrapper(tabs: SplitViewTab[]): SplitViewWrapper {
@@ -220,6 +254,149 @@ function runWithScenario(run: (scenario: Scenario) => void): void {
   }
 }
 
+interface RestoredSplitScenario {
+  gb: SplitViewGBrowser;
+  container: ReturnType<typeof createTabContainer>;
+  marker: HTMLElement;
+  root: HTMLElement;
+  panels: HTMLElement[];
+  tabs: SplitViewTab[];
+  browsers: WarmBrowser[];
+  setTabStateCalls: Array<{ tab: SplitViewTab; state: number }>;
+  raf: ReturnType<typeof installRafQueue>;
+  cleanup: () => void;
+}
+
+/**
+ * Session restore can leave `activeSplitView` null while `splitViewPanels`
+ * still names the restored panes. Isolate the tabpanels root so the deck and
+ * pane class sync never touches the live browser's real tabpanels.
+ */
+function setupRestoredSplitScenario(
+  hasFloorpSplitAttr: boolean,
+): RestoredSplitScenario {
+  const existingRoot = document.getElementById("tabbrowser-tabpanels");
+  const originalRootId = existingRoot?.getAttribute("id") ?? null;
+  existingRoot?.removeAttribute("id");
+
+  const root = document.createElement("div");
+  root.id = "tabbrowser-tabpanels";
+  if (hasFloorpSplitAttr) {
+    root.setAttribute("data-floorp-split", "true");
+  }
+  document.documentElement!.appendChild(root);
+
+  const suffix = crypto.randomUUID().slice(0, 8);
+  const panelIds = [
+    `floorp-restored-${suffix}-a`,
+    `floorp-restored-${suffix}-b`,
+  ];
+  const panels = panelIds.map((id) => {
+    const panel = document.createElement("div");
+    panel.id = id;
+    panel.classList.add("split-view-panel");
+    root.appendChild(panel);
+    return panel;
+  });
+  Object.defineProperty(root, "splitViewPanels", {
+    value: panelIds,
+    configurable: true,
+  });
+
+  const marker = document.createElement("div");
+  marker.setAttribute("data-floorp-active-pane", "true");
+  root.appendChild(marker);
+
+  const restored = panelIds.map((id, index) =>
+    makeRestoredTab(index === 0 ? "a" : "b", id)
+  );
+  const tabs = restored.map(({ tab }) => tab);
+  tabs[0].selected = true;
+  const browsers = restored.map(({ browser }) => browser);
+
+  const states = new Map<SplitViewTab, number>();
+  const setTabStateCalls: Array<{ tab: SplitViewTab; state: number }> = [];
+  const switcher = {
+    STATE_UNLOADED: 0,
+    STATE_LOADING: 1,
+    STATE_LOADED: 2,
+    STATE_UNLOADING: 3,
+    getTabState: (tab: SplitViewTab) => states.get(tab) ?? 0,
+    setTabState: (tab: SplitViewTab, state: number) => {
+      setTabStateCalls.push({ tab, state });
+      states.set(tab, state);
+    },
+  };
+
+  const container = createTabContainer();
+  const gb = {
+    tabpanels: root,
+    tabContainer: container.element,
+    tabs,
+    selectedTab: tabs[0],
+    selectedTabs: [],
+    activeSplitView: null,
+    _getSwitcher: () => switcher,
+  } as unknown as SplitViewGBrowser;
+
+  const restoreGBrowser = setGlobal("gBrowser", gb);
+  const raf = installRafQueue();
+  let dispose = () => {};
+  createRoot((disposeRoot) => {
+    dispose = disposeRoot;
+    initActivePaneTracker(noopLogger);
+  });
+
+  return {
+    gb,
+    container,
+    marker,
+    root,
+    panels,
+    tabs,
+    browsers,
+    setTabStateCalls,
+    raf,
+    cleanup: () => {
+      dispose();
+      raf.restore();
+      restoreGBrowser();
+      root.remove();
+      if (existingRoot) {
+        existingRoot.setAttribute(
+          "id",
+          originalRootId ?? "tabbrowser-tabpanels",
+        );
+      }
+      assertEquals(
+        container.listenerCount("TabSelect"),
+        0,
+        "cleanup removes the TabSelect listener",
+      );
+    },
+  };
+}
+
+function runWithRestoredScenario(
+  hasFloorpSplitAttr: boolean,
+  run: (scenario: RestoredSplitScenario) => void,
+): void {
+  const scenario = setupRestoredSplitScenario(hasFloorpSplitAttr);
+  try {
+    run(scenario);
+  } finally {
+    scenario.cleanup();
+  }
+}
+
+function drainFrames(raf: ReturnType<typeof installRafQueue>): void {
+  let guard = 0;
+  while (raf.pending() > 0 && guard < 20) {
+    raf.flushOne();
+    guard++;
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
@@ -265,7 +442,8 @@ export async function runAllTests(): Promise<void> {
       },
     },
     {
-      name: "ordinary to split to ordinary clears synchronously before frames drain",
+      name:
+        "ordinary to split to ordinary clears synchronously before frames drain",
       fn: () => {
         runWithScenario(({ gb, container, marker, raf }) => {
           const tabs = gb.tabs;
@@ -330,6 +508,103 @@ export async function runAllTests(): Promise<void> {
             "activation refresh completes in one frame",
           );
         });
+      },
+    },
+    {
+      name: "wrapper-less restored split syncs panes and warms their browsers",
+      fn: () => {
+        runWithRestoredScenario(
+          true,
+          ({ container, panels, tabs, browsers, setTabStateCalls, raf }) => {
+            assertEquals(
+              panels.every((panel) =>
+                !panel.classList.contains("split-view-panel-active")
+              ),
+              true,
+              "restored panes start without the active class",
+            );
+            container.dispatch("TabSelect");
+            assertEquals(
+              raf.pending(),
+              1,
+              "restored split schedules one frame",
+            );
+            raf.flushOne();
+            assertEquals(
+              raf.pending(),
+              1,
+              "outer frame queues the nested pane sync frame",
+            );
+            raf.flushOne();
+
+            assertEquals(
+              panels.every((panel) =>
+                panel.classList.contains("split-view-panel-active")
+              ),
+              true,
+              "both restored panes receive split-view-panel-active",
+            );
+            assertEquals(
+              panels.every((panel) =>
+                panel.classList.contains("deck-selected")
+              ),
+              true,
+              "both restored panes receive deck-selected",
+            );
+            assertEquals(
+              setTabStateCalls.length,
+              tabs.length,
+              "every restored pane browser is warmed through the switcher",
+            );
+            assert(
+              setTabStateCalls.every(({ state }) => state === 1),
+              "unloaded remote panes are moved to STATE_LOADING",
+            );
+            assert(
+              browsers.every((browser) =>
+                browser.docShellIsActive && browser.renderLayers &&
+                browser.frameLoader.remoteTab.priorityHint
+              ),
+              "revived restored pane browsers are active with layer priority",
+            );
+            drainFrames(raf);
+          },
+        );
+      },
+    },
+    {
+      name:
+        "wrapper-less panels without split attr clear synchronously and schedule nothing",
+      fn: () => {
+        runWithRestoredScenario(
+          false,
+          ({ container, marker, panels, setTabStateCalls, raf }) => {
+            container.dispatch("TabSelect");
+            assertEquals(
+              marker.hasAttribute("data-floorp-active-pane"),
+              false,
+              "stale indicator clears synchronously without the split attribute",
+            );
+            assertEquals(
+              raf.pending(),
+              0,
+              "no split attribute means no frame is scheduled",
+            );
+            assertEquals(
+              panels.some((panel) =>
+                panel.classList.contains("split-view-panel-active") ||
+                panel.classList.contains("deck-selected")
+              ),
+              false,
+              "panes stay untouched when the split is not live",
+            );
+            assertEquals(
+              setTabStateCalls.length,
+              0,
+              "no pane browser warming runs without the split attribute",
+            );
+          },
+        );
       },
     },
   ];
