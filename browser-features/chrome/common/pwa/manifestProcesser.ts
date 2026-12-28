@@ -37,12 +37,13 @@ export class ManifestProcesser {
     useWebManifest: boolean,
   ): Promise<Manifest | null> {
     let manifest = null;
-    try {
-      if (useWebManifest) {
+    if (useWebManifest) {
+      try {
         manifest = await ManifestObtainer.browserObtainManifest(browser);
+      } catch {
+        // Fall back to a generated manifest if the web manifest cannot be fetched.
+        manifest = null;
       }
-    } catch {
-      throw new Error("Failed to obtain manifest from browser");
     }
 
     // YouTube returns monoChrome icon at default. Floorp(Noraneko) will reject monoChrome icon.

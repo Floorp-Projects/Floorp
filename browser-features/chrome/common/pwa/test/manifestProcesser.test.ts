@@ -23,6 +23,54 @@ function makeURI(spec: string): nsIURI {
 }
 
 const tests: TestCase[] = [
+  // --- Manifest fallback ---
+  {
+    name: "Falls back to a generated manifest when fetching fails",
+    async fn() {
+      const mp = new ManifestProcesser();
+
+      const browser = {
+        currentURI: makeURI("https://example.com/app/"),
+        contentTitle: "Example App",
+      } as unknown as Parameters<
+        ManifestProcesser["getManifestFromBrowser"]
+      >[0];
+
+      const { ManifestObtainer } = ChromeUtils.importESModule(
+        "moz-src:///dom/manifest/ManifestObtainer.sys.mjs",
+      );
+
+      const original = ManifestObtainer.browserObtainManifest;
+
+      try {
+        ManifestObtainer.browserObtainManifest = async () => {
+          throw new Error("Simulated network failure");
+        };
+
+        mp["iconProcesser"].getIconForBrowser = async () =>
+          "data:image/png;base64,AA==";
+
+        const manifest = await mp.getManifestFromBrowser(browser, true);
+
+        assert(manifest !== null, "Should generate a fallback manifest");
+
+        assertEquals(
+          manifest?.start_url,
+          browser.currentURI.spec,
+          "Fallback manifest should use the current page URL",
+        );
+
+        assertEquals(
+          manifest?.name,
+          browser.contentTitle,
+          "Fallback manifest should use the page title",
+        );
+      } finally {
+        ManifestObtainer.browserObtainManifest = original;
+      }
+    },
+  },
+
   // --- scopeIncludes ---
   {
     name: "scopeIncludes: exact match returns true",

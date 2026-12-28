@@ -6,6 +6,7 @@ import {
   SiteSpecificBrowserManager,
 } from "../ssbManager.ts";
 import { DataManager } from "../dataStore.ts";
+import { ManifestProcesser } from "../manifestProcesser.ts";
 import type { Browser, Manifest } from "../type.ts";
 import {
   assert,
@@ -488,6 +489,73 @@ const tests: TestCase[] = [
         resolvedBrowser !== selectedBrowser,
         "an unrelated selected browser must not be consulted",
       );
+    },
+  },
+  {
+    name: "SSB installation succeeds when manifest fetching fails with asPwa=false",
+    async fn() {
+      const browser = Object.assign(makeBrowser("https://example.com/app/"), {
+        contentTitle: "Example App",
+      });
+
+      const manifestProcesser = new ManifestProcesser();
+      const installedManifests: Manifest[] = [];
+
+      const { ManifestObtainer } = ChromeUtils.importESModule(
+        "moz-src:///dom/manifest/ManifestObtainer.sys.mjs",
+      );
+
+      const original = ManifestObtainer.browserObtainManifest;
+
+      try {
+        ManifestObtainer.browserObtainManifest = async () => {
+          throw new Error("Simulated network failure");
+        };
+
+        manifestProcesser["iconProcesser"].getIconForBrowser = async () =>
+          "data:image/png;base64,AA==";
+
+        await installOrRunWithManagerLike(
+          {
+            manifestProcesser,
+            dataManager: {
+              async getCurrentSsbData() {
+                return {};
+              },
+            },
+            getEffectiveUserContextId() {
+              return 0;
+            },
+            async install(manifest: Manifest) {
+              installedManifests.push(manifest);
+            },
+            scheduleRunSsbByUrl() {},
+          },
+          browser,
+          false,
+          0,
+        );
+
+        assertEquals(
+          installedManifests.length,
+          1,
+          "Should install exactly one web app",
+        );
+
+        assertEquals(
+          installedManifests[0].start_url,
+          browser.currentURI.spec,
+          "Should use the current page URL",
+        );
+
+        assertEquals(
+          installedManifests[0].name,
+          browser.contentTitle,
+          "Should use the page title",
+        );
+      } finally {
+        ManifestObtainer.browserObtainManifest = original;
+      }
     },
   },
   {
