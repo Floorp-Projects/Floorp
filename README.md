@@ -93,6 +93,8 @@ Floorp Browser is available for Windows, macOS, and Linux. You can install it by
 
 - x86_64 CPU architecture. AArch64 is not supported.
 
+- For CPU, RAM, and disk space requirements, see the [Detailed system requirements](https://docs.floorp.app/docs/installation/#system-requirements).
+
 - Floorp provides a `.exe` installer, `winget`, and `Scoop` installation options.
 
 Winget install command:
