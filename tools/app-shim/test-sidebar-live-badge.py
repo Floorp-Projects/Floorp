@@ -111,6 +111,7 @@ prefs = {'marionette.port':port, 'browser.shell.checkDefaultBrowser':False,
          'network.proxy.http':'127.0.0.1', 'network.proxy.http_port':proxy.server_port,
          'network.proxy.ssl':'127.0.0.1', 'network.proxy.ssl_port':proxy.server_port,
          'network.trr.mode':5, 'floorp.panelSidebar.enabled':True,
+         'floorp.workspaces.enabled':True,
          'floorp.panelSidebar.data':json.dumps({'data':[panel]})}
 (profile/'user.js').write_text(''.join(f'user_pref({json.dumps(k)},{json.dumps(v)});\n' for k,v in prefs.items()))
 app = args.app.resolve()
@@ -217,6 +218,43 @@ with (run/'browser.log').open('w') as log:
                 raise AssertionError(measurement)
             functional_success(report)
             raise SystemExit(0)
+        # An opted-in hidden panel belongs to the window across workspace changes.
+        h.wait_for('workspace controller', lambda:client.script(
+            'return !!window.workspacesFuncs?.getSelectedWorkspaceID()'), 25)
+        client.script("""
+          const manager=window.workspacesFuncs;
+          window.__startSpace=manager.getSelectedWorkspaceID();
+          window.__startTab=gBrowser.selectedTab;
+          window.__approvedFixtureHost=document.getElementById('sidebar-panel-live-fixture');
+          window.__approvedFixtureContent=window.__approvedFixtureHost.browsingContext.associatedWindow.floorpWebPanelContentBrowser;
+          window.__approvedFixturePage=window.__approvedFixtureContent.browsingContext.currentWindowGlobal.innerWindowId;
+          manager.createNoNameWorkspace();
+        """)
+        h.wait_for('switch to a second workspace',lambda:client.script("""
+          return window.workspacesFuncs.getSelectedWorkspaceID()!==window.__startSpace &&
+            window.__startTab.hidden && gBrowser.selectedTab!==window.__startTab;
+        """),15)
+        def same_approved_host():
+            return client.script("""
+              const host=document.getElementById('sidebar-panel-live-fixture');
+              return host===window.__approvedFixtureHost && host.isConnected &&
+                host.getAttribute('data-panel-background-only')==='true' &&
+                window.__approvedFixtureContent.browsingContext.currentWindowGlobal.innerWindowId===window.__approvedFixturePage &&
+                document.querySelectorAll('#sidebar-panel-live-fixture').length===1;
+            """)
+        assert same_approved_host() and badge()=='3'
+        signal['count']=4
+        h.wait_for('live count in other workspace',lambda:badge()=='4',15)
+        client.script('window.workspacesFuncs.changeWorkspace(window.__startSpace)')
+        h.wait_for('original workspace selection',lambda:client.script("""
+          return window.workspacesFuncs.getSelectedWorkspaceID()===window.__startSpace &&
+            gBrowser.selectedTab===window.__startTab && !window.__startTab.hidden;
+        """),15)
+        assert same_approved_host() and badge()=='4'
+        signal['count']=3
+        h.wait_for('original live snapshot after workspace round trip', lambda:badge()=='3' and
+            client.script('return Services.prefs.getStringPref(arguments[0],"")',saved)==expected, 15)
+        report['workspace_badge_roundtrip']=True
         original = client.command('WebDriver:GetWindowHandle')
         original = original.get('value',original) if isinstance(original,dict) else original
         before = set(client.handles())

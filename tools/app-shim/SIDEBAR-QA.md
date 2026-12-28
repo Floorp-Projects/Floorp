@@ -41,12 +41,18 @@ unverified case stops the suite. Preserve the attempt names and reports.
 - `test-sidebar-live-badge.py` serves synthetic counts over loopback. Require
   two owning windows to show 3, dismiss in one, verify the other retains 3,
   change the count, restart with a neutral title and inspect the last-seen
-  label. With a closed approved page, revoke approval through its menu and
+  label. Switch workspaces and back with the same opted-in background document,
+  verify a fresh count in both workspaces and restore the selected tab.
+  With a closed approved page, revoke approval through its menu and
   require both the browser and saved preference to disappear.
 - `test-sidebar-hub-restart.py` reorders three synthetic panels by keyboard,
   confirms deletion in a second window and quits. On reopening the same
   disposable profile it compares both rendered lists, complete saved records,
   startup approval, tab order, selection, vertical layout and closed history.
+  Each owner reopens its own marked closed tab. Test and build revisions
+  are recorded separately. A standalone previous-release comparison requires
+  both `--expected-revision` (build) and `--expected-case-revision` (test).
+  The mandatory suite requires one checkout and one build identity throughout.
 - The scale and payment cases check the separate restart target below and
   an account-free checkout popup respectively.
 

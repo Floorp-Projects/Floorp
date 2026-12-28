@@ -7,10 +7,11 @@ import importlib.util
 import json
 import time
 import platform
-import subprocess
 from pathlib import Path
 from sidebar_build_provenance import (
+    source_revision,
     verify_build,
+    receipt_path,
     require_same_build,
     functional_success,
 )
@@ -19,6 +20,10 @@ root = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("candidate", type=Path)
 parser.add_argument("--expected-revision")
+parser.add_argument(
+    "--expected-case-revision",
+    help="Approved test source; defaults to the candidate revision",
+)
 parser.add_argument(
     "--expected-build-kind",
     choices=["pr-chrome-overlay", "release-overlay"],
@@ -34,16 +39,16 @@ app = args.candidate.resolve()
 run = Path(tempfile.mkdtemp(prefix="sidebar-hub-restart-"))
 profile = run / "profile"
 profile.mkdir()
-sha = (
-    args.expected_revision
-    or subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=root, text=True
-    ).strip()
-)
+case_revision = source_revision(root.parents[1])
+sha = args.expected_revision or case_revision
 report = {
     **verify_build(app, sha, args.expected_build_kind),
     "attempt": run.name,
     "platform": platform.platform(),
+    "case_revision": case_revision,
+    "expected_case_revision": args.expected_case_revision or sha,
+    "case_path": Path(__file__).name,
+    "receipt_name": receipt_path(app).name,
     "status": "failed",
 }
 
@@ -53,7 +58,10 @@ def save_report():
     print(run.name, report["status"], run / "report.json", flush=True)
 
 
-if report["build_provenance"] != "verified":
+if (
+    report["build_provenance"] != "verified"
+    or case_revision != report["expected_case_revision"]
+):
     report["status"] = "unverified"
     save_report()
     raise SystemExit(2)
@@ -114,10 +122,19 @@ def content(js, *args):
     return client.script(js, *args)
 
 
+def closed_history():
+    return chrome("""
+        return SessionStore.getClosedTabDataForWindow(window).map(tab =>
+            tab.state.entries.map(entry=>entry.url));
+    """)
+
+
 def state():
-    return chrome(
+    snapshot = chrome(
         """return [Array.from(gBrowser.tabs,t=>t.linkedBrowser.currentURI.spec),gBrowser.selectedTab.linkedBrowser.currentURI.spec,gBrowser.tabContainer.verticalMode,Services.prefs.getBoolPref('floorp.workspaces.enabled',false)]"""
     )
+
+    return [*snapshot, closed_history()]
 
 
 def saved():
@@ -174,6 +191,9 @@ for step in range(2):
             client = wait("connect", connect, 50)
             host.verify_session(client.session)
             require_same_build(app, report)
+            if source_revision(root.parents[1]) != case_revision:
+                report["status"] = "unverified"
+                raise SystemExit(2)
             if not step:
                 chrome(
                     """
@@ -186,25 +206,6 @@ for step in range(2):
                     [a, b, c],
                 )
                 hub([a, b, c])
-                for index, exp in [(2, [a, c, b]), (1, [c, a, b])]:
-                    content(
-                        """window.__fixtureDragHandle=document.querySelectorAll('[aria-label="Drag to reorder"]')[arguments[0]];
-     window.__fixtureDragHandle.scrollIntoView({block:'center'}); window.__fixtureDragHandle.focus();""",
-                        index,
-                    )
-                    for code, letter, delay in [
-                        ("Space", " ", 0.25),
-                        ("ArrowUp", "ArrowUp", 0.6),
-                        ("Space", " ", 0.65),
-                    ]:
-                        content(
-                            'window.__fixtureDragHandle.dispatchEvent(new KeyboardEvent("keydown",{code:arguments[0],key:arguments[1],bubbles:true}))',
-                            code,
-                            letter,
-                        )
-                        time.sleep(delay)
-                    print("order", order())
-                    wait("saved reorder", lambda: saved() == exp)
                 client.context("content")
                 first = client.command("WebDriver:GetWindowHandle")
                 if isinstance(first, dict):
@@ -227,22 +228,11 @@ for step in range(2):
                         "return !!window.gBrowserInit?.delayedStartupFinished"
                     ),
                 )
-                hub([c, a, b])
-                content(
-                    """document.querySelectorAll('button[aria-label="Delete"]')[2].click()"""
-                )
-                wait(
-                    "real confirmation",
-                    lambda: content(
-                        """const b=[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Delete');if(b)b.click();return !!b"""
-                    ),
-                )
-                wait("stored deletion", lambda: saved() == [c, a])
+                hub([a, b, c])
                 wanted = []
                 for i, handle in enumerate([first, second]):
                     client.context("content")
                     client.switch(handle)
-                    verify_panels()
                     chrome(
                         """const tag=arguments[0],selected=gBrowser.selectedTab;
       if(!selected.linkedBrowser.currentURI.spec.startsWith("about:hub"))throw Error("Expected test Hub");
@@ -270,12 +260,115 @@ for step in range(2):
                     )
                     snapshot = state()
                     print(snapshot)
-                    assert snapshot[1].startswith("about:hub") and snapshot[2:] == [
+                    assert snapshot[1].startswith("about:hub") and snapshot[2:4] == [
                         True,
                         True,
                     ]
+                    assert ["about:license#" + str(i)] in snapshot[4]
                     wanted.append(snapshot)
+                    for panel_id in ("fixture-A", "fixture-B"):
+                        chrome(
+                            "document.getElementById(arguments[0]).click()", panel_id
+                        )
+                        wait(
+                            "owning window has committed panel " + panel_id,
+                            lambda: chrome(
+                                """
+                        const host=document.getElementById("sidebar-panel-"+arguments[0]);
+                        const browser=host?.browsingContext?.associatedWindow?.floorpWebPanelContentBrowser;
+                        const page=browser?.browsingContext?.currentWindowGlobal;
+                        return browser?.isConnected && !!page && page.documentURI.spec!=="about:blank";
+                        """,
+                                panel_id,
+                            ),
+                        )
+                    chrome("""
+                        const find=id=>document.getElementById("sidebar-panel-fixture-"+id);
+                        const inner=host=>host.browsingContext.associatedWindow.floorpWebPanelContentBrowser;
+                        const retained=inner(find('A'));
+                        window.__hubSnapshot={host:find('A'),retained,removed:find('B'),
+                            deletedBrowser:inner(find('B')),documentId:retained.browsingContext.currentWindowGlobal.innerWindowId,
+                            tabs:Array.from(gBrowser.tabs,t=>[t,t.linkedBrowser,t.linkedBrowser.browsingContext.currentWindowGlobal?.innerWindowId])};
+                    """)
+
+                def check_owners(deleted):
+                    for i, handle in enumerate([first, second]):
+                        client.context("content")
+                        client.switch(handle)
+                        if deleted:
+                            verify_panels()
+                        assert state() == wanted[i], state()
+                        wait(
+                            "owning hosts and ordinary tabs",
+                            lambda: chrome(
+                                """
+                          const s=window.__hubSnapshot;
+                          const removed=arguments[0] ? !s.removed.isConnected && !s.deletedBrowser.browsingContext :
+                            s.removed===document.getElementById('sidebar-panel-fixture-B') && s.deletedBrowser.isConnected;
+                          return removed && s.host===document.getElementById('sidebar-panel-fixture-A') &&
+                            s.retained.isConnected && s.retained.browsingContext.currentWindowGlobal.innerWindowId===s.documentId &&
+                            s.tabs.every(([tab,browser,id],i)=>tab===gBrowser.tabs[i] && tab.linkedBrowser===browser &&
+                            browser.browsingContext.currentWindowGlobal?.innerWindowId===id);
+                        """,
+                                deleted,
+                            ),
+                        )
+
+                client.context("content")
+                client.switch(first)
+                chrome("window.focus()")
+
                 assert len(wanted) == 2 and wanted[0] != wanted[1]
+                for index, exp in [(2, [a, c, b]), (1, [c, a, b])]:
+                    content(
+                        """window.__fixtureDragHandle=document.querySelectorAll('[aria-label="Drag to reorder"]')[arguments[0]];
+     window.__fixtureDragHandle.scrollIntoView({block:'center'}); window.__fixtureDragHandle.focus(); if(document.activeElement!==window.__fixtureDragHandle) throw Error("Inactive handle");""",
+                        index,
+                    )
+                    for value, delay in [
+                        ("\ue00d", 0.25),
+                        ("\ue013", 0.6),
+                        ("\ue00d", 0.65),
+                    ]:
+                        client.command(
+                            "WebDriver:PerformActions",
+                            {
+                                "actions": [
+                                    {
+                                        "type": "key",
+                                        "id": "hub",
+                                        "actions": [
+                                            {"type": "keyDown", "value": value},
+                                            {"type": "keyUp", "value": value},
+                                        ],
+                                    }
+                                ]
+                            },
+                        )
+                        time.sleep(delay)
+                    print("order", order())
+                    wait("saved reorder", lambda: saved() == exp)
+                check_owners(False)
+                client.context("content")
+                client.switch(second)
+                chrome("window.focus()")
+                client.context("content")
+                content(
+                    """
+                  const row=Array.from(document.querySelectorAll(".divide-y span.max-w-md"))
+                    .find(e=>e.textContent===arguments[0]);
+                  row.closest(".justify-between").querySelector('button[aria-label="Delete"]').click();
+                """,
+                    b["url"],
+                )
+                wait(
+                    "real confirmation",
+                    lambda: content(
+                        """const b=[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Delete');if(b)b.click();return !!b"""
+                    ),
+                )
+                wait("stored deletion", lambda: saved() == [c, a])
+                check_owners(True)
                 report["before"] = wanted
                 chrome(
                     "window.setTimeout(()=>Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit),300)"
@@ -321,17 +414,47 @@ for step in range(2):
                     current = state()
                     print(current)
                     seen.append(current)
-                    assert chrome(
-                        'return SessionStore.getClosedTabDataForWindow(window).some(t=>t.state.entries.some(e=>e.url.startsWith("about:license")))'
+                    matching = [snap for snap in wanted if snap[0] == current[0]]
+                    assert matching == [current], (
+                        "selection, layout or closed history changed in this owner"
                     )
+                    tag = current[0][1].split("#")[-1]
+                    uri = "about:license#" + tag
+                    position = closed_history().index([uri])
+                    chrome("window.focus()")
+                    wait(
+                        "owning browser focused",
+                        lambda: chrome("return Services.focus.activeWindow===window"),
+                    )
+                    chrome(
+                        """
+                     const tab=SessionStore.undoCloseTab(window,arguments[0],window);
+                     if(!tab || !gBrowser.tabs.includes(tab)) throw Error("Incorrect restore owner");
+                     gBrowser.selectedTab=tab;
+                    """,
+                        position,
+                    )
+                    wait(
+                        "owning window reopens its tagged tab",
+                        lambda: state()[1] == uri,
+                    )
+                    assert state()[0] == current[0] + [uri], state()
+                    assert [uri] not in closed_history()
                 assert len(seen) == 2 and sorted(seen) == sorted(wanted), seen
+                if source_revision(root.parents[1]) != case_revision:
+                    report["status"] = "unverified"
+                    raise SystemExit(2)
                 report.update(
                     after=seen, records=saved(), owners=len(windows), phase="complete"
                 )
                 require_same_build(app, report, completed=True)
                 functional_success(report)
         finally:
-            if client:
-                client.close()
-            host.close()
-            save_report()
+            try:
+                if client:
+                    client.close()
+            finally:
+                try:
+                    host.close()
+                finally:
+                    save_report()
