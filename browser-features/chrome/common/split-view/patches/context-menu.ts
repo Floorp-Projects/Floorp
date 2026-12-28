@@ -81,11 +81,15 @@ export function initContextMenu(logger: ConsoleInstance): void {
       (tab: SplitViewTab) => tab.splitview,
     );
 
-    logger.debug(
-      `[contextMenu] activeSplitView=${!!activeSplitView}, ` +
-        `contextTabs=${contextTabs.length}, hasSplitViewTab=${hasSplitViewTab}, ` +
-        `activeTabs=${activeSplitView?.tabs?.length ?? 0}`,
-    );
+    // Only worth a console line when split view is actually part of the menu;
+    // otherwise this repeats on every right-click of the tab strip.
+    if (activeSplitView || hasSplitViewTab) {
+      logger.debug(
+        `[contextMenu] activeSplitView=${!!activeSplitView}, ` +
+          `contextTabs=${contextTabs.length}, hasSplitViewTab=${hasSplitViewTab}, ` +
+          `activeTabs=${activeSplitView?.tabs?.length ?? 0}`,
+      );
+    }
 
     // === Add Pane to Split View ===
     const shouldShowAddPane = hasSplitViewTab &&

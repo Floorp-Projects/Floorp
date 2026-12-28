@@ -235,9 +235,8 @@ export function refreshActiveSplitPaneIndicator(): void {
 
   const splitTabs = splitTabsForActiveIndicator(gBrowser);
   if (!splitTabs) {
-    log.debug(
-      "[refreshIndicator] no split tabs (no wrapper and splitViewPanels<2) → clear",
-    );
+    // Runs on every TabSelect; keep the common no-split case silent so the
+    // browser console only carries split-view debug when split view is in use.
     clearActivePaneIndicator();
     return;
   }
@@ -271,12 +270,16 @@ export function initActivePaneTracker(logger: ConsoleInstance): void {
   if (!tabContainer) return;
 
   const scheduleAfterTabSelect = (): void => {
+    const gb = getGBrowser();
+    if (!gb || !isMultiPaneSplitUiActive(gb)) {
+      // Ordinary tab switching is the hot path: nothing to schedule or log.
+      // Clearing synchronously still drops a stale indicator when the last
+      // split pane closes and the following TabSelect lands here.
+      clearActivePaneIndicator();
+      return;
+    }
     requestAnimationFrame(() => {
-      log.debug("[schedule] TabSelect+rAF0");
-      const gb = getGBrowser();
-      if (gb && isMultiPaneSplitUiActive(gb)) {
-        ensureSplitPanelsActiveClassFromState();
-      }
+      ensureSplitPanelsActiveClassFromState();
       refreshActiveSplitPaneIndicator();
       requestAnimationFrame(() => {
         const gb2 = getGBrowser();
