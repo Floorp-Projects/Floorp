@@ -253,7 +253,7 @@ Notice: If you are a maintainer of any listed component and your name or license
 
 ### 📦 Fushra Pulse
 
-- [Fushra Pulse](https://pulsebrowser.app/)
+- [Fushra Pulse](https://github.com/pulse-browser/browser)
 - [Mozilla Public License 2.0](https://github.com/pulse-browser/browser/blob/main/LICENSE)
 - Author: [Fushra](https://github.com/Fushra)
 
