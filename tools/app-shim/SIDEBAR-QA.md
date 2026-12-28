@@ -27,14 +27,32 @@ The producer must:
    installer may seal the sidecar after sealing its embedded candidate.
 
 Run `python3 tools/app-shim/test-sidebar-build-provenance.py` for receipt tests.
-Run the native fixture tests with the explicit expected source and kind:
+Run the required native cases serially on a packaged overlay containing both
+the Hub and the browser chrome from the same revision.
 
 ```sh
-python3 tools/app-shim/test-sidebar-payment-popup.py /path/to/Candidate.app \
-  --expected-revision COMMIT_OR_SNAPSHOT --expected-build-kind pr-chrome-overlay
-python3 tools/app-shim/test-sidebar-live-badge.py /path/to/Candidate.app \
+python3 -B tools/app-shim/test-sidebar-suite.py /path/to/Candidate.app \
   --expected-revision COMMIT_OR_SNAPSHOT --expected-build-kind pr-chrome-overlay
 ```
+
+Each case owns a fresh profile and a build-verified report. A failed or
+unverified case stops the suite. Preserve the attempt names and reports.
+
+- `test-sidebar-live-badge.py` serves synthetic counts over loopback. Require
+  two owning windows to show 3, dismiss in one, verify the other retains 3,
+  change the count, restart with a neutral title and inspect the last-seen
+  label. With a closed approved page, revoke approval through its menu and
+  require both the browser and saved preference to disappear.
+- `test-sidebar-hub-restart.py` reorders three synthetic panels by keyboard,
+  confirms deletion in a second window and quits. On reopening the same
+  disposable profile it compares both rendered lists, complete saved records,
+  startup approval, tab order, selection, vertical layout and closed history.
+- The scale and payment cases check the separate restart target below and
+  an account-free checkout popup respectively.
+
+The shared controller runs common smoke cases on all PR targets. Its current
+operation vocabulary lacks badge delivery and inspection. Record native
+evidence separately until a reviewed adapter supports these observations.
 
 For the installer payload, pass `--expected-build-kind release-overlay` and its
 release source snapshot, not the PR commit. A missing/stale receipt, modified
