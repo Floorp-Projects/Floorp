@@ -32,10 +32,11 @@ function isContentTeardownError(error: unknown): boolean {
   if (!error || typeof error !== "object") {
     return false;
   }
-  const { name, message } = error as { name?: unknown; message?: unknown };
-  if (name === "NotSupportedError") {
-    return true;
-  }
+  const { message } = error as { message?: unknown };
+  // Gecko's teardown refusal is identified by its message, not by the
+  // NotSupportedError name: a live content callback can raise an unrelated
+  // NotSupportedError (for example a failing DOM operation), and swallowing
+  // that would hide a real page failure from the caller's error logging.
   return typeof message === "string" &&
     message.includes("Refusing to execute function from global");
 }

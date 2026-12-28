@@ -86,6 +86,40 @@ export async function runAllTests(): Promise<void> {
         );
       },
     },
+    {
+      name: "rethrows an unrelated NotSupportedError from a live page",
+      fn: () => {
+        // Only the teardown refusal message is expected; a live page can
+        // throw NotSupportedError for its own failing DOM operation and that
+        // failure must stay visible instead of looking like a dead document.
+        const original = new DOMException(
+          "unsupported operation",
+          "NotSupportedError",
+        );
+        let caught: unknown = null;
+        try {
+          callContentCallback(liveWindow(), () => {
+            throw original;
+          });
+        } catch (error) {
+          caught = error;
+        }
+        assert(
+          caught === original,
+          "an unrelated NotSupportedError is rethrown unchanged",
+        );
+        assertEquals(
+          (caught as DOMException).name,
+          "NotSupportedError",
+          "the original exception name is preserved",
+        );
+        assertEquals(
+          (caught as DOMException).message,
+          "unsupported operation",
+          "the original exception message is preserved",
+        );
+      },
+    },
   ];
 
   await runTests("content-callback.test.ts", tests);
