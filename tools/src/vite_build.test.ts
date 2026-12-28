@@ -159,7 +159,7 @@ Deno.test("Builder routes build-only Vite commands through the terminating API e
   assertEquals(builder.includes('"vite",\n        "build",'), false);
   assertEquals(
     builder.split('path.join(PROJECT_ROOT, "tools/vite-build.ts")').length - 1,
-    9,
+    10,
   );
   const entry = await Deno.readTextFile(
     new URL("../vite-build.ts", import.meta.url),
