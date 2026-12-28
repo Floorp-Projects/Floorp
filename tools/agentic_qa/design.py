@@ -358,6 +358,10 @@ def _compact_prose(answer, schema, role):
     return [(obj, key, limits) for obj, key, limits in prose if len(obj[key]) > limits["maxLength"]]
 
 
+class DraftTimeout(TimeoutError):
+    """Both initial draft calls timed out before any coverage review."""
+
+
 class MalformedAnswer(ValueError):
     """Invalid JSON before any format correction, with no negative verdict."""
 
@@ -566,14 +570,23 @@ async def _turn(factory, config, current, role, task, data, ids, *, portion, por
             # Retry only an interrupted or malformed first draft, never a reviewer
             # verdict or a revision. The original whole-plan deadline still applies.
             from mira_worker import failure
+            first = failure(exc)
             if (role != "design" or round_number != 1 or budget.used
-                    or failure(exc) not in {"timeout", "schema-mismatch", "invalid-json"}):
+                    or first not in {"timeout", "schema-mismatch", "invalid-json"}):
                 raise
             _check(await current() is True, "superseded")
             limit = min(cap, max(0, deadline - monotonic()))
             if not limit:
                 raise TimeoutError()
-            raw = await asyncio.wait_for(budget.complete(factory(config), messages, tools, ids, current), timeout=limit)
+            try:
+                raw = await asyncio.wait_for(budget.complete(factory(config), messages, tools, ids, current), timeout=limit)
+            except Exception as second:
+                # Only two actual timeouts qualify. Never downgrade a bad response,
+                # a freshness check, a review, a revision or the whole-plan deadline.
+                if (first == failure(second) == "timeout"
+                        and not budget.used and monotonic() < deadline):
+                    raise DraftTimeout() from None
+                raise
         state = "received"
     except TimeoutError:
         state = "current-timeout" if state == "current-error" else "turn-timeout"

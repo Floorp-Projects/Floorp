@@ -202,7 +202,14 @@ downgraded. FULL selects the generated route below. BLOCK stops planning.
 
 A transient timeout or invalid model format may retry once during scope
 selection or the first draft. An unavailable selection falls back to the
-full designer. Review verdicts are never rerolled. Deploy the eight trusted
+full designer. If both selection calls and both initial draft calls
+time out within the plan budget,
+an otherwise eligible UI-only PR may propose WARN with every fixed PR area
+on all three targets. An explicit FULL or BLOCK, a stale comparison, a
+format correction, a review or revision timeout, and the whole-plan deadline
+cannot trigger this fallback. The independent audit may reject the proposed
+coverage. Device checks, signed evidence and the execution gate still apply.
+Review verdicts are never rerolled. Deploy the eight trusted
 worker files and controller from the same revision. A policy change requires
 fresh signed receipts for affected PRs.
 

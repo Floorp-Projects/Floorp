@@ -1134,6 +1134,60 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(worker.AuditError):
                     await worker.offline_sources(None, [beta], {"_qa/cases.yaml": files}, HEAD)
 
+    async def test_timeout_still_requires_independent_signed_coverage(self):
+        from test_flexible import CHANGE
+        import design
+        self.pr["title"] = "Sidebar colour"
+        self.files = [CHANGE]
+        self.model.complete_with_tools.side_effect = TimeoutError()
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={CHANGE["filename"]: "color: red;"})), \
+                patch.object(worker, "daylight_assessment", AsyncMock(return_value="isolated UI")), \
+                patch.object(worker, "assess", AsyncMock(return_value=("Passed", "coverage matches"))) as check:
+            await worker.review(*self.args)
+        row, = self.rows
+        self.assertEqual(self.model.complete_with_tools.await_count, 4)
+        self.assertIn("Fixed test proposal (WARN)", row["body"])
+        result = await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files, self.pr, None)
+        self.assertEqual(check.await_args.kwargs["proposal"], result)
+        self.assertEqual(result["cases"], [])
+        self.assertEqual(result["fixed"]["decision"], "WARN")
+        self.assertIn("Both scope-selection and initial design attempts timed out", result["fixed"]["reason"])
+        self.assertEqual(result["fixed"]["areas"], list(schema.AREAS))
+        self.assertEqual(result["fixed"]["targets"], sorted(schema.TARGETS))
+        with self.assertRaises(ValueError):
+            await asyncio.to_thread(audit.signed_design, row, 9, BASE, HEAD, self.files,
+                                    dict(self.pr, title="changed"), None)
+        self.rows.clear()
+        with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                patch("design_context.enrich", AsyncMock(return_value={})), \
+                patch("design.generate", side_effect=design.DraftTimeout()), \
+                patch.object(worker, "assess", AsyncMock(return_value=("Failed", "material defect"))):
+            await worker.review(*self.args)
+        self.assertIn("**Failed**", self.rows[0]["body"])
+        with self.assertRaises(ValueError):
+            await asyncio.to_thread(audit.signed_design, self.rows[0], 9, BASE, HEAD, self.files, self.pr, None)
+
+    async def test_timeout_preserves_scope_and_explicit_full(self):
+        from test_flexible import CHANGE, CHOICE
+        import design
+        for path in (".github/daylight/beta.json", "tools/agentic_qa/controller.py",
+                     ".github/workflows/package.yml", "browser-features/chrome/common/tabbar/index.ts"):
+            self.assertIsNone(worker.timeout_proposal([dict(CHANGE, filename=path)]))
+        self.assertIsNone(worker.timeout_proposal([dict(CHANGE, patch="")]))
+        self.files = [CHANGE]
+        for error, choice in ((design.DraftTimeout(), dict(CHOICE, decision="FULL")),
+                              (design.DraftTimeout(), {}), (TimeoutError(), {})):
+            self.rows.clear()
+            self.model.complete_with_tools.return_value = json.dumps(choice)
+            with patch.object(worker, "sources", AsyncMock(return_value={"_qa/cases.yaml": "automation: browser"})), \
+                    patch("design_context.enrich", AsyncMock(return_value={})), \
+                    patch("design.generate", side_effect=error), patch.object(worker, "assess") as check:
+                await worker.review(*self.args)
+            check.assert_not_called()
+            self.assertIn("**Inconclusive**", self.rows[0]["body"])
+            self.assertNotIn("Fixed test proposal", self.rows[0]["body"])
+
     async def test_signed_fixed_scope_requires_independent_audit(self):
         from test_flexible import CHANGE, CHOICE, DESIGN
         self.files = [CHANGE]

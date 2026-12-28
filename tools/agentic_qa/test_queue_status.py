@@ -156,6 +156,34 @@ class QueueContract(unittest.TestCase):
         self.bind_plan()
         return proof, automation
 
+    def test_timeout_warning_still_requires_same_passing_pr_in_queue(self):
+        import design_schema
+        import mira_worker
+        from test_cases import TRACKED
+        from test_flexible import CHANGE
+        proposal = mira_worker.timeout_proposal([CHANGE])
+        items = [dict(row) for row in TRACKED.values()
+                 if "pr" in row["modes"] and row["automation"] != "device"]
+        self.plan["audit"].update(design=proposal, digest=digest(items))
+        self.plan.update(cases=items, order=[item["key"] for item in items],
+                         probe=design_schema.fixed_probe(items, proposal["fixed"]))
+        self.plan["change"]["diff"] = [dict(path=CHANGE["filename"], status="modified",
+                                            patch=CHANGE["patch"], incomplete=False)]
+        self.verified["results"].extend(dict(target=t, key=c["key"], status="pass")
+                                        for c in items for t in proposal["fixed"]["targets"])
+        self.bind_plan()
+        self.run_event()
+        self.assertIn("state=success", self.posts[-1])
+        for obj, change in ((self.status, dict(state="failure")), (self.receipt, dict(head=QUEUE)),
+                            (self.commit, dict(tree=dict(sha=HEAD))), (self.visual, dict(findings=["defect"])),
+                            (self.verdict, dict(verdict="failure")), (self.receipt, dict(verdict="warn")),
+                            (self.receipt, dict(plan_sha="0"*64))):
+            with self.subTest(change=change), patch.dict(obj, change):
+                self.blocked()
+        self.plan["audit"]["design"]["fixed"]["targets"].pop()
+        self.bind_plan()
+        self.blocked()
+
     def test_publishes_only_to_live_queue_sha(self):
         self.run_event()
         self.assertEqual(len(self.posts), 1)

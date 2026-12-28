@@ -753,7 +753,7 @@ async def offline_sources(get, changes, files, head):
     return result
 
 
-async def choose_fixed(factory, cfg, changes, files, description, current):
+async def choose_fixed(factory, cfg, changes, files, description, current, *, selection_timed_out=None):
     """A bounded proposal, never a substitute for the independent coverage audit."""
     from design_schema import AREAS, TARGETS, fixed_eligible, validate_design
     if not fixed_eligible(changes):
@@ -786,6 +786,7 @@ lifecycle or other significant risks. Never label missing critical evidence a mi
             "Use WARN for minor visual differences outside those assertions. Choose FULL if visibility, "
             "hit testing, interaction, accessibility or platform impact is uncertain, or material coverage "
             "is missing. Keep BLOCK for serious defects.")
+    timeouts = 0
     for attempt in range(2):
         if not await current():
             raise AuditError("design", "superseded")
@@ -795,7 +796,11 @@ lifecycle or other significant risks. Never label missing critical evidence a mi
         except Exception as exc:
             if failure(exc) not in {"design-duplicate-field", "timeout", "schema-mismatch", "invalid-json", "unexpected-eof"}:
                 raise
+            if failure(exc) == "timeout":
+                timeouts += 1
             if attempt:
+                if timeouts == 2 and selection_timed_out is not None:
+                    selection_timed_out.set()
                 return None
             continue
         # Validate the envelope even if the provider skipped tool validation.
@@ -822,6 +827,17 @@ lifecycle or other significant risks. Never label missing critical evidence a mi
         except ValueError:
             return None
         return proposal
+
+
+def timeout_proposal(changes):
+    """Use the existing signed fixed-plan contract. No receipt or test exemption."""
+    from design_schema import AREAS, TARGETS, fixed_eligible
+    if not fixed_eligible(changes):
+        return None
+    return dict(cases=[], fixed=dict(
+        decision="WARN", areas=list(AREAS), targets=sorted(TARGETS),
+        reason="Both scope-selection and initial design attempts timed out. No generated scenarios ran. "
+               "Require independent coverage review and all fixed PR areas on every PR target."))
 
 
 async def review(number, head, auth, cfg, key, retry_id=None):
@@ -991,11 +1007,21 @@ async def review(number, head, auth, cfg, key, retry_id=None):
                 if len(description) > 12000:
                     raise AuditError(stage, "description-limit")
                 if proposal is None:
-                    proposal = await choose_fixed(create_llm, cfg.llm, changes, files, description, current)
+                    selection_timed_out = asyncio.Event()
+                    proposal = await choose_fixed(create_llm, cfg.llm, changes, files, description, current,
+                                                  selection_timed_out=selection_timed_out)
                 if proposal is None:
-                    proposal = await asyncio.wait_for(design.generate(
-                        create_llm, cfg.llm, changes, design_sources(changes, files, enriched),
-                        base, head, description, current, budget=formatting), timeout=1200)
+                    try:
+                        proposal = await asyncio.wait_for(design.generate(
+                            create_llm, cfg.llm, changes, design_sources(changes, files, enriched),
+                            base, head, description, current, budget=formatting), timeout=1200)
+                    except design.DraftTimeout:
+                        if not selection_timed_out.is_set() or not await current():
+                            raise
+                        proposal = timeout_proposal(changes)
+                        if proposal is None:
+                            raise
+                        LOG.info("QA #%d design timeout: proposing all fixed PR areas for audit", number)
                 validate_design(proposal, changes)
                 payload = json.dumps(dict(design=proposal, description=hashlib.sha256(description.encode()).hexdigest()),
                                      ensure_ascii=False, separators=(",", ":"))

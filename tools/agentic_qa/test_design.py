@@ -328,6 +328,57 @@ class DesignTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("private peer response", str(captured.output))
             self.assertIsNone(captured.records[-1].exc_info)
 
+    async def test_only_a_repeated_initial_timeout_is_a_draft_timeout(self):
+        class ProviderTimeoutError(Exception):
+            pass
+
+        for error in (TimeoutError, ProviderTimeoutError):
+            def fail(*args):
+                raise error()
+            with self.subTest(error=error), self.assertRaises(design.DraftTimeout):
+                await self.run_plan(Peer(edit=fail))
+        with self.assertRaises(TimeoutError) as stale:
+            await self.run_plan(Peer(), current=AsyncMock(side_effect=TimeoutError()))
+        self.assertIs(type(stale.exception), TimeoutError)
+        for first in (ValueError("other"), design.MalformedAnswer("malformed")):
+            peer = Peer()
+            errors = iter([first, TimeoutError()])
+            def mixed(*args):
+                raise next(errors)
+            peer.edit = mixed
+            with self.assertRaises((ValueError, TimeoutError)) as raised:
+                await self.run_plan(peer)
+            self.assertNotIsInstance(raised.exception, design.DraftTimeout)
+
+    async def test_review_or_revision_timeout_cannot_select_fixed_tests(self):
+        for count in (2, 3):
+            peer = Peer(revise={(1, True)})
+            def fail(role, answer):
+                if len(peer.calls) == count:
+                    raise TimeoutError()
+                return answer
+            peer.edit = fail
+            with self.assertRaises(TimeoutError) as raised:
+                await self.run_plan(peer)
+            self.assertIs(type(raised.exception), TimeoutError)
+
+    async def test_interrupted_client_construction_retries_initial_draft_once(self):
+        peer = Peer()
+        constructions = 0
+
+        def factory(cfg):
+            nonlocal constructions
+            constructions += 1
+            if constructions == 1:
+                raise TimeoutError()
+            return peer(cfg)
+
+        result = await design.generate(factory, "fixture", changes=[CHANGE], files=FILES,
+                                       description=DESCRIPTION, base=BASE, head=HEAD,
+                                       current=AsyncMock(return_value=True))
+        self.assertEqual(result["cases"], proposal()["cases"])
+        self.assertEqual(constructions, 3)
+
     async def test_plan_deadline_is_distinct_from_a_turn_timeout_or_external_cancellation(self):
         for error, state in ((TimeoutError, "plan-timeout"), (asyncio.CancelledError, "plan-cancelled")):
             started = asyncio.Event()

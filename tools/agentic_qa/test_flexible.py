@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
+import asyncio
 import json
 import unittest
 from copy import deepcopy
@@ -89,6 +90,18 @@ class Selection(unittest.IsolatedAsyncioTestCase):
             await mira_worker.choose_fixed(lambda _: client, None, [CHANGE], {}, "", AsyncMock(return_value=True))
         self.assertEqual(client.complete_with_tools.await_count, 1)
 
+        class ProviderTimeoutError(Exception):
+            pass
+
+        client = AsyncMock()
+        client.complete_with_tools.side_effect = ProviderTimeoutError()
+        timed_out = asyncio.Event()
+        result = await mira_worker.choose_fixed(lambda _: client, None, [CHANGE], {}, "",
+                                                AsyncMock(return_value=True), selection_timed_out=timed_out)
+        self.assertIsNone(result)
+        self.assertEqual(client.complete_with_tools.await_count, 2)
+        self.assertTrue(timed_out.is_set())
+
 
 class Execution(unittest.TestCase):
     def test_non_linux_summary(self):
@@ -104,6 +117,37 @@ class Execution(unittest.TestCase):
                     controller.write_summary(plan, dict(results=[], investigate=[]),
                                              {target: dict(artifact=2, digest="a" * 64)})
                 self.assertIn(target, path.read_text(encoding="utf8"))
+
+    def test_timeout_keeps_every_pr_target_and_case(self):
+        import cases
+        fixture = test_controller.Controller()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        # The device scope is audited separately. Exercise all remaining tracked rows.
+        rows = [c for c in test_controller.TRACKED.values() if c["automation"] != "device"]
+        self.enterContext(patch("cases.local", return_value=rows))
+        self.enterContext(patch("controller.inventory", return_value=rows))
+        fixture.changes = [CHANGE]
+        proposal = mira_worker.timeout_proposal(fixture.changes)
+        with patch("mira_audit.signed_design", return_value=proposal):
+            plan = controller.instructions(fixture.pr_input())
+            self.assertEqual(plan["audit"]["design"]["fixed"]["decision"], "WARN")
+            self.assertEqual(set(plan["candidates"]), set(design_schema.TARGETS))
+            target, = plan["probe"]["targets"]
+            row = dict(target=target, key="common.smoke", observed={}, status="pass")
+            summary = dict(results=[row], investigate=[], receipts={})
+            final = controller.adapt(plan, summary)
+            check_plan(final, digest(final), RUN, ATTEMPT)
+            controller.recheck(final)
+            expected = {c["key"] for c in cases.local() if "pr" in c["modes"]
+                        and c["automation"] != "device"}
+            for target in design_schema.TARGETS:
+                self.assertEqual({c["key"] for c in batch(final, target)}, expected)
+            # Missing evidence is still a hard failure.
+            with self.assertRaises((FileNotFoundError, ValueError)):
+                controller.check_results(final)
+            with self.assertRaises(ValueError):
+                controller.adapt(plan, dict(summary, results=[dict(row, status="fail")]))
 
     def test_signed_fixed_plan(self):
         fixture = test_controller.Controller()
