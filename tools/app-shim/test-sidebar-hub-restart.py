@@ -14,6 +14,7 @@ from sidebar_build_provenance import (
     receipt_path,
     require_same_build,
     functional_success,
+    finish_fixture,
 )
 
 root = Path(__file__).resolve().parent
@@ -446,17 +447,21 @@ for step in range(2):
                     assert [uri] not in closed_history()
                 assert len(seen) == 2 and sorted(seen) == sorted(wanted), seen
                 report.update(
-                    after=seen, records=saved(), owners=len(windows), phase="complete"
+                    after=seen, records=saved(), owners=len(windows), phase="teardown"
                 )
                 require_same_build(app, report, completed=True)
-                functional_success(report)
         finally:
-            try:
-                if client:
-                    client.close()
-            finally:
-                try:
-                    if host:
-                        host.close()
-                finally:
-                    save_report()
+            # A passing result requires both the client and the process to close.
+            finish_fixture(
+                report,
+                run / "report.json",
+                client.close if client else None,
+                host.close if host else None,
+            )
+
+try:
+    require_same_build(app, report, completed=True)
+    report["phase"] = "complete"
+    functional_success(report)
+finally:
+    save_report()
