@@ -8,6 +8,7 @@ import {
 } from "../../../test/utils/test_harness.ts";
 
 import type {
+  PanelSessionOwner,
   PopupWindow,
   SidebarAddonFixtures,
   SidebarFixturePolicyLookup,
@@ -728,6 +729,66 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
       const page = browser.browsingContext!.currentWindowGlobal!;
       documents.push({ id: page.innerWindowId, marker: page.documentTitle });
     }
+    const checkSessions: Array<() => void> = [];
+    for (const [index, owner] of [normal, second].entries()) {
+      const w = owner as PanelSessionOwner;
+      const tabs = w.gBrowser;
+      const selected = tabs.addTrustedTab("about:robots#owner-" + index);
+      tabs.selectedTab = selected;
+      const closedUrl = "about:license#closed-" + index;
+      const closed = tabs.addTrustedTab(closedUrl);
+      await waitFor(() =>
+        closed.linkedBrowser.currentURI?.spec === closedUrl &&
+        selected.linkedBrowser.currentURI?.spec ===
+          "about:robots#owner-" + index, "ordinary tabs loaded");
+      const history = () => w.SessionStore.getClosedTabDataForWindow(w);
+      tabs.removeTab(closed, { animate: false });
+      await waitFor(
+        () =>
+          history().some((record) =>
+            record.state.entries.some((entry) => entry.url === closedUrl)
+          ),
+        "closed tab retained",
+      );
+      const session = () =>
+        JSON.stringify({
+          order: Array.from(
+            tabs.tabs,
+            (tab) => [
+              tab.linkedBrowser.currentURI?.spec,
+              tab.linkedBrowser.browsingContext?.id,
+              tab.linkedBrowser.browsingContext?.currentWindowGlobal
+                ?.innerWindowId,
+            ],
+          ),
+          closed: history().map((r) => [
+            r.closedId,
+            r.state.entries.map((e) => e.url),
+          ]),
+          vertical: tabs.tabContainer.verticalMode,
+        });
+      const initial = session();
+      const browsers = Array.from(tabs.tabs, (tab) => tab.linkedBrowser);
+      checkSessions.push(() => {
+        assertEquals(
+          tabs.selectedTab,
+          selected,
+          "ordinary tab remains selected",
+        );
+        assertEquals(
+          session(),
+          initial,
+          "order, documents, layout and closed history preserved",
+        );
+        browsers.forEach((browser, i) =>
+          assertEquals(
+            tabs.tabs[i].linkedBrowser,
+            browser,
+            "tab browser preserved",
+          )
+        );
+      });
+    }
     Services.prefs.setStringPref(
       prefs[1],
       JSON.stringify({ data: [retained, revoked] }),
@@ -740,6 +801,7 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
       );
     }
     retainedContent.forEach((_, index) => checkDocument(index));
+    checkSessions.forEach((check) => check());
     // Reorder and resize the retained panel while revoking the unopened host.
     Services.prefs.setStringPref(
       prefs[1],
@@ -785,6 +847,7 @@ async function testPaymentPopupDoesNotPreloadSidebar(): Promise<void> {
         "retained browser remains visible",
       );
     }
+    checkSessions.forEach((check) => check());
     // Leave an unchecked menu open, then replace its identity through Hub.
     // The stale explicit enable must not authorize that replacement.
     Services.prefs.setStringPref(
@@ -1211,6 +1274,11 @@ async function testQueuedChildRejectsChangedApproval(): Promise<void> {
           "changed approval has completed rejection, not stalled initialization",
         );
         assertEquals(
+          host.getAttribute("data-panel-init-failed"),
+          "true",
+          "rejected child permits explicit retry",
+        );
+        assertEquals(
           owner.floorpWebPanelContentBrowser,
           undefined,
           "rejected child does not prepare content",
@@ -1512,6 +1580,63 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
             () => broken.getAttribute("data-panel-init-failed") === "true",
             "production failure marker",
           );
+          const key = "floorp.panelSidebar.config";
+          const owned = Services.prefs.prefHasUserValue(key);
+          const old = Services.prefs.getStringPref(key, "{}");
+          const button = owner.document.getElementById("privacy-fixture")!;
+          const initialization = win.floorpWebPanelInitialization;
+          try {
+            Services.prefs.setStringPref(
+              key,
+              JSON.stringify({
+                ...JSON.parse(old),
+                overlay: true,
+                openOnHover: true,
+                autoUnload: false,
+              }),
+            );
+            owner.focus();
+            for (let pass = 0; pass < 2; pass++) {
+              button.dispatchEvent(
+                new MouseEvent("mouseover", { bubbles: true }),
+              );
+              await waitFor(
+                () =>
+                  broken.getAttribute("flex") === "1" &&
+                  owner.document.documentElement.style.getPropertyValue(
+                      "--panel-sidebar-display",
+                    ) !== "none",
+                "preview failed host",
+              );
+              assert(
+                getHost() === broken &&
+                  win.floorpWebPanelInitialization === initialization &&
+                  !win.floorpWebPanelContentBrowser,
+                "hover must not retry failed initialization",
+              );
+              assertEquals(
+                broken.getAttribute("data-panel-background-only"),
+                "true",
+                "hover preserves ownership",
+              );
+              button.dispatchEvent(
+                new MouseEvent("mouseout", {
+                  bubbles: true,
+                  relatedTarget: owner.document.documentElement,
+                }),
+              );
+              await waitFor(
+                () =>
+                  owner.document.documentElement.style.getPropertyValue(
+                    "--panel-sidebar-display",
+                  ) === "none",
+                "preview retracted",
+              );
+            }
+          } finally {
+            if (owned) Services.prefs.setStringPref(key, old);
+            else Services.prefs.clearUserPref(key);
+          }
           owner.document.getElementById("privacy-fixture")!.dispatchEvent(
             new MouseEvent("click", { bubbles: true }),
           );
@@ -1575,6 +1700,65 @@ async function testPrivateAndDisabledStartup(): Promise<void> {
           "sidebar-panel-privacy-fixture",
         );
         assert(retry.browser !== browser, "fresh content after failed preload");
+        // Keep the same default ID, URL and container across repair. A stale
+        // rejection must not leave a permanently blank manual panel.
+        const id = "default-panel-translate-google-com";
+        Services.prefs.setStringPref(dataName, "{");
+        const clickDefault = () =>
+          owner.document.getElementById(id)!.dispatchEvent(
+            new MouseEvent("click", { bubbles: true }),
+          );
+        await waitFor(
+          () => !!owner.document.getElementById(id),
+          "fallback defaults rendered",
+        );
+        clickDefault();
+        const hostId = "sidebar-panel-" + id;
+        const current = () => owner.document.getElementById(hostId);
+        await waitFor(
+          () => current()?.getAttribute("data-panel-init-failed") === "true",
+          "malformed data rejects fallback host",
+        );
+        const rejected = current()!;
+        assertEquals(
+          Services.prefs.getStringPref(dataName),
+          "{",
+          "opening a default does not overwrite malformed settings",
+        );
+        Services.prefs.setStringPref(
+          dataName,
+          JSON.stringify({
+            data: [{
+              id,
+              type: "web",
+              url: "https://translate.google.com",
+              width: 0,
+            }],
+          }),
+        );
+        assert(
+          current() === rejected,
+          "repair does not automatically navigate",
+        );
+        if (owner.gFloorpPanelSidebarCurrentPanel === id) {
+          owner.document.getElementById("panel-sidebar-close")!.dispatchEvent(
+            new Event("command"),
+          );
+          await waitFor(
+            () => owner.gFloorpPanelSidebarCurrentPanel === null,
+            "dismiss rejected panel",
+          );
+        }
+        clickDefault();
+        await waitFor(
+          () => !rejected.isConnected && !!current(),
+          "manual retry after repair",
+        );
+        await initializedPanelContent(owner, hostId);
+        Services.prefs.setStringPref(
+          dataName,
+          JSON.stringify({ data: [panel] }),
+        );
       }
       child.close();
       child = null;

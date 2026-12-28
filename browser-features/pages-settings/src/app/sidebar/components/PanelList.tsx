@@ -214,6 +214,16 @@ export const PanelList: React.FC = () => {
     setPanels(latest);
   };
 
+  // The write already committed. Prevent a second submit if only the read failed.
+  const refreshAfterCommit = async () => {
+    try {
+      await refreshPanels();
+    } catch (error) {
+      console.error("[PanelSidebar] Could not refresh saved panels", error);
+      globalThis.alert(t("panelSidebar.orderRefreshFailed"));
+    }
+  };
+
   const handleAddPanel = () => {
     const newPanel: Panel = {
       id: `panel-${crypto.randomUUID()}`,
@@ -259,8 +269,8 @@ export const PanelList: React.FC = () => {
       throw error;
     }
 
-    await refreshPanels();
     setIsModalOpen(false);
+    await refreshAfterCommit();
   };
 
   const handleShowDeleteModal = (panel: Panel) => {
@@ -283,10 +293,9 @@ export const PanelList: React.FC = () => {
       globalThis.alert(t("panelSidebar.targetChanged"));
       return;
     }
-    await refreshPanels();
-
     setIsDeleteModalOpen(false);
     setPanelToDelete(null);
+    await refreshAfterCommit();
   };
 
   const handleCloseModal = () => {
@@ -315,10 +324,7 @@ export const PanelList: React.FC = () => {
       console.error("[PanelSidebar] Failed to save panel order", error);
       globalThis.alert(t("panelSidebar.reorderSaveFailed"));
     } finally {
-      await refreshPanels().catch((error) => {
-        console.error("[PanelSidebar] Could not refresh panel order", error);
-        globalThis.alert(t("panelSidebar.orderRefreshFailed"));
-      });
+      await refreshAfterCommit();
       setOrderBusy(false);
       savingOrder.current = false;
     }
@@ -375,7 +381,10 @@ export const PanelList: React.FC = () => {
                 items={panels}
                 strategy={verticalListSortingStrategy}
               >
-                <div aria-busy={orderBusy} className="divide-y divide-base-300 rounded-lg overflow-hidden bg-base-200">
+                <div
+                  aria-busy={orderBusy}
+                  className="divide-y divide-base-300 rounded-lg overflow-hidden bg-base-200"
+                >
                   {panels.map((panel) => (
                     <SortablePanel
                       key={panel.id}

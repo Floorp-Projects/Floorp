@@ -64,6 +64,12 @@ export function createPanelSidebarData(
     | "getChildList"
     | "clearUserPref"
   > = Services.prefs,
+  confirmReset = () =>
+    Services.prompt.confirm(
+      window as unknown as mozIDOMWindowProxy,
+      i18next.t("panelSidebar.resetInvalidTitle"),
+      i18next.t("panelSidebar.resetInvalidMessage"),
+    ),
 ): [Accessor<Panels>, Setter<Panels>] {
   const prefName = PanelSidebarStaticNames.panelSidebarDataPrefName;
   let invalidFallback: Panels | undefined;
@@ -98,11 +104,7 @@ export function createPanelSidebarData(
     const fallback = invalidFallback;
     if (fallback) {
       if (panels === fallback) return;
-      const confirmed = Services.prompt.confirm(
-        window as unknown as mozIDOMWindowProxy,
-        i18next.t("panelSidebar.resetInvalidTitle"),
-        i18next.t("panelSidebar.resetInvalidMessage"),
-      );
+      const confirmed = confirmReset();
       if (invalidFallback !== fallback) return;
       if (!confirmed) {
         setPanelSidebarData(fallback);

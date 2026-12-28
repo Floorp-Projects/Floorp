@@ -61,6 +61,43 @@ export async function runAllTests(): Promise<void> {
             "pruning rejects copied approval",
           );
         }
+        const other = {
+          ...panel,
+          userContextId: 2,
+          badgeStartupIdentity: JSON.stringify(["web", panel.url, 2]),
+        };
+        const malformed = { ...panel, id: "\uD800" };
+        const orphan = "floorp.panelSidebar.savedUnread.orphan";
+        for (const list of [[panel, other], [other, panel]]) {
+          for (const match of list) {
+            const snapshot = JSON.stringify([match.url, match.userContextId]) +
+              ":3";
+            const storage = new Map([[orphan, "old"], [name, snapshot]]);
+            const isolated = {
+              getChildList: () => [...storage.keys()],
+              getStringPref: (key: string) => storage.get(key) ?? "",
+              clearUserPref: (key: string) => {
+                storage.delete(key);
+              },
+            };
+            pruneSavedUnreadBadges([malformed, ...list], isolated);
+            assertEquals(
+              JSON.stringify([...storage]),
+              JSON.stringify([[name, snapshot]]),
+              "only matched identity survives",
+            );
+            pruneSavedUnreadBadges([{
+              ...match,
+              url: "https://example.invalid/",
+            }], isolated);
+            pruneSavedUnreadBadges([match], isolated);
+            assertEquals(
+              storage.size,
+              0,
+              "returning to Messages does not revive a removed snapshot",
+            );
+          }
+        }
         const writer = savedUnreadBadgeForPanel(panel);
         assert(writer, "normal-window saved badge writer exists");
         writer.write("3");

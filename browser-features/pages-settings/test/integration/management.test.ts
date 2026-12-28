@@ -585,6 +585,39 @@ export async function runManagementTests() {
       }
     },
   }, {
+    name: "Concurrent empty panel option requests all settle",
+    fn: async () => {
+      const data = await import("../../src/app/sidebar/dataManager.ts");
+      for (
+        const [name, get] of [["NRGetContainerContexts", data.getContainers], [
+          "NRGetStaticPanels",
+          data.getStaticPanels,
+        ], ["NRGetExtensionPanels", data.getExtensionPanels]] as const
+      ) {
+        const original =
+          Object.getOwnPropertyDescriptor(globalThis, name)!.value;
+        expose(
+          name,
+          (callback: (data: string) => void) =>
+            setTimeout(() => callback("[]"), 10),
+        );
+        try {
+          const result = await Promise.race([
+            Promise.all([get(), get()]),
+            pause(1000).then(() => {
+              throw new Error(`${name} left an empty response pending`);
+            }),
+          ]);
+          assert(
+            result.every((items) => items.length === 0),
+            "Empty options changed",
+          );
+        } finally {
+          expose(name, original);
+        }
+      }
+    },
+  }, {
     name: "Mounted pointer and keyboard reorders recover from failed saves",
     fn: async () => {
       const key = "floorp.panelSidebar.data", previous = prefs.get(key);
@@ -778,6 +811,104 @@ export async function runManagementTests() {
         const { rpc } = await import("../../src/lib/rpc/rpc.ts");
         const compare = rpc.compareAndSetStringPref;
         const read = rpc.getStringPref;
+        for (const action of ["add", "edit", "delete"]) {
+          await route("features/design", 'a[href="/features/sidebar"]');
+          prefs.set(
+            key,
+            JSON.stringify({ data: action === "add" ? [] : [a, b, c] }),
+          );
+          await route("features/sidebar", "#enable-panel");
+          await until(
+            () => handles().length === (action === "add" ? 0 : 3),
+            "initial records",
+          );
+          if (action === "add") {
+            await button("Add Panel");
+            await until(
+              () => document.querySelector("#panel-url"),
+              "new panel",
+            );
+            await input("#panel-url", "https://example.invalid/created");
+          } else if (action === "edit") {
+            await click('button[aria-label="Edit Panel"]');
+            await until(
+              () => document.querySelector("#panel-width"),
+              "edit panel",
+            );
+            await input("#panel-width", "405");
+          } else await click('button[aria-label="Delete"]');
+          let committed = false, failed = false;
+          const count = alerts.length;
+          rpc.compareAndSetStringPref = async (...args) => {
+            const result = await compare(...args);
+            if (args[0] === key && result.updated) committed = true;
+            return result;
+          };
+          rpc.getStringPref = async (...args) => {
+            if (args[0] === key && committed && !failed) {
+              failed = true;
+              throw new Error("post-commit read failure");
+            }
+            return read(...args);
+          };
+          try {
+            await button(action === "delete" ? "Delete" : "Save");
+            await until(
+              () =>
+                failed && alerts.length > count &&
+                !document.querySelector("[role=dialog]"),
+              "committed " + action + " closes and warns",
+            );
+            assert(
+              alerts.at(-1)?.includes("refresh the panel list"),
+              "recovery feedback",
+            );
+          } finally {
+            rpc.compareAndSetStringPref = compare;
+            rpc.getStringPref = read;
+          }
+          const saved = panels();
+          if (action === "add") {
+            assert(
+              saved.length === 1 &&
+                saved[0].url === "https://example.invalid/created",
+              "created exactly once",
+            );
+          } else if (action === "delete") {
+            assertEquals(
+              JSON.stringify(saved),
+              JSON.stringify([b, c]),
+              "delete committed",
+            );
+          } else {
+            assertEquals(saved[0].width, 405, "edit committed");
+            assertEquals(
+              JSON.stringify(saved.slice(1)),
+              JSON.stringify([b, c]),
+              "other records intact",
+            );
+          }
+          await route("features/design", 'a[href="/features/sidebar"]');
+          await route("features/sidebar", "#enable-panel");
+          await until(
+            () =>
+              JSON.stringify(order()) === JSON.stringify(expectedOrder(saved)),
+            "recover committed list",
+          );
+          await click('button[aria-label="Delete"]');
+          await button("Delete");
+          await until(
+            () =>
+              handles().length === saved.length - 1 &&
+              !document.querySelector("[role=dialog]"),
+            "next action succeeds",
+          );
+          assertEquals(
+            JSON.stringify(panels()),
+            JSON.stringify(saved.slice(1)),
+            "no duplicated or stale record",
+          );
+        }
         for (const mode of ["write", "read", "failure", "missing"]) {
           await route("features/design", 'a[href="/features/sidebar"]');
           prefs.set(key, JSON.stringify({ data: [a, b, c] }));
@@ -875,39 +1006,6 @@ export async function runManagementTests() {
         if (previous === undefined) prefs.delete(key);
         else prefs.set(key, previous);
         await route("features/design", 'a[href="/features/sidebar"]');
-      }
-    },
-  }, {
-    name: "Concurrent empty panel option requests all settle",
-    fn: async () => {
-      const data = await import("../../src/app/sidebar/dataManager.ts");
-      for (
-        const [name, get] of [["NRGetContainerContexts", data.getContainers], [
-          "NRGetStaticPanels",
-          data.getStaticPanels,
-        ], ["NRGetExtensionPanels", data.getExtensionPanels]] as const
-      ) {
-        const original =
-          Object.getOwnPropertyDescriptor(globalThis, name)!.value;
-        expose(
-          name,
-          (callback: (data: string) => void) =>
-            setTimeout(() => callback("[]"), 10),
-        );
-        try {
-          const result = await Promise.race([
-            Promise.all([get(), get()]),
-            pause(1000).then(() => {
-              throw new Error(`${name} left an empty response pending`);
-            }),
-          ]);
-          assert(
-            result.every((items) => items.length === 0),
-            "Empty options changed",
-          );
-        } finally {
-          expose(name, original);
-        }
       }
     },
   }, {

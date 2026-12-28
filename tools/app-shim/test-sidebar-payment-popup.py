@@ -143,7 +143,7 @@ try:
     client.context('chrome')
     assert client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 1
     client.script("Services.prefs.setStringPref(\"floorp.panelSidebar.data\", JSON.stringify({data:[]}));")
-    h.wait_for('Hub deletion unload', lambda: client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 0, 15)
+    h.wait_for('preference removal unload', lambda: client.script('return document.querySelectorAll(".sidebar-panel-browser").length') == 0, 15)
     # With no selected panel the content box intentionally collapses. Its
     # connected container and the visible rail must still remain in the window.
     sidebar_state=client.script('const box=document.getElementById("panel-sidebar-box"),rail=document.getElementById("panel-sidebar-select-box"),rect=rail?.getBoundingClientRect();return {box_exists:!!box&&box.isConnected,rail_visible:!!rail&&rail.isConnected&&getComputedStyle(rail).display!=="none"&&rect.width>0&&rect.height>0,rail_width:rect?.width,rail_height:rect?.height};')
@@ -157,7 +157,7 @@ try:
 
     require_same_build(app, report, completed=True)
     functional_success(report)
-    report.update(hub_deletion_unloads=True, initial_about_blank_and_opener=True, popup=geometry, opener_handshake=True, normal_sidebar_preserved=sidebar_preserved, normal_sidebar_geometry=sidebar_state)
+    report.update(preference_removal_unloads=True, initial_about_blank_and_opener=True, popup=geometry, opener_handshake=True, normal_sidebar_preserved=sidebar_preserved, normal_sidebar_geometry=sidebar_state)
 except Exception as error:
     report["error"]=str(error)
     raise

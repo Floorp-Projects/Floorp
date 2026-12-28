@@ -557,6 +557,28 @@ with (run/'browser.log').open('w') as log:
         h.wait_for('closed history seeded',lambda:closed_index()>=0,15)
         wanted=[['about:robots','about:mozilla'],'about:mozilla',True]
         h.wait_for('seeded vertical session',lambda:session_state()==wanted,15)
+        def set_zoom(zoom):
+            client.script("""
+              const key="floorp.panelSidebar.data", data=JSON.parse(Services.prefs.getStringPref(key));
+              data.data[0].zoomLevel=arguments[0];
+              Services.prefs.setStringPref(key,JSON.stringify(data));
+            """,zoom)
+        def hidden_zoom():
+            return client.script("""
+              const host=document.getElementById("sidebar-panel-live-fixture");
+              const b=host?.browsingContext?.associatedWindow?.floorpWebPanelContentBrowser;
+              return host?.getAttribute("data-panel-background-only")==="true" &&
+                b?.browsingContext?.currentWindowGlobal?.documentURI?.prePath==="https://messages.google.com"
+                  ? b.fullZoom : null;
+            """)
+        set_zoom(1.25)
+        client.script('Services.prefs.setBoolPref("floorp.panelSidebar.enabled",false)')
+        h.wait_for('panel disabled',lambda:client.script('return !document.getElementById("sidebar-panel-live-fixture")'),10)
+        client.script('Services.prefs.setBoolPref("floorp.panelSidebar.enabled",true)')
+        h.wait_for('approved hidden page uses saved zoom',lambda:hidden_zoom()==1.25,20)
+        set_zoom(1.5)
+        h.wait_for('hidden page follows preference change',lambda:hidden_zoom()==1.5,10)
+        assert session_state()==wanted and closed_index()>=0
         with (profile/'user.js').open('a') as settings:
             settings.write('user_pref("browser.startup.page", 3);\n')
         # Allow the browser to persist the edited panel instead of reseeding it.
@@ -577,6 +599,8 @@ with (run/'browser.log').open('w') as log:
         h.wait_for('vertical session and opted-in panel restored',lambda:session_state()==wanted and mounted()[0]==2,30)
         assert not badge() and not mounted()[2]
         assert client.script('return JSON.parse(Services.prefs.getStringPref("floorp.panelSidebar.data")).data[0].loadAtStartupForBadges')
+        h.wait_for('restored hidden page reapplies zoom',lambda:hidden_zoom()==1.5,15)
+        report['hidden_zoom_and_enablement_restored']=True
         signal['count']=9
         h.wait_for('live count after session restore',lambda:badge()=='9',15)
         index=closed_index()

@@ -105,6 +105,31 @@ class ProvenanceTests(unittest.TestCase):
                     self.assertEqual(attempt['build_provenance'], 'unverified')
                     self.assertEqual(attempt['functional_status'], 'passed' if completed else 'not_run')
 
+    def test_tracked_snapshot_states(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            def git(*args):
+                return subprocess.check_output(['git', '-c', 'user.name=Fixture', '-c',
+                    'user.email=fixture@example.invalid', *args], cwd=root, text=True).strip()
+            git('init', '-q')
+            path = root/'source.ts'
+            path.write_text('original')
+            git('add', path.name)
+            git('commit', '-qm', 'fixture')
+            head = git('rev-parse', 'HEAD')
+            self.assertEqual(source_revision(root), head)
+            path.write_text('edited')
+            for state in ('unstaged', 'staged', 'deleted'):
+                if state == 'staged':
+                    git('add', path.name)
+                elif state == 'deleted':
+                    path.unlink()
+                snapshot = source_revision(root)
+                self.assertTrue(snapshot.startswith(head + '+snapshot:'), state)
+                self.assertEqual(snapshot, source_revision(root), state)
+            git('restore', '--source=HEAD', '--staged', '--worktree', path.name)
+            self.assertEqual(source_revision(root), head)
+
     def test_untracked_unicode_and_newline_names_change_source_snapshot(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder)

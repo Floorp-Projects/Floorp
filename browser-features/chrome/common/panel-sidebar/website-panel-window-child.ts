@@ -156,7 +156,7 @@ export class WebsitePanelWindowChild {
 
     const initialization = this.initWhenReady();
     globalThis.floorpWebPanelInitialization = initialization;
-    void initialization.catch((error: unknown) => {
+    const markForRetry = () => {
       if (
         !window.closed &&
         (window.frameElement as XULBrowserElement | null)?.contentWindow ===
@@ -164,6 +164,13 @@ export class WebsitePanelWindowChild {
       ) {
         window.frameElement?.setAttribute("data-panel-init-failed", "true");
       }
+    };
+    // A rejected approval can become valid after a settings repair. Only an
+    // explicit open may replace this host and recheck the current approval.
+    void initialization.then((result) => {
+      if (result === "rejected") markForRetry();
+    }, (error: unknown) => {
+      markForRetry();
       console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
     });
   }

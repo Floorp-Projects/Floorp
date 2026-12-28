@@ -27,3 +27,19 @@ export type SidebarFixturePolicyLookup = {
     getByID(id: string): { getURL(path: string): string } | null;
   };
 };
+
+type FixtureTab = { linkedBrowser: XULBrowserElement };
+export type PanelSessionOwner = PopupWindow & {
+  gBrowser: {
+    addTrustedTab(url: string): FixtureTab;
+    removeTab(tab: FixtureTab, options: { animate: boolean }): void;
+    tabs: FixtureTab[];
+    selectedTab: FixtureTab;
+    tabContainer: { verticalMode: boolean };
+  };
+  SessionStore: {
+    getClosedTabDataForWindow(
+      owner: PopupWindow,
+    ): Array<{ closedId: number; state: { entries: Array<{ url: string }> } }>;
+  };
+};

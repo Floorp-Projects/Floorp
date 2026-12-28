@@ -24,7 +24,9 @@ function getUnreadBadge(
   return readBadgeSignal(configuredURL, documentURL, title) ?? "";
 }
 
-function testBadgeSurvivesFailedPanelRemoval(): void {
+function testBadgeSurvivesFailedPanelRemoval(
+  mode: "throw" | "locked" | "ignored",
+): void {
   const url = "https://messages.google.com/web/conversations";
   const dataPref = PanelSidebarStaticNames.panelSidebarDataPrefName;
   const badgePref = "floorp.panelSidebar.savedUnread.messages";
@@ -42,19 +44,31 @@ function testBadgeSurvivesFailedPanelRemoval(): void {
   const values = new Map([[dataPref, storedPanels], [badgePref, storedBadge]]);
   let rejectWrite = false;
   let rejectedWrites = 0;
+  let observed = 0;
+  let observer: (() => void) | undefined;
   const prefs = {
     getStringPref: (name: string, fallback = "") =>
       values.get(name) ?? fallback,
     setStringPref: (name: string, value: string) => {
       if (rejectWrite && name === dataPref && value === '{"data":[]}') {
         rejectedWrites++;
+        if (mode === "ignored") return;
         throw new Error("Simulated panel preference write failure");
       }
+      if (values.get(name) === value) return;
       values.set(name, value);
+      if (name === dataPref && observer) {
+        observed++;
+        observer();
+      }
     },
-    prefIsLocked: () => false,
-    addObserver: () => undefined,
-    removeObserver: () => undefined,
+    prefIsLocked: () => mode === "locked" && rejectWrite,
+    addObserver: (_: string, callback: unknown) => {
+      observer = callback as () => void;
+    },
+    removeObserver: () => {
+      observer = undefined;
+    },
     getChildList: (prefix: string) =>
       [...values.keys()].filter((name) => name.startsWith(prefix)),
     clearUserPref: (name: string) => {
@@ -69,7 +83,11 @@ function testBadgeSurvivesFailedPanelRemoval(): void {
   try {
     rejectWrite = true;
     setPanels([]);
-    assertEquals(rejectedWrites, 1, "the removal write was attempted");
+    assertEquals(
+      rejectedWrites,
+      mode === "locked" ? 0 : 1,
+      "the removal write was attempted",
+    );
     assertEquals(values.get(dataPref), storedPanels, "stored panel remains");
     assertEquals(values.get(badgePref), storedBadge, "saved badge remains");
     assertEquals(panels()[0]?.id, "messages", "displayed panel is restored");
@@ -82,8 +100,91 @@ function testBadgeSurvivesFailedPanelRemoval(): void {
       "retry removes the panel",
     );
     assertEquals(values.has(badgePref), false, "retry prunes the saved badge");
+    assertEquals(observed, 1, "only committed removal notifies observers");
   } finally {
     dispose();
+  }
+}
+
+function testFallbackConfirmation() {
+  const key = PanelSidebarStaticNames.panelSidebarDataPrefName;
+  const saved = "floorp.panelSidebar.savedUnread.custom";
+  const url = "https://messages.google.com/web/";
+  const snapshot = JSON.stringify([url, 0]) + ":3";
+  const repaired = JSON.stringify({
+    data: [{
+      id: "custom",
+      type: "web",
+      width: 300,
+      url,
+      loadAtStartupForBadges: true,
+      badgeStartupIdentity: JSON.stringify(["web", url, 0]),
+    }],
+  });
+  for (const outcome of ["cancel", "accept", "repair"]) {
+    const values = new Map([[key, "{"], [saved, snapshot]]);
+    let prompts = 0;
+    let observer: (() => void) | undefined;
+    const prefs = {
+      getStringPref: (name: string, fallback = "") =>
+        values.get(name) ?? fallback,
+      setStringPref: (name: string, value: string) => {
+        if (values.get(name) === value) return;
+        values.set(name, value);
+        if (name === key) observer?.();
+      },
+      prefIsLocked: () => false,
+      addObserver: (_: string, fn: unknown) => {
+        observer = fn as () => void;
+      },
+      removeObserver: () => {
+        observer = undefined;
+      },
+      getChildList: (prefix: string) =>
+        [...values.keys()].filter((name) => name.startsWith(prefix)),
+      clearUserPref: (name: string) => {
+        values.delete(name);
+      },
+    };
+    const { panels, set, dispose } = createRoot((dispose) => {
+      const [panels, set] = createPanelSidebarData(prefs, () => {
+        prompts++;
+        if (outcome === "repair") prefs.setStringPref(key, repaired);
+        return outcome !== "cancel";
+      });
+      return { panels, set, dispose };
+    });
+    try {
+      const before = panels();
+      assertEquals(values.get(key), "{", "raw settings preserved");
+      assertEquals(values.get(saved), snapshot, "initial snapshot preserved");
+      assertEquals(prompts, 0, "no automatic reset");
+      const changed = [...before].reverse();
+      set(changed);
+      assertEquals(prompts, 1, "one reset prompt");
+      const expected = outcome === "repair"
+        ? JSON.parse(repaired).data
+        : outcome === "accept"
+        ? changed
+        : before;
+      assertEquals(
+        JSON.stringify(panels()),
+        JSON.stringify(expected),
+        "display follows " + outcome,
+      );
+      assertEquals(
+        values.get(key),
+        outcome === "cancel" ? "{" : JSON.stringify({ data: expected }),
+        "raw preference follows " + outcome,
+      );
+      assertEquals(
+        values.get(saved),
+        outcome === "accept" ? undefined : snapshot,
+        "prune only after replacement",
+      );
+    } finally {
+      dispose();
+    }
   }
 }
 
@@ -91,8 +192,17 @@ function testBadgeSurvivesFailedPanelRemoval(): void {
 export async function runAllTests(): Promise<void> {
   await runTests("panelSidebarUnreadBadge.test.ts", [
     {
+      name:
+        "invalid settings require confirmation and preserve concurrent repairs",
+      fn: testFallbackConfirmation,
+    },
+    {
       name: "preserves the saved badge when deleting a panel fails to save",
-      fn: testBadgeSurvivesFailedPanelRemoval,
+      fn: () => {
+        for (const mode of ["throw", "locked", "ignored"] as const) {
+          testBadgeSurvivesFailedPanelRemoval(mode);
+        }
+      },
     },
     {
       name:
@@ -382,11 +492,11 @@ export async function runAllTests(): Promise<void> {
             "",
           ]
         ) {
-          assertEquals(getUnreadBadge(whatsapp, url, "(4) WhatsApp"), "", url);
-          assertEquals(getUnreadBadge(url, whatsapp, "(4) WhatsApp"), "", url);
+          assertEquals(readBadgeSignal(whatsapp, url, "(4) WhatsApp"), "", url);
+          assertEquals(readBadgeSignal(url, whatsapp, "(4) WhatsApp"), "", url);
         }
         assertEquals(
-          getUnreadBadge(
+          readBadgeSignal(
             "https://chat.google.com/",
             "https://mail.google.com/chat/",
             "(4) Chat",
@@ -395,8 +505,30 @@ export async function runAllTests(): Promise<void> {
           "does not use a different origin even for the same product",
         );
         const instagram = "https://www.instagram.com/direct/inbox/";
+        const state = createUnreadBadgeState();
         assertEquals(
-          getUnreadBadge(
+          state.update(readBadgeSignal(instagram, instagram, "(4) Instagram")),
+          "4",
+          "seed count",
+        );
+        assertEquals(
+          state.update(readBadgeSignal(instagram, instagram, "Instagram")),
+          "4",
+          "neutral title retains count",
+        );
+        assertEquals(
+          state.update(
+            readBadgeSignal(
+              instagram,
+              "https://www.instagram.com/directories/",
+              "(4) Instagram",
+            ),
+          ),
+          "",
+          "off-route clears count",
+        );
+        assertEquals(
+          readBadgeSignal(
             instagram,
             "https://www.instagram.com/directories/",
             "(4) Instagram",
@@ -405,7 +537,7 @@ export async function runAllTests(): Promise<void> {
           "rejects a similarly named path",
         );
         assertEquals(
-          getUnreadBadge(
+          readBadgeSignal(
             instagram,
             "https://www.instagram.com/direct/t/123/",
             "(4) Instagram",
