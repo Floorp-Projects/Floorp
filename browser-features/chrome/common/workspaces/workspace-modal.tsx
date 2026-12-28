@@ -168,7 +168,9 @@ export class WorkspaceManageModal {
             workspace.userContextId ?? 0,
             (id) => ContextualIdentityService.getUserContextLabel(id),
             {
-              noContainer: texts.noContainer,
+              noContainer: containerPending
+                ? i18next.t("workspaces.containers.status-pending")
+                : texts.noContainer,
               unavailableContainer: (id) =>
                 i18next.t(translationKeys.unavailableContainer, { id }),
             },
