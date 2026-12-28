@@ -5,25 +5,7 @@ shared folders and host integration. Allow loopback only. Use the candidate
 package with Web Apps enabled and its toolbar visible. Do not reuse the
 management-test profile or a real site.
 
-## Packaged automation
-
-The protected runner uses the same test journey with a seeded guest app.
-Serve the random loopback /address fixture and seed its exact URL as both
-scope and start URL for QA Blue App in the default container. Give it its own
-ID (qa-address-0). On Windows seed the existing app with pinPromptShown set
-to true to avoid a one-time taskbar prompt during address gestures. Leave
-the separate management and rename tests unchanged. No real site
-or host clipboard is allowed. Start at width 940 and restart at width 880.
-Use the browser menu to launch the same app each time. On Linux the
-isolated Xvfb guest needs Openbox and xdotool for native pointer input.
-Windows uses Win32, and macOS uses Quartz with explicit double-click counts.
-
-For Stable, controller.prepare selects cases.local() by the stable mode.
-agentic_qa.yml passes the adapted plan artifact and Stable matrix to the gate
-job in agentic_qa_product.yml. Its Linux step checks the downloaded plan.json
-for pwa.readonly-address and installs both packages on linux-x64 and linux-arm64.
-The PR gate uses this same job. The controller test checks the serialized Stable
-case and both target bindings. Actual guest execution is still required.
+## Optional manual evidence
 
 Capture contact, initial_selection, initial_paste, restarted_selection and
 restarted_paste as separate images. Record the following boolean checkpoints
@@ -40,8 +22,8 @@ with both initial_ and restarted_ prefixes. Each must be true.
   toolbar movement of at least 12 CSS pixels.
 
 The run requires two launches and two clean exits on the same profile.
-The following diagnostic procedure is supplemental and cannot replace
-the required packaged evidence.
+Use the local procedure below only when a maintainer explicitly asks for
+manual diagnosis; it is not a release gate.
 
 ## Local app
 

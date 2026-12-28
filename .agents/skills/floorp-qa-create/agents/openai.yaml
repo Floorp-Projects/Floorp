@@ -1,0 +1,6 @@
+interface:
+  display_name: "Floorp QA Create"
+  short_description: "明示起動のみ。任意計画のみを作成するFloorp QA補助"
+  default_prompt: "$floorp-qa-create を使って、供給した仕様と変更内容から任意の手動QA計画案だけを整理して。"
+policy:
+  allow_implicit_invocation: false

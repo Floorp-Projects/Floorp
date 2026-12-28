@@ -1,0 +1,6 @@
+interface:
+  display_name: "Floorp QA Run"
+  short_description: "明示起動のみ。信頼済みビルドの基本動作を一時プロファイルで確認"
+  default_prompt: "$floorp-qa-run を使って、明示した範囲で信頼済みローカルビルドの起動・タブ・ローカルページ遷移を一時プロファイルで確認して。"
+policy:
+  allow_implicit_invocation: false
