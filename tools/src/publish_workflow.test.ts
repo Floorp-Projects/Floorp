@@ -188,6 +188,10 @@ Deno.test("shared packaging selects the channel and isolates validation-only run
   );
   const publish = jobBlock(entry, "publish");
   const alpha = jobBlock(entry, "publish-alpha");
+  assertStringIncludes(
+    publish,
+    "uses: ./.github/workflows/publish_release.yml",
+  );
   const withdrawnQaJob = ["agentic", "-qa"].join("");
   const withdrawnQaWorkflow = ["agentic", "_qa"].join("");
   const withdrawnControllerKey = ["WINDSURF", "API", "KEY"].join("_");
