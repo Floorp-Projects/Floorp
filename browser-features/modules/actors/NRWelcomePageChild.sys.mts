@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -11,18 +12,12 @@ const launchDevPort = launchDevPorts();
 
 export class NRWelcomePageChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRWelcomePageChild created!");
     const window = this.contentWindow;
     if (
       window?.location.port === launchDevPort.portString("welcome") ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRWelcomePage ${
-          launchDevPort.portString("welcome")
-        } ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.getLocaleInfo.bind(this), window, {
         defineAs: "NRGetLocaleInfo",
       });
@@ -79,7 +74,9 @@ export class NRWelcomePageChild extends JSWindowActorChild {
       this.resolveGetLocaleInfo = resolve;
     });
     this.sendAsyncMessage("WelcomePage:getLocaleInfo");
-    promise.then((localeInfo) => callback(localeInfo));
+    promise.then((localeInfo) =>
+      callContentCallback(this.contentWindow, callback, localeInfo),
+    );
   }
 
   resolveGetLocaleInfo: ((localeInfo: string) => void) | null = null;
@@ -92,7 +89,9 @@ export class NRWelcomePageChild extends JSWindowActorChild {
       this.resolveSetAppLocale = resolve;
     });
     this.sendAsyncMessage("WelcomePage:setAppLocale", { locale });
-    promise.then((response) => callback(response));
+    promise.then((response) =>
+      callContentCallback(this.contentWindow, callback, response),
+    );
   }
 
   resolveSetAppLocale: ((response: string) => void) | null = null;
@@ -106,7 +105,9 @@ export class NRWelcomePageChild extends JSWindowActorChild {
       this.resolveInstallLangPack = resolve;
     });
     this.sendAsyncMessage("WelcomePage:installLangPack", { langPack });
-    promise.then((response) => callback(response));
+    promise.then((response) =>
+      callContentCallback(this.contentWindow, callback, response),
+    );
   }
 
   resolveInstallLangPack: ((response: string) => void) | null = null;
@@ -119,7 +120,9 @@ export class NRWelcomePageChild extends JSWindowActorChild {
       this.resolveGetNativeNames = resolve;
     });
     this.sendAsyncMessage("WelcomePage:getNativeNames", { langCodes });
-    promise.then((localeInfo) => callback(localeInfo));
+    promise.then((localeInfo) =>
+      callContentCallback(this.contentWindow, callback, localeInfo),
+    );
   }
 
   resolveGetNativeNames: ((localeInfo: string) => void) | null = null;
@@ -129,7 +132,9 @@ export class NRWelcomePageChild extends JSWindowActorChild {
       this.resolveSetDefaultBrowser = resolve;
     });
     this.sendAsyncMessage("WelcomePage:setDefaultBrowser");
-    promise.then((response) => callback(response));
+    promise.then((response) =>
+      callContentCallback(this.contentWindow, callback, response),
+    );
   }
 
   resolveSetDefaultBrowser: ((response: string) => void) | null = null;

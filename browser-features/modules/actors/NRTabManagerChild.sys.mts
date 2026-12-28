@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -11,18 +12,12 @@ const launchDevPort = launchDevPorts();
 
 export class NRTabManagerChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRTabManagerChild created!");
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, ["settings"]) ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRTabManager ${
-          launchDevPort.portString("settings")
-        } ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.NRAddTab.bind(this), window, {
         defineAs: "NRAddTab",
       });
@@ -33,7 +28,9 @@ export class NRTabManagerChild extends JSWindowActorChild {
       this.resolveAddTab = resolve;
     });
     this.sendAsyncMessage("Tabs:AddTab", { url, options });
-    promise.then((_v) => callback());
+    promise.then(() =>
+      callContentCallback(this.contentWindow, callback),
+    );
   }
 
   resolveAddTab: (() => void) | null = null;

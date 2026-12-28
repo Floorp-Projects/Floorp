@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -11,18 +12,12 @@ const launchDevPort = launchDevPorts();
 
 export class NRSyncManagerChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRSyncManagerChild created!");
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, ["settings"]) ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRSyncManager ${
-          launchDevPort.portString("settings")
-        } ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.NRGetAccountInfo.bind(this), window, {
         defineAs: "NRGetAccountInfo",
       });
@@ -33,7 +28,9 @@ export class NRSyncManagerChild extends JSWindowActorChild {
       this.resolveGetAccountInfo = resolve;
     });
     this.sendAsyncMessage("SyncManager:GetAccountInfo");
-    promise.then((accountInfo) => callback(accountInfo));
+    promise.then((accountInfo) =>
+      callContentCallback(this.contentWindow, callback, accountInfo),
+    );
   }
 
   resolveGetAccountInfo: ((accountInfo: string) => void) | null = null;

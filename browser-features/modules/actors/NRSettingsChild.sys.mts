@@ -12,6 +12,7 @@ import type { ContextMenuCatalogSnapshot } from "#features-chrome/common/context
 import type { NotesStorageFunctions } from "../common/notes-storage-types.ts";
 import { HUB_DEV_PAGES } from "#libs/shared/dev-ports/defines.ts";
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -89,7 +90,6 @@ export class NRSettingsChild extends JSWindowActorChild {
   }
 
   actorCreated() {
-    console.debug("NRSettingsChild created!");
     this.retryInstallPageApi();
   }
   NRSPing() {
@@ -113,9 +113,7 @@ export class NRSettingsChild extends JSWindowActorChild {
   sendToPage: ((data: string) => void) | null = null;
 
   NRSettingsSend(data: string) {
-    if (this.sendToPage) {
-      this.sendToPage(data);
-    }
+    callContentCallback(this.contentWindow, this.sendToPage, data);
   }
 
   NRSettingsRegisterReceiveCallback(callback: (data: string) => void) {
@@ -194,7 +192,8 @@ export class NRSettingsChild extends JSWindowActorChild {
         },
       },
       {
-        post: (data) => callback(data),
+        post: (data) =>
+          callContentCallback(this.contentWindow, callback, data),
         on: (callback) => {
           this.sendToPage = callback;
         },

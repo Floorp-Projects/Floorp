@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -11,18 +12,12 @@ const launchDevPort = launchDevPorts();
 
 export class NRAppConstantsChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRAppConstantsChild created!");
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, ["settings"]) ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRAppConstants ${
-          launchDevPort.portString("settings")
-        } ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.NRGetConstants.bind(this), window, {
         defineAs: "NRGetConstants",
       });
@@ -34,7 +29,9 @@ export class NRAppConstantsChild extends JSWindowActorChild {
       this.resolveGetConstants = resolve;
     });
     this.sendAsyncMessage("AppConstants:GetConstants");
-    promise.then((constants) => callback(constants));
+    promise.then((constants) =>
+      callContentCallback(this.contentWindow, callback, constants),
+    );
   }
 
   resolveGetConstants: ((constants: string) => void) | null = null;

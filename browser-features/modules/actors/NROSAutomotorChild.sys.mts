@@ -3,6 +3,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { callContentCallback } from "../common/content-callback.ts";
+
 export class NROSAutomotorChild extends JSWindowActorChild {
   actorCreated() {
     try {
@@ -24,6 +26,10 @@ export class NROSAutomotorChild extends JSWindowActorChild {
           name: string,
           fn: (...args: any[]) => any,
         ) => {
+          // Settlements cross into the content compartment; a closed page
+          // must be skipped instead of raising NotSupportedError here.
+          const settle = (cb: (value: unknown) => void, value: unknown) =>
+            callContentCallback(window, cb, value);
           Cu.exportFunction(
             (...argsWrapped: unknown[]) => {
               return new window.Promise(
@@ -33,24 +39,29 @@ export class NROSAutomotorChild extends JSWindowActorChild {
                 ) => {
                   try {
                     const result = fn(...argsWrapped);
-                    Promise.resolve(result).then(resolve, (err: unknown) => {
-                      try {
-                        if (err && typeof err === "object") {
-                                const msg = (err as any).message ?? String(err);
-                          reject(String(msg));
-                        } else {
-                          reject(
-                            typeof err === "undefined"
-                              ? "Unknown error"
-                              : String(err),
-                          );
+                    Promise.resolve(result).then(
+                      (value) => settle(resolve, value),
+                      (err: unknown) => {
+                        try {
+                          if (err && typeof err === "object") {
+                            const msg = (err as any).message ?? String(err);
+                            settle(reject, String(msg));
+                          } else {
+                            settle(
+                              reject,
+                              typeof err === "undefined"
+                                ? "Unknown error"
+                                : String(err),
+                            );
+                          }
+                        } catch {
+                          settle(reject, "Unknown error");
                         }
-                      } catch {
-                        reject("Unknown error");
-                      }
-                    });
+                      },
+                    );
                   } catch (err) {
-                    reject(
+                    settle(
+                      reject,
                       err && typeof err === "object"
                         ? String((err as any).message ?? err)
                         : String(err),
@@ -151,7 +162,6 @@ export class NROSAutomotorChild extends JSWindowActorChild {
           );
         });
 
-        console.info("[OSAutomotor] API initialized on window.OSAutomotor");
       }
     } catch (error) {
       console.error("[OSAutomotor Child] Error in actorCreated:", error);

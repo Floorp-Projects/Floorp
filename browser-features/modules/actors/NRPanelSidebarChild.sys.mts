@@ -5,6 +5,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -36,7 +37,7 @@ export class NRPanelSidebarChild extends JSWindowActorChild {
     });
     this.sendAsyncMessage("NRPanelSidebar:GetContainerContexts");
     promise.then((containers) => {
-      callback(containers);
+      callContentCallback(this.contentWindow, callback, containers);
     });
   }
 
@@ -71,7 +72,7 @@ export class NRPanelSidebarChild extends JSWindowActorChild {
       },
     ];
     const panelsStr = JSON.stringify(staticPanels);
-    callback(panelsStr);
+    callContentCallback(this.contentWindow, callback, panelsStr);
   }
 
   GetExtensionPanels(callback: (extensions: string) => void = () => {}) {
@@ -80,7 +81,7 @@ export class NRPanelSidebarChild extends JSWindowActorChild {
     });
     this.sendAsyncMessage("NRPanelSidebar:GetExtensionPanels");
     promise.then((extensions) => {
-      callback(extensions);
+      callContentCallback(this.contentWindow, callback, extensions);
     });
   }
 

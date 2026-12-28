@@ -8,6 +8,7 @@ const { setTimeout } = ChromeUtils.importESModule(
 );
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -112,18 +113,18 @@ export class NRProfileManagerChild extends JSWindowActorChild {
           const out = contentWin && typeof Cu?.cloneInto === "function"
             ? Cu.cloneInto(res, contentWin)
             : res;
-          callback(out);
+          callContentCallback(this.contentWindow, callback, out);
         } catch (e) {
           console.error(
             "[NRProfileManagerChild] NRGetCurrentProfile: cloneInto failed, falling back to raw",
             e,
           );
-          callback(res);
+          callContentCallback(this.contentWindow, callback, res);
         }
       })
       .catch((e) => {
         console.error("[NRProfileManagerChild] NRGetCurrentProfile: failed", e);
-        callback(null);
+        callContentCallback(this.contentWindow, callback, null);
       });
   }
 
@@ -135,18 +136,18 @@ export class NRProfileManagerChild extends JSWindowActorChild {
           const out = contentWin && typeof Cu?.cloneInto === "function"
             ? Cu.cloneInto(res, contentWin)
             : res;
-          callback(out);
+          callContentCallback(this.contentWindow, callback, out);
         } catch (e) {
           console.error(
             "[NRProfileManagerChild] NRGetFxAccountsInfo: cloneInto failed, falling back to raw",
             e,
           );
-          callback(res);
+          callContentCallback(this.contentWindow, callback, res);
         }
       })
       .catch((e) => {
         console.error("[NRProfileManagerChild] NRGetFxAccountsInfo: failed", e);
-        callback(null);
+        callContentCallback(this.contentWindow, callback, null);
       });
   }
 
@@ -164,18 +165,26 @@ export class NRProfileManagerChild extends JSWindowActorChild {
             ? Cu.cloneInto(res, contentWin)
             : res;
 
-          callback(Array.isArray(out) ? (out as unknown[]) : []);
+          callContentCallback(
+            this.contentWindow,
+            callback,
+            Array.isArray(out) ? (out as unknown[]) : [],
+          );
         } catch (e) {
           console.error(
             "[NRProfileManagerChild] NRGetProfiles: cloneInto failed, falling back to raw",
             e,
           );
-          callback(Array.isArray(res) ? (res as unknown[]) : []);
+          callContentCallback(
+            this.contentWindow,
+            callback,
+            Array.isArray(res) ? (res as unknown[]) : [],
+          );
         }
       })
       .catch((e) => {
         console.error("[NRProfileManagerChild] NRGetProfiles: failed", e);
-        callback([]);
+        callContentCallback(this.contentWindow, callback, []);
       });
   }
 
@@ -202,8 +211,12 @@ export class NRProfileManagerChild extends JSWindowActorChild {
       profileIdentifier,
       deleteFiles,
     })
-      .then((res) => callback(Boolean(res)))
-      .catch(() => callback(false));
+      .then((res) =>
+        callContentCallback(this.contentWindow, callback, Boolean(res)),
+      )
+      .catch(() =>
+        callContentCallback(this.contentWindow, callback, false),
+      );
   }
 
   NRRenameProfile(
@@ -215,8 +228,12 @@ export class NRProfileManagerChild extends JSWindowActorChild {
       profileIdentifier,
       newName,
     })
-      .then((res) => callback(Boolean(res)))
-      .catch(() => callback(false));
+      .then((res) =>
+        callContentCallback(this.contentWindow, callback, Boolean(res)),
+      )
+      .catch(() =>
+        callContentCallback(this.contentWindow, callback, false),
+      );
   }
 
   NRSetDefaultProfile(
@@ -226,8 +243,12 @@ export class NRProfileManagerChild extends JSWindowActorChild {
     this._sendRequest("NRProfileManager:SetDefaultProfile", {
       profileIdentifier,
     })
-      .then((res) => callback(Boolean(res)))
-      .catch(() => callback(false));
+      .then((res) =>
+        callContentCallback(this.contentWindow, callback, Boolean(res)),
+      )
+      .catch(() =>
+        callContentCallback(this.contentWindow, callback, false),
+      );
   }
 
   NRRestart(safeMode: boolean = false) {
@@ -236,8 +257,16 @@ export class NRProfileManagerChild extends JSWindowActorChild {
 
   NROpenCurrentProfileDirectory(callback: (ok: boolean) => void = () => {}) {
     this._sendRequest("NRProfileManager:OpenCurrentProfileDirectory")
-      .then((result) => callback(result === true))
-      .catch(() => callback(false));
+      .then((result) =>
+        callContentCallback(
+          this.contentWindow,
+          callback,
+          result === true,
+        ),
+      )
+      .catch(() =>
+        callContentCallback(this.contentWindow, callback, false),
+      );
   }
 
   receiveMessage(message: ReceiveMessageArgument) {

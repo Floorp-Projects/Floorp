@@ -25,8 +25,6 @@ function defaultContainerPending(canOpen: boolean | undefined): boolean {
   );
 }
 
-console.log("Workspaces override loaded");
-
 export const overrides = [
   () => {
     // Override openTrustedLinkIn to apply workspace container
@@ -285,11 +283,6 @@ export const overrides = [
           ? gWorkspacesServices?.getCurrentWorkspaceUserContextId() ?? 0
           : 0;
       }
-
-      console.log(
-        "gWorkspacesServices?.getCurrentWorkspaceUserContextId()",
-        url,
-      );
 
       Services.obs.notifyObservers(
         {

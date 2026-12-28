@@ -1,4 +1,5 @@
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { callContentCallback } from "../common/content-callback.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -6,18 +7,12 @@ const launchDevPort = launchDevPorts();
 
 export class NRRestartBrowserChild extends JSWindowActorChild {
   actorCreated() {
-    console.debug("NRRestartBrowserChild created!");
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, ["settings"]) ||
       window?.location.href.startsWith("chrome://") ||
       window?.location.href.startsWith("about:")
     ) {
-      console.debug(
-        `NRRestartBrowser ${
-          launchDevPort.portString("settings")
-        } ! or Chrome Page!`,
-      );
       Cu.exportFunction(this.NRRestartBrowser.bind(this), window, {
         defineAs: "NRRestartBrowser",
       });
@@ -29,7 +24,9 @@ export class NRRestartBrowserChild extends JSWindowActorChild {
       this.resolveRestartBrowser = resolve;
     });
     this.sendAsyncMessage("RestartBrowser:Restart");
-    promise.then((result) => callback(result));
+    promise.then((result) =>
+      callContentCallback(this.contentWindow, callback, result),
+    );
   }
 
   resolveRestartBrowser: ((result: boolean) => void) | null = null;

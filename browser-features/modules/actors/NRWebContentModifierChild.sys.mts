@@ -16,7 +16,6 @@ export class NRWebContentModifierChild extends JSWindowActorChild {
   private extractionAttempts: number = 0;
 
   actorCreated(): void {
-    console.debug("NRWebContentModifierChild created!");
     const window = this.contentWindow;
 
     if (window) {

@@ -67,6 +67,21 @@ function getSurfaceLabel(
     ?.label;
 }
 
+/**
+ * NRSettingsChild reaches the page through `this.contentWindow`; the native
+ * JSWindowActorChild getter has no window slotted on a prototype-only object,
+ * so give the synthetic actor its own live/stale window value explicitly.
+ */
+function setSyntheticContentWindow(
+  child: NRSettingsChild,
+  contentWindow: unknown,
+): void {
+  Object.defineProperty(child, "contentWindow", {
+    value: contentWindow,
+    configurable: true,
+  });
+}
+
 async function testParentActorCatalogQuery(): Promise<void> {
   const service = getCatalogService();
   let refreshCount = 0;
@@ -365,6 +380,7 @@ async function testParentActorPreferenceReadsReportType(): Promise<void> {
 
 async function testChildActorCompareAndSetQueryRouting(): Promise<void> {
   const child = Object.create(NRSettingsChild.prototype) as NRSettingsChild;
+  setSyntheticContentWindow(child, { closed: false });
   const queries: Array<{ name: string; data: unknown }> = [];
   Object.defineProperty(child, "sendQuery", {
     value: (name: string, data: unknown): Promise<unknown> => {
@@ -454,6 +470,50 @@ async function testChildActorCompareAndSetQueryRouting(): Promise<void> {
   );
 }
 
+function testChildActorSettingsSendSkipsUnavailableWindow(): void {
+  // Pending birpc replies can outlive their page. With no live content window
+  // the send must become a no-op instead of calling into a dead global.
+  // Observe sendToPage directly: a reply id with no pending request would
+  // leave the receive callback untouched even when the guard is absent, so
+  // responses.length cannot prove the availability guard ran.
+  const cases: Array<{ label: string; value: unknown }> = [
+    { label: "null", value: null },
+    { label: "undefined", value: undefined },
+    { label: "closed", value: { closed: true } },
+  ];
+  for (const { label, value } of cases) {
+    const child = Object.create(NRSettingsChild.prototype) as NRSettingsChild;
+    setSyntheticContentWindow(child, value);
+    child.NRSettingsRegisterReceiveCallback(() => {});
+    let deliveries = 0;
+    child.sendToPage = () => {
+      deliveries++;
+    };
+    child.NRSettingsSend(JSON.stringify({ t: "s", i: "gone", r: null }));
+    assertEquals(
+      deliveries,
+      0,
+      `a send is dropped when contentWindow is ${label}`,
+    );
+  }
+
+  // Live-window control: the same packet reaches sendToPage, proving the
+  // spy path works and the guard above is why the dead windows stay at zero.
+  const live = Object.create(NRSettingsChild.prototype) as NRSettingsChild;
+  setSyntheticContentWindow(live, { closed: false });
+  live.NRSettingsRegisterReceiveCallback(() => {});
+  let liveDeliveries = 0;
+  live.sendToPage = () => {
+    liveDeliveries++;
+  };
+  live.NRSettingsSend(JSON.stringify({ t: "s", i: "gone", r: null }));
+  assertEquals(
+    liveDeliveries,
+    1,
+    "a live content window receives the send",
+  );
+}
+
 async function testProductionDirectCatalogRoute(): Promise<void> {
   const service = getCatalogService();
   service.report(OWNER_ID, makeSnapshot());
@@ -503,6 +563,262 @@ function testSecondaryChromeDocumentRouting(): void {
   );
 }
 
+interface SettingsSandboxApi {
+  Sandbox(principal: string, options: Record<string, unknown>): object;
+  evalInSandbox(code: string, sandbox: object): unknown;
+  nukeSandbox(sandbox: object): void;
+}
+
+type PackagedSettingsChild = {
+  actorCreated(): void;
+  sendToPage: ((data: string) => void) | null;
+  NRSettingsSend(data: string): void;
+  NRSettingsRegisterReceiveCallback(callback: (data: string) => void): void;
+};
+
+type PackagedSettingsChildConstructor = new () => PackagedSettingsChild;
+
+function loadPackagedSettingsChild(): PackagedSettingsChildConstructor {
+  const module = ChromeUtils.importESModule(
+    "resource://noraneko/actors/NRSettingsChild.sys.mjs",
+  ) as { NRSettingsChild: PackagedSettingsChildConstructor };
+  return module.NRSettingsChild;
+}
+
+function openSettingsSandbox(name: string): {
+  sandbox: Record<string, unknown>;
+  eval(code: string): unknown;
+  nuke(): void;
+} {
+  const cu = Cu as unknown as SettingsSandboxApi;
+  const sandbox = cu.Sandbox("https://example.com", {
+    wantXrays: true,
+    sandboxName: `QA ${name}`,
+  }) as Record<string, unknown>;
+  cu.evalInSandbox(
+    `globalThis.location = { port: "", hostname: "example.com", href: "about:hub" };`,
+    sandbox,
+  );
+  return {
+    sandbox,
+    eval: (code: string) => cu.evalInSandbox(code, sandbox),
+    nuke: () => cu.nukeSandbox(sandbox),
+  };
+}
+
+function attachSettingsActor(
+  actor: object,
+  contentWindow: unknown,
+  sendQuery: (name: string, data?: unknown) => Promise<unknown>,
+): void {
+  Object.defineProperty(actor, "contentWindow", {
+    value: contentWindow,
+    configurable: true,
+  });
+  Object.defineProperty(actor, "document", {
+    value: { location: { port: "", href: "about:hub" } },
+    configurable: true,
+  });
+  Object.defineProperty(actor, "sendQuery", {
+    value: sendQuery,
+    configurable: true,
+    writable: true,
+  });
+}
+
+async function waitForSettingsReply(
+  evalInSandbox: (code: string) => unknown,
+  message: string,
+): Promise<string> {
+  for (let i = 0; i < 100; i++) {
+    const reply = String(evalInSandbox("globalThis.replies[0] ?? ''"));
+    if (reply !== "") return reply;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert(false, message);
+  return "";
+}
+
+function captureSettingsTeardownErrors(): {
+  messages: string[];
+  stop: () => void;
+} {
+  const messages: string[] = [];
+  const listener = {
+    observe(message: { errorMessage?: string; message?: string }) {
+      messages.push(message.errorMessage ?? message.message ?? String(message));
+    },
+  };
+  Services.console.registerListener(listener as unknown as nsIConsoleListener);
+  return {
+    messages,
+    stop: () =>
+      Services.console.unregisterListener(
+        listener as unknown as nsIConsoleListener,
+      ),
+  };
+}
+
+async function testPackagedSettingsChildLiveCatalogReply(): Promise<void> {
+  const Child = loadPackagedSettingsChild();
+  const actor = new Child();
+  const page = openSettingsSandbox("NRSettings live query");
+  const queries: string[] = [];
+  attachSettingsActor(actor, page.sandbox, (name) => {
+    queries.push(name);
+    return Promise.resolve(makeSnapshot());
+  });
+  try {
+    actor.actorCreated();
+    page.eval(`
+      globalThis.replies = [];
+      NRSettingsRegisterReceiveCallback((data) => {
+        globalThis.replies.push(data);
+      });
+      NRSettingsSend(JSON.stringify({
+        t: "q",
+        i: "catalog-live",
+        m: "getContextMenuCatalog",
+        a: [],
+      }));
+    `);
+    const rawReply = await waitForSettingsReply(
+      page.eval,
+      "live Settings query returns one reply",
+    );
+    const parsed = JSON.parse(rawReply) as {
+      t: string;
+      i: string;
+      r: ContextMenuCatalogSnapshot;
+    };
+    assertEquals(
+      queries.join(","),
+      "getContextMenuCatalog",
+      "parent route used",
+    );
+    assertEquals(parsed.i, "catalog-live", "response carries the request id");
+    assertEquals(
+      getSurfaceLabel(parsed.r),
+      "Settings catalog test",
+      "response carries the parent catalog value",
+    );
+    assertEquals(
+      String(page.eval("globalThis.replies.length")),
+      "1",
+      "the live page receives exactly one response",
+    );
+  } finally {
+    page.nuke();
+  }
+}
+
+async function testPackagedSettingsChildPendingReplyAfterClose(): Promise<
+  void
+> {
+  const Child = loadPackagedSettingsChild();
+  const actor = new Child();
+  const page = openSettingsSandbox("NRSettings pending query");
+  let resolveQuery: (value: unknown) => void = () => {};
+  let queryStarted = false;
+  attachSettingsActor(actor, page.sandbox, () => {
+    queryStarted = true;
+    return new Promise((resolve) => {
+      resolveQuery = resolve;
+    });
+  });
+  const captured = captureSettingsTeardownErrors();
+  try {
+    actor.actorCreated();
+    page.eval(`
+      globalThis.deliveryCount = 0;
+      NRSettingsRegisterReceiveCallback((_data) => {
+        globalThis.deliveryCount++;
+      });
+      NRSettingsSend(JSON.stringify({
+        t: "q",
+        i: "catalog-pending",
+        m: "getContextMenuCatalog",
+        a: [],
+      }));
+    `);
+    for (let i = 0; i < 100 && !queryStarted; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert(queryStarted, "the delayed Settings query reached the parent");
+
+    // The page navigates away or closes before the parent completes.
+    page.nuke();
+    resolveQuery(makeSnapshot());
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const teardown = captured.messages.filter((message) =>
+      message.includes("Refusing to execute function from global") ||
+      message.includes("NotSupportedError")
+    );
+    assertEquals(
+      teardown.length,
+      0,
+      `pending Settings reply must not log teardown errors: ${
+        teardown.join(" | ")
+      }`,
+    );
+  } finally {
+    captured.stop();
+  }
+
+  // Reopening Settings starts a fresh actor/page pair that receives exactly
+  // one response with the correct request id and value.
+  const reopened = new Child();
+  const reopenedPage = openSettingsSandbox("NRSettings reopened query");
+  attachSettingsActor(reopened, reopenedPage.sandbox, (name) => {
+    assertEquals(
+      name,
+      "getContextMenuCatalog",
+      "reopened page uses catalog route",
+    );
+    return Promise.resolve(makeSnapshot());
+  });
+  try {
+    reopened.actorCreated();
+    reopenedPage.eval(`
+      globalThis.replies = [];
+      NRSettingsRegisterReceiveCallback((data) => {
+        globalThis.replies.push(data);
+      });
+      NRSettingsSend(JSON.stringify({
+        t: "q",
+        i: "catalog-reopened",
+        m: "getContextMenuCatalog",
+        a: [],
+      }));
+    `);
+    const rawReply = await waitForSettingsReply(
+      reopenedPage.eval,
+      "reopened Settings page receives its response",
+    );
+    const parsed = JSON.parse(rawReply) as {
+      i: string;
+      r: ContextMenuCatalogSnapshot;
+    };
+    assertEquals(
+      parsed.i,
+      "catalog-reopened",
+      "reopened page receives its own request id",
+    );
+    assertEquals(
+      getSurfaceLabel(parsed.r),
+      "Settings catalog test",
+      "reopened page receives the catalog value",
+    );
+    assertEquals(
+      String(reopenedPage.eval("globalThis.replies.length")),
+      "1",
+      "reopened page receives exactly one response",
+    );
+  } finally {
+    reopenedPage.nuke();
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     { name: "parent actor catalog query", fn: testParentActorCatalogQuery },
@@ -534,6 +850,18 @@ export async function runAllTests(): Promise<void> {
     {
       name: "child actor compare-and-set query routing",
       fn: testChildActorCompareAndSetQueryRouting,
+    },
+    {
+      name: "child actor settings send skips unavailable window",
+      fn: testChildActorSettingsSendSkipsUnavailableWindow,
+    },
+    {
+      name: "packaged Settings child live catalog reply",
+      fn: testPackagedSettingsChildLiveCatalogReply,
+    },
+    {
+      name: "packaged Settings child pending reply after page close",
+      fn: testPackagedSettingsChildPendingReplyAfterClose,
     },
     {
       name: "production direct catalog route",
