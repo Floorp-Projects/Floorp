@@ -163,6 +163,47 @@ async function testPageChangeNotificationSubject(): Promise<void> {
   }
 }
 
+async function testNetErrorPageSkipsLookup(): Promise<void> {
+  // Regression: a failed http://127.0.0.1 navigation shows
+  // about:neterror as the document while currentURI still holds the
+  // (installable) target URL. The page check must bail out before any
+  // manifest/actor work instead of logging Page check failed.
+  let reads = 0;
+  let installedChecks = 0;
+  let updates = 0;
+  const browser = {
+    currentURI: makeURI("http://127.0.0.1:45277/signin"),
+    browsingContext: {
+      currentWindowGlobal: {
+        documentURI: makeURI(
+          "about:neterror?e=connectionFailure&u=http%3A//127.0.0.1%3A45277/signin",
+        ),
+      },
+    },
+  } as unknown as Browser;
+  const manager = managerForPageChange({
+    manifestProcesser: {
+      getManifestFromBrowser: () => {
+        reads++;
+        return Promise.resolve(null);
+      },
+    },
+    checkCurrentPageIsInstalled: () => {
+      installedChecks++;
+      return Promise.resolve(false);
+    },
+    updateUIElements: () => updates++,
+  });
+  await runPageChange.call(manager, browser);
+  assertEquals(reads, 0, "neterror page must not request a manifest");
+  assertEquals(
+    installedChecks,
+    0,
+    "neterror page must not check installed state",
+  );
+  assertEquals(updates, 0, "neterror page must not update UI");
+}
+
 async function testNonInstallablePageSkipsLookup(): Promise<void> {
   let reads = 0;
   let installedChecks = 0;
@@ -275,6 +316,10 @@ const tests: TestCase[] = [
   {
     name: "non-installable page skips all lookups",
     fn: testNonInstallablePageSkipsLookup,
+  },
+  {
+    name: "neterror page skips all lookups",
+    fn: testNetErrorPageSkipsLookup,
   },
   {
     name: "page change ignores a selected-tab switch during awaits",

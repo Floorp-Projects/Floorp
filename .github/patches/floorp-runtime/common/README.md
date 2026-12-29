@@ -182,3 +182,32 @@ an invalid nested-context setter that aborted registration and later cleanup.
 The extracted `moz-src` patch has a parity test; native embedded-chrome regressions
 cover both opening orders in `pictureInPictureActivity.test.ts`. This changes
 JavaScript only and requires no native rebuild.
+
+`shell-service-unavailable-contract.patch` resolves the
+`@mozilla.org/browser/shell-service;1` contract defensively in
+`ShellService.sys.mjs`. In builds where the contract is not registered (observed
+on Linux), XPCOMUtils' lazy service getter threw a TypeError on access instead
+of returning null, defeating every `if (this.shellService)` guard in the module
+and surfacing as uncaught startup errors during default-browser checks. Returning
+null when the contract is absent restores the behaviour the guards were written
+for. JavaScript only; no native rebuild required. The matching extracted patch
+is `tools/patches/moz-src-browser-components-shell-ShellService.sys.patch`, and
+`tools/src/runtime_compatibility.test.ts` checks parity.
+
+`default-browser-check-window-guard.patch` makes
+`DefaultBrowserCheck.prompt()` and `willCheckDefaultBrowser()` tolerate a null
+top window. `BrowserWindowTracker.getTopWindow()` returns null during early
+startup and shutdown (including short-lived SSB-only processes); the existing
+guard only covered a missing shell service, so the startup check crashed on
+`win.getShellService()`. JavaScript only; no native rebuild required. The
+matching extracted patch is
+`tools/patches/moz-src-browser-components-DefaultBrowserCheck.sys.patch`, with
+the same parity test.
+
+`aiwindow-main-window-guard.patch` makes `AIWindow.updateImmersiveView()` return
+early when the window has no `#main-window` root (secondary/taskbar windows and
+windows already closing). It previously dereferenced the null root in
+`toggleAttribute`, throwing on those window types. JavaScript only; no native
+rebuild required. The matching extracted patch is
+`tools/patches/moz-src-browser-components-aiwindow-ui-modules-AIWindow.sys.patch`,
+with the same parity test.

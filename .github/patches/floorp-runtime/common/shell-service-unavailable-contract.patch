@@ -1,0 +1,30 @@
+diff --git a/browser/components/shell/ShellService.sys.mjs b/browser/components/shell/ShellService.sys.mjs
+index dfd18678e..c6ab152ba 100644
+--- a/browser/components/shell/ShellService.sys.mjs
++++ b/browser/components/shell/ShellService.sys.mjs
+@@ -1466,13 +1466,24 @@ switch (AppConstants.platform) {
+ 
+ XPCOMUtils.defineLazyServiceGetters(ShellServiceInternal, {
+   defaultAgent: ["@mozilla.org/default-agent;1", Ci.nsIDefaultAgent],
+-  shellService: ["@mozilla.org/browser/shell-service;1", shellInterface],
+   macDockSupport: [
+     "@mozilla.org/widget/macdocksupport;1",
+     Ci.nsIMacDockSupport,
+   ],
+ });
+ 
++// The shell-service contract is not registered in every build (for
++// example Linux builds without the GNOME shell service compiled in).
++// XPCOMUtils' lazy service getter throws on an unregistered contract
++// instead of returning null, which defeated every
++// `if (this.shellService)` guard in this module and surfaced as
++// uncaught TypeErrors during startup default-browser checks. Resolve
++// it defensively so unavailable really means null here.
++ChromeUtils.defineLazyGetter(ShellServiceInternal, "shellService", () => {
++  const contract = "@mozilla.org/browser/shell-service;1";
++  return Cc[contract] ? Cc[contract].getService(shellInterface) : null;
++});
++
+ /**
+  * The external API exported by this module.
+  */

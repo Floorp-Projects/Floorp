@@ -1,0 +1,18 @@
+diff --git a/browser/components/aiwindow/ui/modules/AIWindow.sys.mjs b/browser/components/aiwindow/ui/modules/AIWindow.sys.mjs
+index b0491b3af..52db8515d 100644
+--- a/browser/components/aiwindow/ui/modules/AIWindow.sys.mjs
++++ b/browser/components/aiwindow/ui/modules/AIWindow.sys.mjs
+@@ -1006,6 +1006,13 @@ export const AIWindow = {
+   updateImmersiveView(currentURI, win) {
+     const root = win.document.getElementById("main-window");
+ 
++    // Secondary/taskbar windows and windows already closing may not
++    // have a #main-window root. Immersive-state toggling is
++    // meaningless without it; bail out instead of throwing on null.
++    if (!root) {
++      return;
++    }
++
+     if (!currentURI) {
+       return;
+     }

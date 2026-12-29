@@ -11,8 +11,20 @@ export async function runAllTests(): Promise<void> {
       name: "closing a tab during the Places lookup leaves no page icon",
       async fn() {
         // Reading the URI starts the asynchronous Places lookup. Simulate the
-        // two teardown states that can follow it before page actor lookup.
-        for (const browsingContext of [null, { currentWindowGlobal: null }]) {
+        // teardown states that can follow it before page actor lookup,
+        // plus a getActor that throws on protocol mismatch (error pages
+        // such as about:neterror), which must read as "no actor".
+        for (const browsingContext of [
+          null,
+          { currentWindowGlobal: null },
+          {
+            currentWindowGlobal: {
+              getActor: () => {
+                throw new Error("protocol mismatch");
+              },
+            },
+          },
+        ]) {
           const browser = {
             currentURI: Services.io.newURI(
               "https://icon-lifetime.invalid/" + Services.uuid.generateUUID(),

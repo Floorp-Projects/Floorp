@@ -1,0 +1,31 @@
+diff --git a/browser/components/DefaultBrowserCheck.sys.mjs b/browser/components/DefaultBrowserCheck.sys.mjs
+index 5a56dae78..0b921a28d 100644
+--- a/browser/components/DefaultBrowserCheck.sys.mjs
++++ b/browser/components/DefaultBrowserCheck.sys.mjs
+@@ -14,6 +14,12 @@ ChromeUtils.defineESModuleGetters(lazy, {
+ 
+ export var DefaultBrowserCheck = {
+   async prompt(win) {
++    // Callers pass BrowserWindowTracker.getTopWindow(), which is null
++    // when no browser window exists yet (early startup) or none is
++    // left (shutdown). There is nothing to prompt from in that case.
++    if (!win) {
++      return;
++    }
+     const shellService = win.getShellService();
+     const needPin =
+       (await shellService.doesAppNeedPin()) ||
+@@ -132,6 +138,13 @@ export var DefaultBrowserCheck = {
+     let win = lazy.BrowserWindowTracker.getTopWindow({
+       allowFromInactiveWorkspace: true,
+     });
++    // No top window during early startup/shutdown (e.g. a short-lived
++    // SSB-only process). The shell-service guard below only covers a
++    // missing service, not a missing window; dereferencing win here
++    // crashed the startup check.
++    if (!win) {
++      return false;
++    }
+     let shellService = win.getShellService();
+ 
+     // Perform default browser checking.

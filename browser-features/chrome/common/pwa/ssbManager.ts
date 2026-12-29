@@ -478,6 +478,14 @@ export class SiteSpecificBrowserManager {
       browser.currentURI,
     );
     if (!currentPageCanBeInstalled) return;
+    // On error pages currentURI still holds the *target* URL (it
+    // passes the installability check, e.g. a dead http://127.0.0.1
+    // OAuth callback), but the document is about:neterror: it has no
+    // manifest and no NRProgressiveWebApp actor. Checking it only
+    // produces Page-check-failed errors, so bail out here.
+    const documentURI = browser.browsingContext?.currentWindowGlobal
+      ?.documentURI;
+    if (documentURI?.spec?.startsWith("about:neterror")) return;
     const currentPageHasSsbManifest = await this.manifestProcesser
       .getManifestFromBrowser(browser, true);
     const currentPageIsInstalled = await this.checkCurrentPageIsInstalled(

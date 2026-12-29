@@ -41,8 +41,13 @@ export class ManifestProcesser {
       if (useWebManifest) {
         manifest = await ManifestObtainer.browserObtainManifest(browser);
       }
-    } catch {
-      throw new Error("Failed to obtain manifest from browser");
+    } catch (error) {
+      // Preserve the cause: the bare rethrow used to erase why the
+      // fetch failed (network error, dead local server, actor gone),
+      // which is the only useful part when diagnosing page checks.
+      throw new Error("Failed to obtain manifest from browser", {
+        cause: error,
+      });
     }
 
     // YouTube returns monoChrome icon at default. Floorp(Noraneko) will reject monoChrome icon.
@@ -77,22 +82,43 @@ export class ManifestProcesser {
             return icon;
           }
 
-          const actor = browser.browsingContext?.currentWindowGlobal?.getActor(
-            "NRProgressiveWebApp",
-          );
-          if (!actor) return null;
-          try {
-            icon.src = await actor.sendQuery("LoadIcon", icon.src);
-          } catch {
-            // If the actor fails, try to fetch the icon directly in the parent process
-            // This handles cases where the actor is destroyed (race condition)
+          // getActor throws (not null) on protocol mismatch -- error
+          // pages, about: pages, torn-down browsers. Treat that like
+          // a missing actor and fall through to the direct fetch,
+          // which is also the existing actor-destroyed fallback.
+          const actor = (() => {
+            try {
+              return browser.browsingContext?.currentWindowGlobal?.getActor(
+                "NRProgressiveWebApp",
+              );
+            } catch {
+              return null;
+            }
+          })();
+          if (actor) {
+            try {
+              icon.src = await actor.sendQuery("LoadIcon", icon.src);
+            } catch {
+              // If the actor fails, try to fetch the icon directly in the parent process
+              // This handles cases where the actor is destroyed (race condition)
+              try {
+                icon.src = await this.fetchIconAsDataURI(icon.src);
+              } catch {
+                // Bad icon, drop it from the list.
+                return null;
+              }
+            }
+          } else {
             try {
               icon.src = await this.fetchIconAsDataURI(icon.src);
             } catch {
-              // Bad icon, drop it from the list.
               return null;
             }
           }
+
+          // LoadIcon/fetch can resolve to an empty src; keeping it
+          // poisons best-icon selection and downstream URL parsing.
+          if (!icon.src) return null;
 
           return icon;
         }),
@@ -102,7 +128,11 @@ export class ManifestProcesser {
     // If the site provided no icons then try to use the normal page icons.
     if (!manifest.icons.length) {
       const icon = await this.iconProcesser.getIconForBrowser(browser);
-      manifest.icons.push({ src: icon });
+      // An empty result means "no icon found"; pushing {src: ""} made
+      // it look like a real icon to best-icon selection below.
+      if (icon) {
+        manifest.icons.push({ src: icon });
+      }
     }
 
     if (!manifest.name) {
@@ -165,7 +195,9 @@ export class ManifestProcesser {
       }
     }
 
-    manifest.icon = bestIcon.src;
+    // Every icon may have been filtered out above; dereferencing
+    // bestIcon then crashed the whole manifest build.
+    manifest.icon = bestIcon?.src ?? "";
     return manifest;
   }
 

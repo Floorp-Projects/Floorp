@@ -151,9 +151,21 @@ export class IconProcesser {
   }
 
   private async getIconDirectlyFromPage(browser: Browser): Promise<string> {
-    const actor = browser.browsingContext?.currentWindowGlobal?.getActor(
-      "NRProgressiveWebApp",
-    );
+    // getActor throws NotSupportedError instead of returning null when
+    // the window global's protocol does not match the actor (error
+    // pages such as about:neterror, other about: pages, torn-down
+    // browsers). Those pages have no page icons to collect, so treat
+    // a throw exactly like a missing actor instead of propagating it
+    // into the SSB page check.
+    const actor = (() => {
+      try {
+        return browser.browsingContext?.currentWindowGlobal?.getActor(
+          "NRProgressiveWebApp",
+        );
+      } catch {
+        return null;
+      }
+    })();
     if (!actor) {
       return "";
     }

@@ -108,6 +108,47 @@ Deno.test("Workspace Sync engine registration matches in production and local bu
   );
 });
 
+Deno.test("Startup null-guard patches match in production and local builds", async () => {
+  // These three patches fix console errors that fired on every launch
+  // (see Floorp#3317): the shell-service lazy getter throwing when the
+  // contract is unregistered in the build, DefaultBrowserCheck
+  // dereferencing a null top window, and AIWindow toggling attributes
+  // on a missing #main-window root. Production builds apply the
+  // common patches to the Runtime source; local extracted builds use
+  // the moz-src tools patches. Keep the changes identical.
+  const mappings = [
+    [
+      "shell-service-unavailable-contract.patch",
+      "moz-src-browser-components-shell-ShellService.sys.patch",
+      "browser/components/shell/ShellService.sys.mjs",
+    ],
+    [
+      "default-browser-check-window-guard.patch",
+      "moz-src-browser-components-DefaultBrowserCheck.sys.patch",
+      "browser/components/DefaultBrowserCheck.sys.mjs",
+    ],
+    [
+      "aiwindow-main-window-guard.patch",
+      "moz-src-browser-components-aiwindow-ui-modules-AIWindow.sys.patch",
+      "browser/components/aiwindow/ui/modules/AIWindow.sys.mjs",
+    ],
+  ] as const;
+  for (const [commonName, toolsName, sourcePath] of mappings) {
+    const source = await Deno.readTextFile(
+      `.github/patches/floorp-runtime/common/${commonName}`,
+    );
+    const packed = await Deno.readTextFile(`tools/patches/${toolsName}`);
+    assertEquals(
+      packed.replaceAll("\r\n", "\n"),
+      source.replaceAll("\r\n", "\n").replaceAll(
+        sourcePath,
+        `moz-src/${sourcePath}`,
+      ),
+      toolsName,
+    );
+  }
+});
+
 Deno.test("Crashed tab session history patch matches in production and local builds", async () => {
   const source = await Deno.readTextFile(
     ".github/patches/floorp-runtime/common/crashed-tab-session-history.patch",

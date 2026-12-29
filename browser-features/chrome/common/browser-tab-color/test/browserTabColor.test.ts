@@ -297,7 +297,7 @@ async function testInitDoesNotThrow(): Promise<void> {
 // getTextColor is a private function in index.ts that uses chroma-js:
 //   if (chroma.valid(backgroundColor)) {
 //     return chroma(backgroundColor).luminance() >= 0.5 ? "black" : "white";
-//   } else { throw Error(...); }
+//   } else { return null; }
 // We replicate the logic here to verify correctness.
 
 async function testGetTextColorLightColorsReturnBlack(): Promise<void> {
@@ -394,6 +394,48 @@ async function testBrowserTabColorChangeTabColorWhenDisabled(): Promise<void> {
     threw = true;
   }
   assertEquals(threw, false, "changeTabColor should not throw when disabled");
+}
+
+async function testChangeTabColorWithUnobtainableManifestDoesNotThrow(): Promise<void> {
+  setupGlobals();
+  // A selectedBrowser the real ManifestObtainer cannot handle makes
+  // getManifest() reject. Regression test: that rejection and invalid
+  // theme_color values used to surface as unhandled JS errors on tab
+  // changes; now they must degrade to "no tint" without throwing or
+  // leaving a style element behind.
+  (globalThis as Record<string, unknown>).gBrowser = {
+    addTabsProgressListener() {},
+    removeTabsProgressListener() {},
+    tabContainer: {
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    selectedBrowser: {},
+  };
+  const mod = await import("../index.ts");
+  const instance = new mod.default();
+  instance.init();
+  mod.manager?.setEnableTabColor(true);
+  document?.getElementById("floorp-toolbar-bgcolor")?.remove();
+
+  let threw = false;
+  try {
+    instance.changeTabColor();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  } catch {
+    threw = true;
+  }
+  assertEquals(
+    threw,
+    false,
+    "changeTabColor should not throw or reject when the manifest cannot be obtained",
+  );
+  assertEquals(
+    document?.getElementById("floorp-toolbar-bgcolor"),
+    null,
+    "no tab-color style should be injected without a valid manifest",
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -604,6 +646,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "BrowserTabColor.changeTabColor when disabled",
       fn: testBrowserTabColorChangeTabColorWhenDisabled,
+    },
+    {
+      name: "changeTabColor with unobtainable manifest does not throw",
+      fn: testChangeTabColorWithUnobtainableManifestDoesNotThrow,
     },
 
     // Manager integration
