@@ -527,6 +527,11 @@ const tests: TestCase[] = [
           ): Promise<Manifest> {
             return Promise.resolve(createdManifest);
           },
+          dataManager: {
+            async getCurrentSsbData() {
+              return {};
+            },
+          },
           install(manifest: Manifest): Promise<void> {
             installedManifests.push(manifest);
             return Promise.resolve();
@@ -595,6 +600,11 @@ const tests: TestCase[] = [
         },
         createFromBrowser(): Promise<Manifest> {
           return Promise.resolve(createdManifest);
+        },
+        dataManager: {
+          async getCurrentSsbData() {
+            return {};
+          },
         },
         install(manifest: Manifest): Promise<void> {
           installedManifests.push(manifest);
@@ -979,7 +989,258 @@ const tests: TestCase[] = [
       assertEquals(moved, false, "moveSsbKey must not run on collision");
     },
   },
+  {
+    name: "install-time exact match reuses existing app after fallback then valid manifest",
+    async fn() {
+      const currentPageUrl = "https://example.com/login";
+      const startUrl = "https://example.com/dashboard";
+      const browser = makeBrowser(currentPageUrl);
+      const existingManifest: Manifest = {
+        ...makeManifest(startUrl, 3),
+        scope: "https://example.com/",
+      };
+      const existingKey = DataManager.buildKey(startUrl, 3);
+      const ssbData = { [existingKey]: existingManifest };
+      const existingBefore = JSON.stringify(existingManifest);
+      const harness = createExactMatchHarness({
+        browser,
+        validStartUrl: startUrl,
+        effectiveUserContextId: 3,
+        initialData: ssbData,
+      });
+
+      await installOrRunWithManagerLike(harness.managerLike, browser, true, 3);
+
+      assertEquals(
+        harness.useWebManifestCalls.length,
+        2,
+        "exact reuse must read before and create",
+      );
+      assertEquals(harness.useWebManifestCalls[0], true, "precheck must use web manifest");
+      assertEquals(harness.useWebManifestCalls[1], true, "asPwa must use web manifest");
+      assertEquals(harness.installCalls.length, 0, "exact key must not reinstall");
+      assertEquals(harness.scheduledLaunches.length, 0, "exact key must not delay launch");
+      assertEquals(harness.launchCalls.length, 1, "exact key must immediate-launch once");
+      assertEquals(harness.launchCalls[0].url, startUrl, "launch must use matched start URL");
+      assertEquals(harness.launchCalls[0].userContextId, 3, "launch must use matched container");
+      assert(
+        ssbData[existingKey] === existingManifest,
+        "stored object identity must remain",
+      );
+      assertEquals(
+        JSON.stringify(existingManifest),
+        existingBefore,
+        "stored value must not mutate",
+      );
+    },
+  },
+  {
+    name: "install-time exact match does not reuse another container",
+    async fn() {
+      const currentPageUrl = "https://example.com/login";
+      const startUrl = "https://example.com/dashboard";
+      const browser = makeBrowser(currentPageUrl);
+      const otherContainerManifest: Manifest = {
+        ...makeManifest(startUrl, 4),
+        scope: "https://example.com/",
+      };
+      const otherContainerKey = DataManager.buildKey(startUrl, 4);
+      const ssbData = { [otherContainerKey]: otherContainerManifest };
+      const otherBefore = JSON.stringify(otherContainerManifest);
+      const harness = createExactMatchHarness({
+        browser,
+        validStartUrl: startUrl,
+        effectiveUserContextId: 3,
+        initialData: ssbData,
+      });
+
+      await installOrRunWithManagerLike(harness.managerLike, browser, true, 3);
+
+      assertEquals(harness.installCalls.length, 1, "other container must not match");
+      assertEquals(harness.installCalls[0].start_url, startUrl, "install must use final start URL");
+      assertEquals(harness.installCalls[0].userContextId, 3, "install must use effective container");
+      assertEquals(harness.scheduledLaunches.length, 1, "new install must schedule once");
+      assertEquals(harness.scheduledLaunches[0].url, startUrl, "scheduled launch must use start URL");
+      assertEquals(harness.scheduledLaunches[0].userContextId, 3, "scheduled launch must use container");
+      assertEquals(harness.launchCalls.length, 0, "new install must not immediate-launch");
+      assert(
+        ssbData[otherContainerKey] === otherContainerManifest,
+        "other container object must remain",
+      );
+      assertEquals(
+        JSON.stringify(otherContainerManifest),
+        otherBefore,
+        "other container value must not mutate",
+      );
+    },
+  },
+  {
+    name: "navigation during install-time exact match aborts install and launch",
+    async fn() {
+      const currentPageUrl = "https://example.com/login";
+      const startUrl = "https://example.com/dashboard";
+      const browser = makeBrowser(currentPageUrl);
+      const existingManifest: Manifest = {
+        ...makeManifest(startUrl, 3),
+        scope: "https://example.com/",
+      };
+      const existingKey = DataManager.buildKey(startUrl, 3);
+      const ssbData = { [existingKey]: existingManifest };
+      const secondReadStarted = createDeferred<true>();
+      const pendingSecondRead = createDeferred<Record<string, Manifest>>();
+      let storeReads = 0;
+      const dataManager = {
+        getCurrentSsbData(): Promise<Record<string, Manifest>> {
+          storeReads += 1;
+          if (storeReads === 2) {
+            secondReadStarted.resolve(true);
+            return pendingSecondRead.promise;
+          }
+          return Promise.resolve(ssbData);
+        },
+      };
+      const harness = createExactMatchHarness({
+        browser,
+        validStartUrl: startUrl,
+        effectiveUserContextId: 3,
+        initialData: ssbData,
+        dataManager,
+      });
+
+      const operation = installOrRunWithManagerLike(
+        harness.managerLike,
+        browser,
+        true,
+        3,
+      );
+      await secondReadStarted.promise;
+      browser.currentURI = makeURI("https://changed.example/");
+      pendingSecondRead.resolve(ssbData);
+      await operation;
+
+      assertEquals(harness.installCalls.length, 0, "navigation must abort install");
+      assertEquals(harness.scheduledLaunches.length, 0, "navigation must not delay launch");
+      assertEquals(harness.launchCalls.length, 0, "navigation must not launch");
+    },
+  },
+  {
+    name: "install-time exact match preserves normal and asPwa=false new installs",
+    async fn() {
+      for (const asPwa of [true, false]) {
+        const currentPageUrl = "https://example.com/login";
+        const startUrl = "https://example.com/dashboard";
+        const browser = makeBrowser(currentPageUrl);
+        const harness = createExactMatchHarness({
+          browser,
+          validStartUrl: startUrl,
+          effectiveUserContextId: 0,
+          firstReadFallback: false,
+        });
+
+        await installOrRunWithManagerLike(
+          harness.managerLike,
+          browser,
+          asPwa,
+          0,
+        );
+
+        const expectedStartUrl = asPwa ? startUrl : currentPageUrl;
+        assertEquals(
+          harness.useWebManifestCalls.length,
+          2,
+          "new install must read before and create",
+        );
+        assertEquals(harness.useWebManifestCalls[0], true, "precheck must use web manifest");
+        assertEquals(harness.useWebManifestCalls[1], asPwa, "creation must receive asPwa");
+        assertEquals(harness.installCalls.length, 1, "new page must install once");
+        assertEquals(harness.installCalls[0].start_url, expectedStartUrl, "install must use expected URL");
+        assertEquals(harness.installCalls[0].userContextId, 0, "install must use effective container");
+        assertEquals(harness.scheduledLaunches.length, 1, "new install must schedule once");
+        assertEquals(harness.scheduledLaunches[0].url, expectedStartUrl, "scheduled launch must use installed URL");
+        assertEquals(harness.scheduledLaunches[0].userContextId, 0, "scheduled launch must use container");
+        assertEquals(harness.launchCalls.length, 0, "new install must not immediate-launch");
+      }
+    },
+  },
 ];
+
+type ExactMatchHarnessOptions = {
+  browser: Browser;
+  validStartUrl: string;
+  effectiveUserContextId: number;
+  initialData?: Record<string, Manifest>;
+  firstReadFallback?: boolean;
+  validScope?: string;
+  dataManager?: {
+    getCurrentSsbData(): Promise<Record<string, Manifest>>;
+  };
+};
+
+function createExactMatchHarness(options: ExactMatchHarnessOptions) {
+  const useWebManifestCalls: boolean[] = [];
+  const installCalls: Manifest[] = [];
+  const scheduledLaunches: Array<{
+    url: string;
+    userContextId: number;
+  }> = [];
+  const launchCalls: Array<{
+    url: string;
+    userContextId?: number;
+  }> = [];
+  const store = options.initialData ?? {};
+  let manifestReads = 0;
+
+  const managerLike = {
+    manifestProcesser: {
+      invalidateWebManifestCache(): void {},
+      async getManifestFromBrowser(
+        _browser: Browser,
+        useWebManifest: boolean,
+      ): Promise<Manifest> {
+        useWebManifestCalls.push(useWebManifest);
+        manifestReads += 1;
+        if (!useWebManifest) {
+          return makeManifest(options.browser.currentURI.spec);
+        }
+        if ((options.firstReadFallback ?? true) && manifestReads === 1) {
+          return makeManifest(options.browser.currentURI.spec);
+        }
+        return {
+          ...makeManifest(options.validStartUrl),
+          scope: options.validScope ?? "https://example.com/",
+        };
+      },
+    },
+    dataManager: options.dataManager ?? {
+      async getCurrentSsbData(): Promise<Record<string, Manifest>> {
+        return store;
+      },
+    },
+    getEffectiveUserContextId(): number {
+      return options.effectiveUserContextId;
+    },
+    async install(manifest: Manifest): Promise<void> {
+      installCalls.push(manifest);
+    },
+    scheduleRunSsbByUrl(url: string, userContextId: number): void {
+      scheduledLaunches.push({ url, userContextId });
+    },
+    async runSsbByUrl(
+      url: string,
+      userContextId?: number,
+    ): Promise<void> {
+      launchCalls.push({ url, userContextId });
+    },
+  };
+
+  return {
+    managerLike,
+    useWebManifestCalls,
+    installCalls,
+    scheduledLaunches,
+    launchCalls,
+  };
+}
 
 /**
  * Entry point invoked by the colocated test runner

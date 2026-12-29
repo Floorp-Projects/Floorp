@@ -266,6 +266,22 @@ export class SiteSpecificBrowserManager {
 
       manifest.userContextId = effectiveUserContextId;
 
+      const existingSsb = await this.getIdByUrl(
+        manifest.start_url,
+        effectiveUserContextId,
+      );
+
+      if (!browserStillShowsUrl(browser, currentPageUrl)) {
+        return null;
+      }
+
+      if (existingSsb) {
+        return {
+          url: manifest.start_url,
+          userContextId: effectiveUserContextId,
+        };
+      }
+
       await this.install(manifest);
 
       if (browserStillShowsUrl(browser, currentPageUrl)) {
