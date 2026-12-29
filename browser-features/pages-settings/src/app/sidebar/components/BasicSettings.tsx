@@ -123,6 +123,25 @@ export function BasicSettings() {
                 onChange={(e) => setValue("autoUnload", e.target.checked)}
               />
             </div>
+            <div className={styles.row}>
+              <div className="space-y-1">
+                <label
+                  htmlFor="prefer-over-firefox-sidebar"
+                  className="text-sm font-medium"
+                >
+                  {t("panelSidebar.preferOverFirefoxSidebar")}
+                </label>
+                <p className="text-sm text-base-content/70">
+                  {t("panelSidebar.preferOverFirefoxSidebarDescription")}
+                </p>
+              </div>
+              <Switch
+                id="prefer-over-firefox-sidebar"
+                checked={!!watchAll.preferOverFirefoxSidebar}
+                onChange={(e) =>
+                  setValue("preferOverFirefoxSidebar", e.target.checked)}
+              />
+            </div>
 
             <div className="space-y-2">
               <label className="block text-sm font-medium leading-none">

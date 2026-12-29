@@ -151,6 +151,10 @@ export const zPanelSidebarFormData = t.type({
   displayed: t.boolean,
   webExtensionRunningEnabled: t.boolean,
   globalWidth: t.number,
+  preferOverFirefoxSidebar: t.boolean,
+  showAddonsManagerShortcut: t.boolean,
+  showPasswordsShortcut: t.boolean,
+  showFirefoxSettingsShortcut: t.boolean,
 });
 
 export type PanelSidebarFormData = t.TypeOf<typeof zPanelSidebarFormData>;

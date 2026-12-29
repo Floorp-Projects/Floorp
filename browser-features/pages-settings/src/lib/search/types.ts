@@ -13,6 +13,7 @@ export interface SectionDefinition {
   icon?: LucideIcon;
   priority: number;
   textKey: string;
+  excludedTextKeys?: readonly string[];
 }
 export interface SettingsSearchDocument {
   id: string;

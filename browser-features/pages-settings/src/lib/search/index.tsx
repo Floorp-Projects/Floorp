@@ -76,6 +76,10 @@ const SECTION_DEFINITIONS: SectionDefinition[] = [
     icon: Briefcase,
     priority: 80,
     textKey: "workspaces",
+    excludedTextKeys: [
+      "workspaces.manageOnBms",
+      "workspaces.manageOnBmsDescription",
+    ],
   },
   {
     id: "backup",
@@ -182,7 +186,12 @@ function sanitizeWhitespace(value: string): string {
 
 // Search indexes translated labels and descriptions without mounting feature UI.
 // This keeps search independent of providers, IPC and route chunk loading.
-function translatedSectionText(key: string, instance: I18nInstance): string {
+function translatedSectionText(
+  key: string,
+  instance: I18nInstance,
+  excludedTextKeys: readonly string[] = [],
+): string {
+  const excluded = new Set(excludedTextKeys);
   const keys = new Set<string>();
   const collect = (value: unknown, path: string): void => {
     if (typeof value === "string") {
@@ -205,7 +214,9 @@ function translatedSectionText(key: string, instance: I18nInstance): string {
   // Plural keys ("{{count}} tabs") only make sense with a count; indexing the
   // raw placeholder would add noise, so drop them from the search text.
   return sanitizeWhitespace(
-    [...keys].map((path) => String(instance.t(path)))
+    [...keys].filter((path) => !excluded.has(path)).map((path) =>
+      String(instance.t(path))
+    )
       .filter((text) => !text.includes("{{count}}"))
       .join(" "),
   );
@@ -245,6 +256,7 @@ export function buildSearchDocuments(
     const renderedText = translatedSectionText(
       definition.textKey,
       i18nInstance,
+      definition.excludedTextKeys,
     );
     const textContent = renderedText ||
       sanitizeWhitespace(`${description} ${title}`);

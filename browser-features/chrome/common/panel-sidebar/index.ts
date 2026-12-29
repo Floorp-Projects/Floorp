@@ -13,6 +13,7 @@ import { PanelSidebarFloating } from "./components/floating";
 import { PanelSidebarHover } from "./components/overlay-hover";
 import { WebPanelPopupNotifications } from "./utils/web-panel-popup-notifications";
 import { selectedPanelId } from "./data/data";
+import { NativeSidebarRedirect } from "./native-sidebar-redirect.ts";
 import { noraComponent, NoraComponentBase } from "#features-chrome/utils/base";
 import { createEffect, onCleanup } from "solid-js";
 import { observeWebPanelRequests } from "./utils/webRequest.ts";
@@ -42,5 +43,9 @@ export default class PanelSidebar extends NoraComponentBase {
     PanelSidebarAddModal.getInstance();
     PanelSidebarFloating.getInstance();
     new PanelSidebarHover(ctx);
+
+    const nativeSidebarRedirect = new NativeSidebarRedirect(ctx);
+    nativeSidebarRedirect.install();
+    onCleanup(() => nativeSidebarRedirect.destroy());
   }
 }

@@ -123,6 +123,27 @@ export const SETTING_FIELDS: SettingFieldDefinition[] = [
     "titleKey": "panelSidebar.autoUnloadOnClose",
   },
   {
+    "id": "prefer-over-firefox-sidebar",
+    "route": "/features/sidebar",
+    "titleKey": "panelSidebar.preferOverFirefoxSidebar",
+    "descriptionKey": "panelSidebar.preferOverFirefoxSidebarDescription",
+  },
+  {
+    "id": "show-addons-manager-shortcut",
+    "route": "/features/sidebar",
+    "titleKey": "panelSidebar.showAddonsManagerShortcut",
+  },
+  {
+    "id": "show-passwords-shortcut",
+    "route": "/features/sidebar",
+    "titleKey": "panelSidebar.showPasswordsShortcut",
+  },
+  {
+    "id": "show-firefox-settings-shortcut",
+    "route": "/features/sidebar",
+    "titleKey": "panelSidebar.showFirefoxSettingsShortcut",
+  },
+  {
     "id": "panel-overlay",
     "route": "/features/sidebar",
     "titleKey": "panelSidebar.overlay",
@@ -208,10 +229,9 @@ export const SETTING_FIELDS: SettingFieldDefinition[] = [
     "titleKey": "workspaces.exitOnLastTabClose",
   },
   {
-    "id": "manage-bms",
-    "route": "/features/workspaces",
-    "titleKey": "workspaces.manageOnBms",
-    "descriptionKey": "workspaces.manageOnBmsDescription",
+    "id": "show-workspaces-sidebar",
+    "route": "/features/sidebar",
+    "titleKey": "panelSidebar.showWorkspaces",
   },
   {
     "id": "backup-enabled",

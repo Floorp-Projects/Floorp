@@ -12,6 +12,7 @@ import {
   executeCases,
   faults,
   input,
+  json,
   pause,
   prefs,
   runFixture,
@@ -20,6 +21,7 @@ import {
   writes,
 } from "../../../../libs/ui/test/page-fixture.ts";
 import i18n from "../../src/lib/i18n/i18n.ts";
+import { saveWorkspaceSettings } from "../../src/app/workspaces/dataManager.ts";
 
 const DESIGN = "floorp.design.configs";
 const WORKSPACES = "floorp.workspaces.v4.config";
@@ -523,9 +525,33 @@ export async function runPageTests() {
         WORKSPACES,
         "exitOnLastTabClose",
       ],
-      ["workspaces", "manage-bms", WORKSPACES, "manageOnBms"],
+      ["sidebar", "show-workspaces-sidebar", WORKSPACES, "manageOnBms"],
       ["sidebar", "enable-panel", "floorp.panelSidebar.enabled", ""],
       ["sidebar", "auto-unload", PANEL, "autoUnload"],
+      [
+        "sidebar",
+        "show-addons-manager-shortcut",
+        PANEL,
+        "showAddonsManagerShortcut",
+      ],
+      [
+        "sidebar",
+        "show-passwords-shortcut",
+        PANEL,
+        "showPasswordsShortcut",
+      ],
+      [
+        "sidebar",
+        "show-firefox-settings-shortcut",
+        PANEL,
+        "showFirefoxSettingsShortcut",
+      ],
+      [
+        "sidebar",
+        "prefer-over-firefox-sidebar",
+        PANEL,
+        "preferOverFirefoxSidebar",
+      ],
       ["webapps", "enable-pwa", "floorp.browser.ssb.enabled", ""],
       ["webapps", "show-toolbar", PWA, "showToolbar"],
       ["performance", "idle-memory-reclaim-enabled", MEMORY, "enabled"],
@@ -546,6 +572,185 @@ export async function runPageTests() {
       },
     });
   }
+  tests.push({
+    name: "Panel sidebar shortcut and redirect preferences coexist",
+    fn: async () => {
+      await route("features/sidebar", "#prefer-over-firefox-sidebar");
+      const preferTarget = !element<HTMLInputElement>(
+        "#prefer-over-firefox-sidebar",
+      ).checked;
+      await toggle(
+        "#prefer-over-firefox-sidebar",
+        PANEL,
+        "preferOverFirefoxSidebar",
+      );
+      const shortcutTarget = !element<HTMLInputElement>(
+        "#show-addons-manager-shortcut",
+      ).checked;
+      await toggle(
+        "#show-addons-manager-shortcut",
+        PANEL,
+        "showAddonsManagerShortcut",
+      );
+      await route("features/sidebar", "#prefer-over-firefox-sidebar");
+      assertEquals(
+        element<HTMLInputElement>("#prefer-over-firefox-sidebar").checked,
+        preferTarget,
+        "Redirect preference survives shortcut save and reload",
+      );
+      assertEquals(
+        element<HTMLInputElement>("#show-addons-manager-shortcut").checked,
+        shortcutTarget,
+        "Shortcut preference survives redirect save and reload",
+      );
+      assertEquals(
+        valueAt(PANEL, "preferOverFirefoxSidebar"),
+        preferTarget,
+        "Redirect preference is stored beside shortcut preferences",
+      );
+      assertEquals(
+        valueAt(PANEL, "showAddonsManagerShortcut"),
+        shortcutTarget,
+        "Shortcut preference is stored beside redirect preference",
+      );
+      assertEquals(
+        valueAt(PANEL, "futureKey"),
+        "keep",
+        "Unexposed panel settings survive cross-key saves",
+      );
+    },
+  });
+  tests.push({
+    name: "Workspace sidebar visibility preserves workspace settings",
+    fn: async () => {
+      await route("features/sidebar", "#show-workspaces-sidebar");
+      const before = json(WORKSPACES);
+      const beforeEnabled = prefs.get("floorp.workspaces.enabled");
+      await toggle(
+        "#show-workspaces-sidebar",
+        WORKSPACES,
+        "manageOnBms",
+      );
+      const after = json(WORKSPACES);
+      assertEquals(
+        after.showWorkspaceNameOnToolbar,
+        before.showWorkspaceNameOnToolbar,
+        "Workspace toolbar setting is preserved",
+      );
+      assertEquals(
+        after.closePopupAfterClick,
+        before.closePopupAfterClick,
+        "Workspace popup setting is preserved",
+      );
+      assertEquals(
+        after.exitOnLastTabClose,
+        before.exitOnLastTabClose,
+        "Workspace exit setting is preserved",
+      );
+      assertEquals(
+        after.futureKey,
+        "keep",
+        "Workspace hidden data is preserved",
+      );
+      assertEquals(
+        prefs.get("floorp.workspaces.enabled"),
+        beforeEnabled,
+        "Workspace feature enabled state is not changed",
+      );
+    },
+  });
+  tests.push({
+    name: "Workspace sidebar visibility save failure rolls back",
+    fn: async () => {
+      await route("features/sidebar", "#show-workspaces-sidebar");
+      const before = element<HTMLInputElement>(
+        "#show-workspaces-sidebar",
+      ).checked;
+      const storedBefore = valueAt(WORKSPACES, "manageOnBms");
+      faults.write = WORKSPACES;
+      try {
+        await click("#show-workspaces-sidebar");
+        await until(
+          () =>
+            element<HTMLInputElement>("#show-workspaces-sidebar").checked ===
+              before,
+          "Workspace visibility did not roll back after save failure",
+        );
+        await until(
+          () => document.querySelector('[role="alert"]'),
+          "Workspace visibility save failure was not surfaced",
+        );
+        assertEquals(
+          valueAt(WORKSPACES, "manageOnBms"),
+          storedBefore,
+          "Failed workspace visibility save changed the stored config",
+        );
+      } finally {
+        faults.write = "";
+      }
+      await click("#show-workspaces-sidebar");
+      await until(
+        () => valueAt(WORKSPACES, "manageOnBms") !== storedBefore,
+        "Workspace visibility did not save after recovery",
+      );
+    },
+  });
+  tests.push({
+    name: "Workspace visibility refresh failure disables control",
+    fn: async () => {
+      await route("features/sidebar", "#show-workspaces-sidebar");
+      await until(
+        () => !element<HTMLInputElement>("#show-workspaces-sidebar").disabled,
+        "Workspace visibility control did not become ready",
+      );
+      faults.read = WORKSPACES;
+      try {
+        globalThis.dispatchEvent(new Event("focus"));
+        await until(
+          () => element<HTMLInputElement>("#show-workspaces-sidebar").disabled,
+          "Workspace visibility control stayed enabled after refresh failure",
+        );
+        await until(
+          () =>
+            [...document.querySelectorAll('[role="alert"]')].some((item) =>
+              item.textContent?.includes("Could not load settings")
+            ),
+          "Workspace visibility refresh failure was not surfaced",
+        );
+      } finally {
+        faults.read = "";
+      }
+      globalThis.dispatchEvent(new Event("focus"));
+      await until(
+        () => !element<HTMLInputElement>("#show-workspaces-sidebar").disabled,
+        "Workspace visibility control did not recover after refresh",
+      );
+    },
+  });
+  tests.push({
+    name: "Workspace settings save preserves moved sidebar visibility",
+    fn: async () => {
+      const before = json(WORKSPACES);
+      await saveWorkspaceSettings({
+        enabled: prefs.get("floorp.workspaces.enabled") === true,
+        manageOnBms: !before.manageOnBms,
+        showWorkspaceNameOnToolbar: before.showWorkspaceNameOnToolbar === true,
+        closePopupAfterClick: !before.closePopupAfterClick,
+        exitOnLastTabClose: before.exitOnLastTabClose === true,
+      });
+      const after = json(WORKSPACES);
+      assertEquals(
+        after.manageOnBms,
+        before.manageOnBms,
+        "Workspace settings do not overwrite sidebar visibility",
+      );
+      assertEquals(
+        after.closePopupAfterClick,
+        !before.closePopupAfterClick,
+        "Workspace-owned setting still saves",
+      );
+    },
+  });
   tests.push({
     name: "Panel width and side save and reload",
     fn: async () => {
@@ -1160,6 +1365,39 @@ export async function runPageTests() {
       await until(
         () => valueAt(WORKSPACES, "showWorkspaceNameOnToolbar") === !before,
         "Retry did not save",
+      );
+    },
+  });
+  tests.push({
+    name: "Workspace guidance opens sidebar settings in app",
+    fn: async () => {
+      await route("features/workspaces", "#show-name");
+      const link = [
+        ...document.querySelectorAll<HTMLAnchorElement>("a"),
+      ].find((item) =>
+        item.getAttribute("href") ===
+          "#/features/sidebar?setting=show-workspaces-sidebar"
+      );
+      assert(
+        link,
+        "Workspace guidance keeps a hash href for new-tab navigation",
+      );
+      const modifiedClick = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        ctrlKey: true,
+        button: 0,
+      });
+      link.dispatchEvent(modifiedClick);
+      assertEquals(
+        modifiedClick.defaultPrevented,
+        false,
+        "Modified click keeps browser new-tab behavior",
+      );
+      link.click();
+      await until(
+        () => document.querySelector("#show-workspaces-sidebar"),
+        "Workspace guidance did not open sidebar settings",
       );
     },
   });
