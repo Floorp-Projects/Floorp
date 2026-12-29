@@ -39,6 +39,7 @@ type TestModal = {
 };
 
 const noContainerSentinel = "NO_CONTAINER_SENTINEL";
+const pendingContainerLabelKey = "workspaces.containers.status-pending";
 
 function workspace(userContextId: number): TWorkspace {
   return {
@@ -118,9 +119,46 @@ function testPendingZeroIsNotPresentedAsConfirmedNone(): void {
   const zero = option(field, "0");
   assertEquals(field.disabled, true, "pending default remains uneditable");
   assertEquals(field.value, "0", "pending default keeps the physical zero value");
+  const pendingLabelDetails = i18next.t(pendingContainerLabelKey, {
+    returnDetails: true,
+  }) as unknown as {
+    res?: unknown;
+    usedLng?: string;
+    usedNS?: string;
+  };
+  const usedLng = pendingLabelDetails.usedLng;
+  const usedNS = pendingLabelDetails.usedNS;
+  assert(
+    typeof usedLng === "string" && usedLng.length > 0,
+    "pending label resolution identifies the locale used",
+  );
+  assert(
+    usedNS === "browser-chrome",
+    "pending label uses the browser chrome namespace",
+  );
+  const translatedPendingLabel = pendingLabelDetails.res;
+  assert(
+    typeof translatedPendingLabel === "string" &&
+      translatedPendingLabel.trim().length > 0,
+    "pending label resource is present and non-empty",
+  );
+  assert(
+    translatedPendingLabel !== pendingContainerLabelKey,
+    "pending label resource is not the untranslated key",
+  );
+  const storedPendingLabel: unknown = i18next.getResource(
+    usedLng,
+    usedNS,
+    pendingContainerLabelKey,
+  );
+  assertEquals(
+    storedPendingLabel,
+    translatedPendingLabel,
+    "pending label matches the resource selected through fallback",
+  );
   assertEquals(
     zero.label,
-    i18next.t("workspaces.containers.status-pending"),
+    translatedPendingLabel,
     "pending zero uses the existing pending label",
   );
   assert(
