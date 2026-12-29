@@ -12,6 +12,7 @@ import {
   Shield,
 } from "lucide-react";
 import { SettingPreview } from "./SettingPreview.tsx";
+import { openBrowserPageInTab } from "@/lib/open-browser-page.ts";
 import styles from "./home.module.css";
 
 const destinations = [
@@ -26,8 +27,7 @@ const resources = [
   {
     key: "privacy",
     icon: Shield,
-    href:
-      "https://support.mozilla.org/kb/enhanced-tracking-protection-firefox-desktop",
+    href: "about:preferences#privacy",
   },
   { key: "extensions", href: "about:addons", icon: Puzzle },
   {
@@ -95,13 +95,24 @@ export default function Page() {
       <section aria-labelledby="settings-resources">
         <h2 id="settings-resources">{t("settingsHome.manage")}</h2>
         <div className={styles.resources}>
-          {resources.map(({ key, href, icon: Icon }) => (
-            <a key={key} href={href} target="_blank" rel="noopener noreferrer">
-              <Icon size={24} aria-hidden="true" />
-              <span>{t(`settingsHome.resources.${key}`)}</span>
-              <ExternalLink size={18} aria-hidden="true" />
-            </a>
-          ))}
+          {resources.map(({ key, href, icon: Icon }) => {
+            const isBrowserPage = href.startsWith("about:");
+            return (
+              <a
+                key={key}
+                href={href}
+                target={isBrowserPage ? undefined : "_blank"}
+                rel={isBrowserPage ? undefined : "noopener noreferrer"}
+                onClick={isBrowserPage
+                  ? (event) => openBrowserPageInTab(event, href)
+                  : undefined}
+              >
+                <Icon size={24} aria-hidden="true" />
+                <span>{t(`settingsHome.resources.${key}`)}</span>
+                <ExternalLink size={18} aria-hidden="true" />
+              </a>
+            );
+          })}
         </div>
       </section>
     </div>

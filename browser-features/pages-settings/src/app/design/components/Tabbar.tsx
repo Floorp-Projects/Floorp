@@ -28,7 +28,16 @@ export function Tabbar() {
             {t("design.style")}
           </label>
           <p className="text-sm text-muted-foreground mb-4">
-            {t("design.styleDescription")}
+            {t("design.styleDescription")}{" "}
+            <a
+              href="https://docs.floorp.app/docs/features/tab-bar-layout"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[var(--link-text-color)] hover:underline inline-flex items-center gap-2"
+            >
+              {t("design.learnMore")}
+              <ExternalLink className="size-4" />
+            </a>
           </p>
           <div className="flex space-x-4">
             <label className="flex items-center space-x-2">
@@ -98,19 +107,13 @@ export function Tabbar() {
           )}
         </div>
 
-        <div className="floorp-notice floorp-notice-warning">
-          <span className="text-sm">
-            {t("design.verticalTabIsRemovedFromBrowser")}{" "}
-            <a
-              href="https://docs.floorp.app/docs/features/tab-bar-layout"
-              target="_blank"
-              className="text-[var(--link-text-color)] hover:underline inline-flex items-center gap-2"
-            >
-              {t("design.learnMore")}
-              <ExternalLink className="size-4" />
-            </a>
-          </span>
-        </div>
+        {getValues("style") === "vertical" && (
+          <div className="floorp-notice">
+            <span className="text-sm">
+              {t("design.verticalTabsUseFirefoxSidebar")}
+            </span>
+          </div>
+        )}
 
         <div className="mt-4">
           <label className="block mb-2 text-base font-medium">
@@ -122,10 +125,15 @@ export function Tabbar() {
           <div className="flex flex-col">
             {[
               { value: "default", label: "design.default" },
-              { value: "hide-horizontal-tabbar", label: "design.hideTabBar" },
+              {
+                value: "hide-horizontal-tabbar",
+                label: "design.hideTabBar",
+                description: "design.hideTabBarDescription",
+              },
               {
                 value: "optimise-to-vertical-tabbar",
                 label: "design.hideTabBarAndTitleBar",
+                description: "design.hideTabBarAndTitleBarDescription",
               },
               {
                 value: "bottom-of-navigation-toolbar",
@@ -135,17 +143,32 @@ export function Tabbar() {
                 value: "bottom-of-window",
                 label: "design.showTabBarOnBottomOfWindow",
               },
-            ].map(({ value, label }) => (
-              <label key={value} className="flex items-center space-x-2">
+            ].map(({ value, label, description }) => (
+              <label key={value} className="flex items-start space-x-2 py-1">
                 <input
+                  id={`position-${value}`}
                   type="radio"
                   name="position"
                   value={value}
                   checked={getValues("position") === value}
                   onChange={(e) =>
                     setValue("position", e.target.value)}
+                  aria-describedby={description
+                    ? `position-${value}-description`
+                    : undefined}
+                  className="mt-1"
                 />
-                <span>{t(label)}</span>
+                <span>
+                  <span>{t(label)}</span>
+                  {description && (
+                    <span
+                      id={`position-${value}-description`}
+                      className="block text-sm text-muted-foreground"
+                    >
+                      {t(description)}
+                    </span>
+                  )}
+                </span>
               </label>
             ))}
           </div>

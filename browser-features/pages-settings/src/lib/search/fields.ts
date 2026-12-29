@@ -3,6 +3,24 @@ import type { SettingFieldDefinition } from "./types.ts";
 // Search destinations use the existing input IDs. Keep these in sync with field labels.
 export const SETTING_FIELDS: SettingFieldDefinition[] = [
   {
+    "id": "position-hide-horizontal-tabbar",
+    "route": "/features/design",
+    "titleKey": "design.hideTabBar",
+    "descriptionKey": "design.hideTabBarDescription",
+  },
+  {
+    "id": "position-optimise-to-vertical-tabbar",
+    "route": "/features/design",
+    "titleKey": "design.hideTabBarAndTitleBar",
+    "descriptionKey": "design.hideTabBarAndTitleBarDescription",
+  },
+  {
+    "id": "hidden-tabbar",
+    "route": "/features/design/chrome-extras",
+    "titleKey": "design.chrome-extras.hidden.tabbar",
+    "descriptionKey": "design.chrome-extras.hidden.tabbarNote",
+  },
+  {
     "id": "favicon-color",
     "route": "/features/design",
     "titleKey": "design.useFaviconColorToBackgroundOfNavigationBar",
