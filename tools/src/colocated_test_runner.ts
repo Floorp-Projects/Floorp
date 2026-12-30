@@ -118,6 +118,14 @@ function formatConsoleLine(level: LogLevel, message: string): string {
   return `[${levelLabel}] ${formattedMessage}`;
 }
 
+export function formatGitHubActionsWarning(message: string): string {
+  const escaped = message
+    .replaceAll("%", "%25")
+    .replaceAll("\r", "%0D")
+    .replaceAll("\n", "%0A");
+  return `::warning::${escaped}`;
+}
+
 const SOURCE_EXTENSIONS = new Set([
   ".ts",
   ".mts",
@@ -2202,7 +2210,9 @@ async function retryBrowserFiles(files: string[]) {
 function reportFlaky(file: string) {
   const safe = encodeURIComponent(file).replaceAll("%2F", "/");
   console.log(
-    "::warning::Flaky browser test passed on one fresh-profile retry: " + safe,
+    formatGitHubActionsWarning(
+      "Flaky browser test passed on one fresh-profile retry: " + safe,
+    ),
   );
   const summary = Deno.env.get("GITHUB_STEP_SUMMARY");
   if (summary) {
@@ -2246,6 +2256,12 @@ async function main(
   const writeSection = (title: string) => {
     writeLine("INFO", "");
     writeLine("INFO", `=== ${title} ===`);
+  };
+
+  const writeBrowserWarning = (message: string) => {
+    const timestamp = new Date().toISOString();
+    logLines.push(`[${timestamp}] [INFO] Browser test warning: ${message}`);
+    console.log(formatGitHubActionsWarning(message));
   };
 
   logLines.push(`[META] startedAt=${startedAt.toISOString()}`);
@@ -2476,6 +2492,9 @@ async function main(
             } (${result.durationMs}ms)`,
           );
           writeLine("ERROR", `  ${result.error ?? "Unknown error"}`);
+        }
+        for (const warning of result.warnings ?? []) {
+          writeBrowserWarning(warning);
         }
         for (const task of result.tasks ?? []) {
           writeLine(
