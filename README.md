@@ -112,7 +112,7 @@ scoop install extras/floorp
 
 Scoop repository provided by [@SegoCode](https://github.com/SegoCode)
 
-**Floorp has obtained a Certum Open Source Code Signing Certificate. The official Floorp installer is signed by "Open Source Developer, Ryosuke Asano".**
+**The official Floorp Windows installers are digitally signed by SignPath Foundation.**
 
 #### macOS
 
