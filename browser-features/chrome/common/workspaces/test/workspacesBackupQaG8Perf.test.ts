@@ -295,6 +295,10 @@ async function testRestore500TabsLazily(): Promise<void> {
       const run = await measureJankWithTickCount(() =>
         backup!.restoreBackup(summary.fileName)
       );
+      const maxGapAssessment = assessU02MaxGap(run);
+      if (maxGapAssessment.status === "warning") {
+        reportU02Warning(maxGapAssessment.message);
+      }
       if (!run.result.success) {
         log(
           `U-02 restore failed: ${
@@ -327,10 +331,6 @@ async function testRestore500TabsLazily(): Promise<void> {
       assertEquals(restored.length, 500, "all tabs restored");
       assert(inserted <= 5, `only a few tabs get a browser (got ${inserted})`);
       assert(run.durationMs < 30_000, `restore took ${run.durationMs} ms`);
-      const maxGapAssessment = assessU02MaxGap(run);
-      if (maxGapAssessment.status === "warning") {
-        reportU02Warning(maxGapAssessment.message);
-      }
       assert(
         maxGapAssessment.status !== "failure",
         maxGapAssessment.message,

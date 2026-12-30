@@ -238,7 +238,11 @@ if (!import.meta.main) {
     Deno.test(
       "U-02 rejects " + name,
       async () => {
-        await check(input, /gap|sample|tick|blocked|measur/i);
+        const { warnings } = await check(
+          input,
+          /gap|sample|tick|blocked|measur/i,
+        );
+        assertEquals(warnings.length, 0);
       },
     );
   }
@@ -247,6 +251,8 @@ if (!import.meta.main) {
     [{ count: 499 }, /all tabs restored.*499/],
     [{ count: 501 }, /all tabs restored.*501/],
     [{ inserted: 6 }, /few tabs get a browser.*6/],
+    // An integer gap alone cannot expose rounding on the failure path.
+    [{ inserted: 6, gap: 1999.999 }, /few tabs get a browser.*6/],
     [{ duration: 30000 }, /restore took 30000/],
     [{ memory: 512 * 1048576 }, /resident memory grew 536870912/],
   ];
@@ -254,7 +260,11 @@ if (!import.meta.main) {
     Deno.test(
       "U-02 warning cannot mask " + JSON.stringify(input),
       async () => {
-        await check({ gap: 1500, ...input }, reason);
+        const gap = input.gap ?? 1500;
+        const { warnings } = await check({ ...input, gap }, reason);
+        assertEquals(warnings.length, 1);
+        assert(warnings[0].includes("U-02"));
+        assert(warnings[0].includes(` ${gap} ms before rounding`));
       },
     );
   }
