@@ -12,13 +12,13 @@ For example, ManifestProcesser.ts is written with reference to Firefox code, and
 
 The PWA feature consists mainly of two parts:
 
-1. **Frontend part** (`src/apps/main/core/common/pwa/`)
+1. **Frontend part** (`browser-features/chrome/common/pwa/`)
 
    - UI elements (SsbPageAction, SsbPanelView)
    - PWA window management
    - High-level service API
 
-2. **Backend part** (`src/apps/modules/src/modules/pwa/`)
+2. **Backend part** (`browser-features/modules/modules/pwa/`)
    - Command line integration
    - Data storage
    - OS integration features
@@ -65,7 +65,7 @@ an isolated test profile.
 ## Directory Structure
 
 ```plaintext
-src/apps/main/core/common/pwa/
+browser-features/chrome/common/pwa/
 ├── config.ts             # Configuration options
 ├── dataStore.ts          # Data persistence
 ├── default-pref.ts       # Default settings
@@ -81,7 +81,7 @@ src/apps/main/core/common/pwa/
 ├── ssbRunner.ts          # SSB execution
 └── type.ts               # Type definitions
 
-src/apps/modules/src/modules/pwa/
+browser-features/modules/modules/pwa/
 ├── DataStore.sys.mts           # System-level data store
 ├── SsbCommandLineHandler.sys.mts # Command line integration
 ├── ImageTools.sys.mts          # Image processing utilities
