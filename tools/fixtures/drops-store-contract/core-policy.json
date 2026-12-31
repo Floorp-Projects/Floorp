@@ -1,10 +1,10 @@
 {
   "testOnly": true,
   "policy": {
-    "featureId": "hub-panel-menu",
-    "hostSchema": 2,
-    "hostBuildId": "test-only-host-1",
-    "runtimeBuildId": "test-only-runtime-1",
+    "featureId": "test-only-drop-hub-panel-menu",
+    "hostSchema": 1,
+    "hostBuildId": "test-only-host",
+    "runtimeBuildId": "test-only-runtime",
     "allowedCapabilities": [
       "hub-panel"
     ],
@@ -12,7 +12,7 @@
     "trustedKeys": [
       {
         "keyId": "test-only-official-signer",
-        "publicKey": "9il6TwH22RttF5J1TJMda64424PFy9cvVSg-NIi3zbU"
+        "publicKey": "RsCirhdYZstwlWVB3LkuqLtw_Lp0OtlOpcjzOAECB38"
       }
     ]
   }

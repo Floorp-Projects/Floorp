@@ -1,9 +1,9 @@
 {
   "testOnly": true,
-  "requestId": "test-only-install-request-0001",
+  "requestId": "test-only-install-request-v1_1",
   "action": "install",
-  "dropId": "test-only-drop-hub-panel-menu-valid",
-  "artifactSha256": "d1a9415cead12485a9ca9ae9f48ed0f8eb85bcb21ffe7bf103b27abaae661d0e",
+  "dropId": "test-only-drop-hub-panel-menu",
+  "artifactSha256": "19bc80ebd19574090119da908fe6f4d4bec1a4545d43290b2cdb353295274f4b",
   "channel": "starlight",
   "requestedAt": "2026-06-01T00:00:00.000Z"
 }

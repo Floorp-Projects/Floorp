@@ -2,17 +2,27 @@
 
 import type { FeaturePackagePolicy } from "../../browser-features/modules/modules/feature-host/package/types.ts";
 
-export type DropsStoreChannel = "stable" | "daylight" | "starlight";
-export type DropsStoreApprovalDecision = "pending" | "approve" | "cancel";
-
-export interface DropsStoreFixtureManifest {
-  testOnly: true;
-  purpose: string;
-  generatedAt: string;
-  productionEndpoints: string[];
-  artifacts: string[];
-  signer: string;
-}
+export type DropsStoreChannel = "starlight" | "daylight";
+export type DropsStoreRequestAction =
+  | "install"
+  | "update"
+  | "enable"
+  | "disable"
+  | "delete"
+  | "restore";
+export type DropsStoreApprovalDecision = "approve" | "cancel";
+export type OfflineDropsLifecycleState =
+  | "not-installed"
+  | "installed-enabled"
+  | "installed-disabled"
+  | "deleted";
+export type OfflineDropsLifecycleHookName =
+  | "install"
+  | "update"
+  | "enable"
+  | "disable"
+  | "delete"
+  | "restore";
 
 export interface DropsStoreCatalogEntry {
   testOnly: true;
@@ -24,13 +34,12 @@ export interface DropsStoreCatalogEntry {
   releaseSequence: number;
   channel: DropsStoreChannel;
   artifactFile: string;
+  sourceFile: string;
   artifactSha256: string;
   sourceSha256: string;
   signerKeyId: string;
   isOfficial: boolean;
-  validFrom: string;
-  validUntil: string;
-  capabilities: string[];
+  capabilities: readonly string[];
 }
 
 export interface DropsStoreCatalog {
@@ -38,38 +47,85 @@ export interface DropsStoreCatalog {
   entries: DropsStoreCatalogEntry[];
 }
 
-export interface DropsStoreRevocationEntry {
+export interface DropsStoreOfficialSignerFixture {
   testOnly: true;
-  dropId: string;
-  artifactSha256: string;
-  revokedAt: string;
-  reason: string;
+  keyId: string;
+  algorithm: "Ed25519";
+  publicKey: string;
 }
 
 export interface DropsStoreInstallRequest {
   testOnly: true;
   requestId: string;
-  action: "install";
+  action: DropsStoreRequestAction;
   dropId: string;
-  artifactSha256: string;
+  artifactSha256: string | null;
   channel: DropsStoreChannel;
   requestedAt: string;
 }
 
-export interface DropsStoreOfficialSigner {
+export interface DropsStoreFixtureManifest {
   testOnly: true;
-  keyId: string;
-  publicKey: string;
+  generatedAt: string;
+  purpose: string;
+  artifacts: readonly string[];
+  signer: string;
+  productionEndpoints: readonly string[];
+}
+
+export interface DropsStoreCoreDecisionArtifactEvidence {
+  artifactSha256: string;
+  channel: DropsStoreChannel;
+  validFrom: string;
+  validUntil: string;
+}
+
+export type DropsStoreRevocationScope = "artifact" | "drop";
+
+export interface DropsStoreCoreRevocationEvidence {
+  testOnly: true;
+  scope: DropsStoreRevocationScope;
+  dropId: string;
+  artifactSha256: string | null;
+  effectiveAt: string;
+  reason: string;
+}
+
+export interface DropsStoreCoreDecisionPolicy {
+  testOnly: true;
+  decisionPolicyId: string;
+  evidenceKind: "test-only-offline-evidence";
+  productionSignedEvidence: "unspecified";
+  artifacts: DropsStoreCoreDecisionArtifactEvidence[];
+  revocations: DropsStoreCoreRevocationEvidence[];
 }
 
 export interface OfflineDropsContractFixture {
-  manifest: DropsStoreFixtureManifest;
   catalog: DropsStoreCatalog;
-  revocations: DropsStoreRevocationEntry[];
-  installRequest: DropsStoreInstallRequest;
   corePolicy: FeaturePackagePolicy;
-  officialSigner: DropsStoreOfficialSigner;
+  coreDecisionPolicy: DropsStoreCoreDecisionPolicy;
+  officialSigner: DropsStoreOfficialSignerFixture;
+  manifest: DropsStoreFixtureManifest;
+  installRequest: DropsStoreInstallRequest;
   artifacts: Record<string, Uint8Array>;
+  sources: Record<string, Uint8Array>;
+}
+
+export type OfflineDropsForbiddenLifecycleHooks = Record<
+  OfflineDropsLifecycleHookName,
+  () => void
+>;
+
+export interface OfflineDropsMeasurementRecorder {
+  coreVerificationInvocations: number;
+  readonly forbiddenHookCalls: Record<OfflineDropsLifecycleHookName, number>;
+  readonly hooks: OfflineDropsForbiddenLifecycleHooks;
+}
+
+export interface OfflineDropsMeasurements {
+  readonly coreVerificationInvocations: number;
+  readonly forbiddenHookCalls: Record<OfflineDropsLifecycleHookName, number>;
+  readonly executionCanaryObserved: boolean;
 }
 
 export interface DropsStoreBrowseMetadata {
@@ -80,54 +136,122 @@ export interface DropsStoreBrowseMetadata {
   readonly version: string;
   readonly releaseSequence: number;
   readonly channel: DropsStoreChannel;
-  readonly capabilities: readonly string[];
+  readonly artifactSha256: string;
+  readonly signerKeyId: string;
   readonly isOfficial: boolean;
+  readonly capabilities: readonly string[];
 }
 
-export interface OfflineDropsInstallRequest {
+export interface OfflineDropsInstallRequestRecord {
   readonly requestId: string;
-  readonly action: "install";
+  readonly action: DropsStoreRequestAction;
   readonly dropId: string;
-  readonly artifactSha256: string;
+  readonly artifactSha256: string | null;
   readonly channel: DropsStoreChannel;
   readonly requestedAt: string;
-  readonly manualApprovalRequired: true;
+  readonly manualApprovalRequired: boolean;
+  readonly testOnly: true;
 }
 
-export interface DropsStoreVerificationSummary {
+export interface OfflineDropsApprovalOffer {
+  readonly offerId: string;
+  readonly requestId: string;
+  readonly action: "install" | "update";
+  readonly dropId: string;
+  readonly artifactSha256: string;
+  readonly manifestFingerprint: string;
   readonly featureId: string;
   readonly version: string;
   readonly releaseSequence: number;
-  readonly keyId: string;
-  readonly packageSha256: string;
+  readonly capabilities: readonly string[];
+  readonly signerKeyId: string;
+  readonly channel: DropsStoreChannel;
+  readonly revocationVerdict: "not-revoked";
+  readonly validityVerdict: "currently-valid";
+  readonly executabilityVerdict: "not-assessed-offline-no-execution";
+  readonly createdAt: string;
+  readonly expiresAt: string;
+}
+
+export interface DropsStoreManualApproval {
+  readonly decision: DropsStoreApprovalDecision;
+  readonly requestId: string;
+  readonly artifactSha256: string;
+  readonly offerId: string;
+  readonly manifestFingerprint: string;
+  readonly expiresAt: string;
+}
+
+export interface OfflineDropsLifecycleTransition {
+  readonly action: DropsStoreRequestAction;
+  readonly fromState: OfflineDropsLifecycleState;
+  readonly toState: OfflineDropsLifecycleState;
+  readonly validation: "offline-state-transition-only";
 }
 
 export interface DropsStoreTrustBasis {
+  readonly boundary: "offline-harness-model-not-production-core";
   readonly storeIsOfficialConsulted: false;
-  readonly signer: "core-policy-and-core-verifier";
-  readonly integrity: "core-policy-and-core-verifier";
-  readonly compatibility: "core-policy-and-core-verifier";
-  readonly permissions: "core-policy-and-core-verifier";
-  readonly executability: "core-controlled-not-exercised-in-offline-harness";
+  readonly signer: "existing-feature-package-verifier";
+  readonly integrity:
+    "existing-feature-package-verifier-plus-core-decision-digest-binding";
+  readonly compatibility: "existing-feature-package-verifier";
+  readonly permissions: "existing-feature-package-verifier-core-policy";
+  readonly executability: "not-assessed-offline-no-execution";
+  readonly revocation: "offline-harness-core-decision-boundary-test-only";
+  readonly channel: "offline-harness-core-decision-boundary-test-only";
+  readonly validity: "offline-harness-core-decision-boundary-test-only";
+  readonly signedDistributionEvidence: "unspecified-test-only-offline-evidence";
+  readonly independentLedgerCreated: false;
 }
 
+export type OfflineDropsContractState =
+  | "manual-approval-pending"
+  | "verified-not-installed"
+  | "verified-not-updated"
+  | "cancelled"
+  | "rejected"
+  | "lifecycle-transition-validated";
+
+export type OfflineDropsRejectionStage =
+  | "fixture-validation"
+  | "store-request"
+  | "core-verification"
+  | "approval-validation"
+  | null;
+
 export interface OfflineDropsContractResult {
-  readonly state:
-    | "manual-approval-pending"
-    | "cancelled"
-    | "rejected"
-    | "verified-not-installed";
-  readonly approvalStatus: "pending" | "cancelled" | "approved";
-  readonly rejectionStage: "pre-handoff" | "core-verification" | null;
+  readonly state: OfflineDropsContractState;
+  readonly approvalStatus:
+    | "not-requested"
+    | "pending"
+    | "approved"
+    | "cancelled";
+  readonly rejectionStage: OfflineDropsRejectionStage;
   readonly rejectionCode: string | null;
-  readonly coreVerificationInvoked: boolean;
-  readonly coreVerificationHandoffOccurred: boolean;
-  readonly installHandoffOccurred: false;
-  readonly installOccurred: false;
-  readonly executionOccurred: false;
   readonly browseMetadata: DropsStoreBrowseMetadata | null;
-  readonly installRequest: OfflineDropsInstallRequest | null;
-  readonly verification: DropsStoreVerificationSummary | null;
+  readonly installRequest: OfflineDropsInstallRequestRecord | null;
+  readonly approvalOffer: OfflineDropsApprovalOffer | null;
+  readonly lifecycleTransition: OfflineDropsLifecycleTransition | null;
+  readonly measurements: OfflineDropsMeasurements;
   readonly trustBasis: DropsStoreTrustBasis;
   readonly trace: readonly string[];
+}
+
+export interface OfflineDropsLifecycleStateInput {
+  state: OfflineDropsLifecycleState;
+}
+
+export interface PrepareOfflineDropsOptions {
+  readonly now: string;
+  readonly targetChannel: DropsStoreChannel;
+  readonly lifecycleState?: OfflineDropsLifecycleStateInput;
+  readonly recorder?: OfflineDropsMeasurementRecorder;
+  readonly hooks?: OfflineDropsForbiddenLifecycleHooks;
+}
+
+export interface ResolveOfflineDropsApprovalOptions {
+  readonly now: string;
+  readonly recorder?: OfflineDropsMeasurementRecorder;
+  readonly hooks?: OfflineDropsForbiddenLifecycleHooks;
 }

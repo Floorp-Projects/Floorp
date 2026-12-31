@@ -1,11 +1,13 @@
 {
   "testOnly": true,
-  "purpose": "Generated offline Floorp Web Store/Drops contract fixture; contains no production keys, endpoints, or distribution authority.",
-  "generatedAt": "2026-12-31T00:00:00.000Z",
-  "productionEndpoints": [],
+  "generatedAt": "2026-06-01T00:00:00.000Z",
+  "purpose": "Correction-round offline Drops Store contract fixtures only; private signing material is ephemeral and not persisted.",
   "artifacts": [
-    "valid-feature-package.json.txt",
-    "revoked-feature-package.json.txt"
+    "valid-v1_0-feature-package.json.txt",
+    "valid-v1_1-feature-package.json.txt",
+    "revoked-v1_0-feature-package.json.txt",
+    "revoked-v1_1-feature-package.json.txt"
   ],
-  "signer": "test-only-official-signer"
+  "signer": "test-only-official-signer",
+  "productionEndpoints": []
 }

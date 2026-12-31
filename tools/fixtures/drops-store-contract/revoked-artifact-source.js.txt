@@ -1,3 +1,0 @@
-// TEST-ONLY Floorp Drops offline contract revoked fixture. Never execute.
-globalThis.__floorpDropsContractExecuted = true;
-// revoked variant

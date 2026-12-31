@@ -1,0 +1,4 @@
+// Test-only offline Drops Store contract fixture. Never production input.
+// drop: test-only-drop-hub-panel-menu
+// version: v1.0
+globalThis.__floorpDropsContractExecuted = true;

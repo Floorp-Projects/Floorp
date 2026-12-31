@@ -1,0 +1,58 @@
+{
+  "testOnly": true,
+  "decisionPolicyId": "test-only-offline-core-decision-policy-v2",
+  "evidenceKind": "test-only-offline-evidence",
+  "productionSignedEvidence": "unspecified",
+  "artifacts": [
+    {
+      "artifactSha256": "36845df74d6792983f905f38df5736ffb86fa57c94104860973f3c66a4b3a8d0",
+      "channel": "starlight",
+      "validFrom": "2026-01-01T00:00:00.000Z",
+      "validUntil": "2027-01-01T00:00:00.000Z"
+    },
+    {
+      "artifactSha256": "19bc80ebd19574090119da908fe6f4d4bec1a4545d43290b2cdb353295274f4b",
+      "channel": "starlight",
+      "validFrom": "2026-01-01T00:00:00.000Z",
+      "validUntil": "2027-01-01T00:00:00.000Z"
+    },
+    {
+      "artifactSha256": "ae136e02dceddbbe1c43c05c96fefb516c572b2f91aab471c8f78095c9eb8ec9",
+      "channel": "starlight",
+      "validFrom": "2026-01-01T00:00:00.000Z",
+      "validUntil": "2027-01-01T00:00:00.000Z"
+    },
+    {
+      "artifactSha256": "f7d8142e92adc046cb38cc4d55e795cd36d883c48c4eee36b153955d897b9902",
+      "channel": "starlight",
+      "validFrom": "2026-01-01T00:00:00.000Z",
+      "validUntil": "2027-01-01T00:00:00.000Z"
+    }
+  ],
+  "revocations": [
+    {
+      "testOnly": true,
+      "scope": "artifact",
+      "dropId": "test-only-drop-hub-panel-menu",
+      "artifactSha256": "36845df74d6792983f905f38df5736ffb86fa57c94104860973f3c66a4b3a8d0",
+      "effectiveAt": "2026-02-01T00:00:00.000Z",
+      "reason": "test-only effective artifact-scope revocation for the older artifact"
+    },
+    {
+      "testOnly": true,
+      "scope": "artifact",
+      "dropId": "test-only-drop-hub-panel-menu",
+      "artifactSha256": "19bc80ebd19574090119da908fe6f4d4bec1a4545d43290b2cdb353295274f4b",
+      "effectiveAt": "2026-07-01T00:00:00.000Z",
+      "reason": "test-only future-effective artifact-scope revocation for the newer artifact"
+    },
+    {
+      "testOnly": true,
+      "scope": "drop",
+      "dropId": "test-only-drop-hub-panel-menu-drop-revoked",
+      "artifactSha256": null,
+      "effectiveAt": "2026-02-01T00:00:00.000Z",
+      "reason": "test-only effective drop-scope revocation covering every version"
+    }
+  ]
+}
