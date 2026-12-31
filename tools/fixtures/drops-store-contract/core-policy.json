@@ -1,0 +1,19 @@
+{
+  "testOnly": true,
+  "policy": {
+    "featureId": "hub-panel-menu",
+    "hostSchema": 2,
+    "hostBuildId": "test-only-host-1",
+    "runtimeBuildId": "test-only-runtime-1",
+    "allowedCapabilities": [
+      "hub-panel"
+    ],
+    "minimumReleaseSequence": 1,
+    "trustedKeys": [
+      {
+        "keyId": "test-only-official-signer",
+        "publicKey": "9il6TwH22RttF5J1TJMda64424PFy9cvVSg-NIi3zbU"
+      }
+    ]
+  }
+}

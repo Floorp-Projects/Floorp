@@ -1,0 +1,45 @@
+{
+  "testOnly": true,
+  "entries": [
+    {
+      "testOnly": true,
+      "dropId": "test-only-drop-hub-panel-menu-valid",
+      "title": "Test Only Hub Panel Menu Drop",
+      "summary": "Offline contract fixture for search and browse metadata; not a production listing.",
+      "featureId": "hub-panel-menu",
+      "version": "v1.0",
+      "releaseSequence": 7,
+      "channel": "starlight",
+      "artifactFile": "valid-feature-package.json.txt",
+      "artifactSha256": "d1a9415cead12485a9ca9ae9f48ed0f8eb85bcb21ffe7bf103b27abaae661d0e",
+      "sourceSha256": "4ada3fc6b0d8c8ec4eed39d8cafefa1b7a4d7368eb66b6e3b666b65bf152f82e",
+      "signerKeyId": "test-only-official-signer",
+      "isOfficial": true,
+      "validFrom": "2026-01-01T00:00:00.000Z",
+      "validUntil": "2027-01-01T00:00:00.000Z",
+      "capabilities": [
+        "hub-panel"
+      ]
+    },
+    {
+      "testOnly": true,
+      "dropId": "test-only-drop-hub-panel-menu-revoked",
+      "title": "Test Only Revoked Hub Panel Menu Drop",
+      "summary": "Offline contract fixture used only to prove revocation rejection.",
+      "featureId": "hub-panel-menu",
+      "version": "v1.1",
+      "releaseSequence": 8,
+      "channel": "starlight",
+      "artifactFile": "revoked-feature-package.json.txt",
+      "artifactSha256": "a6da8fdfa81a3cb673eaa5f56eb7f4d9cba0e67c6eb2efcf07a635dc65027b03",
+      "sourceSha256": "f6589ac04dca4818584b9e5396ed34d53cb37ce4bc7907af743f65f84b518a00",
+      "signerKeyId": "test-only-official-signer",
+      "isOfficial": true,
+      "validFrom": "2026-01-01T00:00:00.000Z",
+      "validUntil": "2027-01-01T00:00:00.000Z",
+      "capabilities": [
+        "hub-panel"
+      ]
+    }
+  ]
+}

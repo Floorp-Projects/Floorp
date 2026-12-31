@@ -1,0 +1,11 @@
+{
+  "testOnly": true,
+  "purpose": "Generated offline Floorp Web Store/Drops contract fixture; contains no production keys, endpoints, or distribution authority.",
+  "generatedAt": "2026-12-31T00:00:00.000Z",
+  "productionEndpoints": [],
+  "artifacts": [
+    "valid-feature-package.json.txt",
+    "revoked-feature-package.json.txt"
+  ],
+  "signer": "test-only-official-signer"
+}

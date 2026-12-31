@@ -1,0 +1,2 @@
+// TEST-ONLY Floorp Drops offline contract fixture. Never execute.
+globalThis.__floorpDropsContractExecuted = true;
