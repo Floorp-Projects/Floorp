@@ -10,6 +10,7 @@ import {
   TabbarStyleModifyCSSElement,
 } from "./tabbar-style-element.tsx";
 import { render } from "@nora/solid-xul";
+import { ensureVerticalTabScrollbarNoDrag } from "./scrollbar-no-drag.ts";
 
 // deno-lint-ignore no-namespace
 export namespace gTabbarStyleFunctions {
@@ -144,6 +145,7 @@ export namespace gTabbarStyleFunctions {
     const sidebarVerticalTab = getSidebarVerticalTab();
     if (sidebarVerticalTab) {
       sidebarVerticalTab.classList.add("browser-titlebar");
+      ensureVerticalTabScrollbarNoDrag();
     }
   }
 

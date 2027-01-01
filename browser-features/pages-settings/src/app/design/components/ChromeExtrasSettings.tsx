@@ -159,6 +159,45 @@ export function ChromeExtrasSettings({ onClose }: ChromeExtrasSettingsProps) {
         aria-busy={!loaded || saving}
         className="space-y-6"
       >
+        {/* Narrow Tab Settings */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <LayoutGrid className="size-5" />
+              {t("design.chrome-extras.narrowTabs.title")}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-1">
+                <label htmlFor="clipped-tab-close-button-on-hover">
+                  {t(
+                    "design.chrome-extras.narrowTabs.clippedTabCloseButtonOnHover",
+                  )}
+                </label>
+                <p
+                  id="clipped-tab-close-button-on-hover-note"
+                  className="text-sm text-muted-foreground"
+                >
+                  {t(
+                    "design.chrome-extras.narrowTabs.clippedTabCloseButtonOnHoverNote",
+                  )}
+                </p>
+              </div>
+              <Switch
+                id="clipped-tab-close-button-on-hover"
+                aria-describedby="clipped-tab-close-button-on-hover-note"
+                checked={settings.clippedTabCloseButtonOnHover}
+                onChange={(e) =>
+                  handleSettingChange(
+                    "clippedTabCloseButtonOnHover",
+                    e.target.checked,
+                  )}
+              />
+            </div>
+          </CardContent>
+        </Card>
+
         {/* Auto-hide Settings */}
         <Card>
           <CardHeader>

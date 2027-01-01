@@ -158,6 +158,11 @@
                 "title": "⚠️ Experimental Features",
                 "description": "These settings are experimental and not officially supported. Issues may occur."
             },
+            "narrowTabs": {
+                "title": "Narrow Tab Settings",
+                "clippedTabCloseButtonOnHover": "Show close buttons on hovered background tabs when tabs are narrow",
+                "clippedTabCloseButtonOnHoverNote": "Applies only to unpinned background tabs in horizontal tab bars. Vertical and multi-row tabs are not affected."
+            },
             "autohide": {
                 "title": "Auto-hide Settings",
                 "tab": "Automatically hide tabs",

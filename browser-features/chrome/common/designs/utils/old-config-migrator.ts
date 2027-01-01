@@ -19,7 +19,9 @@ import {
  * Lepton's user.js writes `userChrome.icon.menu = true` to the default branch.
  * Config migration can run before that user.js is applied, so the iconMenu
  * fallback follows the selected design unless the user set the pref directly.
- * Every other key defaults to `false` in the bundled user.js.
+ * `userChrome.tab.close_button_at_hover` also defaults to `true` there, but it
+ * is seeded only for Lepton-family designs so a stale default-branch value does
+ * not opt Proton or Fluerial users in. Every other key defaults to `false`.
  */
 export const LEGACY_CHROME_EXTRAS_PREFS: Partial<
   Record<ChromeExtrasKey, string>
@@ -31,6 +33,7 @@ export const LEGACY_CHROME_EXTRAS_PREFS: Partial<
   autohideForwardButton: "userChrome.autohide.forward_button",
   autohidePageAction: "userChrome.autohide.page_action",
   hiddenTabIcon: "userChrome.hidden.tab_icon",
+  clippedTabCloseButtonOnHover: "userChrome.tab.close_button_at_hover",
   hiddenTabbar: "userChrome.hidden.tabbar",
   hiddenNavbar: "userChrome.hidden.navbar",
   hiddenSidebarHeader: "userChrome.hidden.sidebar_header",
@@ -101,6 +104,11 @@ export function getOldChromeExtrasConfig(
     if (!pref) continue;
     if (key === "iconMenu" && !Services.prefs.prefHasUserValue(pref)) {
       result.iconMenu = isLeptonFamilyDesign(design);
+      continue;
+    }
+    if (key === "clippedTabCloseButtonOnHover") {
+      result[key] = isLeptonFamilyDesign(design) &&
+        Services.prefs.getBoolPref(pref, true);
       continue;
     }
     if (Services.prefs.getBoolPref(pref, CHROME_EXTRAS_DEFAULTS[key])) {

@@ -62,6 +62,7 @@ import autohideTabCSS from "./chrome-extras-css/autohide-tab.css?inline";
 import centeredBookmarkbarCSS from "./chrome-extras-css/centered-bookmarkbar.css?inline";
 import centeredTabCSS from "./chrome-extras-css/centered-tab.css?inline";
 import centeredUrlbarCSS from "./chrome-extras-css/centered-urlbar.css?inline";
+import clippedTabCloseButtonCSS from "./chrome-extras-css/clipped-tab-close-button.css?inline";
 import hiddenBookmarkbarIconCSS from "./chrome-extras-css/hidden-bookmarkbar-icon.css?inline";
 import hiddenBookmarkbarLabelCSS from "./chrome-extras-css/hidden-bookmarkbar-label.css?inline";
 import hiddenDisabledMenuCSS from "./chrome-extras-css/hidden-disabled-menu.css?inline";
@@ -107,6 +108,7 @@ export const CHROME_EXTRAS_KEYS = [
   "autohideSidebar",
   "autohideNavbar",
   "hiddenTabIcon",
+  "clippedTabCloseButtonOnHover",
   "hiddenTabCloseButton",
   "hiddenTabAudioIndicator",
   "hiddenTabSharingIndicator",
@@ -149,6 +151,7 @@ export const CHROME_EXTRAS_DEFAULTS: ChromeExtrasSettings = {
   autohideSidebar: false,
   autohideNavbar: false,
   hiddenTabIcon: false,
+  clippedTabCloseButtonOnHover: false,
   hiddenTabCloseButton: false,
   hiddenTabAudioIndicator: false,
   hiddenTabSharingIndicator: false,
@@ -214,6 +217,7 @@ export const CHROME_EXTRAS_CSS: Record<ChromeExtrasKey, string> = {
   autohideSidebar: autohideSidebarCSS,
   autohideNavbar: autohideNavbarCSS,
   hiddenTabIcon: hiddenTabIconCSS,
+  clippedTabCloseButtonOnHover: clippedTabCloseButtonCSS,
   hiddenTabCloseButton: hiddenTabCloseButtonCSS,
   hiddenTabAudioIndicator: hiddenTabAudioIndicatorCSS,
   hiddenTabSharingIndicator: hiddenTabSharingIndicatorCSS,
@@ -275,6 +279,11 @@ export function buildChromeExtrasCSS(
   const parts: string[] = [CHROME_EXTRAS_SCAFFOLD_CSS];
 
   for (const key of CHROME_EXTRAS_KEYS) {
+    if (
+      key === "clippedTabCloseButtonOnHover" && settings.hiddenTabCloseButton
+    ) {
+      continue;
+    }
     if (key === "iconDisabled") {
       if (iconsEnabled) {
         parts.push(CHROME_EXTRAS_CSS.iconDisabled);

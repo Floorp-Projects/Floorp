@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 //
-// Chrome extras — the 30 UI toggles, most of which used to be Lepton-specific.
+// Chrome extras — the 31 UI toggles, most of which used to be Lepton-specific.
 //
 // They used to be stored as `userChrome.*` bool prefs and implemented inside the
 // vendored Lepton stylesheet, so they only existed for the Lepton-family
@@ -326,7 +326,10 @@ function testHiddenCloseButtonOverridesLeptonClippedTabs(): void {
       before.every((display) => display !== "none"),
       "Lepton shows background close buttons",
     );
-    style.textContent = cssFor({ hiddenTabCloseButton: true });
+    style.textContent = cssFor({
+      clippedTabCloseButtonOnHover: true,
+      hiddenTabCloseButton: true,
+    });
     for (const button of buttons) {
       assertEquals(
         indicatorStyle(button).display,
@@ -345,6 +348,145 @@ function testHiddenCloseButtonOverridesLeptonClippedTabs(): void {
   });
 }
 
+function testClippedCloseButtonAppearsOnHover(): void {
+  withTabIndicatorFixture((tabs, style) => {
+    const toolbar = document.createElementNS(
+      "http://www.w3.org/1999/xhtml",
+      "div",
+    );
+    toolbar.id = "TabsToolbar";
+    const mainWindow = tabs.parentElement;
+    assert(mainWindow !== null, "fixture must wrap tabs in main-window");
+    mainWindow.insertBefore(toolbar, tabs);
+    toolbar.appendChild(tabs);
+    tabs.setAttribute("closebuttons", "activetab");
+
+    const nativeStyle = document.createElementNS(
+      "http://www.w3.org/1999/xhtml",
+      "style",
+    );
+    nativeStyle.textContent = `
+      #tabbrowser-tabs[closebuttons="activetab"]
+        .tabbrowser-tab:not([visuallyselected])
+        .tab-close-button {
+        display: none !important;
+      }
+    `;
+    toolbar.insertBefore(nativeStyle, tabs);
+
+    const scrollbox = document.createElementNS(
+      "http://www.w3.org/1999/xhtml",
+      "div",
+    );
+    scrollbox.id = "tabbrowser-arrowscrollbox";
+    tabs.appendChild(scrollbox);
+    const tab = tabIndicator(scrollbox, "tabbrowser-tab");
+    const stack = tabIndicator(tab, "tab-stack");
+    const content = tabIndicator(stack, "tab-content");
+    const closeButton = tabIndicator(content, "tab-close-button");
+    const pinnedTab = tabIndicator(scrollbox, "tabbrowser-tab", ["pinned"]);
+    const pinnedStack = tabIndicator(pinnedTab, "tab-stack");
+    const pinnedContent = tabIndicator(pinnedStack, "tab-content");
+    const pinnedCloseButton = tabIndicator(pinnedContent, "tab-close-button");
+
+    assertEquals(
+      indicatorStyle(closeButton).display,
+      "none",
+      "the native clipped-tab rule hides background close buttons",
+    );
+
+    style.textContent = cssFor({ clippedTabCloseButtonOnHover: true });
+    const restoredDisplay = indicatorStyle(closeButton).display;
+    assert(
+      restoredDisplay !== "none",
+      "the toggle restores the close button box without immediately showing it",
+    );
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "collapse",
+      "background close buttons stay collapsed before hover",
+    );
+
+    InspectorUtils.addPseudoClassLock(tab, ":hover");
+    try {
+      assertEquals(
+        indicatorStyle(closeButton).visibility,
+        "visible",
+        "hover reveals the background close button",
+      );
+      assertEquals(
+        indicatorStyle(closeButton).opacity,
+        "1",
+        "hover restores full opacity",
+      );
+    } finally {
+      InspectorUtils.removePseudoClassLock(tab, ":hover");
+    }
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "collapse",
+      "leaving hover collapses the button again",
+    );
+
+    tabs.setAttribute("tablist-has-focus", "");
+    tab.classList.add("tablist-keyboard-focus");
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "visible",
+      "tab-strip keyboard focus reveals the background close button",
+    );
+    tabs.removeAttribute("tablist-has-focus");
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "collapse",
+      "the keyboard-focus class alone does not reveal the button after focus leaves",
+    );
+    tabs.setAttribute("tablist-has-focus", "");
+    tab.classList.remove("tablist-keyboard-focus");
+    assertEquals(
+      indicatorStyle(closeButton).visibility,
+      "collapse",
+      "tab-strip focus alone does not reveal unrelated background buttons",
+    );
+    tabs.removeAttribute("tablist-has-focus");
+
+    assertEquals(
+      indicatorStyle(pinnedCloseButton).display,
+      "none",
+      "pinned tabs stay excluded",
+    );
+
+    tabs.setAttribute("orient", "vertical");
+    assertEquals(
+      indicatorStyle(closeButton).display,
+      "none",
+      "vertical tabs are excluded",
+    );
+    tabs.removeAttribute("orient");
+
+    toolbar.setAttribute("multibar", "true");
+    assertEquals(
+      indicatorStyle(closeButton).display,
+      "none",
+      "multirow tabs are excluded",
+    );
+    toolbar.removeAttribute("multibar");
+
+    tabs.setAttribute("movingtab", "");
+    assertEquals(
+      indicatorStyle(closeButton).display,
+      "none",
+      "dragged tabs are excluded",
+    );
+    tabs.removeAttribute("movingtab");
+    assertEquals(
+      indicatorStyle(closeButton).display,
+      restoredDisplay,
+      "horizontal clipped tabs restore the close button box again",
+    );
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Tests — the key set
 // ---------------------------------------------------------------------------
@@ -352,8 +494,8 @@ function testHiddenCloseButtonOverridesLeptonClippedTabs(): void {
 function testKeySetIsCompleteAndUnique(): void {
   assertEquals(
     CHROME_EXTRAS_KEYS.length,
-    30,
-    "there are exactly 30 chrome-extras toggles",
+    31,
+    "there are exactly 31 chrome-extras toggles",
   );
   const unique = new Set<string>(CHROME_EXTRAS_KEYS);
   assertEquals(
@@ -590,6 +732,37 @@ function testNativeImplementationsAvoidLeptonLayoutTokens(): void {
       `${key} must not use Lepton's --uc-sidebar-* layout tokens`,
     );
   }
+}
+
+function testTabbarOneLinerUsesBoundedAdaptiveWidth(): void {
+  const css = stripComments(CHROME_EXTRAS_CSS.tabbarOneLiner);
+  assert(
+    css.includes("flex-shrink: 1 !important"),
+    "the one-liner urlbar must be allowed to shrink",
+  );
+  assert(
+    css.includes("min-width: var(--urlbar-container-min-width, 275px)"),
+    "the one-liner urlbar must keep Gecko's adaptive minimum width",
+  );
+  assert(
+    css.includes("--uc-oneliner-toolbar-reserve:"),
+    "the one-liner navbar must reserve space for non-overflowing controls",
+  );
+  assert(
+    css.includes(":root[customizing]") &&
+      css.includes("var(--urlbar-container-min-width, 275px) - 30px"),
+    "customize mode must keep Gecko's reduced urlbar width usable",
+  );
+  assert(
+    /max\([\s\S]*var\(--uc-navbar-width-origin\)[\s\S]*var\(--urlbar-container-min-width, 275px\)/
+      .test(css),
+    "the one-liner navbar width must be the larger of 40vw and its practical minimum",
+  );
+  assert(
+    css.includes(":root:not([customizing]) #TabsToolbar") &&
+      css.includes(":root:not([customizing]) #nav-bar"),
+    "customize mode must release the one-liner margins because overflow is disabled",
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -935,6 +1108,48 @@ function testIconMenuMigrationKeepsEffectiveDefault(): void {
   }
 }
 
+function testClippedCloseMigrationIsDesignAware(): void {
+  const pref = LEGACY_CHROME_EXTRAS_PREFS.clippedTabCloseButtonOnHover!;
+  const hadUserValue = Services.prefs.prefHasUserValue(pref);
+  const previousValue = Services.prefs.getBoolPref(pref, false);
+  try {
+    if (hadUserValue) Services.prefs.clearUserPref(pref);
+    for (const design of ["lepton", "photon", "protonfix"]) {
+      assertEquals(
+        getOldChromeExtrasConfig(design).clippedTabCloseButtonOnHover,
+        true,
+        `${design} keeps Lepton's clipped-tab close-button default`,
+      );
+    }
+    for (const design of ["proton", "fluerial"]) {
+      assertEquals(
+        getOldChromeExtrasConfig(design).clippedTabCloseButtonOnHover,
+        false,
+        `${design} does not inherit Lepton's clipped-tab default`,
+      );
+    }
+
+    Services.prefs.setBoolPref(pref, false);
+    assertEquals(
+      getOldChromeExtrasConfig("lepton").clippedTabCloseButtonOnHover,
+      false,
+      "an explicit off choice overrides Lepton's clipped-tab default",
+    );
+    Services.prefs.setBoolPref(pref, true);
+    assertEquals(
+      getOldChromeExtrasConfig("proton").clippedTabCloseButtonOnHover,
+      false,
+      "a stale or manual legacy pref does not opt Proton in",
+    );
+  } finally {
+    if (hadUserValue) {
+      Services.prefs.setBoolPref(pref, previousValue);
+    } else {
+      Services.prefs.clearUserPref(pref);
+    }
+  }
+}
+
 /** A disabled new toggle must also disable the pref-gated vendored rule. */
 function testLegacyLeptonPrefsFollowNewSettings(): void {
   const prefNames = [
@@ -955,6 +1170,7 @@ function testLegacyLeptonPrefsFollowNewSettings(): void {
       iconMenu: false,
       hiddenTabbar: true,
       urlViewAlwaysShowPageActions: true,
+      clippedTabCloseButtonOnHover: true,
     }));
     assertEquals(
       Services.prefs.getBoolPref("userChrome.icon.disabled"),
@@ -975,6 +1191,11 @@ function testLegacyLeptonPrefsFollowNewSettings(): void {
       Services.prefs.getBoolPref("userChrome.urlbar.always_show_page_actions"),
       true,
       "Lepton's alias must follow the new setting",
+    );
+    assertEquals(
+      Services.prefs.getBoolPref("userChrome.tab.close_button_at_hover"),
+      true,
+      "the clipped-tab close-button pref must follow the new setting",
     );
 
     syncLegacyChromeExtrasPrefs(toggles({}));
@@ -1073,6 +1294,200 @@ function testChromeExtrasStoreRoundTrip(): void {
 
 function injectedStyle(): HTMLElement | null {
   return document.getElementById(CHROME_EXTRAS_STYLE_ID);
+}
+
+const nextFrame = () =>
+  new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+
+async function settleBrowserLayout(ms = 300): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+  await nextFrame();
+}
+
+function chromeElement(id: string): Element {
+  const result = document.getElementById(id);
+  assert(result !== null, `#${id} should exist`);
+  return result;
+}
+
+function computedChromeStyle(element: Element): CSSStyleDeclaration {
+  const style = getComputedStyle(element);
+  assert(style !== null, `#${element.id} must have computed styles`);
+  return style;
+}
+
+function assertOneLinerGeometry(width: number): void {
+  const navRect = chromeElement("nav-bar").getBoundingClientRect();
+  const tabsRect = chromeElement("TabsToolbar").getBoundingClientRect();
+  const target = chromeElement("nav-bar-customization-target");
+  const urlbarRect = chromeElement("urlbar-container").getBoundingClientRect();
+  assert(
+    navRect.right <= tabsRect.left + 1,
+    `at ${width}px the navbar must end before the tab strip (nav right: ${navRect.right}, tabs left: ${tabsRect.left})`,
+  );
+
+  const controls = [...target.children];
+  for (const id of ["nav-bar-overflow-button", "PanelUI-button"]) {
+    const control = document.getElementById(id);
+    if (control) controls.push(control);
+  }
+  for (const control of controls) {
+    const rect = control.getBoundingClientRect();
+    if (rect.width === 0) continue;
+    assert(
+      rect.right <= tabsRect.left + 1,
+      `at ${width}px #${control.id} must not overlap the tab strip (right: ${rect.right}, tabs left: ${tabsRect.left})`,
+    );
+  }
+
+  const rootStyle = getComputedStyle(document.documentElement);
+  assert(
+    rootStyle !== null,
+    "the browser chrome root must have computed styles",
+  );
+  const minimum = parseFloat(
+    rootStyle.getPropertyValue("--urlbar-container-min-width"),
+  );
+  assert(
+    Number.isFinite(minimum),
+    "Gecko's adaptive urlbar minimum width should resolve",
+  );
+  assert(
+    urlbarRect.width >= minimum - 2,
+    `at ${width}px the urlbar should keep its adaptive minimum width (actual: ${urlbarRect.width}, minimum: ${minimum})`,
+  );
+  if (width === 960) {
+    assert(
+      tabsRect.width < window.innerWidth * 0.5,
+      `at ${width}px the tab strip should shrink below half the window (actual: ${tabsRect.width}, window: ${window.innerWidth})`,
+    );
+  }
+}
+
+/**
+ * Regression test for Floorp #3387. Enabling the one-liner must itself make
+ * the overflowable toolbar re-evaluate; no additional window resize is needed.
+ */
+async function testTabbarOneLinerOverflowsInsteadOfCoveringTabs(): Promise<
+  void
+> {
+  const before = config();
+  const originalOuterWidth = window.outerWidth;
+  const originalOuterHeight = window.outerHeight;
+  const wasMaximized =
+    document.documentElement.getAttribute("sizemode") === "maximized";
+  const dummyClass = "chrome-extras-test-overflow-button";
+  const cleanupDummies = () => {
+    document.querySelectorAll(`.${dummyClass}`).forEach((dummy) =>
+      dummy.remove()
+    );
+  };
+
+  try {
+    updateChromeExtrasSetting("tabbarOneLiner", false);
+    await settleBrowserLayout(100);
+
+    window.resizeTo(960, originalOuterHeight);
+    await settleBrowserLayout();
+
+    const target = chromeElement("nav-bar-customization-target");
+    const unifiedExtensionsButton = document.getElementById(
+      "unified-extensions-button",
+    );
+    for (let index = 0; index < 3; index++) {
+      const button = document.createXULElement("toolbarbutton");
+      button.id = `chrome-extras-test-overflow-button-${index}`;
+      button.setAttribute("class", dummyClass);
+      button.setAttribute(
+        "style",
+        "width: 32px; min-width: 32px; height: 32px;",
+      );
+      target.insertBefore(button, unifiedExtensionsButton);
+    }
+
+    updateChromeExtrasSetting("tabbarOneLiner", true);
+    await settleBrowserLayout(500);
+
+    assert(
+      (injectedStyle()?.textContent ?? "").includes(
+        "flex-shrink: 1 !important",
+      ),
+      "the mounted one-liner stylesheet must allow the urlbar to shrink",
+    );
+    for (let index = 0; index < 3; index++) {
+      const button = document.getElementById(
+        `chrome-extras-test-overflow-button-${index}`,
+      );
+      assert(
+        button?.parentElement?.id === "widget-overflow-list",
+        "extra toolbar buttons should move to the overflow list without another resize",
+      );
+    }
+    assertOneLinerGeometry(960);
+
+    window.resizeTo(550, originalOuterHeight);
+    await settleBrowserLayout();
+    assertOneLinerGeometry(550);
+
+    const root = document.documentElement;
+    const hadCustomizing = root.hasAttribute("customizing");
+    try {
+      root.setAttribute("customizing", "true");
+      await settleBrowserLayout(50);
+      const navStyle = computedChromeStyle(chromeElement("nav-bar"));
+      const tabsStyle = computedChromeStyle(chromeElement("TabsToolbar"));
+      const urlbarStyle = computedChromeStyle(
+        chromeElement("urlbar-container"),
+      );
+      const rootStyle = computedChromeStyle(root);
+      const tabsMargin = parseFloat(
+        tabsStyle.getPropertyValue("margin-inline-start"),
+      );
+      const navMargin = parseFloat(
+        navStyle.getPropertyValue("margin-inline-end"),
+      );
+      assert(
+        tabsMargin < 100 && navMargin < 100,
+        `customizing must release the one-liner margins (tabs: ${tabsMargin}, nav: ${navMargin})`,
+      );
+      const navRect = chromeElement("nav-bar").getBoundingClientRect();
+      const tabsRect = chromeElement("TabsToolbar").getBoundingClientRect();
+      assert(
+        navRect.top >= tabsRect.bottom - 1,
+        `customizing must separate the toolbar rows (nav top: ${navRect.top}, tabs bottom: ${tabsRect.bottom})`,
+      );
+      const adaptiveMinimum = parseFloat(
+        rootStyle.getPropertyValue("--urlbar-container-min-width"),
+      );
+      const urlbarMinimum = parseFloat(
+        urlbarStyle.getPropertyValue("min-width"),
+      );
+      assert(
+        Math.abs(urlbarMinimum - (adaptiveMinimum - 30)) <= 2,
+        `customizing should keep Gecko's reduced urlbar width (actual: ${urlbarMinimum}, expected: ${
+          adaptiveMinimum - 30
+        })`,
+      );
+    } finally {
+      if (hadCustomizing) {
+        root.setAttribute("customizing", "true");
+      } else {
+        root.removeAttribute("customizing");
+      }
+      await settleBrowserLayout(50);
+    }
+  } finally {
+    cleanupDummies();
+    setConfig(before);
+    if (wasMaximized) {
+      window.maximize();
+    } else {
+      window.resizeTo(originalOuterWidth, originalOuterHeight);
+    }
+    await settleBrowserLayout();
+  }
 }
 
 function withStyleManager(fn: (manager: StyleManager) => void): void {
@@ -1200,6 +1615,10 @@ export async function runAllTests(): Promise<void> {
       name: "hidden close button overrides Lepton clipped tabs",
       fn: testHiddenCloseButtonOverridesLeptonClippedTabs,
     },
+    {
+      name: "clipped close button appears on hover",
+      fn: testClippedCloseButtonAppearsOnHover,
+    },
     { name: "no lepton pref gate", fn: testNoLeptonPrefGate },
     {
       name: "every used uc token is defined or has a fallback",
@@ -1212,6 +1631,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "native implementations avoid lepton layout tokens",
       fn: testNativeImplementationsAvoidLeptonLayoutTokens,
+    },
+    {
+      name: "tabbar one-liner uses bounded adaptive width",
+      fn: testTabbarOneLinerUsesBoundedAdaptiveWidth,
     },
     {
       name: "scaffold defines sidebar and toolbarbutton tokens",
@@ -1267,12 +1690,20 @@ export async function runAllTests(): Promise<void> {
       fn: testIconMenuMigrationKeepsEffectiveDefault,
     },
     {
+      name: "clipped close migration is design aware",
+      fn: testClippedCloseMigrationIsDesignAware,
+    },
+    {
       name: "legacy Lepton prefs follow new settings",
       fn: testLegacyLeptonPrefsFollowNewSettings,
     },
     {
       name: "live Lepton toggle turns off old rule",
       fn: testLiveLeptonToggleTurnsOffOldRule,
+    },
+    {
+      name: "tabbar one-liner overflows instead of covering tabs",
+      fn: testTabbarOneLinerOverflowsInsteadOfCoveringTabs,
     },
     {
       name: "chrome extras store round trip",
