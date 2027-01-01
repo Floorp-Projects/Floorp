@@ -464,15 +464,24 @@ def main():
     # Preserve the existing failure controls before additional focus traces.
     if summary["verdict"] != "PASS":
         diagnose_failures(results, args, cohorts)
-    # Additional evidence has its own result. Never substitute it for the primary verdict.
+    # Diagnostic branch only: run the paired causal experiment after the unchanged
+    # primary cohort/controls. Its results must never replace the primary verdict.
     try:
-        trace_splitter_focus(results, args, cohorts)
+        if args.daily_floorp:
+            causal_script = Path(__file__).with_name("run_causal_pair.py")
+            result = subprocess.run([str(args.python), str(causal_script),
+                "--support", str(args.support), "--product", str(args.floorp),
+                "--daily", str(args.daily_floorp), "--output", str(args.output / "splitter-causal-pair"),
+                "--timeout", "900"], env=dict(os.environ), check=False)
+            if result.returncode:
+                raise ValueError(f"causal experiment returned {result.returncode}")
     except (OSError, ValueError, SystemExit) as error:
-        print("Focus trace unavailable:", error, flush=True)
-        (args.output / "splitter-focus-trace-error.json").write_text(
+        print("Causal experiment unavailable:", error, flush=True)
+        (args.output / "splitter-causal-pair-error.json").write_text(
             json.dumps({"status": "unavailable", "reason": str(error)}, indent=2), encoding="utf-8")
     return 0 if summary["verdict"] == "PASS" else 1
 
 
 if __name__ == "__main__":
     sys.exit(main())
+
