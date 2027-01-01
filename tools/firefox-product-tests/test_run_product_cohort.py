@@ -182,7 +182,9 @@ class TestRunner(TestCase):
 
     def test_diagnostics_cannot_replace_failed_product(self):
         for case, directory in ((runner.SAVED_GROUPS_TEST, "saved-groups-diagnostic"),
-                                (runner.DUPLICATE_TABS_TEST, "duplicate-tabs-diagnostic")):
+                                (runner.DUPLICATE_TABS_TEST, "duplicate-tabs-diagnostic"),
+                                (runner.SPLIT_VIEW_KEYBOARD_TEST, "splitter-keyboard-diagnostic"),
+                                (runner.RESTORE_HIDDEN_TEST, "restore-hidden-diagnostic")):
             with self.subTest(case=case):
                 self.check_diagnostic(case, directory)
 
@@ -234,6 +236,7 @@ class TestRunner(TestCase):
                     self.assertEqual(run.call_args.args[:2], (job, args.daily_floorp.resolve().parent))
                     report = json.loads((folder / "comparison.json").read_text())
                     self.assertEqual(report["baseline"], run.return_value)
+                    self.assertEqual(report["product"], result)
                     self.assertEqual(result["outcomes"][case], "fail")
                     self.assertEqual(runner.verdict([result], 2)["verdict"], "FAIL")
 

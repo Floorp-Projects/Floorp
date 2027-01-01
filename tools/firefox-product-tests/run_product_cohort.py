@@ -40,6 +40,9 @@ HTTP_204_ASSERTION_COUNT = "Assertion count 1 is greater than expected range 0-0
 SAVED_GROUPS_TEST = "browser/components/sessionstore/test/browser_tab_groups_saved.js"
 DUPLICATE_TABS_TEST = ("browser/components/tabbrowser/test/browser/tabs/"
                        "browser_multiselect_tabs_close_duplicate_tabs.js")
+SPLIT_VIEW_KEYBOARD_TEST = ("browser/components/tabbrowser/test/browser/tabs/"
+                            "browser_tab_splitview_splitter_keyboard.js")
+RESTORE_HIDDEN_TEST = "browser/components/sessionstore/test/browser_595601-restore_hidden.js"
 STORAGE_TEST = "browser/components/sessionstore/test/browser_sessionStorage.js"
 # The stock browser-test.js reports excess assertions as a todo. Only accept
 # this signature when the unassembled Daily Runtime independently reproduces it.
@@ -315,7 +318,9 @@ def diagnose_failures(results, args, cohorts):
     if not args.daily_floorp:
         return
     for case, directory in ((SAVED_GROUPS_TEST, "saved-groups-diagnostic"),
-                            (DUPLICATE_TABS_TEST, "duplicate-tabs-diagnostic")):
+                            (DUPLICATE_TABS_TEST, "duplicate-tabs-diagnostic"),
+                            (SPLIT_VIEW_KEYBOARD_TEST, "splitter-keyboard-diagnostic"),
+                            (RESTORE_HIDDEN_TEST, "restore-hidden-diagnostic")):
         diagnose_batch(results, args, cohorts, case, directory)
 
 
@@ -333,7 +338,7 @@ def diagnose_batch(results, args, cohorts, case, directory):
             if job[key] != result[key]:
                 raise SystemExit("Daily diagnostic batch mismatch")
         baseline = run_job(job, daily.parent, args.batch_timeout, dict(os.environ))
-        report = {"daily_sha256": digest(daily), "baseline": baseline}
+        report = {"daily_sha256": digest(daily), "product": result, "baseline": baseline}
         (output / "comparison.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         print("Daily diagnostic:", case, baseline["outcomes"][case], flush=True)
         return
