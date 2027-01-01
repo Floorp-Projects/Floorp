@@ -2,7 +2,7 @@
 // @colocated-env browser
 // QA group g4 (H-*): contents of tabs after an additive restore.
 //
-// workspaces.reopen-layout exercises whole, contiguous, unpinned groups and
+// Tab layout restoration covers whole, contiguous, unpinned groups and
 // two-pane splits in tabs mode. Retain only eligible tabs after filtering.
 // If a member is filtered out, do not serialize a partial group or its label.
 // Noncontiguous, pinned, mixed, nested or invalidly labelled containers have
@@ -13,7 +13,7 @@
 // A recorded container that cannot be rebuilt must instead produce
 // restore-partial-failure with layoutFailures, without losing the count of
 // live tabs. Reject malformed records before starting an additive restore.
-// The packaged manual case must still verify visible order and interaction.
+// An optional manual check can verify visible order and interaction.
 import { withLocalHistoryPages } from "./workspace-history-pages.ts";
 import {
   assert,
