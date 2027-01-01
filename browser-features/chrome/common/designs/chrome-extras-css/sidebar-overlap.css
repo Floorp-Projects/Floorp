@@ -87,6 +87,23 @@
   margin-right: var(--floorp-firefox-launcher-reserve-end, 0px) !important;
 }
 
+/* An overlay panel with no visible launcher does not create a docked edge.
+ * Nova's border on the overlay side would otherwise narrow the viewport. */
+@media -moz-pref("browser.nova.enabled") {
+  :root[floorp-firefox-sidebar-overlay]:not([inDOMFullscreen])
+    #tabbrowser-tabbox[sidebar-panel-open]:not([sidebar-shown]) {
+    &:not([sidebar-positionend])
+      #tabbrowser-tabpanels > :not(.split-view-panel) .browserContainer {
+      border-inline-start-width: 0;
+    }
+
+    &[sidebar-positionend]
+      #tabbrowser-tabpanels > :not(.split-view-panel) .browserContainer {
+      border-inline-end-width: 0;
+    }
+  }
+}
+
 :root[inDOMFullscreen][floorp-firefox-sidebar-overlay] #tabbrowser-tabbox {
   margin-left: 0 !important;
   margin-right: 0 !important;

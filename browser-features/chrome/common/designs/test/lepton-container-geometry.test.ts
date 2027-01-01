@@ -2,6 +2,7 @@
 // @colocated-env browser
 
 import leptonChromeCSS from "@nora/skin/lepton/css/leptonChrome.css?raw";
+import { GECKO_152_VAR_ALIASES_CSS } from "../utils/gecko-152-var-aliases.css.ts";
 import { LEPTON_COMPAT_CSS } from "../utils/lepton-compat-152.css.ts";
 import {
   assert,
@@ -46,18 +47,24 @@ async function withContainerFixture(
     "http://www.w3.org/1999/xhtml",
     "style",
   );
-  // Use the actual vendor rules, including their inactive/selected width
-  // cascade. Layout scaffolding supplies only native tokens at the consumer;
-  // declaring legacy tokens here would conceal the regression.
-  style.textContent = leptonChromeCSS + "\n" + LEPTON_COMPAT_CSS + `
+  // The shadow root needs its own copy of Floorp's tab-scoped aliases.
+  // Distinct native tokens on the tab and content distinguish the inherited
+  // aliases from Lepton's consumer-scoped aliases regardless of UI density.
+  style.textContent = [
+    GECKO_152_VAR_ALIASES_CSS,
+    leptonChromeCSS,
+    LEPTON_COMPAT_CSS,
+    `
     *, *::before, *::after { transition: none !important; animation: none !important; }
     .tabbrowser-tab, .tab-stack { display:block; width:240px; height:32px; }
     .tab-stack, .tab-content { position:relative; }
     .tab-content { display:block; width:240px; height:32px; }
-  `;
+  `,
+  ].join("\n");
   const tabs = element("");
   tabs.id = "tabbrowser-tabs";
   const tab = element("tabbrowser-tab");
+  tab.style.setProperty("--tab-padding-inline", "12px");
   if (color) {
     tab.setAttribute("usercontextid", "1");
     tab.style.setProperty("--identity-icon-color", color);
@@ -155,12 +162,10 @@ async function testAlternativeLineGeometry(): Promise<void> {
 async function testAliasScopeAndPreferenceGates(): Promise<void> {
   await withContainerFixture((_tabs, content) => {
     const computed = getComputedStyle(content);
-    // The Floorp-wide .tabbrowser-tab alias (gecko-152-var-aliases) also
-    // resolves --tab-inline-padding; only the container geometry layer is
-    // scoped to [usercontextid], so the control sees the plain alias.
+    // The non-container inherits the alias resolved against the tab's token.
     assertEquals(
       computed?.getPropertyValue("--tab-inline-padding").trim(),
-      "8px",
+      "12px",
       "non-container control resolves only the Floorp-wide alias",
     );
     assertEquals(
@@ -184,7 +189,7 @@ async function testAliasScopeAndPreferenceGates(): Promise<void> {
       assertEquals(
         getComputedStyle(content)?.getPropertyValue("--tab-inline-padding")
           .trim(),
-        "8px",
+        "12px",
         `${name}: unrelated rendering path resolves only the Floorp-wide alias`,
       );
       Services.prefs.setBoolPref(name, PREFS[name]);

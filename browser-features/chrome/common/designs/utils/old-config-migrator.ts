@@ -165,8 +165,8 @@ export const getOldInterfaceConfig = () => {
       return "fluerial";
   }
 
-  // No legacy design pref: fresh profile. Default to Proton, the supported
-  // design; the Lepton family is deprecated.
+  // New profiles follow Firefox's default design (Nova). Keep the existing
+  // "proton" ID for compatibility with saved design configurations.
   return "proton";
 };
 

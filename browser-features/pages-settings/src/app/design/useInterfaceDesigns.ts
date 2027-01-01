@@ -3,13 +3,13 @@ import type { DesignFormData } from "@/types/pref.ts";
 import { useTheme } from "@/components/theme-provider";
 import { useTranslation } from "react-i18next";
 
-import ProtonLight from "@/app/design/images/designs/Floorp_UI_Proton_Light.svg";
+import NovaLight from "@/app/design/images/designs/Floorp_UI_Nova_Light.png";
 import LeptonLight from "@/app/design/images/designs/Floorp_UI_Lepton_Light.svg";
 import PhotonLight from "@/app/design/images/designs/Floorp_UI_Photon_Light.svg";
 import ProtonFixLight from "@/app/design/images/designs/Floorp_UI_ProtonFix_Light.svg";
 import FluerialLight from "@/app/design/images/designs/Floorp_UI_Fluerial_Light.svg";
 
-import ProtonDark from "@/app/design/images/designs/Floorp_UI_Proton_Dark.svg";
+import NovaDark from "@/app/design/images/designs/Floorp_UI_Nova_Dark.png";
 import LeptonDark from "@/app/design/images/designs/Floorp_UI_Lepton_Dark.svg";
 import PhotonDark from "@/app/design/images/designs/Floorp_UI_Photon_Dark.svg";
 import ProtonFixDark from "@/app/design/images/designs/Floorp_UI_ProtonFix_Dark.svg";
@@ -17,14 +17,13 @@ import FluerialDark from "@/app/design/images/designs/Floorp_UI_Fluerial_Dark.sv
 
 export type InterfaceDesign = DesignFormData["design"];
 
-/** The recommended design, also the default for new profiles. */
+/** Nova uses the existing `proton` ID in saved profiles and sync data. */
 export const RECOMMENDED_INTERFACE_DESIGN: InterfaceDesign = "proton";
 
 /**
  * Designs built on the Lepton CSS base, which assumes Firefox's Proton-era
  * DOM/CSS. Firefox replaced Proton with Nova, so these stay selectable but
- * are no longer recommended. Proton itself tracks upstream Firefox and
- * remains supported.
+ * are no longer recommended. The default design tracks upstream Firefox.
  */
 export const DEPRECATED_INTERFACE_DESIGNS: ReadonlySet<InterfaceDesign> =
   new Set(["lepton", "photon", "protonfix"]);
@@ -50,9 +49,9 @@ export const useInterfaceDesigns = (): {
       image: string;
     }[] = [
       {
-        value: "proton",
-        title: t("design.proton"),
-        image: isDark ? ProtonDark : ProtonLight,
+        value: RECOMMENDED_INTERFACE_DESIGN,
+        title: t("design.nova"),
+        image: isDark ? NovaDark : NovaLight,
       },
       {
         value: "lepton",

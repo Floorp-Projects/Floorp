@@ -133,6 +133,37 @@ async function withThemeState(
   }
 }
 
+/** Nova infobars are transparent and paint over the browser chrome. */
+function readInfobarBackground(
+  notification: InfobarTestNotification,
+): RgbTuple {
+  const probe = document.createElement("span");
+  probe.style.cssText = "position: absolute; visibility: hidden; color: Canvas";
+  probe.style.colorScheme = requiredStyle(notification).colorScheme;
+  document.documentElement.append(probe);
+  let canvas: RgbTuple | null;
+  try {
+    const color = requiredStyle(probe).color;
+    canvas = parseRgbColor(color);
+    assert(canvas, `the infobar's system canvas color is parseable: ${color}`);
+  } finally {
+    probe.remove();
+  }
+
+  const layers: string[] = [];
+  for (
+    let layer: Element | null = notification;
+    layer;
+    layer = layer.parentElement
+  ) {
+    layers.push(requiredStyle(layer).backgroundColor);
+  }
+  return layers.reverse().reduce(
+    (backdrop, layer) => parseRgbColor(layer, backdrop) ?? backdrop,
+    canvas,
+  );
+}
+
 /** Read the infobar colors and compute their contrast ratio. */
 function readInfobarContrast(notification: InfobarTestNotification): {
   color: RgbTuple;
@@ -140,11 +171,7 @@ function readInfobarContrast(notification: InfobarTestNotification): {
   ratio: number;
 } {
   const style = requiredStyle(notification);
-  const background = parseRgbColor(style.backgroundColor);
-  assert(
-    background,
-    `infobar background color is parseable: ${style.backgroundColor}`,
-  );
+  const background = readInfobarBackground(notification);
   const color = parseRgbColor(style.color, background);
   assert(color, `infobar text color is parseable: ${style.color}`);
   return {

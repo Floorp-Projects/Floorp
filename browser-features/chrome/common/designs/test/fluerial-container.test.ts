@@ -9,6 +9,7 @@ import {
 import { GECKO_152_VAR_ALIASES_CSS } from "../utils/gecko-152-var-aliases.css.ts";
 import {
   assert,
+  assertApprox,
   assertEquals,
   runTests,
 } from "../../../test/utils/test_harness.ts";
@@ -135,6 +136,7 @@ async function testContainerIndicators(
         skipAnimation: true,
       }));
     }
+    if (!vertical) gBrowser.pinTab(tabs[1]);
     const normal = gBrowser.addTrustedTab("about:blank", {
       skipAnimation: true,
     });
@@ -169,7 +171,24 @@ async function testContainerIndicators(
       const indicator = line(tab);
       const rect = indicator.getBoundingClientRect();
       assert(rect.width > 0 && rect.height > 0, "selected indicator has area");
+      assertApprox(
+        vertical ? rect.width : rect.height,
+        2,
+        0.1,
+        "native container indicator retains Fluerial's thickness",
+      );
       if (vertical) assertInsideSidebar(rect);
+      if (tab.hasAttribute("pinned")) {
+        const stack = tab.querySelector(".tab-stack");
+        assert(stack, "native pinned tab has a stack");
+        const bounds = stack.getBoundingClientRect();
+        assertApprox(
+          rect.left - bounds.left,
+          bounds.right - rect.right,
+          0.1,
+          "pinned indicator is centered between the Fluerial tab insets",
+        );
+      }
       const colorProbe = document.createElement("span");
       colorProbe.style.color = styleOf(tab).getPropertyValue(
         "--identity-icon-color",
@@ -194,7 +213,13 @@ async function testContainerIndicators(
           point.includes(indicator) &&
             (!point.includes(content) ||
               point.indexOf(indicator) < point.indexOf(content)),
-          "selected indicator paints above the opaque tab content",
+          `selected indicator paints above the opaque tab content (${
+            tab.hasAttribute("pinned") ? "pinned" : "unpinned"
+          }, x=${rect.x}, y=${rect.y}, hit targets: ${
+            point.map((element) =>
+              element.id || element.className || element.localName
+            ).join(", ")
+          })`,
         );
         // The CSS contract also applies to native multiselection attributes.
         gBrowser.selectedTab = normal;
@@ -213,6 +238,7 @@ async function testContainerIndicators(
       } else {
         gBrowser.selectedTab = normal;
         await nextFrame();
+        const idle = indicator.getBoundingClientRect();
         InspectorUtils.addPseudoClassLock(tab, ":hover");
         await nextFrame();
         const hover = indicator.getBoundingClientRect();
@@ -221,6 +247,12 @@ async function testContainerIndicators(
         assert(
           hover.width > 0 && hover.height > 0,
           "hover retains the vertical line area",
+        );
+        assertApprox(
+          hover.height,
+          idle.height,
+          0.1,
+          "hover leaves the vertical indicator length stable",
         );
         assertInsideSidebar(hover);
         assert(

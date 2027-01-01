@@ -210,6 +210,13 @@
     .tab-stack::before {
     opacity: 0 !important;
   }
+  /* The smaller hover fill must leave room for indicators on the tab stack. */
+  #tabbrowser-tabs[orient="vertical"]
+    &:not([height-animating], tab-split-view-wrapper > .tabbrowser-tab)
+    > .tab-stack {
+    min-block-size: var(--tab-min-height);
+  }
+
   /* ? not selected, hover */
   &:not([visuallyselected], [multiselected]):hover > .tab-stack {
     & > .tab-background {
