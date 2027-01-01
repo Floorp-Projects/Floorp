@@ -10,12 +10,12 @@
     "actualScreenshot": "En faktisk särmdump från Floorp. Utseendet kan variera beroende på vilken version du har och dina inställningar."
   },
   "setupV5": {
-    "backupTitle": "Tab and workspace backup",
-    "backupDescription": "Floorp periodically saves your open tabs and workspaces so you can restore them later. It is on by default.",
-    "backupEnable": "Back up tabs and workspaces automatically",
-    "backupDetails": "Saved data includes tab URLs, titles, pinned state, containers and history, and is stored in your profile folder (workspaces/backup). Form entries and session storage are not saved. Backups older than the retention period are deleted automatically. You can change this at any time in Settings.",
-    "backupOpenSettings": "Open backup settings",
     "back": "Tillbaka",
+    "backupTitle": "Säkerhetskopiering av flikar och arbetsytor",
+    "backupDescription": "Floorp sparar regelbundet dina öppna flikar och arbetsytor så att du kan återställa dem senare. Det är på som standard.",
+    "backupEnable": "Säkerhetskopiera flikar och arbetsytor automatiskt",
+    "backupDetails": "Sparade data inkluderar flik-URL: er, titlar, klistrat tillstånd, behållare och historik och lagras i din profilmapp (arbetsytor/säkerhetskopiering). Formulärposter och sessionslagring sparas inte. Säkerhetskopior äldre än lagringsperioden tas bort automatiskt. Du kan ändra detta när som helst i Inställningar.",
+    "backupOpenSettings": "Öppna säkerhetskopieringsinställningar",
     "supportLabels": {
       "disabled": "Öppna inte automatiskt",
       "blocking": "Öppna med mina blockeringsinställningar",

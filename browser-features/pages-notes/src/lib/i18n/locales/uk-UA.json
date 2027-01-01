@@ -7,7 +7,7 @@
         "welcomeContent": "Ласкаво просимо до {{productName}} Notes! Ось як ним користуватися.\n\n{{productName}} це функція для створення нотаток, яку можна синхронізувати між пристроями. Щоб увімкнути синхронізацію, потрібно увійти в {{productName}} за допомогою облікового запису Mozilla.\n{{productName}} Notes зберігаються в {{productName}} і синхронізуються між пристроями за допомогою Firefox Sync. Firefox Sync шифрує вміст синхронізації за допомогою пароля вашого облікового запису Mozilla, тому ніхто не може дізнатися його вміст.",
         "new": "Нова нотатка",
         "reorder": "Змінити порядок",
-        "export": "Export as Markdown",
+        "export": "Експортувати у форматі Markdown",
         "done": "Готово",
         "emptyTitle": "Без назви",
         "emptyContent": "Немає вмісту",
@@ -16,15 +16,15 @@
         "titlePlaceholder": "Назва",
         "loading": "Завантаження нотаток...",
         "delete": "Видалити",
-        "empty": "No notes yet. Click \"New Note\" to create one.",
-        "deleteConfirmTitle": "Delete Note",
-        "deleteConfirmMessage": "Are you sure you want to delete this note? This action cannot be undone.",
+        "empty": "Нотаток ще немає. Щоб створити першу, натисніть «Нова нотатка».",
+        "deleteConfirmTitle": "Видалити нотатку",
+        "deleteConfirmMessage": "Видалити цю нотатку? Скасувати цю дію неможливо.",
         "deleteConfirm": "Видалити",
         "deleteCancel": "Скасувати",
-        "noteList": "Notes list",
-        "search": "Search notes",
-        "clearSearch": "Clear search",
-        "noSearchResults": "No notes match your search"
+        "noteList": "Список нотаток",
+        "search": "Пошук у нотатках",
+        "clearSearch": "Очистити поле пошуку",
+        "noSearchResults": "За вашим запитом нотаток не знайдено"
     },
     "editor": {
         "bold": "Жирний",
@@ -40,32 +40,32 @@
         "heading1": "Заголовок 1",
         "heading2": "Заголовок 2",
         "heading3": "Заголовок 3",
-        "undo": "Undo",
-        "redo": "Redo",
+        "undo": "Скасувати дію",
+        "redo": "Повторити дію",
         "history": "Історія",
-        "toolbar": "Formatting toolbar",
-        "headings": "Headings",
-        "textFormatting": "Text formatting",
-        "lists": "Lists",
-        "alignment": "Alignment",
-        "contentArea": "Note content",
-        "placeholder": "Start writing...",
-        "image": "Insert image"
+        "toolbar": "Панель форматування",
+        "headings": "Заголовки",
+        "textFormatting": "Форматування тексту",
+        "lists": "Списки",
+        "alignment": "Вирівнювання",
+        "contentArea": "Вміст нотатки",
+        "placeholder": "Почніть писати…",
+        "image": "Вставити зображення"
     },
     "common": {
         "close": "Закрити",
-        "confirm": "Confirm",
+        "confirm": "Підтвердити",
         "cancel": "Скасувати"
     },
     "save": {
-        "saving": "Saving...",
-        "saved": "Saved",
-        "error": "Save failed"
+        "saving": "Збереження…",
+        "saved": "Збережено",
+        "error": "Не вдалося зберегти"
     },
     "error": {
         "loadFailed": "Не вдалося завантажити вміст нотатки",
         "saveFailed": "Не вдалося зберегти вміст нотатки",
-        "exportFailed": "Failed to export note",
+        "exportFailed": "Не вдалося експортувати нотатку",
         "indexOutOfRange": "Індекс {{index}} виходить за межі діапазону"
     }
 }
