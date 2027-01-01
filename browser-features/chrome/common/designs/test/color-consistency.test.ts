@@ -505,6 +505,93 @@ function designTracksTab(design: DesignName): boolean {
   return (TAB_TRACKS_TOOLBAR_DESIGNS as readonly string[]).includes(design);
 }
 
+function requiredComputedStyle(element: Element): CSSStyleDeclaration {
+  const style = globalThis.getComputedStyle(element);
+  if (!style) throw new Error("computed style unavailable");
+  return style;
+}
+
+function parseCssAlpha(raw: string | undefined): number {
+  if (raw === undefined) return 1;
+  const value = raw.trim();
+  if (value.endsWith("%")) {
+    return parseFloat(value.slice(0, -1)) / 100;
+  }
+  return parseFloat(value);
+}
+
+function rgbAlpha(value: string): number {
+  const inner = value.slice(value.indexOf("(") + 1, value.lastIndexOf(")"));
+  const slashAlpha = inner.match(/\/\s*([^\s)]+)\s*$/);
+  if (slashAlpha) return parseCssAlpha(slashAlpha[1]);
+  const commaParts = inner.split(",");
+  if (commaParts.length === 4) return parseCssAlpha(commaParts[3]);
+  return 1;
+}
+
+function isOpaqueColor(raw: string): boolean {
+  const value = raw.trim().toLowerCase();
+  if (value === "" || value === "transparent" || value === "rgba(0, 0, 0, 0)") {
+    return false;
+  }
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/.test(value)) return true;
+  if (/^rgba?\(/.test(value)) return rgbAlpha(value) >= 1;
+  const srgb = value.match(
+    /^color\(\s*srgb\s+[^/)]+(?:\/\s*([\d.]+%?))?\s*\)$/,
+  );
+  return srgb !== null && parseCssAlpha(srgb[1]) >= 1;
+}
+
+/**
+ * Gecko clips `.browserContainer` itself. Its ancestors must stay transparent
+ * so translucent chrome colors are composited once, while the container keeps
+ * the opaque content backdrop and the native pendingpaint indicator.
+ */
+function assertContentAreaLayers(label: string): void {
+  for (
+    const [selector, elementLabel] of [
+      ["#tabbrowser-tabbox", "tabbrowser-tabbox"],
+      ["#tabbrowser-tabpanels", "tabbrowser-tabpanels"],
+    ] as const
+  ) {
+    const element = document.querySelector(selector);
+    assert(element !== null, `${label}: ${selector} must exist`);
+    const raw = requiredComputedStyle(element!).getPropertyValue(
+      "background-color",
+    );
+    assert(
+      parseRgbColor(raw) === null,
+      `${label}: ${elementLabel} must stay transparent, got ${raw}`,
+    );
+  }
+
+  const container = document.querySelector(".browserContainer");
+  assert(container !== null, `${label}: .browserContainer must exist`);
+  const containerColor = requiredComputedStyle(container!).getPropertyValue(
+    "background-color",
+  );
+  assert(
+    isOpaqueColor(containerColor),
+    `${label}: .browserContainer must keep an opaque content backdrop, got ${containerColor}`,
+  );
+
+  const panels = document.querySelector("#tabbrowser-tabpanels");
+  assert(panels !== null, `${label}: #tabbrowser-tabpanels must exist`);
+  const hadPendingPaint = panels.hasAttribute("pendingpaint");
+  panels.setAttribute("pendingpaint", "");
+  try {
+    const image = requiredComputedStyle(panels!).getPropertyValue(
+      "background-image",
+    );
+    assert(
+      image.includes("pendingpaint.png"),
+      `${label}: pendingpaint indicator must survive theme overrides, got ${image}`,
+    );
+  } finally {
+    if (!hadPendingPaint) panels.removeAttribute("pendingpaint");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Per-design per-theme case
 // ---------------------------------------------------------------------------
@@ -551,6 +638,10 @@ async function runMatrixCase(
     if (designTracksTab(design)) {
       assertTabTracksToolbar(assertLabel, reading);
     }
+
+    // Content area ancestors stay transparent in every design; the clipped
+    // container owns the content backdrop.
+    assertContentAreaLayers(assertLabel);
     return { label: caseLabel, ran: true, error: null };
   } catch (e) {
     return {
@@ -602,6 +693,29 @@ function testSignedSrgbChannels(): void {
     color !== null && colorsApproxEqual(color, [0, 128, 255], 0),
     "signed out-of-gamut sRGB channels should be clamped",
   );
+}
+
+function testColorAlphaOpacity(): void {
+  const cases: Array<[string, boolean]> = [
+    ["rgb(0, 0, 0)", true],
+    ["rgba(0, 0, 0, 1)", true],
+    ["rgb(0 0 0 / 1)", true],
+    ["rgb(0 0 0 / 100%)", true],
+    ["rgb(0 0 0 / 0)", false],
+    ["rgb(0 0 0 / 50%)", false],
+    ["rgba(0, 0, 0, 0.5)", false],
+    ["rgba(0, 0, 0, 50%)", false],
+    ["rgba(0 0 0 / 25%)", false],
+    ["color(srgb 0 0 0)", true],
+    ["color(srgb 0 0 0 / 1)", true],
+    ["color(srgb 0 0 0 / 50%)", false],
+  ];
+  for (const [input, expected] of cases) {
+    assert(
+      isOpaqueColor(input) === expected,
+      `${input} should ${expected ? "be" : "not be"} treated as opaque`,
+    );
+  }
 }
 
 /** Check exact compositing for translucent text on a dark infobar. */
@@ -705,6 +819,7 @@ async function testCurrentStateSharesOneSurface(): Promise<void> {
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     { name: "signed sRGB channels are clamped", fn: testSignedSrgbChannels },
+    { name: "color alpha controls opacity", fn: testColorAlphaOpacity },
     {
       name: "translucent colors blend against their backdrop",
       fn: testTranslucentColorsUseBackdrop,

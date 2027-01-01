@@ -36,3 +36,30 @@
     }
   }
 }
+
+/* Modern Gecko clips .browserContainer itself; painting the fully-dark color
+ * on #tabbrowser-tabbox / #tabbrowser-tabpanels makes translucent chrome
+ * colors compound at the clipped corners and the vendored background
+ * shorthand resets the native pendingpaint image. Keep the flash-prevention
+ * color on the clipped content surface instead. */
+@media -moz-pref("userChrome.theme.fully_dark") {
+  #tabbrowser-tabbox,
+  #tabbrowser-tabpanels {
+    background-color: transparent !important;
+  }
+
+  .browserContainer {
+    background-color: var(
+      --in-content-page-background,
+      var(--tabpanel-background-color)
+    ) !important;
+  }
+
+  #tabbrowser-tabpanels[pendingpaint] {
+    background-image: url("chrome://global/skin/icons/pendingpaint.png")
+      !important;
+    background-repeat: no-repeat !important;
+    background-position: center center !important;
+    background-size: 30px !important;
+  }
+}
