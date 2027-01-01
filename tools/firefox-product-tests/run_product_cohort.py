@@ -369,12 +369,28 @@ def trace_splitter_focus(results, args, cohorts):
         for key in ("cases", "original_manifest", "product_profile"):
             if job[key] != original[key]:
                 raise SystemExit("focus trace batch mismatch")
-        trace_name = output.resolve() / "native-focus.log"
+        # Keep native logging on the harness's original output stream.
+        # MOZ_LOG_FILE also redirected DocShellAndDOMWindowLeak and invalidated
+        # the stock harness's leak checks, even when individual tests passed.
         trace_job = {**job, "argv": [*job["argv"],
-            "--setenv", "MOZ_LOG=timestamp,Focus:4,FocusNavigation:4",
-            "--setenv", f"MOZ_LOG_FILE={trace_name}"]}
+            "--setenv", "MOZ_LOG=timestamp,Focus:4,FocusNavigation:4"]}
         traced = run_job(trace_job, binary.parent, args.batch_timeout, dict(os.environ))
-        trace_files = sorted(p for p in output.glob("native-focus.log*") if p.is_file())
+        raw_path = Path(job["argv"][job["argv"].index("--log-raw") + 1])
+        trace_files = []
+        if raw_path.is_file():
+            focus_lines = []
+            for line in raw_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                data = event.get("data", "") if event.get("action") == "process_output" else ""
+                if isinstance(data, str) and ("D/Focus " in data or "D/FocusNavigation " in data):
+                    focus_lines.append(data)
+            if focus_lines:
+                trace_path = output / "native-focus-from-harness.log"
+                trace_path.write_text("\n".join(focus_lines) + "\n", encoding="utf-8", newline="\n")
+                trace_files.append(trace_path)
         report["runs"][label] = {
             "sha256": digest(binary), "result": traced,
             "native_logs": [{"path": p.name, "bytes": p.stat().st_size,

@@ -256,16 +256,19 @@ class TestRunner(TestCase):
                 support=root, python=Path(sys.executable), batch_size=16,
                 batch_timeout=20, output=root,
             )
+            def commands(cohorts, support, python, binary, output, size):
+                return [{**job, "argv": [*job["argv"], "--log-raw", str(output / "tabs-007.jsonl")]}]
             def traced(j, binary_root, timeout, env):
                 self.assertEqual(j["cases"], job["cases"])
                 self.assertEqual(j["discovery_argv"], job["discovery_argv"])
                 self.assertEqual(j["argv"][:1], job["argv"])
                 self.assertIn("MOZ_LOG=timestamp,Focus:4,FocusNavigation:4", j["argv"])
-                target = Path(j["argv"][-1].partition("=")[2])
-                target.write_text("trace", encoding="utf-8")
+                self.assertFalse(any("MOZ_LOG_FILE" in arg for arg in j["argv"]))
+                target = Path(j["argv"][j["argv"].index("--log-raw") + 1])
+                target.write_text(json.dumps({"action": "process_output", "data": "D/Focus test"}) + "\n", encoding="utf-8")
                 return {"outcomes": {case: "pass"}}
             with (patch.object(runner, "product_processes", return_value=[]),
-                  patch.object(runner.cohort, "commands", return_value=[job]),
+                  patch.object(runner.cohort, "commands", side_effect=commands),
                   patch.object(runner, "run_job", side_effect=traced) as run):
                 runner.trace_splitter_focus([result], args, [])
                 self.assertEqual(run.call_count, 2)
@@ -275,7 +278,7 @@ class TestRunner(TestCase):
             self.assertEqual(report["original"]["outcomes"][case], "fail")
             for label in ("product", "daily"):
                 self.assertEqual(report["runs"][label]["result"]["outcomes"][case], "pass")
-                self.assertEqual(report["runs"][label]["native_logs"][0]["bytes"], 5)
+                self.assertEqual(report["runs"][label]["native_logs"][0]["bytes"], 13)
 
     def test_storage_control_must_be_independent_and_clean(self):
         case = runner.STORAGE_TEST
