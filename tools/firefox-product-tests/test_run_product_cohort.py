@@ -240,6 +240,43 @@ class TestRunner(TestCase):
                     self.assertEqual(result["outcomes"][case], "fail")
                     self.assertEqual(runner.verdict([result], 2)["verdict"], "FAIL")
 
+    def test_focus_traces_keep_original_batch_and_independent_result(self):
+        case = runner.SPLIT_VIEW_KEYBOARD_TEST
+        job = {**JOB, "cases": ["previous.js", case], "product_profile": "default",
+               "argv": ["harness"], "discovery_argv": ["discover"]}
+        result = {**job, "outcomes": {"previous.js": "pass", case: "fail"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for label in ("product", "daily"):
+                (root / label).mkdir()
+                (root / label / "floorp").write_bytes(b"binary")
+                (root / label / "libxul.so").write_bytes(b"same")
+            args = runner.argparse.Namespace(
+                daily_floorp=root / "daily/floorp", floorp=root / "product/floorp",
+                support=root, python=Path(sys.executable), batch_size=16,
+                batch_timeout=20, output=root,
+            )
+            def traced(j, binary_root, timeout, env):
+                self.assertEqual(j["cases"], job["cases"])
+                self.assertEqual(j["discovery_argv"], job["discovery_argv"])
+                self.assertEqual(j["argv"][:1], job["argv"])
+                self.assertIn("MOZ_LOG=timestamp,Focus:4,FocusNavigation:4", j["argv"])
+                target = Path(j["argv"][-1].partition("=")[2])
+                target.write_text("trace", encoding="utf-8")
+                return {"outcomes": {case: "pass"}}
+            with (patch.object(runner, "product_processes", return_value=[]),
+                  patch.object(runner.cohort, "commands", return_value=[job]),
+                  patch.object(runner, "run_job", side_effect=traced) as run):
+                runner.trace_splitter_focus([result], args, [])
+                self.assertEqual(run.call_count, 2)
+            self.assertEqual(job["argv"], ["harness"])
+            self.assertEqual(result["outcomes"][case], "fail")
+            report = json.loads((root / "splitter-focus-trace/comparison.json").read_text())
+            self.assertEqual(report["original"]["outcomes"][case], "fail")
+            for label in ("product", "daily"):
+                self.assertEqual(report["runs"][label]["result"]["outcomes"][case], "pass")
+                self.assertEqual(report["runs"][label]["native_logs"][0]["bytes"], 5)
+
     def test_storage_control_must_be_independent_and_clean(self):
         case = runner.STORAGE_TEST
         companion = "browser/components/sessionstore/test/browser_scrollPositionsReaderMode.js"

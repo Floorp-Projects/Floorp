@@ -344,6 +344,47 @@ def diagnose_batch(results, args, cohorts, case, directory):
         return
 
 
+
+def trace_splitter_focus(results, args, cohorts):
+    """Diagnostic branch only: preserve the original cohort verdict verbatim.
+
+    Repeat the exact splitter batch on each product with native focus logging.
+    The extra runs are evidence, not replacements or contributions to the count.
+    """
+    if not args.daily_floorp:
+        return
+    original, = [r for r in results if SPLIT_VIEW_KEYBOARD_TEST in r["cases"]]
+    daily = checked_daily(args)
+    product = args.floorp.resolve(strict=True)
+    root = args.output / "splitter-focus-trace"
+    root.mkdir()
+    report = {"original": original, "runs": {}}
+    for label, binary in (("product", product), ("daily", daily)):
+        if product_processes(binary.parent):
+            raise SystemExit(f"{label} focus trace requires an idle binary")
+        output = root / label
+        output.mkdir()
+        jobs = cohort.commands(cohorts, args.support, args.python, binary, output, args.batch_size)
+        job, = [j for j in jobs if j["id"] == original["id"]]
+        for key in ("cases", "original_manifest", "product_profile"):
+            if job[key] != original[key]:
+                raise SystemExit("focus trace batch mismatch")
+        trace_name = output.resolve() / "native-focus.log"
+        trace_job = {**job, "argv": [*job["argv"],
+            "--setenv", "MOZ_LOG=timestamp,Focus:4,FocusNavigation:4",
+            "--setenv", f"MOZ_LOG_FILE={trace_name}"]}
+        traced = run_job(trace_job, binary.parent, args.batch_timeout, dict(os.environ))
+        trace_files = sorted(p for p in output.glob("native-focus.log*") if p.is_file())
+        report["runs"][label] = {
+            "sha256": digest(binary), "result": traced,
+            "native_logs": [{"path": p.name, "bytes": p.stat().st_size,
+                             "sha256": digest(p)} for p in trace_files],
+        }
+        (root / "comparison.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print("Focus trace:", label, traced["outcomes"].get(SPLIT_VIEW_KEYBOARD_TEST),
+              "native files", len(trace_files), flush=True)
+
+
 def compare_storage(result, args, cohorts):
     product = storage_match(result)
     if not product or not args.daily_floorp:
@@ -404,10 +445,17 @@ def main():
         batch = verdict([result], len(job["cases"]))
         print(f"[{job['id']}] {batch['verdict']} {json.dumps(batch['counts'])}", flush=True)
     print(json.dumps({k: summary[k] for k in ("verdict", "planned", "recorded", "counts")}))
-    if summary["verdict"] == "PASS":
-        return 0
-    diagnose_failures(results, args, cohorts)
-    return 1
+    # Preserve the existing failure controls before additional focus traces.
+    if summary["verdict"] != "PASS":
+        diagnose_failures(results, args, cohorts)
+    # Additional evidence has its own result. Never substitute it for the primary verdict.
+    try:
+        trace_splitter_focus(results, args, cohorts)
+    except (OSError, ValueError, SystemExit) as error:
+        print("Focus trace unavailable:", error, flush=True)
+        (args.output / "splitter-focus-trace-error.json").write_text(
+            json.dumps({"status": "unavailable", "reason": str(error)}, indent=2), encoding="utf-8")
+    return 0 if summary["verdict"] == "PASS" else 1
 
 
 if __name__ == "__main__":
