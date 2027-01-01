@@ -559,8 +559,20 @@ const tests: TestCase[] = [
       await withPage(defaultMocks(backups), async (view) => {
         await until(() => view.text().includes("個のタブ"), "ja list rendered");
         const text = view.host.querySelector("#backup-desc-a1")?.textContent;
+        // Japanese uses the other plural form even for one workspace.
+        const template: unknown = view.i18n.getResource(
+          "ja-JP",
+          "translations",
+          "workspaces.backupWorkspaceCount_other",
+        );
         assert(
-          text?.startsWith("1 個のワークスペース · 1 個のタブ"),
+          template === "{{count}} 個のワークスペース" ||
+            template === "{{count}} 件のワークスペース",
+          `ja workspace count: ${template}`,
+        );
+        const workspace = template.replace("{{count}}", "1");
+        assert(
+          text?.startsWith(`${workspace} · 1 個のタブ`),
           `ja: ${text}`,
         );
       }, "ja-JP");
