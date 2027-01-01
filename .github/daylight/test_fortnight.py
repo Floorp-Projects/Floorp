@@ -36,6 +36,8 @@ class Publication(unittest.TestCase):
         if path in ("releases/2", "releases/tags/v12.21.6-daylight.2"):
             return self.draft
         if path.startswith("actions/workflows/"):
+            if "status=" in path:
+                return {"workflow_runs": []}
             return {"workflow_runs": [{"status": "queued" if self.busy else "completed"}]}
         return {"branches/main": {"commit": {"sha": "main"}},
                 "git/matching-refs/tags/v12.21.6-daylight.2": [],
@@ -52,6 +54,34 @@ class Publication(unittest.TestCase):
         self.downloads.assert_called_once_with(self.plan["files"])
         self.assertEqual(self.writes, [("releases/2", dict(
             draft=False, prerelease=True, make_latest="false"))])
+
+
+    def test_feed_asset_modes_keep_manual_strict_and_automatic_complete(self):
+        feed_asset = dict(id=7, name=f.FEED_ASSET, size=100, state="uploaded",
+                          digest="sha256:" + "2" * 64)
+        automatic = self.draft | {"assets": [*self.draft["assets"], feed_asset]}
+        with self.assertRaisesRegex(ValueError, "Unexpected or incomplete asset"):
+            f.proposal(self.last, automatic)
+        legacy = f.proposal(self.last, self.draft, optional_feed=True)
+        self.assertEqual(legacy["files"].keys(), f.FILES)
+        optional = f.proposal(self.last, automatic, optional_feed=True)
+        required = f.proposal(self.last, automatic, feed_asset=True)
+        self.assertEqual(len(optional["files"]), 7)
+        self.assertEqual(required, optional)
+        with self.assertRaisesRegex(ValueError, "release feed"):
+            f.proposal(self.last, self.draft, feed_asset=True)
+        with self.assertRaisesRegex(ValueError, "Conflicting feed asset modes"):
+            f.proposal(self.last, automatic, feed_asset=True, optional_feed=True)
+
+    def test_automatic_publication_verifies_the_release_feed_download(self):
+        feed_asset = dict(id=7, name=f.FEED_ASSET, size=100, state="uploaded",
+                          digest="sha256:" + "2" * 64)
+        self.draft["assets"].append(feed_asset)
+        plan = f.proposal(self.last, self.draft, feed_asset=True)
+        f.run(self.now, plan, "main", True, feed_asset=True)
+        self.downloads.assert_called_once_with(plan["files"])
+        self.assertIn(f.FEED_ASSET, self.downloads.call_args.args[0])
+        self.assertEqual(len(self.writes), 1)
 
     def test_publication_race(self):
         def race(path, body=None):
@@ -105,6 +135,19 @@ class Publication(unittest.TestCase):
                 f.run(self.now, self.plan, "main" if busy else "old", True)
         self.downloads.assert_not_called()
         self.assertFalse(self.writes)
+
+    def test_stable_priority_finds_active_runs_outside_the_recent_page(self):
+        for status in ("in_progress", "queued", "requested", "waiting", "pending"):
+            with self.subTest(status=status):
+                def api(path, body=None):
+                    if f"status={status}" in path:
+                        return {"workflow_runs": [{"status": status}]}
+                    if path.startswith("actions/workflows/"):
+                        return {"workflow_runs": [{"status": "completed"}] * 100}
+                    return self.api(path, body)
+
+                with patch.object(f, "api", api), self.assertRaisesRegex(ValueError, "Stable has priority"):
+                    f.preflight("main", self.plan)
 
     def test_recheck_after_download(self):
         def change(_):

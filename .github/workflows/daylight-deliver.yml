@@ -21,6 +21,8 @@ jobs:
       contents: read
     outputs:
       request: ${{ steps.lookup.outputs.request }}
+      update_recovery: ${{ steps.lookup.outputs.update_recovery }}
+      proof_state: ${{ steps.lookup.outputs.proof_state }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -33,6 +35,8 @@ jobs:
   publish:
     needs: lookup
     if: needs.lookup.outputs.request != '' && vars.DAYLIGHT_CYCLE_EXECUTOR != ''
+    outputs:
+      published: ${{ steps.publish_release.outputs.published }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: daylight-receipts
@@ -78,7 +82,61 @@ jobs:
           path: ${{ runner.temp }}/plan.json
           retention-days: 2
           if-no-files-found: error
-      - if: steps.record.outputs.artifact-id != ''
+      - id: publish_release
+        if: steps.record.outputs.artifact-id != ''
         run: python3 -B .github/daylight/delivery.py publish
         env:
           GH_TOKEN: ${{ github.token }}
+
+  feed_check:
+    needs: [lookup, publish]
+    if: >-
+      always() && vars.DAYLIGHT_CYCLE_EXECUTOR != '' &&
+      (needs.lookup.outputs.update_recovery == 'true' || needs.publish.outputs.published == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/daylight
+
+  publish_proof:
+    needs: [lookup, publish, feed_check]
+    if: >-
+      always() && vars.DAYLIGHT_CYCLE_EXECUTOR != '' &&
+      needs.feed_check.result == 'success' &&
+      (needs.lookup.outputs.update_recovery == 'true' || needs.publish.outputs.published == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: daylight-update-feed
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - id: proof
+        run: python3 -B .github/daylight/delivery.py proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: proof_upload
+        if: steps.proof.outputs.proof_needed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: ${{ steps.proof.outputs.proof_path }}
+          archive: false
+          retention-days: 90
+          if-no-files-found: error
+      - name: Verify raw proof artifact digest
+        if: steps.proof.outputs.proof_needed == 'true'
+        env:
+          EXPECTED: ${{ steps.proof.outputs.proof_digest }}
+          DIGEST: ${{ steps.proof_upload.outputs.artifact-digest }}
+          ARTIFACT_ID: ${{ steps.proof_upload.outputs.artifact-id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ && "$DIGEST" == "$EXPECTED" ]]

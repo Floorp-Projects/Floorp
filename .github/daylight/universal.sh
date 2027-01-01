@@ -23,6 +23,7 @@ test "$(git rev-parse HEAD)" = "$rev"
 test "$(git rev-parse 'HEAD^{tree}')" = 10f49f5a1182f24827c30f49a8aecf304f9bf543
 test -z "$(git status --porcelain)"
 export MOZBUILD_STATE_PATH="$RUNNER_TEMP/mozbuild"
+python3 -B "$support/beta.py" apply
 case "$1" in
   build)
     [[ "$ARCH" == aarch64 || "$ARCH" == x86_64 ]]

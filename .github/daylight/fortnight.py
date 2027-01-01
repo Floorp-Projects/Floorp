@@ -17,6 +17,9 @@ FILES = {"floorp-daylight-" + suffix for suffix in (
     "linux-x86_64.tar.xz", "macOS-universal.dmg", "windows-x86_64.installer.exe",
     "linux-full.mar", "mac-full.mar", "windows-full.mar",
 )}
+FEED_ASSET = "daylight-update-feed.json"
+STABLE_WORKFLOWS = ("package_and_publish_release.yml", "publish_release.yml", "package.yml")
+ACTIVE_RUNS = ("in_progress", "queued", "requested", "waiting", "pending")
 
 
 def check(ok, message):
@@ -60,26 +63,36 @@ def previous():
     return last, due
 
 
-def inventory(release):
+def inventory(release, *, feed_asset=False, optional_feed=False):
+    check(not (feed_asset and optional_feed), "Conflicting feed asset modes")
+    allowed = set(FILES)
+    if feed_asset or optional_feed:
+        allowed.add(FEED_ASSET)
     files = {}
     for asset in release["assets"]:
         name = asset["name"]
-        check(name in FILES and name not in files and asset["state"] == "uploaded"
+        check(name in allowed and name not in files and asset["state"] == "uploaded"
               and asset["size"] > 0 and re.fullmatch("sha256:[a-f0-9]{64}", asset["digest"] or ""),
               "Unexpected or incomplete asset")
         files[name] = [asset["id"], asset["size"], asset["digest"]]
-    check(files.keys() == FILES, "Require all six Daylight assets")
+    if feed_asset:
+        check(files.keys() == allowed, "Require all six Daylight assets and the release feed")
+    elif optional_feed:
+        check(files.keys() in (FILES, allowed), "Require all six Daylight assets")
+    else:
+        check(files.keys() == FILES, "Require all six Daylight assets")
     return files
 
 
-def proposal(last, draft, *, published=False):
+def proposal(last, draft, *, published=False, feed_asset=False, optional_feed=False):
     tag = draft["tag_name"]
     check(version(tag) > version(last["tag_name"]), "Stale Daylight version")
     check(draft["draft"] is (not published) and draft["prerelease"] and draft["id"] != last["id"]
           and draft["name"] == "Floorp Daylight " + tag[1:] and draft["body"]
           and re.fullmatch("[0-9a-f]{40}", draft["target_commitish"]), "Invalid prerelease draft")
     return dict(previous=last["id"], release=draft["id"], tag=tag,
-                commit=draft["target_commitish"], files=inventory(draft),
+                commit=draft["target_commitish"],
+                files=inventory(draft, feed_asset=feed_asset, optional_feed=optional_feed),
                 notes_sha256=hashlib.sha256(draft["body"].encode()).hexdigest())
 
 
@@ -104,24 +117,36 @@ def stable():
     )
 
 
+def active_workflow(workflow):
+    query = "exclude_pull_requests=true"
+    recent = api(f"actions/workflows/{workflow}/runs?{query}&per_page=100")
+    if any(row["status"] != "completed" for row in recent["workflow_runs"]):
+        return True
+    for status in ACTIVE_RUNS:
+        runs = api(f"actions/workflows/{workflow}/runs?{query}&status={status}&per_page=1")
+        if runs["workflow_runs"]:
+            return True
+    return False
+
+
 def preflight(head, plan):
     check(api("branches/main")["commit"]["sha"] == head, "Stale workflow revision")
-    for workflow in ("package_and_publish_release.yml", "publish_release.yml", "package.yml"):
-        runs = api(f"actions/workflows/{workflow}/runs?exclude_pull_requests=true&per_page=100")
-        check(all(r["status"] == "completed" for r in runs["workflow_runs"]), "Stable has priority")
+    for workflow in STABLE_WORKFLOWS:
+        check(not active_workflow(workflow), "Stable has priority")
     check(not api("git/matching-refs/tags/" + plan["tag"]), "Tag already exists")
     check(api(f"compare/{plan['commit']}...{head}")["status"] in ("ahead", "identical"),
           "Target must be on main")
 
 
-def check_public(last, plan):
+def check_public(last, plan, *, feed_asset=False, optional_feed=False):
     result = api("releases/tags/" + plan["tag"])
-    check(result["immutable"] and proposal(last, result, published=True) == plan
+    check(result["immutable"] and proposal(last, result, published=True,
+                                           feed_asset=feed_asset, optional_feed=optional_feed) == plan
           and api("git/ref/tags/" + plan["tag"])["object"]["sha"] == plan["commit"],
           "Published metadata or assets changed. Inspect the release immediately.")
 
 
-def run(now, plan, head, publish=False):
+def run(now, plan, head, publish=False, *, feed_asset=False):
     last, due = previous()
     print("Previous:", last["tag_name"], "Earliest next publication:", due.isoformat())
     if plan and plan.get("release") == last["id"]:
@@ -129,7 +154,7 @@ def run(now, plan, head, publish=False):
         check(type(plan["previous"]) is int and plan["previous"] > 0, "Invalid predecessor")
         prior = api(f"releases/{plan['previous']}")
         check(not prior["draft"] and prior["prerelease"] and prior["immutable"], "Invalid history")
-        check_public(prior, plan)
+        check_public(prior, plan, feed_asset=feed_asset)
         stable()
         plan = None
     if not plan:
@@ -144,17 +169,19 @@ def run(now, plan, head, publish=False):
             return True
         return
     path = f"releases/{rid}"
-    check(proposal(last, api(path)) == plan, "Draft differs from reviewed publication.json")
+    check(proposal(last, api(path), feed_asset=feed_asset) == plan,
+          "Draft differs from reviewed publication.json")
     before = stable()
     preflight(head, plan)
     verify_downloads(plan["files"])
     check(previous() == (last, due) and stable() == before, "Release history changed")
     preflight(head, plan)
-    check(proposal(last, api(path)) == plan, "Draft changed during verification")
+    check(proposal(last, api(path), feed_asset=feed_asset) == plan,
+          "Draft changed during verification")
     written = api(path, {"draft": False, "prerelease": True, "make_latest": "false"})
-    check(stable() == before and proposal(last, written, published=True) == plan,
+    check(stable() == before and proposal(last, written, published=True, feed_asset=feed_asset) == plan,
           "Published metadata or Stable changed. Inspect the release immediately.")
-    check_public(last, plan)
+    check_public(last, plan, feed_asset=feed_asset)
     print("Published", plan["tag"])
 
 

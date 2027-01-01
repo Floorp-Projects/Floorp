@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from beta_pin import PIN
 from check import PINS, ROUTE, require
 
 REV = "89636e493a61cfabe77203fbedafba3f2c6c5cb0"
@@ -115,7 +116,7 @@ def effective(config, platform, arch="x86_64"):
         "FLOORP_RUNTIME_SNAPSHOT_MAR": "floorp-daylight",
         "MOZ_APP_PROFILE": "Floorp-Daylight",
         "MOZ_APP_REMOTINGNAME": "floorp-daylight",
-        "MOZ_APP_VERSION_DISPLAY": "163.0b5",
+        "MOZ_APP_VERSION_DISPLAY": PIN["display"],
         "TARGET_CPU": arch,
         "OS_TARGET": {"windows": "WINNT", "linux": "Linux", "mac": "Darwin"}[platform],
     }

@@ -21,11 +21,25 @@ PINS = {
 }
 REPO = "Floorp-Projects/Floorp"
 PLATFORMS = ("windows", "macos")
+STABLE_WORKFLOWS = ("package_and_publish_release.yml", "publish_release.yml", "package.yml")
+ACTIVE_RUNS = ("in_progress", "queued", "requested", "waiting", "pending")
 
 
 def require(value, message):
     if not value:
         raise ValueError(message)
+
+
+def active_workflow(api, workflow):
+    query = "exclude_pull_requests=true"
+    recent = api(f"workflows/{workflow}/runs?{query}&per_page=100")
+    if any(row["status"] != "completed" for row in recent["workflow_runs"]):
+        return True
+    for status in ACTIVE_RUNS:
+        runs = api(f"workflows/{workflow}/runs?{query}&status={status}&per_page=1")
+        if runs["workflow_runs"]:
+            return True
+    return False
 
 
 def mac_policy(app):
@@ -196,10 +210,8 @@ def fetch(platform, artifact_id, digest):
     def api(path):
         return json.loads(subprocess.check_output(["gh", "api", f"repos/{REPO}/actions/{path}"]))
 
-    for workflow in ("package_and_publish_release.yml", "publish_release.yml", "package.yml"):
-        pending = api(f"workflows/{workflow}/runs?exclude_pull_requests=true&per_page=100")
-        require(all(item["status"] == "completed" for item in pending["workflow_runs"]),
-                "A release job is pending. Give Stable priority.")
+    for workflow in STABLE_WORKFLOWS:
+        require(not active_workflow(api, workflow), "A release job is pending. Give Stable priority.")
     artifact = api("artifacts/" + artifact_id)
     run = api("runs/" + str(int(artifact["workflow_run"]["id"])))
     validate_source(run, artifact, platform, digest)

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 """Collect successful, revision-pinned Daylight jobs for offline MAR approval."""
 
+import configparser
 from functools import lru_cache
 import hashlib
 import json
+import lzma
 import os
 import re
 import struct
@@ -13,7 +15,9 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+from beta_pin import PIN
 from check import REPO, candidate, ini, require, validate_product, verify_input
+import update_feed
 
 FILES = {
     "linux": ("daylight-linux-unsigned", "floorp-daylight-linux-x86_64.tar.xz"),
@@ -27,6 +31,22 @@ EXTRA = {
     "linux": ("daylight-mar-tools", {"mar", "common.sh", "make_full_update.sh"}),
     "mac": ("daylight-macos-tree", {"daylight-macos-tree.tar"}),
 }
+
+GENERATED_CONSTANTS = "noraneko-candidate/resource/modules/NoranekoConstants.sys.mjs"
+GENERATED_CONSTANTS_LIMIT = 1024
+MAR_METADATA_COMPRESSED_LIMIT = 4096
+MAR_METADATA_PLAINTEXT_LIMIT = 4096
+MAR_LZMA_MEMORY_LIMIT = 16 * 1024 * 1024
+GENERATED_IDENTITY = re.compile(
+    r"//#region \.\./\.\./browser-features/modules/modules/NoranekoConstants\.sys\.mts\n"
+    r"const NoranekoConstants = Object\.freeze\(\{\n"
+    r"\tversion2: \"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    r"-daylight\.(?:[1-9][0-9]{0,4}))\",\n"
+    r"\tbuildID2: \"([0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\"\n"
+    r"\}\);\n"
+    r"//#endregion\n"
+    r"export \{ NoranekoConstants \};\n"
+)
 
 
 def api(path):
@@ -193,31 +213,175 @@ def unpack(file, root):
         tar.extractall(root, members=members, filter="data")
 
 
-def version(app):
-    config = ini(app / "application.ini")["App"]
+def generated_identity(raw):
+    require(
+        type(raw) is bytes and len(raw) <= GENERATED_CONSTANTS_LIMIT,
+        "Invalid generated Daylight identity",
+    )
+    try:
+        text = raw.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise ValueError("Invalid generated Daylight identity") from error
+    match = GENERATED_IDENTITY.fullmatch(text)
+    require(match, "Invalid generated Daylight identity")
+    try:
+        update_feed.machine_parts(match[1])
+    except ValueError as error:
+        raise ValueError("Invalid generated Daylight identity") from error
+    return match.groups()
+
+
+def require_generated_identity(raw, machine, buildid2):
+    require(
+        generated_identity(raw) == (machine, buildid2),
+        "Generated Daylight identity mismatch",
+    )
+
+
+def generated_file_bytes(path):
+    require(path.is_file(), "Missing generated Daylight identity")
+    require(path.stat().st_size <= GENERATED_CONSTANTS_LIMIT, "Invalid generated Daylight identity")
+    with path.open("rb") as file:
+        return file.read(GENERATED_CONSTANTS_LIMIT + 1)
+
+
+def version_data(config, meta, buildid2):
     require(
         config["Profile"] == "Floorp-Daylight"
         and config["RemotingName"] == "floorp-daylight"
-        and config["Version"] == "163.0"
-        and re.fullmatch("[0-9]{14}", config["BuildID"]),
+        and config["Version"] == PIN["version"]
+        and update_feed.valid_build_id(config["BuildID"]),
         "Wrong Daylight identity",
     )
-    path = app / "daylight-version.json"
-    if path.is_file():
-        meta = json.loads(path.read_bytes())
-    else:
-        with zipfile.ZipFile(app / "omni.ja") as omni:
-            meta = json.loads(omni.read(path.name))
     require(
         meta["flavor"] == "daylight"
-        and meta["geckoVersion"] == "163.0"
-        and re.fullmatch(
-            r"[0-9]+\.[0-9]+\.[0-9]+-daylight\.[1-9][0-9]*", meta["machineVersion"]
-        )
+        and meta["geckoVersion"] == PIN["version"]
+        and update_feed.validate_display(meta.get("displayVersion"))
+        and update_feed.machine_parts(meta["machineVersion"])
         and meta["machineVersion"].endswith("." + meta["snapshotSequence"]),
         "Wrong snapshot",
     )
-    return meta["machineVersion"], config["BuildID"]
+    require(update_feed.UUIDV7.fullmatch(buildid2), "Wrong Daylight buildID2")
+    return (
+        meta["machineVersion"],
+        config["BuildID"],
+        meta["geckoVersion"],
+        meta["displayVersion"],
+        buildid2,
+    )
+
+
+def version(app):
+    config = ini(app / "application.ini")["App"]
+    path = app / "daylight-version.json"
+    buildid2 = app / "browser/buildid2"
+    require(path.is_file() and buildid2.is_file(), "Missing Daylight snapshot metadata")
+    meta = json.loads(path.read_bytes())
+    result = version_data(config, meta, buildid2.read_text())
+    require_generated_identity(
+        generated_file_bytes(app / GENERATED_CONSTANTS), result[0], result[4]
+    )
+    return result
+
+
+def metadata_version(row):
+    return (
+        row["machineVersion"],
+        row["buildID"],
+        row["geckoVersion"],
+        row["displayVersion"],
+        row["buildID2"],
+    )
+
+
+def mar_index(path):
+    size = path.stat().st_size
+    with path.open("rb") as file:
+        header = file.read(8)
+        require(len(header) == 8 and header[:4] == b"MAR1", "Invalid MAR")
+        index = struct.unpack(">I", header[4:])[0]
+        require(128 <= index < size - 4, "Invalid MAR index")
+        file.seek(index)
+        raw = file.read(4)
+        require(len(raw) == 4, "Invalid MAR index")
+        length = struct.unpack(">I", raw)[0]
+        require(length == size - index - 4 and length <= 16_000_000, "Invalid MAR index")
+        table = file.read(length)
+        require(len(table) == length, "Invalid MAR index")
+    entries = {}
+    position = 0
+    while position < len(table):
+        require(position + 13 <= len(table), "Invalid MAR index entry")
+        start, content_size, _flags = struct.unpack_from(">III", table, position)
+        end = table.find(b"\x00", position + 12)
+        require(end != -1, "Invalid MAR index entry")
+        try:
+            name = table[position + 12:end].decode()
+        except UnicodeDecodeError as error:
+            raise ValueError("Invalid MAR index entry") from error
+        require(
+            name and name not in entries and start + content_size <= index,
+            "Invalid MAR index entry",
+        )
+        entries[name] = (start, content_size)
+        position = end + 1
+    return entries
+
+
+def inflate_member(raw):
+    decompress = lzma.LZMADecompressor(memlimit=MAR_LZMA_MEMORY_LIMIT)
+    try:
+        data = decompress.decompress(raw, MAR_METADATA_PLAINTEXT_LIMIT + 1)
+    except lzma.LZMAError as error:
+        raise ValueError("Invalid MAR member") from error
+    require(len(data) <= MAR_METADATA_PLAINTEXT_LIMIT and decompress.eof and not decompress.unused_data,
+            "Invalid MAR member")
+    return data
+
+
+def ini_bytes(raw):
+    data = configparser.ConfigParser(interpolation=None)
+    try:
+        data.read_string(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, configparser.Error) as error:
+        raise ValueError("Invalid MAR application metadata") from error
+    return data
+
+
+def mar_version(path, target):
+    require(target in FILES, "Unsupported target")
+    prefix = "Contents/Resources/" if target == "mac" else ""
+    entries = mar_index(path)
+    with path.open("rb") as file:
+        def member(name):
+            require(name in entries, "Missing MAR metadata member")
+            start, content_size = entries[name]
+            require(
+                0 < content_size <= MAR_METADATA_COMPRESSED_LIMIT,
+                "Invalid MAR metadata member size",
+            )
+            file.seek(start)
+            raw = file.read(content_size)
+            require(len(raw) == content_size, "Invalid MAR member")
+            return inflate_member(raw)
+
+        try:
+            config = ini_bytes(member(prefix + "application.ini"))["App"]
+            meta = json.loads(member(prefix + "daylight-version.json"))
+            buildid2 = member(prefix + "browser/buildid2").decode()
+            constants = member(prefix + GENERATED_CONSTANTS)
+        except (KeyError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ValueError("Invalid MAR snapshot metadata") from error
+    try:
+        result = version_data(config, meta, buildid2)
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError("Invalid MAR snapshot metadata") from error
+    require_generated_identity(constants, result[0], result[4])
+    return result
+
+
+def require_mar_version(path, target, expected):
+    require(mar_version(path, target) == tuple(expected), "MAR metadata mismatch")
 
 
 def verify_header(header, size):
@@ -225,7 +389,7 @@ def verify_header(header, size):
         len(header) == 128
         and header[:4] == b"MAR1"
         and struct.unpack(">QIIII", header[8:32]) == (size, 0, 1, 104, 1)
-        and header[32:] == b"floorp-daylight\x00163.0\x00".ljust(96, b"\x00"),
+        and header[32:] == (b"floorp-daylight\x00" + PIN["version"].encode() + b"\x00").ljust(96, b"\x00"),
         "Unexpected MAR product",
     )
 
@@ -252,8 +416,14 @@ def pack(root, *, scheduled_pin=None):
     versions = set()
     for target, folder in products.items():
         app = folder / "Contents/Resources" if target == "mac" else folder
-        machine, build = version(app)
-        metadata[target].update(machineVersion=machine, buildID=build)
+        machine, build, gecko, display, buildid2 = version(app)
+        metadata[target].update(
+            machineVersion=machine,
+            buildID=build,
+            geckoVersion=gecko,
+            displayVersion=display,
+            buildID2=buildid2,
+        )
         require(
             machine.endswith("-daylight." + os.environ["SEQUENCE"]),
             "Unexpected sequence",
@@ -275,7 +445,7 @@ def pack(root, *, scheduled_pin=None):
             os.environ,
             MAR=str(mar),
             MAR_CHANNEL_ID="floorp-daylight",
-            MOZ_PRODUCT_VERSION="163.0",
+            MOZ_PRODUCT_VERSION=PIN["version"],
         )
         subprocess.run(
             [
@@ -292,6 +462,7 @@ def pack(root, *, scheduled_pin=None):
         with output.open("rb") as file:
             verify_header(file.read(128), output.stat().st_size)
         subprocess.run([mar, "-t", output], stdout=subprocess.DEVNULL, check=True)
+        require_mar_version(output, target, metadata_version(metadata[target]))
     (payload / "candidate-metadata.json").write_text(
         json.dumps(
             {

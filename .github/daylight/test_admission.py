@@ -52,25 +52,26 @@ class Admission(unittest.TestCase):
             "digest": "sha256:" + digest,
         }
         done = json.dumps({"workflow_runs": [{"status": "completed"}]})
-        replies = [done] * 3 + [json.dumps(artifact), json.dumps(run)]
+        idle = json.dumps({"workflow_runs": []})
+        stable = []
+        for _ in range(3):
+            stable += [done] + [idle] * 5
+        replies = stable + [json.dumps(artifact), json.dumps(run)]
 
         def fetch():
             check.fetch("windows", str(windows["id"]), digest)
 
         with patch("subprocess.check_output", side_effect=replies) as api:
             fetch()
-            self.assertEqual(api.call_count, 5)
-            for call, name in zip(
-                api.call_args_list,
-                [
-                    "package_and_publish_release.yml",
-                    "publish_release.yml",
-                    "package.yml",
-                    f"artifacts/{windows['id']}",
-                    f"runs/{windows['run']}",
-                ],
+            self.assertEqual(api.call_count, 20)
+            for index, name in (
+                (0, "package_and_publish_release.yml"),
+                (6, "publish_release.yml"),
+                (12, "package.yml"),
+                (18, f"artifacts/{windows['id']}"),
+                (19, f"runs/{windows['run']}"),
             ):
-                self.assertIn(name, call.args[0][-1])
+                self.assertIn(name, api.call_args_list[index].args[0][-1])
         with patch(
             "subprocess.check_output",
             side_effect=[done, json.dumps({"workflow_runs": [{"status": "queued"}]})],
@@ -79,7 +80,7 @@ class Admission(unittest.TestCase):
         for field, value in (("head_sha", "b" * 40), ("id", 123)):
             altered = {**run, field: value}
             other = {**artifact, "workflow_run": {"id": altered["id"], "head_sha": altered["head_sha"]}}
-            with patch("subprocess.check_output", side_effect=[done] * 3 + [
+            with patch("subprocess.check_output", side_effect=stable + [
                     json.dumps(other), json.dumps(altered)]):
                 self.assertRaisesRegex(ValueError, "Unreviewed", fetch)
         with patch(
@@ -87,6 +88,48 @@ class Admission(unittest.TestCase):
             side_effect=subprocess.CalledProcessError(1, "gh"),
         ):
             self.assertRaises(subprocess.CalledProcessError, fetch)
+
+    def test_fetch_stable_priority_finds_active_runs_outside_the_recent_page(self):
+        pin = check.candidate()
+        windows = pin["inputs"]["windows"]
+        digest = windows["digest"][7:]
+        run = {
+            "id": windows["run"],
+            "repository": {"id": 437505831},
+            "head_repository": {"id": 437505831},
+            "event": "workflow_dispatch",
+            "head_branch": "main",
+            "head_sha": pin["product_commit"],
+            "path": ".github/workflows/daylight-candidate.yml",
+            "status": "completed",
+            "conclusion": "success",
+            "run_attempt": 1,
+        }
+        artifact = {
+            "id": windows["id"],
+            "workflow_run": {"id": windows["run"], "head_sha": pin["product_commit"]},
+            "expired": False,
+            "name": "daylight-windows-unsigned",
+            "digest": "sha256:" + digest,
+        }
+
+        def reply(command, *args, **kwargs):
+            path = command[-1]
+            if "status=queued" in path:
+                return json.dumps({"workflow_runs": [{"status": "queued"}]})
+            if "workflows/package" in path or "workflows/publish_release" in path:
+                return json.dumps({"workflow_runs": [{"status": "completed"}] * 100})
+            if f"artifacts/{windows['id']}" in path:
+                return json.dumps(artifact)
+            if f"runs/{windows['run']}" in path:
+                return json.dumps(run)
+            raise AssertionError(path)
+
+        with patch("subprocess.check_output", side_effect=reply):
+            self.assertRaisesRegex(
+                ValueError, "Stable priority", check.fetch,
+                "windows", str(windows["id"]), digest,
+            )
 
     def archive(self, extra=None, wrong=False):
         blob = io.BytesIO()

@@ -3,6 +3,7 @@
 import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import {
   candidateReceipt,
+  parseDaylightBetaPin,
   parsePrivateCandidatePin,
   previewPatchPaths,
   requirePreviewAssets,
@@ -347,4 +348,62 @@ Deno.test("Gecko 163 session restore sanitizes the parsed root before restoring 
     true,
   );
   assertEquals(calls[1].includes("// Restore closed windows if any."), true);
+});
+
+Deno.test("Daylight Beta identity requires the exact reviewed lock shape", () => {
+  const pin = {
+    version: "164.0",
+    display: "164.0b1",
+    commit: "a".repeat(40),
+    tree: "b".repeat(40),
+    combined: "c".repeat(40),
+  };
+  assertEquals(parseDaylightBetaPin(pin), {
+    version: "164.0",
+    display: "164.0b1",
+  });
+  for (
+    const change of [
+      { display: "164.0b0" },
+      { display: "164.0" },
+      { version: "163.0" },
+      { commit: "0".repeat(40) },
+      { extra: true },
+    ]
+  ) {
+    assertThrows(
+      () => parseDaylightBetaPin({ ...pin, ...change }),
+      Error,
+      "Daylight Beta",
+    );
+  }
+});
+
+Deno.test("Daylight selects only the matching major's patch overrides", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const name = "browser-modules-BrowserGlue.sys.patch";
+    for (const folder of ["patches", "preview-patches/164"]) {
+      await Deno.mkdir(`${root}/${folder}`, { recursive: true });
+      await Deno.writeTextFile(`${root}/${folder}/${name}`, "");
+    }
+    const base = new URL(
+      "file:///" + root.replaceAll("\\", "/").replace(/^\//, "") + "/",
+    );
+    for (
+      const [version, daylight, expected] of [
+        ["164.0", true, "preview-patches/164"],
+        ["164.0", false, "patches"],
+        ["165.0", true, "patches"],
+      ] as const
+    ) {
+      const files = await previewPatchPaths(base, version, daylight);
+      assertEquals(
+        files[0].replaceAll("\\", "/").endsWith(`/${expected}/${name}`),
+        true,
+      );
+    }
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
 });

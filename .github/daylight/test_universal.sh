@@ -46,6 +46,10 @@ mock_lipo() {
   esac
 }
 python3() {
+  if [[ $1 == -B && $2 == "$root/.github/daylight/beta.py" && $3 == apply ]]; then
+    echo beta-apply >> "$RUNNER_TEMP/log"
+    return 0
+  fi
   [[ $# == 4 && $1 == "$root/.github/daylight/check.py" && $2 == product &&
      $3 == "$RUNNER_TEMP/product" && $4 == macos ]] || return 1
   echo validate >> "$RUNNER_TEMP/log"
@@ -72,7 +76,7 @@ for result in 'x86_64 arm64' 'arm64 x86_64' '' arm64 x86_64 'arm64 arm64' 'x86_6
   set -e
   case "$result" in
     'x86_64 arm64'|'arm64 x86_64')
-      [[ $status == 0 && $(cat "$RUNNER_TEMP/log") == $'unify\ninject\nrepack\nvalidate' ]] ;;
-    *) [[ $status != 0 && $(cat "$RUNNER_TEMP/log") == unify ]] ;;
+      [[ $status == 0 && $(cat "$RUNNER_TEMP/log") == $'beta-apply\nunify\ninject\nrepack\nvalidate' ]] ;;
+    *) [[ $status != 0 && $(cat "$RUNNER_TEMP/log") == $'beta-apply\nunify' ]] ;;
   esac
 done
