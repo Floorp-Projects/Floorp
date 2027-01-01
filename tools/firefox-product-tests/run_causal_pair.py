@@ -46,10 +46,10 @@ def main():
     original_bytes=orig.read_bytes()
     plan=json.loads(cohort.PLAN.read_text(encoding='utf-8'))
     tabs=next(c for c in plan['cohorts'] if c['id']=='tabs')
-    report={'kind':'diagnostic-only','primary-verdict':'independent-only-never-altered','headless-preliminary':a.headless_preliminary,'original-sha256':EXPECTED,'runs':{}}
+    report={'kind':'diagnostic-only','experiment':'controlled-navigation-order','primary-verdict':'independent-only-never-altered','headless-preliminary':a.headless_preliminary,'original-sha256':EXPECTED,'runs':{}}
     try:
         for label,binary in [('product',product),('daily',daily)]:
-            for variant in ('observe-only','load-barrier'):
+            for variant in ('focus-after-navigation','focus-before-navigation'):
                 if runner.product_processes(binary.parent):
                     raise SystemExit('existing product processes: do not interfere')
                 variant_path=Path(__file__).parent/f'splitter-{variant}.js'
