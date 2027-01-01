@@ -29,7 +29,6 @@ export function noraComponent(
     }
 
     _NoraComponentBase_viteHotContext.set(name, aViteHotContext);
-    console.debug("[nora@base] noraComponent " + name);
 
     // Track which classes belong to this module's hot context.
     if (aViteHotContext) {
@@ -122,7 +121,6 @@ export abstract class NoraComponentBase {
     this.logger = _console;
 
     const unregisterInstance = () => {
-      nora_component_base_console.debug(`onCleanup ${name}`);
       const instances = _noraInstancesByName.get(name);
       instances?.delete(this);
       if (instances?.size === 0) {

@@ -155,7 +155,6 @@ const _render = (
     options ? options.marker : undefined,
   );
   const disposer = onCleanup(() => {
-    console.log("[nora@solid-xul] cleanup");
     if (typeof elem === "function") {
       elem = elem();
     }
