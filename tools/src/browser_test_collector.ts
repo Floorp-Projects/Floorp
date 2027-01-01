@@ -31,6 +31,7 @@ export interface BrowserTestResult {
     durationMs: number;
     error?: string;
   }>;
+  warnings?: string[];
   error?: string;
   timedOut?: boolean;
 }

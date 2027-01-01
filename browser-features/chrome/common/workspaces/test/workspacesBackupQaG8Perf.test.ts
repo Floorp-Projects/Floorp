@@ -12,6 +12,7 @@ import {
   waitForStableTabs,
   withWindows,
 } from "./workspace-last-tab-test-utils.ts";
+import { assessU02MaxGap } from "./workspacesBackupQaG8PerfCriteria.ts";
 import { formatBackupFileName } from "../utils/workspaces-backup-helpers.ts";
 import { WORKSPACE_TAB_ATTRIBUTION_ID } from "../utils/workspaces-static-names.ts";
 import type { WorkspacesBackupFuncs } from "../utils/workspaces-backup-controller.ts";
@@ -46,6 +47,14 @@ function log(message: string): void {
     measurements.join("\n"),
   );
   console.log(`[QA-G8 perf] ${message}`);
+}
+
+function reportU02Warning(message: string): void {
+  const warningSink = (globalThis as {
+    __NORA_TEST_WARNINGS__?: string[];
+  }).__NORA_TEST_WARNINGS__;
+  warningSink?.push(message);
+  log(`U-02 warning: ${message}`);
 }
 
 function recentBackupErrors(): string {
@@ -153,6 +162,52 @@ async function measureJank<T>(
   }
 }
 
+/**
+ * Measures U-02 without changing the uninstrumented helper used by U-01,
+ * U-03 and U-04. The tick count distinguishes a fast valid measurement from
+ * a measurement whose timer never ran.
+ */
+async function measureJankWithTickCount<T>(
+  work: () => Promise<T>,
+): Promise<
+  {
+    result: T;
+    durationMs: number;
+    maxGapMs: number;
+    tickCount: number;
+    invalidGapCount: number;
+  }
+> {
+  let last = performance.now();
+  let maxGapMs = 0;
+  let tickCount = 0;
+  let invalidGapCount = 0;
+  let running = true;
+  const tick = () => {
+    const now = performance.now();
+    const gap = now - last;
+    if (!Number.isFinite(gap) || gap < 0) invalidGapCount += 1;
+    maxGapMs = Math.max(maxGapMs, gap);
+    last = now;
+    tickCount += 1;
+    if (running) setTimeout(tick, 0);
+  };
+  setTimeout(tick, 0);
+  const start = performance.now();
+  try {
+    const result = await work();
+    return {
+      result,
+      durationMs: performance.now() - start,
+      maxGapMs,
+      tickCount,
+      invalidGapCount,
+    };
+  } finally {
+    running = false;
+  }
+}
+
 /** Removes backups and restores tab attributions changed by the test. */
 async function withBackupCleanup(
   check: (funcs: WorkspacesBackupFuncs) => Promise<void>,
@@ -237,9 +292,13 @@ async function testRestore500TabsLazily(): Promise<void> {
       await waitForStableTabs(win);
       await minimizeMemory();
       const memBefore = residentBytes();
-      const run = await measureJank(() =>
+      const run = await measureJankWithTickCount(() =>
         backup!.restoreBackup(summary.fileName)
       );
+      const maxGapAssessment = assessU02MaxGap(run);
+      if (maxGapAssessment.status === "warning") {
+        reportU02Warning(maxGapAssessment.message);
+      }
       if (!run.result.success) {
         log(
           `U-02 restore failed: ${
@@ -272,7 +331,10 @@ async function testRestore500TabsLazily(): Promise<void> {
       assertEquals(restored.length, 500, "all tabs restored");
       assert(inserted <= 5, `only a few tabs get a browser (got ${inserted})`);
       assert(run.durationMs < 30_000, `restore took ${run.durationMs} ms`);
-      assert(run.maxGapMs < 1000, `UI blocked for ${run.maxGapMs} ms`);
+      assert(
+        maxGapAssessment.status !== "failure",
+        maxGapAssessment.message,
+      );
       assert(
         memDelta < 512 * 1048576,
         `resident memory grew ${memDelta} bytes`,

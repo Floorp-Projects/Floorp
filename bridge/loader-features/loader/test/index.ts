@@ -42,6 +42,7 @@ export interface TestResult {
   upstreamPath?: string;
   manifestPath?: string;
   tasks?: MozillaTaskResult[];
+  warnings?: string[];
   error?: string;
   timedOut?: boolean;
 }
@@ -67,6 +68,7 @@ const DOWNLOADED_FIREFOX_TEST_EXPORT = "__NORA_DOWNLOADED_FIREFOX_TEST__";
 
 declare global {
   var __TEST_RESULTS__: TestState | undefined;
+  var __NORA_TEST_WARNINGS__: string[] | undefined;
   var __NORA_TEST_PROGRESS__:
     | {
       moduleName: string;
@@ -801,6 +803,9 @@ export async function runSingleTest(
   let prefBranch: PrefBranchLike | undefined;
   const prefSnapshots: PrefSnapshot[] = [];
   const errors: string[] = [];
+  const warnings: string[] = [];
+  const previousWarnings = globalThis.__NORA_TEST_WARNINGS__;
+  globalThis.__NORA_TEST_WARNINGS__ = warnings;
   let cleanupsHandled = false;
 
   try {
@@ -895,6 +900,7 @@ export async function runSingleTest(
       }
     }
   } finally {
+    globalThis.__NORA_TEST_WARNINGS__ = previousWarnings;
     globalThis.__NORA_TEST_PROGRESS__ = undefined;
     try {
       mozillaTasks.restore();
@@ -924,6 +930,7 @@ export async function runSingleTest(
     upstreamPath: marker?.upstreamPath,
     manifestPath: marker?.manifestPath,
     tasks,
+    warnings: warnings.length > 0 ? [...warnings] : undefined,
     timedOut: timedOut || undefined,
     error: errors.length > 0 ? errors.join(" | ") : undefined,
   };
