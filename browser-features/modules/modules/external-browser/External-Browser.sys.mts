@@ -175,6 +175,12 @@ const BROWSER_CONFIGS: BrowserDetectionConfig[] = [
 class ExternalBrowserManager {
   private _cachedBrowsers: ExternalBrowser[] | null = null;
   private _cacheTimestamp: number = 0;
+  // why: the tab and link context-menu components both ask for the browser
+  // list while the window initialises. Without a shared in-flight promise the
+  // second caller misses the still-empty cache and runs the whole detection
+  // again (duplicate "Detecting"/"Found"/"Detected" lines, doubled fileExists
+  // probes). Callers that arrive mid-scan join the running scan instead.
+  private _detectionPromise: Promise<ExternalBrowser[]> | null = null;
   private readonly CACHE_TTL_MS = 60000; // Cache for 1 minute
 
   /**
@@ -309,7 +315,7 @@ class ExternalBrowserManager {
   /**
    * Detect all installed browsers on the system
    */
-  public async detectInstalledBrowsers(
+  public detectInstalledBrowsers(
     forceRefresh = false,
   ): Promise<ExternalBrowser[]> {
     // Check cache validity
@@ -319,9 +325,25 @@ class ExternalBrowserManager {
       this._cachedBrowsers &&
       now - this._cacheTimestamp < this.CACHE_TTL_MS
     ) {
-      return this._cachedBrowsers;
+      return Promise.resolve(this._cachedBrowsers);
     }
 
+    if (this._detectionPromise) {
+      return this._detectionPromise;
+    }
+
+    // why: the stored promise is cleared only after the scan settles, so a
+    // failed scan leaves nothing sticky behind and the next caller retries.
+    const scan = this.detectInstalledBrowsersUncached(now).finally(() => {
+      this._detectionPromise = null;
+    });
+    this._detectionPromise = scan;
+    return scan;
+  }
+
+  private async detectInstalledBrowsersUncached(
+    startedAt: number,
+  ): Promise<ExternalBrowser[]> {
     console.info("[ExternalBrowser] Detecting installed browsers...");
     const browsers: ExternalBrowser[] = [];
 
@@ -352,7 +374,7 @@ class ExternalBrowserManager {
 
     // Update cache
     this._cachedBrowsers = browsers;
-    this._cacheTimestamp = now;
+    this._cacheTimestamp = startedAt;
 
     console.info(`[ExternalBrowser] Detected ${browsers.length} browsers`);
     return browsers;
