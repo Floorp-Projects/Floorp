@@ -1,7 +1,10 @@
 const { LangPackMatcher } = ChromeUtils.importESModule(
   "moz-src:///intl/locale/LangPackMatcher.sys.mjs",
 );
-import { findRequestedLangPack } from "./lang-pack-match.ts";
+import {
+  findRequestedLangPack,
+  shouldNegotiateLangPack,
+} from "./lang-pack-match.ts";
 
 class i18nUtils {
   private static readonly LOCALE_OBSERVER_KEY = "intl:app-locales-changed";
@@ -182,21 +185,34 @@ class i18nUtils {
         }
         return;
       }
-    } else {
-      const langPackInfo = await LangPackMatcher
-        .negotiateLangPackForLanguageMismatch();
-      if (langPackInfo?.langPack) {
-        const langpack = langPackInfo.langPack;
-        const installed = await LangPackMatcher.ensureLangPackInstalled(
-          langpack,
-        );
-        if (!installed) {
-          throw new Error("Negotiated language pack installation failed");
-        }
-        return;
-      }
+      throw new Error("No lang pack info found for requested locale");
     }
-    throw new Error("No lang pack info found for requested locale");
+
+    // why: negotiation exists to bring the app up to the system language. When
+    // the app already runs in the system locale there is nothing to install --
+    // AMO has no en-US lang pack, so the stock en-US case fell through to the
+    // "No lang pack info found" throw and logged
+    // "Failed to install lang pack on startup" on every launch after an AMO
+    // roundtrip. NRWelcomePageParent already gates on the same matchType.
+    const localeInfo = LangPackMatcher.getAppAndSystemLocaleInfo();
+    if (!shouldNegotiateLangPack(localeInfo.matchType)) {
+      return;
+    }
+
+    const langPackInfo = await LangPackMatcher
+      .negotiateLangPackForLanguageMismatch();
+    const langpack = langPackInfo?.langPack;
+    if (!langpack) {
+      // why: an unsupported system locale is a normal state the welcome page
+      // reports on its own; it is not an installation failure.
+      return;
+    }
+    const installed = await LangPackMatcher.ensureLangPackInstalled(
+      langpack,
+    );
+    if (!installed) {
+      throw new Error("Negotiated language pack installation failed");
+    }
   }
 
   public installLangPack(locale: string): Promise<void> {

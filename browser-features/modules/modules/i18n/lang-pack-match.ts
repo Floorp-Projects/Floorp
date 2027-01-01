@@ -32,3 +32,15 @@ export function findRequestedLangPack<T extends { target_locale: string }>(
     pack.target_locale.toLowerCase() === language.toLowerCase()
   ) ?? null;
 }
+
+/**
+ * Whether startup should negotiate a lang pack for the system locale.
+ *
+ * why: negotiation exists to bring the app up to the system language. When
+ * Gecko reports the app locale and system locale as a "match" there is nothing
+ * to install -- and AMO has no en-US lang pack, so the stock case used to
+ * throw and log "Failed to install lang pack on startup" every launch.
+ */
+export function shouldNegotiateLangPack(matchType: string): boolean {
+  return matchType !== "match";
+}
