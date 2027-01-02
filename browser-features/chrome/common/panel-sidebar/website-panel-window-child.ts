@@ -21,6 +21,27 @@ import {
 
 const PANEL_SIDEBAR_DATA_PREF_NAME = "floorp.panelSidebar.data";
 
+function isOwnWindowUnloadEvent(event: Event): boolean {
+  const target = event.target as unknown;
+  return target === globalThis || target === document;
+}
+
+let windowUnloadStarted = false;
+globalThis.addEventListener(
+  "unload",
+  (event) => {
+    if (isOwnWindowUnloadEvent(event)) {
+      windowUnloadStarted = true;
+    }
+  },
+  { capture: true },
+);
+
+function isWindowClosingOrClosed(): boolean {
+  return windowUnloadStarted ||
+    (globalThis as { closed?: boolean }).closed === true;
+}
+
 interface WebPanelTabBrowser {
   selectedTab: XULElement;
   readonly selectedBrowser: WebPanelBrowserElement;
@@ -133,9 +154,13 @@ export class WebsitePanelWindowChild {
     try {
       await this.waitForDocumentReady();
       await this.waitForRequiredElements();
-      this.createWebpanelWindow();
+      if (!isWindowClosingOrClosed()) {
+        this.createWebpanelWindow();
+      }
     } catch (error) {
-      console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
+      if (!isWindowClosingOrClosed()) {
+        console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
+      }
     }
   }
 
@@ -245,11 +270,12 @@ export class WebsitePanelWindowChild {
       () => {
         const browserId = browser.browserId;
         registerWebPanelBrowserId(browserId);
-        globalThis.addEventListener(
-          "unload",
-          () => unregisterWebPanelBrowserId(browserId),
-          { once: true },
-        );
+        const unloadListener = (event: Event) => {
+          if (!isOwnWindowUnloadEvent(event)) return;
+          globalThis.removeEventListener("unload", unloadListener, true);
+          unregisterWebPanelBrowserId(browserId);
+        };
+        globalThis.addEventListener("unload", unloadListener, true);
       },
     ];
     for (const step of steps) {
@@ -296,8 +322,29 @@ export class WebsitePanelWindowChild {
       this.setZoomLevel(browser);
     });
 
-    Services.prefs.addObserver(PANEL_SIDEBAR_DATA_PREF_NAME, () => {
-      this.setZoomLevel(browser);
-    });
+    const panelDataObserver = () => {
+      if (!isWindowClosingOrClosed()) {
+        this.setZoomLevel(browser);
+      }
+    };
+    Services.prefs.addObserver(PANEL_SIDEBAR_DATA_PREF_NAME, panelDataObserver);
+    let observerRegistered = true;
+    const removePanelDataObserver = () => {
+      if (!observerRegistered) return;
+      observerRegistered = false;
+      Services.prefs.removeObserver(
+        PANEL_SIDEBAR_DATA_PREF_NAME,
+        panelDataObserver,
+      );
+    };
+    const unloadListener = (event: Event) => {
+      if (!isOwnWindowUnloadEvent(event)) return;
+      globalThis.removeEventListener("unload", unloadListener, true);
+      removePanelDataObserver();
+    };
+    globalThis.addEventListener("unload", unloadListener, true);
+    if (isWindowClosingOrClosed()) {
+      removePanelDataObserver();
+    }
   }
 }

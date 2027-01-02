@@ -4,6 +4,20 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 export class NRI18nParent extends JSWindowActorParent {
+  didDestroy() {
+    if (this._i18nObserver) {
+      try {
+        const { I18nUtils } = ChromeUtils.importESModule(
+          "resource://noraneko/modules/i18n/I18n-Utils.sys.mjs",
+        );
+        I18nUtils.removeLocaleChangeListener(this._i18nObserver);
+      } catch (e) {
+        Cu.reportError(e);
+      }
+      this._i18nObserver = null;
+    }
+  }
+
   receiveMessage(message: ReceiveMessageArgument) {
     switch (message.name) {
       case "I18n:GetConstants": {

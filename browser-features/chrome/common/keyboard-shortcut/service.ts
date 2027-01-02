@@ -6,7 +6,7 @@
 import { _setConfig, getConfig, isEnabled, setEnabled } from "./config.ts";
 import { KeyboardShortcutController } from "./controller.ts";
 import { createRootHMR } from "@nora/solid-xul";
-import { createEffect } from "solid-js";
+import { createEffect, onCleanup } from "solid-js";
 import type { KeyboardShortcutConfig } from "./type.ts";
 import type { KeyboardShortcutFocusStoreReader } from "./editable-focus.ts";
 
@@ -25,13 +25,19 @@ function loadRemoteFocusStore(): KeyboardShortcutFocusStoreReader | null {
   }
 }
 
+/** Each browser window owns the service and controllers loaded in its realm. */
 export class KeyboardShortcutService {
   private controllers: Map<Window, KeyboardShortcutController> = new Map();
+  private controllerUnloadListeners: Map<Window, () => void> = new Map();
   private lastConfigString = "";
   private readonly remoteFocusStore: KeyboardShortcutFocusStoreReader | null;
 
-  constructor(remoteFocusStore = loadRemoteFocusStore()) {
+  constructor(
+    remoteFocusStore = loadRemoteFocusStore(),
+    private readonly targetWindow: Window = window,
+  ) {
     this.remoteFocusStore = remoteFocusStore;
+    onCleanup(() => this.destroyAllControllers());
     this.initialize();
 
     createEffect(() => {
@@ -42,7 +48,7 @@ export class KeyboardShortcutService {
       if (this.lastConfigString && this.lastConfigString !== configString) {
         this.destroyAllControllers();
         if (enabled) {
-          this.attachToAllWindows();
+          this.attachToWindow(this.targetWindow);
         }
       }
 
@@ -52,28 +58,17 @@ export class KeyboardShortcutService {
     createEffect(() => {
       const enabled = isEnabled();
       if (enabled) {
-        this.attachToAllWindows();
+        this.attachToWindow(this.targetWindow);
       } else {
         this.destroyAllControllers();
       }
     });
   }
 
-  private attachToAllWindows(): void {
-    const windows = Services.wm.getEnumerator("navigator:browser");
-    while (windows.hasMoreElements()) {
-      const win = windows.getNext() as Window;
-      this.attachToWindow(win);
-    }
-  }
-
   public attachToWindow(win: Window): void {
-    // Check if this window already has a controller registered from ANY context
-    // This prevents duplicate controllers when multiple JS contexts try to attach to the same window
-    // deno-lint-ignore no-explicit-any
-    if ((win as any).__keyboardShortcutControllerAttached === true) {
-      return;
-    }
+    // Cross-realm ownership keeps the first closing window alive through the
+    // remaining window. Each realm must control only its own browser window.
+    if (win !== this.targetWindow || win.closed) return;
 
     if (this.controllers.has(win)) {
       return;
@@ -90,45 +85,47 @@ export class KeyboardShortcutService {
       // deno-lint-ignore no-explicit-any
       (win as any).__keyboardShortcutControllerAttached = true;
 
-      const onUnload = () => {
-        controller.destroy();
-        this.controllers.delete(win);
-        // Clean up the marker when the window is closed
-        try {
-          // deno-lint-ignore no-explicit-any
-          delete (win as any).__keyboardShortcutControllerAttached;
-        } catch (_e) {
-          // Window might be already gone
-        }
-        try {
-          win.removeEventListener("unload", onUnload);
-        } catch (_e) {
-          // Window might be already gone
-        }
-      };
-
+      const onUnload = () => this.detachController(win);
+      this.controllerUnloadListeners.set(win, onUnload);
       win.addEventListener("unload", onUnload, { once: true });
     }
   }
 
-  private destroyAllControllers(): void {
-    for (const [win, controller] of this.controllers.entries()) {
-      controller.destroy();
-      // Clean up the marker
+  private detachController(win: Window): void {
+    const controller = this.controllers.get(win);
+    if (!controller) return;
+
+    controller.destroy();
+    this.controllers.delete(win);
+
+    const onUnload = this.controllerUnloadListeners.get(win);
+    if (onUnload) {
+      this.controllerUnloadListeners.delete(win);
       try {
-        // deno-lint-ignore no-explicit-any
-        delete (win as any).__keyboardShortcutControllerAttached;
+        win.removeEventListener("unload", onUnload);
       } catch (_e) {
         // Window might be already gone
       }
     }
-    this.controllers.clear();
+
+    try {
+      // deno-lint-ignore no-explicit-any
+      delete (win as any).__keyboardShortcutControllerAttached;
+    } catch (_e) {
+      // Window might be already gone
+    }
+  }
+
+  private destroyAllControllers(): void {
+    for (const win of [...this.controllers.keys()]) {
+      this.detachController(win);
+    }
   }
 
   private initialize(): void {
     this.lastConfigString = JSON.stringify(getConfig());
     if (isEnabled()) {
-      this.attachToAllWindows();
+      this.attachToWindow(this.targetWindow);
     }
   }
 
@@ -140,7 +137,7 @@ export class KeyboardShortcutService {
     setEnabled(value);
 
     if (value) {
-      this.attachToAllWindows();
+      this.attachToWindow(this.targetWindow);
     } else {
       this.destroyAllControllers();
     }
@@ -155,7 +152,7 @@ export class KeyboardShortcutService {
 
     this.destroyAllControllers();
     if (isEnabled()) {
-      this.attachToAllWindows();
+      this.attachToWindow(this.targetWindow);
     }
   }
 }
