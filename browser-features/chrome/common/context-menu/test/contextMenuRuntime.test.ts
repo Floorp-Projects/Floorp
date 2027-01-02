@@ -201,6 +201,33 @@ function createControllerFixture(
   return { controller, callbacks, reporter };
 }
 
+function createEventOrderControllerFixture(
+  config: ContextMenuConfig,
+): {
+  controller: ContextMenuController;
+  microtasks: Array<() => void>;
+  openingPasses: Array<() => void>;
+  reporter: RecordingReporter;
+} {
+  const registry = new ContextMenuRegistry([createTestAdapter()]);
+  const configStore = new ContextMenuConfigStore(
+    new FakePreferenceSource(config),
+  );
+  const microtasks: Array<() => void> = [];
+  const openingPasses: Array<() => void> = [];
+  const reporter = new RecordingReporter();
+  const controller = new ContextMenuController({
+    window,
+    registry,
+    configStore,
+    catalogReporter: reporter,
+    ownerId: "event-order-test-window",
+    scheduleMicrotask: (callback) => microtasks.push(callback),
+    scheduleOpeningPass: (callback) => openingPasses.push(callback),
+  });
+  return { controller, microtasks, openingPasses, reporter };
+}
+
 function runNextMicrotask(callbacks: Array<() => void>): void {
   const callback = callbacks.shift();
   assert(callback !== undefined, "popupshowing should schedule one microtask");
@@ -842,6 +869,91 @@ function testExplicitAliasesOverrideBroadReadonlyFallbacks(): void {
     false,
     "extension ownership still overrides an explicit selector alias",
   );
+}
+
+function testCatalogBuilderRevisionTracksSemanticChanges(): void {
+  const popup = appendPopup();
+  const registry = new ContextMenuRegistry([createTestAdapter()]);
+  const builder = new ContextMenuCatalogBuilder(registry);
+  try {
+    const item = appendTestNode("menuitem", "runtime-a");
+    item.setAttribute("label", "Initial label");
+    popup.appendChild(item);
+    const surface = registry.resolvePopup(popup, window);
+    assert(surface !== null, "test popup should resolve");
+
+    assertEquals(builder.revision, 0, "construction starts at revision zero");
+    const first = builder.record(surface);
+    assertEquals(
+      first.revision,
+      1,
+      "the first complete capture advances revision",
+    );
+    builder.record(surface);
+    assertEquals(
+      builder.revision,
+      1,
+      "re-recording unchanged rows does not advance revision",
+    );
+
+    item.setAttribute("label", "Changed label");
+    const changed = builder.record(surface);
+    assertEquals(
+      changed.revision,
+      2,
+      "a semantic label change advances revision",
+    );
+    assertEquals(
+      changed.surfaces[0]?.profiles[0]?.containers[0]?.items[0]?.label,
+      "Changed label",
+      "the changed capture contains the updated label",
+    );
+
+    item.setAttribute("hidden", "true");
+    const visibilityChanged = builder.record(surface);
+    assertEquals(
+      visibilityChanged.revision,
+      3,
+      "a native visibility change advances revision",
+    );
+    assertEquals(
+      visibilityChanged.surfaces[0]?.profiles[0]?.containers[0]?.items[0]
+        ?.nativeHidden,
+      true,
+      "the changed capture contains the updated visibility",
+    );
+  } finally {
+    popup.remove();
+  }
+}
+
+function testControllerSkipsUnchangedPopupCatalogReports(): void {
+  const popup = appendPopup();
+  popup.appendChild(appendTestNode("menuitem", "runtime-a"));
+  const fixture = createControllerFixture(DEFAULT_CONTEXT_MENU_CONFIG);
+  try {
+    fixture.controller.attach();
+    const initialReports = fixture.reporter.reports.length;
+
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    runPopupShowingReconcile(fixture.callbacks);
+    assertEquals(
+      fixture.reporter.reports.length,
+      initialReports + 1,
+      "the first complete popup capture is reported",
+    );
+
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    runPopupShowingReconcile(fixture.callbacks);
+    assertEquals(
+      fixture.reporter.reports.length,
+      initialReports + 1,
+      "an unchanged repeat opening does not publish another large catalog report",
+    );
+  } finally {
+    fixture.controller.destroy();
+    popup.remove();
+  }
 }
 
 function testCatalogUsesLocalizedAccessibleLabels(): void {
@@ -3318,7 +3430,9 @@ function testMenugroupIsCataloguedAndCustomizedAsContainer(): void {
   }
 }
 
-function testControllerAppliesAfterNativeBuilderAndRollsBack(): void {
+async function testControllerAppliesAfterNativeBuilderAndRollsBack(): Promise<
+  void
+> {
   const popup = appendPopup();
   const fixture = createControllerFixture(
     createConfig({ order: ["test.b", "test.a"], hidden: ["test.a"] }),
@@ -3363,21 +3477,38 @@ function testControllerAppliesAfterNativeBuilderAndRollsBack(): void {
       "catalog observes the native popup before customization",
     );
 
+    const reportsBeforeShown = fixture.reporter.reports.length;
     const late = appendTestNode("menuitem");
     late.setAttribute("data-marker", "late-native-item");
     popup.appendChild(late);
     popup.dispatchEvent(new Event("popupshown", { bubbles: true }));
+    assertEquals(
+      fixture.callbacks.length,
+      0,
+      "popupshown does not schedule a duplicate after the opening pass",
+    );
+    assertEquals(
+      fixture.reporter.reports.length,
+      reportsBeforeShown,
+      "popupshown does not report an unchanged catalog again",
+    );
+    await flushMutationObservers();
+    assertEquals(
+      fixture.callbacks.length,
+      1,
+      "the observer still schedules reconciliation for the late native row",
+    );
     runNextMicrotask(fixture.callbacks);
     assertEquals(
       childMarkers(popup),
       "runtime-b,unknown,runtime-a,late-native-item",
-      "popupshown reconciles asynchronous native builder mutations",
+      "the observer reconciles asynchronous native builder mutations",
     );
     assertEquals(
       fixture.reporter.reports.at(-1)?.surfaces[0]?.profiles[0]
         ?.containers[0]?.items.length,
       4,
-      "popupshown refreshes the catalog after asynchronous builders",
+      "the observer refreshes the catalog after asynchronous builders",
     );
 
     popup.dispatchEvent(new Event("popuphiding", { bubbles: true }));
@@ -3389,6 +3520,236 @@ function testControllerAppliesAfterNativeBuilderAndRollsBack(): void {
     assert(
       !first.hasAttribute(FLOORP_CONTEXT_HIDDEN_ATTRIBUTE),
       "popuphiding removes visibility overlays",
+    );
+  } finally {
+    fixture.controller.destroy();
+    popup.remove();
+  }
+}
+
+function testPopupShownSkipsCompletedOpeningPass(): void {
+  const popup = appendPopup();
+  const fixture = createEventOrderControllerFixture(
+    createConfig({ order: ["test.b", "test.a"] }),
+  );
+  try {
+    popup.append(
+      appendTestNode("menuitem", "runtime-a"),
+      appendTestNode("menuitem", "runtime-b"),
+    );
+    fixture.controller.attach();
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    assertEquals(
+      fixture.openingPasses.length,
+      1,
+      "popupshowing schedules the opening pass",
+    );
+
+    fixture.openingPasses.shift()?.();
+    assertEquals(
+      childMarkers(popup),
+      "runtime-b,runtime-a",
+      "the opening pass applies the configured order",
+    );
+    const reportsAfterOpening = fixture.reporter.reports.length;
+
+    popup.dispatchEvent(new Event("popupshown", { bubbles: true }));
+    assertEquals(
+      fixture.microtasks.length,
+      0,
+      "popupshown does not schedule another reconcile after completion",
+    );
+    assertEquals(
+      fixture.reporter.reports.length,
+      reportsAfterOpening,
+      "popupshown does not duplicate the unchanged catalog report",
+    );
+    assertEquals(
+      childMarkers(popup),
+      "runtime-b,runtime-a",
+      "the customized DOM is not rolled back and reapplied",
+    );
+  } finally {
+    fixture.controller.destroy();
+    popup.remove();
+  }
+}
+
+function testPopupShownFallbackInvalidatesStaleOpeningPass(): void {
+  const popup = appendPopup();
+  const fixture = createEventOrderControllerFixture(
+    createConfig({ order: ["test.b", "test.a"] }),
+  );
+  try {
+    popup.append(
+      appendTestNode("menuitem", "runtime-a"),
+      appendTestNode("menuitem", "runtime-b"),
+    );
+    fixture.controller.attach();
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    assertEquals(
+      fixture.openingPasses.length,
+      1,
+      "popupshowing schedules the opening pass",
+    );
+
+    popup.dispatchEvent(new Event("popupshown", { bubbles: true }));
+    assertEquals(
+      fixture.microtasks.length,
+      1,
+      "popupshown schedules the fallback before opening completion",
+    );
+    fixture.microtasks.shift()?.();
+    assertEquals(
+      childMarkers(popup),
+      "runtime-b,runtime-a",
+      "the popupshown fallback applies customization when needed",
+    );
+    const reportsAfterFallback = fixture.reporter.reports.length;
+
+    fixture.openingPasses.shift()?.();
+    assertEquals(
+      childMarkers(popup),
+      "runtime-b,runtime-a",
+      "the stale opening pass cannot roll back the fallback overlay",
+    );
+    assertEquals(
+      fixture.reporter.reports.length,
+      reportsAfterFallback,
+      "the stale opening pass does not duplicate the catalog report",
+    );
+  } finally {
+    fixture.controller.destroy();
+    popup.remove();
+  }
+}
+
+function testPopupShownSkipsCompletedNoopOpeningPass(): void {
+  const popup = appendPopup();
+  const fixture = createEventOrderControllerFixture(
+    DEFAULT_CONTEXT_MENU_CONFIG,
+  );
+  try {
+    popup.append(
+      appendTestNode("menuitem", "runtime-a"),
+      appendTestNode("menuitem", "runtime-b"),
+    );
+    fixture.controller.attach();
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    fixture.openingPasses.shift()?.();
+    const reportsAfterOpening = fixture.reporter.reports.length;
+
+    popup.dispatchEvent(new Event("popupshown", { bubbles: true }));
+    assertEquals(
+      fixture.microtasks.length,
+      0,
+      "popupshown does not duplicate a completed no-op opening pass",
+    );
+    assertEquals(
+      fixture.reporter.reports.length,
+      reportsAfterOpening,
+      "popupshown does not duplicate the no-op catalog report",
+    );
+  } finally {
+    fixture.controller.destroy();
+    popup.remove();
+  }
+}
+
+function testPopupShownFallbackWorksAgainOnNextOpening(): void {
+  const popup = appendPopup();
+  const fixture = createEventOrderControllerFixture(
+    createConfig({ order: ["test.b", "test.a"] }),
+  );
+  try {
+    popup.append(
+      appendTestNode("menuitem", "runtime-a"),
+      appendTestNode("menuitem", "runtime-b"),
+    );
+    fixture.controller.attach();
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    fixture.openingPasses.shift()?.();
+    popup.dispatchEvent(new Event("popuphiding", { bubbles: true }));
+    assertEquals(
+      childMarkers(popup),
+      "runtime-a,runtime-b",
+      "closing the first popup restores the native order",
+    );
+    fixture.microtasks.shift()?.();
+    assertEquals(
+      fixture.microtasks.length,
+      0,
+      "the cancelled-close check settles before the next opening",
+    );
+
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    assertEquals(
+      fixture.openingPasses.length,
+      1,
+      "the next opening schedules a new opening pass",
+    );
+    popup.dispatchEvent(new Event("popupshown", { bubbles: true }));
+    assertEquals(
+      fixture.microtasks.length,
+      1,
+      "the next opening can use the popupshown fallback again",
+    );
+    fixture.microtasks.shift()?.();
+    assertEquals(
+      childMarkers(popup),
+      "runtime-b,runtime-a",
+      "the fallback still customizes the next opening",
+    );
+  } finally {
+    fixture.controller.destroy();
+    popup.remove();
+  }
+}
+
+async function testLateVisibilityMutationReconcilesAfterPopupShown(): Promise<
+  void
+> {
+  const popup = appendPopup();
+  const fixture = createEventOrderControllerFixture(
+    createConfig({ order: ["test.b", "test.a"] }),
+  );
+  const first = appendTestNode("menuitem", "runtime-a");
+  try {
+    popup.append(first, appendTestNode("menuitem", "runtime-b"));
+    fixture.controller.attach();
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    fixture.openingPasses.shift()?.();
+    assertEquals(
+      childMarkers(popup),
+      "runtime-b,runtime-a",
+      "the opening pass applies the configured order",
+    );
+
+    first.setAttribute("hidden", "true");
+    popup.dispatchEvent(new Event("popupshown", { bubbles: true }));
+    assertEquals(
+      fixture.microtasks.length,
+      0,
+      "popupshown itself remains inactive after opening completion",
+    );
+    await flushMutationObservers();
+    assertEquals(
+      fixture.microtasks.length,
+      1,
+      "the observer captures a late native visibility mutation",
+    );
+    fixture.microtasks.shift()?.();
+    const item = fixture.reporter.reports.at(-1)?.surfaces[0]?.profiles[0]
+      ?.containers[0]?.items.find((candidate) => candidate.key === "test.a");
+    assertEquals(
+      item?.nativeHidden,
+      true,
+      "the refreshed catalog records the late native visibility",
+    );
+    assertEquals(
+      childMarkers(popup),
+      "runtime-b,runtime-a",
+      "the customized order is preserved after visibility reconciliation",
     );
   } finally {
     fixture.controller.destroy();
@@ -3609,6 +3970,117 @@ async function testControllerObservesNativeMutationsWithoutOverlayLoop(): Promis
   }
 }
 
+async function testControllerIgnoresLabelInternalChildListMutations(): Promise<
+  void
+> {
+  const popup = appendPopup();
+  const fixture = createControllerFixture(
+    createConfig({ order: ["test.b", "test.a"], hidden: ["test.a"] }),
+  );
+  const first = appendTestNode("menuitem", "runtime-a");
+  const accessKeyItem = appendTestNode("menuitem", "runtime-c");
+  try {
+    popup.append(
+      first,
+      appendTestNode("menuitem", "runtime-b"),
+      accessKeyItem,
+    );
+    fixture.controller.attach();
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    runPopupShowingReconcile(fixture.callbacks);
+    await flushMutationObservers();
+    assertEquals(fixture.callbacks.length, 0, "initial overlay settles");
+    assert(
+      first.hasAttribute(FLOORP_CONTEXT_HIDDEN_ATTRIBUTE),
+      "initial hidden overlay is applied",
+    );
+
+    accessKeyItem.setAttribute("accesskey", "C");
+    const label = appendTestNode("label");
+    accessKeyItem.appendChild(label);
+    label.appendChild(document.createTextNode("Access-key label"));
+    await flushMutationObservers();
+    assertEquals(
+      fixture.callbacks.length,
+      0,
+      "label-internal childList mutations do not schedule reconciliation",
+    );
+    assert(
+      first.hasAttribute(FLOORP_CONTEXT_HIDDEN_ATTRIBUTE),
+      "the overlay remains applied after label-internal mutations",
+    );
+
+    const late = appendTestNode("menuitem");
+    late.setAttribute("data-marker", "structural-native-item");
+    popup.appendChild(late);
+    await flushMutationObservers();
+    assertEquals(
+      fixture.callbacks.length,
+      1,
+      "structural menu row insertion still schedules reconciliation",
+    );
+  } finally {
+    fixture.controller.destroy();
+    popup.remove();
+  }
+}
+
+async function testControllerCircuitBreakerStopsStructuralMutationLoop(): Promise<
+  void
+> {
+  const popup = appendPopup();
+  const fixture = createControllerFixture(
+    createConfig({ order: ["test.b", "test.a"] }),
+  );
+  try {
+    popup.append(
+      appendTestNode("menuitem", "runtime-a"),
+      appendTestNode("menuitem", "runtime-b"),
+    );
+    fixture.controller.attach();
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    runPopupShowingReconcile(fixture.callbacks);
+    await flushMutationObservers();
+    assertEquals(fixture.callbacks.length, 0, "initial overlay settles");
+
+    let tripped = false;
+    for (let index = 0; index < 30; index++) {
+      const late = appendTestNode("menuitem");
+      late.setAttribute("data-marker", `loop-native-item-${index}`);
+      popup.appendChild(late);
+      await flushMutationObservers();
+      if (fixture.callbacks.length === 0) {
+        tripped = true;
+        break;
+      }
+      runNextMicrotask(fixture.callbacks);
+      await flushMutationObservers();
+    }
+    assert(
+      tripped,
+      "the circuit breaker stops repeated structural mutation reconciliation",
+    );
+    assertEquals(
+      childMarkers(popup).startsWith("runtime-a,runtime-b"),
+      true,
+      "the circuit breaker leaves the native order restored",
+    );
+
+    const ignored = appendTestNode("menuitem");
+    ignored.setAttribute("data-marker", "after-circuit-breaker");
+    popup.appendChild(ignored);
+    await flushMutationObservers();
+    assertEquals(
+      fixture.callbacks.length,
+      0,
+      "the tripped popup does not schedule further reconciliation during this opening",
+    );
+  } finally {
+    fixture.controller.destroy();
+    popup.remove();
+  }
+}
+
 async function testControllerIgnoresReactiveNoOpAttributeWrites(): Promise<
   void
 > {
@@ -3796,6 +4268,14 @@ const tests: TestCase[] = [
     fn: testControllerIgnoresReactiveNoOpAttributeWrites,
   },
   {
+    name: "controller ignores label-internal childList mutations",
+    fn: testControllerIgnoresLabelInternalChildListMutations,
+  },
+  {
+    name: "controller circuit breaker stops structural mutation loops",
+    fn: testControllerCircuitBreakerStopsStructuralMutationLoop,
+  },
+  {
     name: "controller seeds menus parsed after early actor attachment",
     fn: testControllerSeedsMenusParsedAfterActorAttachment,
   },
@@ -3822,6 +4302,14 @@ const tests: TestCase[] = [
   {
     name: "explicit aliases override broad readonly fallbacks",
     fn: testExplicitAliasesOverrideBroadReadonlyFallbacks,
+  },
+  {
+    name: "catalog revision tracks semantic changes only",
+    fn: testCatalogBuilderRevisionTracksSemanticChanges,
+  },
+  {
+    name: "controller skips unchanged popup catalog reports",
+    fn: testControllerSkipsUnchangedPopupCatalogReports,
   },
   {
     name: "catalog uses localized accessible labels",
@@ -4038,6 +4526,26 @@ const tests: TestCase[] = [
   {
     name: "controller defers apply and rolls back",
     fn: testControllerAppliesAfterNativeBuilderAndRollsBack,
+  },
+  {
+    name: "popupshown skips a completed opening pass",
+    fn: testPopupShownSkipsCompletedOpeningPass,
+  },
+  {
+    name: "popupshown fallback invalidates a stale opening pass",
+    fn: testPopupShownFallbackInvalidatesStaleOpeningPass,
+  },
+  {
+    name: "popupshown skips a completed no-op opening pass",
+    fn: testPopupShownSkipsCompletedNoopOpeningPass,
+  },
+  {
+    name: "popupshown fallback works again on the next opening",
+    fn: testPopupShownFallbackWorksAgainOnNextOpening,
+  },
+  {
+    name: "late visibility mutation reconciles after popupshown",
+    fn: testLateVisibilityMutationReconcilesAfterPopupShown,
   },
   {
     name: "controller seeds an initial popup without claiming completeness",
