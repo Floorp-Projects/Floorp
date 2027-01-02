@@ -27,6 +27,14 @@ export default class PanelSidebar extends NoraComponentBase {
       return;
     }
 
+    // Script-opened payment/authentication windows must retain Gecko's native
+    // opener and initial about:blank lifecycle. Do not mount nested browser
+    // chrome, preload account panels, or install panel permission routing in
+    // those windows. Embedded panel children were handled above.
+    if (!window.toolbar.visible) {
+      return;
+    }
+
     onCleanup(observeWebPanelRequests(window));
     migratePanelSidebarData();
     const popupRouter = WebPanelPopupNotifications.install();

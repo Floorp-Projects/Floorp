@@ -10,6 +10,7 @@ import { ExtensionSiteBrowser } from "../browsers/extension-site-browser.tsx";
 import { WebSiteBrowser } from "../browsers/web-site-browser.tsx";
 import {
   isFloating,
+  isPanelSidebarEnabled,
   isPanelSidebarHoverPreview,
   panelSidebarConfig,
   panelSidebarData,
@@ -20,11 +21,46 @@ import {
   setSelectedPanelId,
 } from "../data/data.ts";
 import type { Panel } from "../utils/type.ts";
-import { createEffect } from "solid-js";
+import {
+  hasBadgeStartupConsent,
+  panelLoadIdentity,
+  updatePanelLoadIntent,
+} from "../utils/panel-load.ts";
+import { createEffect, createSignal } from "solid-js";
 import { getExtensionSidebarAction } from "../extension-panels.ts";
+import { getWebPanelChromeWindow } from "../utils/web-panel-browser.ts";
+import {
+  isSupportedUnreadBadgeDocument,
+  supportsUnreadBadge,
+} from "../utils/unread-badge.ts";
 import { WebsitePanel } from "../website-panel-window-parent.ts";
 
+/** Check whether the panel can remain loaded for badge updates. */
+function shouldLoadPanelForBadges(panel: Panel | undefined): boolean {
+  if (
+    panel?.type !== "web" || !hasBadgeStartupConsent(panel) ||
+    !supportsUnreadBadge(panel.url ?? "")
+  ) return false;
+
+  const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+    "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  );
+  return !PrivateBrowsingUtils.isWindowPrivate(window);
+}
+
 export class CPanelSidebar {
+  private readonly badgeControlsSignal = createSignal(
+    new Map<string, {
+      visible: () => boolean;
+      clear: () => void;
+    }>(),
+  );
+  public readonly unreadBadgeControls = this.badgeControlsSignal[0];
+  public readonly setUnreadBadgeControls = this.badgeControlsSignal[1];
+  private panelLoads = new Map<
+    string,
+    { identity: string; startupOnly: boolean; explicitlyOpened: boolean }
+  >();
   private panelDisposers: Map<string, () => void> = new Map();
   private get parentElement() {
     return document?.getElementById("panel-sidebar-browser-box") as unknown as
@@ -47,6 +83,27 @@ export class CPanelSidebar {
   constructor() {
     this.owner = getOwner();
     const exec = () => {
+      createEffect(() => {
+        const panels = panelSidebarData();
+        const enabled = isPanelSidebarEnabled();
+        // Stop deleted, replaced, and no-longer-authorized background hosts in
+        // every owning window, including children still initializing.
+        for (const [id, load] of this.panelLoads) {
+          const panel = panels.find((item) => item.id === id);
+          if (
+            !panel || panelLoadIdentity(panel) !== load.identity ||
+            (load.startupOnly && (!enabled || !shouldLoadPanelForBadges(panel)))
+          ) {
+            const reopen = load.explicitlyOpened && !load.startupOnly &&
+              !!panel && enabled &&
+              selectedPanelId() === id;
+            this.unloadPanel(id);
+            // An explicit settings edit refreshes the foreground destination
+            // without dismissing the user's open sidebar.
+            if (reopen) this.openPanel(id);
+          }
+        }
+      });
       createEffect(() => {
         // Only clear selection marker from sidebar panels (not workspaces).
         const currentCheckedPanels = Array.from(
@@ -93,7 +150,10 @@ export class CPanelSidebar {
     return panelSidebarData().find((panel) => panel.id === id);
   }
 
-  private createBrowserComponent(panel: Panel) {
+  private createBrowserComponent(panel: Panel, startupOnly: boolean) {
+    if (panel.type === "web") {
+      return <WebSiteBrowser {...panel} startupOnly={startupOnly} />;
+    }
     const components = {
       web: WebSiteBrowser,
       extension: ExtensionSiteBrowser,
@@ -116,7 +176,16 @@ export class CPanelSidebar {
     }
   }
 
-  private renderBrowserComponent(panel: Panel): void {
+  private renderBrowserComponent(
+    panel: Panel,
+    startupOnly = false,
+    explicitlyOpened = !startupOnly,
+  ): void {
+    this.panelLoads.set(panel.id, {
+      identity: panelLoadIdentity(panel),
+      startupOnly,
+      explicitlyOpened,
+    });
     if (!this.parentElement) {
       throw new Error("Parent element not found");
     }
@@ -134,7 +203,7 @@ export class CPanelSidebar {
 
     const exec = () => {
       const dispose = render(
-        () => this.createBrowserComponent(panel),
+        () => this.createBrowserComponent(panel, startupOnly),
         this.parentElement as XULElement,
         {
           hotCtx: import.meta.hot,
@@ -193,35 +262,104 @@ export class CPanelSidebar {
     this.openPanel(panelId);
   }
 
+  /** Hide the selected panel, unloading it when required. */
   public closePanel(): void {
     const panelId = selectedPanelId();
     setIsPanelSidebarHoverPreview(false);
     setIsPanelSidebarHoverOpen(false);
     setSelectedPanelId(null);
-    if (panelId && panelSidebarConfig().autoUnload) {
+    if (!panelId || !panelSidebarConfig().autoUnload) return;
+    const panel = this.getPanelData(panelId);
+    if (!panel?.url || !shouldLoadPanelForBadges(panel)) {
       this.unloadPanel(panelId);
+      return;
     }
+    // Approval for a panel does not follow it to unrelated documents.
+    const browser = getWebPanelChromeWindow(panelId)
+      ?.floorpWebPanelContentBrowser;
+    const page = browser?.browsingContext?.currentWindowGlobal;
+    const uri = page?.documentURI;
+    const principal = page?.documentPrincipal;
+    if (
+      !uri || page?.isClosed || !principal?.isContentPrincipal ||
+      principal.userContextId !== (panel.userContextId ?? 0) ||
+      !principal.isSameOrigin(uri) ||
+      !isSupportedUnreadBadgeDocument(panel.url, uri.spec) ||
+      !isSupportedUnreadBadgeDocument(
+        panel.url,
+        browser?.currentURI?.spec ?? "",
+      )
+    ) {
+      const pending = !uri || uri.spec === "about:blank" ||
+        uri.spec.startsWith("about:neterror");
+      this.unloadPanel(panelId);
+      // Close during initialization: start only the approved URL in a clean host.
+      if (pending) this.preloadBadgePanel(panel);
+      return;
+    }
+    const load = this.panelLoads.get(panelId);
+    if (load) load.startupOnly = true;
+    this.getBrowserElement(panelId)?.setAttribute(
+      "data-panel-background-only",
+      "true",
+    );
   }
 
-  public openPanel(panelId: string): void {
+  public openPanel(panelId: string, preview = false): void {
     const panel = this.getPanelData(panelId);
     if (!panel) {
       throw new Error(`Panel not found: ${panelId}`);
     }
 
+    // A timed-out background child cannot recover by being made visible.
+    // Retry only on an explicit open, never during polling or hover.
+    if (
+      !preview &&
+      this.getBrowserElement(panelId)?.hasAttribute("data-panel-init-failed")
+    ) {
+      this.unloadPanel(panelId);
+    }
     setSelectedPanelId(panelId);
     this.setSidebarWidth(panel);
     this.resetBrowsersFlex();
-    this.showPanel(panel);
+    this.showPanel(panel, preview);
   }
 
-  public showPanel(panel: Panel): void {
+  /** Reveal the existing browser or create one for the selected panel. */
+  public showPanel(panel: Panel, preview = false): void {
     const browser = this.getBrowserElement(panel.id);
     if (browser) {
+      const load = this.panelLoads.get(panel.id);
+      if (load) updatePanelLoadIntent(load, preview);
+      if (!preview) {
+        browser.setAttribute("data-panel-background-only", "false");
+      }
+      browser.removeAttribute("hidden");
       browser.setAttribute("flex", "1");
       return;
     }
-    this.renderBrowserComponent(panel);
+    this.renderBrowserComponent(panel, false, !preview);
+  }
+
+  /** Start opted-in messaging panels without opening them. */
+  public preloadBadgePanels(): void {
+    if (!this.parentElement) return;
+
+    for (const panel of panelSidebarData()) {
+      if (
+        !shouldLoadPanelForBadges(panel) || this.getBrowserElement(panel.id)
+      ) {
+        continue;
+      }
+      this.preloadBadgePanel(panel);
+    }
+  }
+
+  private preloadBadgePanel(panel: Panel): void {
+    this.renderBrowserComponent(panel, true);
+    const browser = this.getBrowserElement(panel.id);
+    browser?.setAttribute("hidden", "true");
+    browser?.removeAttribute("flex");
   }
 
   public saveCurrentSidebarWidth() {
@@ -264,12 +402,15 @@ export class CPanelSidebar {
     });
   }
 
+  /** Unload the panel and remove its settings. */
   public deletePanel(panelId: string) {
     this.unloadPanel(panelId);
     setPanelSidebarData((prev) => prev.filter((p) => p.id !== panelId));
   }
 
+  /** Dispose the requested browser and clear selection only if it was selected. */
   public unloadPanel(panelId: string) {
+    this.panelLoads.delete(panelId);
     // Cleanup Solid root for this panel if present
     const dispose = this.panelDisposers.get(panelId);
     if (dispose) {
@@ -286,7 +427,7 @@ export class CPanelSidebar {
       browser.remove();
     }
 
-    setSelectedPanelId(null);
+    if (selectedPanelId() === panelId) setSelectedPanelId(null);
   }
 
   public mutePanel(panelId: string) {

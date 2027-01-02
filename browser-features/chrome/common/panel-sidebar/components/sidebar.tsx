@@ -79,6 +79,20 @@ export class PanelSidebarElem {
       }
     });
 
+    void this.sidebarReady.then(() => {
+      if (
+        this.sidebarMounted && !startup.signal.aborted &&
+        isPanelSidebarEnabled()
+      ) {
+        this.ctx.preloadBadgePanels();
+      }
+    }).catch((error: unknown) => {
+      console.error(
+        "[PanelSidebar] Failed to initialize startup panels",
+        error,
+      );
+    });
+
     render(() => this.style(), document?.head);
 
     const execEffect = () =>
@@ -102,7 +116,12 @@ export class PanelSidebarElem {
       createEffect(
         on(isPanelSidebarEnabled, (enabled, wasEnabled) => {
           if (!enabled || wasEnabled !== false) return;
-          void this.restoreSelectedPanel();
+          void this.restoreSelectedPanel().catch((error: unknown) => {
+            console.error(
+              "[PanelSidebar] Failed to restore sidebar panels",
+              error,
+            );
+          });
         }),
       );
     };
@@ -127,12 +146,14 @@ export class PanelSidebarElem {
     }
   }
 
+  /** Restore opted-in browsers and the selected panel after enabling the sidebar. */
   private async restoreSelectedPanel() {
     await this.sidebarReady;
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => resolve())
     );
     if (!this.sidebarMounted || !isPanelSidebarEnabled()) return;
+    this.ctx.preloadBadgePanels();
     const panel = this.ctx.getPanelData(selectedPanelId() ?? "");
     if (!panel) return;
     this.ctx.setSidebarWidth(panel);

@@ -5,6 +5,13 @@
 
 import type { CPanelSidebar } from "./panel-sidebar.tsx";
 import { createSignal, Show } from "solid-js";
+import { setPanelSidebarData } from "../data/data.ts";
+import {
+  applyPanelStartupChoice,
+  hasBadgeStartupConsent,
+  samePanelTarget,
+} from "../utils/panel-load.ts";
+import { supportsUnreadBadge } from "../utils/unread-badge.ts";
 import type { Panel } from "../utils/type.ts";
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
 import { createRoot, getOwner, type Owner, runWithOwner } from "solid-js";
@@ -12,6 +19,9 @@ import i18next from "i18next";
 import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 
 const translationKeys = {
+  loadAtStartup: "panelSidebar.contextMenu.loadAtStartupForBadges",
+  clearBadge: "panelSidebar.contextMenu.clearBadge",
+  clearBadgeHint: "panelSidebar.contextMenu.clearBadgeHint",
   unload: "panelSidebar.contextMenu.unload",
   mute: "panelSidebar.contextMenu.mute",
   changeZoom: "panelSidebar.contextMenu.changeZoom",
@@ -23,6 +33,9 @@ const translationKeys = {
 };
 
 const getTranslations = () => ({
+  loadAtStartup: i18next.t(translationKeys.loadAtStartup),
+  clearBadge: i18next.t(translationKeys.clearBadge),
+  clearBadgeHint: i18next.t(translationKeys.clearBadgeHint),
   unload: i18next.t(translationKeys.unload),
   mute: i18next.t(translationKeys.mute),
   changeZoom: i18next.t(translationKeys.changeZoom),
@@ -98,6 +111,9 @@ export class SidebarContextMenuElem {
 
   private safeExecuteCommand(callback: () => void) {
     try {
+      const target = contextPanel();
+      const current = target && this.ctx.getPanelData(target.id);
+      if (!target || !current || !samePanelTarget(target, current)) return;
       callback();
     } catch (error) {
       console.error("Command execution error:", error);
@@ -162,6 +178,7 @@ export class SidebarContextMenuElem {
     }
   }
 
+  /** Build the panel menu from the current panel and its current badge controls. */
   private sidebarContextMenu() {
     const [texts, setTexts] = createSignal(getTranslations());
 
@@ -184,6 +201,44 @@ export class SidebarContextMenuElem {
             accesskey="U"
             onCommand={() => this.handleUnloadCommand()}
           />
+          <Show
+            when={contextPanel()?.type === "web" &&
+              supportsUnreadBadge(contextPanel()?.url ?? "")}
+          >
+            <xul:menuitem
+              type="checkbox"
+              autocheck="false"
+              data-floorp-context-menu-key="floorp.webpanel.load-at-startup-for-badges"
+              label={texts().loadAtStartup}
+              checked={hasBadgeStartupConsent(contextPanel() ?? undefined)
+                ? true
+                : undefined}
+              onCommand={() =>
+                this.safeExecuteCommand(() => {
+                  const target = contextPanel();
+                  if (!target) return;
+                  const enabled = !hasBadgeStartupConsent(target);
+                  setPanelSidebarData((panels) =>
+                    applyPanelStartupChoice(panels, target, enabled)
+                  );
+                })}
+            />
+          </Show>
+          <Show
+            when={this.ctx.unreadBadgeControls().get(contextPanel()?.id ?? "")}
+          >
+            {(controls) => (
+              <Show when={controls().visible()}>
+                <xul:menuitem
+                  data-floorp-context-menu-key="floorp.webpanel.clear-badge"
+                  label={texts().clearBadge}
+                  tooltiptext={texts().clearBadgeHint}
+                  onCommand={() =>
+                    this.safeExecuteCommand(() => controls()?.clear())}
+                />
+              </Show>
+            )}
+          </Show>
           <Show when={contextPanel()?.type === "web"}>
             <xul:menuseparator
               data-floorp-context-menu-key="floorp.webpanel.separator-media"

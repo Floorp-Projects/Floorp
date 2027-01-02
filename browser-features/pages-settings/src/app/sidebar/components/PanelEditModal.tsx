@@ -33,7 +33,9 @@ export const PanelEditModal: React.FC<PanelEditModalProps> = ({
   const [extensionPanels, setExtensionPanels] = useState<ExtensionPanel[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState(false);
+  const [saveError, setSaveError] = useState<"conflict" | "failure" | null>(
+    null,
+  );
 
   const fetchPanelData = useCallback(async () => {
     setIsLoading(true);
@@ -181,12 +183,16 @@ export const PanelEditModal: React.FC<PanelEditModalProps> = ({
 
     if (!saving && validateForm()) {
       setSaving(true);
-      setSaveError(false);
+      setSaveError(null);
       try {
         await onSave(editedPanel);
       } catch (error) {
         console.error("[PanelSidebar] Failed to save panel", error);
-        setSaveError(true);
+        setSaveError(
+          error instanceof Error && error.name === "PanelTargetChangedError"
+            ? "conflict"
+            : "failure",
+        );
       } finally {
         setSaving(false);
       }
@@ -215,7 +221,15 @@ export const PanelEditModal: React.FC<PanelEditModalProps> = ({
       closeLabel={t("panelSidebar.cancel")}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        {saveError && <p role="alert" className="floorp-notice floorp-notice-error">{t("ui.saveError")}</p>}
+        {saveError && (
+          <p role="alert" className="floorp-notice floorp-notice-error">
+            {t(
+              saveError === "conflict"
+                ? "panelSidebar.targetChanged"
+                : "ui.saveError",
+            )}
+          </p>
+        )}
         <fieldset disabled={saving} className="space-y-4">
         <div className="floorp-field">
           <label className="floorp-field-label" htmlFor="panel-type">

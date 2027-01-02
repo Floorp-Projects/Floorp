@@ -3,10 +3,31 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { createResource, Suspense } from "solid-js";
+import {
+  createEffect,
+  createResource,
+  createSignal,
+  onCleanup,
+  Show,
+  Suspense,
+  untrack,
+} from "solid-js";
+import i18next from "i18next";
+import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
+import { savedUnreadBadgeForPanel } from "../utils/saved-unread-badge.ts";
+import { getWebPanelChromeWindow } from "../utils/web-panel-browser.ts";
+import {
+  createUnreadBadgeState,
+  getUnreadBadge,
+  getUnreadFavicon,
+  isSupportedUnreadBadgeDocument,
+  shouldPersistUnreadBadgeSignal,
+  supportsUnreadBadge,
+} from "../utils/unread-badge.ts";
 import { getFaviconURLForPanel } from "../utils/favicon-getter";
 import type { CPanelSidebar } from "./panel-sidebar";
 import {
+  isPanelSidebarHoverPreview,
   isPanelSidebarVisible,
   panelSidebarData,
   selectedPanelId,
@@ -17,6 +38,14 @@ import { isExtensionExist } from "../extension-panels";
 import { getUserContextColor } from "../utils/userContextColor-getter";
 import { setContextPanel } from "./sidebar-contextMenu";
 
+// Keep dismissal with the loaded browser across button remounts (for example
+// when resizing replaces the panel object). A recreated browser starts fresh.
+const browserBadgeStates = new WeakMap<XULBrowserElement, {
+  identity: string;
+  state: ReturnType<typeof createUnreadBadgeState>;
+}>();
+
+/** Render a panel button and observe its loaded browser for badge updates. */
 export function PanelSidebarButton(props: {
   panel: Panel;
   ctx: CPanelSidebar;
@@ -26,6 +55,147 @@ export function PanelSidebarButton(props: {
     () => props.panel,
     async () => await getFaviconURLForPanel(props.panel),
   );
+
+  const [locale, setLocale] = createSignal(i18next.language);
+  addI18nObserver(setLocale);
+  const [unreadBadge, setUnreadBadge] = createSignal("");
+  const [lastSeen, setLastSeen] = createSignal(false);
+  const [liveFavicon, setLiveFavicon] = createSignal<string>();
+  const panelLabel = () =>
+    props.panel.url || props.panel.extensionId || props.panel.id;
+
+  createEffect(() => {
+    const { id, type, url, userContextId } = props.panel;
+    setUnreadBadge("");
+    setLastSeen(false);
+    setLiveFavicon(undefined);
+    if (type !== "web" || !url || !supportsUnreadBadge(url)) return;
+
+    let badgeState = createUnreadBadgeState();
+    const badgeIdentity = JSON.stringify([id, url, userContextId ?? 0]);
+    const saved = savedUnreadBadgeForPanel(props.panel);
+    let savedCount = saved?.count ?? "";
+    let awaitingLiveCount = !!savedCount;
+    const saveCount = (count: string) => {
+      if (!saved) return;
+      saved.write(count);
+      savedCount = count;
+    };
+    const controls = {
+      visible: () => unreadBadge() !== "",
+      clear: () => {
+        badgeState.clear(unreadBadge());
+        awaitingLiveCount = false;
+        saveCount("");
+        setLastSeen(false);
+        setUnreadBadge("");
+      },
+    };
+    gPanelSidebar.setUnreadBadgeControls((previous) =>
+      new Map(previous).set(id, controls)
+    );
+
+    let observedBrowser: XULBrowserElement | undefined;
+    const onPageTitleChanged = (event: Event) => {
+      if (event.isTrusted && event.target === observedBrowser) updateBadge();
+    };
+
+    const updateBadge = () => {
+      // Read the URL and title from the same committed top-level document.
+      // The inner browser belongs to this panel and its configured container.
+      const browser = getWebPanelChromeWindow(id)?.floorpWebPanelContentBrowser;
+      if (browser !== observedBrowser) {
+        observedBrowser?.removeEventListener(
+          "pagetitlechanged",
+          onPageTitleChanged,
+        );
+        observedBrowser = browser;
+        const existing = browser && browserBadgeStates.get(browser);
+        badgeState = existing?.identity === badgeIdentity
+          ? existing.state
+          : createUnreadBadgeState();
+        if (browser && existing?.identity !== badgeIdentity) {
+          browserBadgeStates.set(browser, {
+            identity: badgeIdentity,
+            state: badgeState,
+          });
+        }
+        browser?.addEventListener("pagetitlechanged", onPageTitleChanged);
+      }
+      const page = browser?.browsingContext?.currentWindowGlobal;
+      const uri = page?.documentURI;
+      const principal = page?.documentPrincipal;
+      const eligible = page && uri && !page.isClosed &&
+        principal?.isContentPrincipal &&
+        principal.userContextId === (userContextId ?? 0) &&
+        principal.isSameOrigin(uri);
+      const signal = eligible
+        ? getUnreadBadge(url, uri.spec, page.documentTitle)
+        : "";
+      const supportedDocument = eligible &&
+        isSupportedUnreadBadgeDocument(url, uri.spec);
+      // Redirects and later navigations can leave the approved route even
+      // without a title change. Only retire hosts still owned by badge loading.
+      if (
+        page && !page.isClosed && uri && !supportedDocument &&
+        uri.spec !== "about:blank" && !uri.spec.startsWith("about:neterror") &&
+        gPanelSidebar.getBrowserElement(id)?.getAttribute(
+            "data-panel-background-only",
+          ) === "true"
+      ) {
+        gPanelSidebar.unloadPanel(id);
+        setUnreadBadge("");
+        setLiveFavicon(undefined);
+        setLastSeen(false);
+        return;
+      }
+      const liveCount = badgeState.update(signal);
+      const viewing = selectedPanelId() === id && isPanelSidebarVisible();
+      if (eligible) {
+        if (signal !== undefined) {
+          if (supportedDocument) {
+            awaitingLiveCount = false;
+            if (shouldPersistUnreadBadgeSignal(signal, liveCount)) {
+              saveCount(liveCount);
+            }
+          }
+        } else if (
+          supportedDocument && viewing && !isPanelSidebarHoverPreview()
+        ) {
+          awaitingLiveCount = false;
+          saveCount("");
+        }
+      }
+      const showSaved = !!eligible && signal === undefined && awaitingLiveCount;
+      // A missing signal can leave an in-memory count even after explicit
+      // viewing retires the disk snapshot. Neither source is a live count.
+      setLastSeen(showSaved || (signal === undefined && liveCount !== ""));
+      setUnreadBadge(showSaved ? savedCount : liveCount);
+      setLiveFavicon(
+        eligible
+          ? getUnreadFavicon(url, uri.spec, browser?.mIconURL)
+          : undefined,
+      );
+    };
+
+    untrack(updateBadge);
+    // Also handles lazy creation, hidden panels and unload/recreation without
+    // subscribing to notifications or installing a content-side listener.
+    const timer = globalThis.setInterval(updateBadge, 1000);
+    onCleanup(() => {
+      globalThis.clearInterval(timer);
+      observedBrowser?.removeEventListener(
+        "pagetitlechanged",
+        onPageTitleChanged,
+      );
+      gPanelSidebar.setUnreadBadgeControls((previous) => {
+        if (previous.get(id) !== controls) return previous;
+        const next = new Map(previous);
+        next.delete(id);
+        return next;
+      });
+    });
+  });
 
   const handleDragStart = (e: DragEvent) => {
     e.dataTransfer?.setData("text/floorp-panel-id", props.panel.id);
@@ -107,8 +277,18 @@ export function PanelSidebarButton(props: {
         data-panel-id={props.panel.id}
         role="button"
         tabindex={0}
-        aria-label={props.panel.url || props.panel.extensionId ||
-          props.panel.id}
+        aria-label={unreadBadge()
+          ? i18next.t(
+            lastSeen()
+              ? "panelSidebar.savedUnreadBadge"
+              : "panelSidebar.unreadBadge",
+            {
+              panel: panelLabel(),
+              count: unreadBadge(),
+              lng: locale(),
+            },
+          )
+          : panelLabel()}
         aria-expanded={selectedPanelId() === props.panel.id &&
           isPanelSidebarVisible()}
         onKeyDown={(event: KeyboardEvent) => {
@@ -129,8 +309,21 @@ export function PanelSidebarButton(props: {
         }}
       >
         <Suspense fallback={<div>I</div>}>
-          <img src={faviconURL()} width="16" height="16" />
+          <img
+            src={liveFavicon() ?? faviconURL()}
+            width={liveFavicon() ? 20 : 16}
+            height={liveFavicon() ? 20 : 16}
+          />
         </Suspense>
+        <Show when={unreadBadge()}>
+          <span
+            class="panel-sidebar-unread-badge"
+            data-restored={lastSeen()}
+            aria-hidden="true"
+          >
+            {unreadBadge()}
+          </span>
+        </Show>
       </div>
     </div>
   );

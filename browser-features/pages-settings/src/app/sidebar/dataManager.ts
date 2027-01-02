@@ -1,3 +1,4 @@
+import { samePanelTarget } from "../../../../chrome/common/panel-sidebar/utils/panel-load.ts";
 import { rpc } from "@/lib/rpc/rpc.ts";
 import type { PanelSidebarFormData } from "@/types/pref.ts";
 import type {
@@ -63,58 +64,128 @@ export async function getPanelSidebarSettings(): Promise<
   };
 }
 
-export async function getPanelsList(): Promise<Panels | null> {
-  const result = await rpc.getStringPref("floorp.panelSidebar.data");
-  if (!result) {
-    return null;
-  }
+const PANELS_PREF = "floorp.panelSidebar.data";
 
+/** Decode the panel list from the current serialized preference. */
+function parsePanelsList(value: string | null): Panels | null {
+  if (!value) return null;
   try {
-    const data = JSON.parse(result);
-    return data.data || [];
-  } catch (e) {
-    console.error("Failed to parse panel sidebar data:", e);
+    return JSON.parse(value).data || [];
+  } catch (error) {
+    console.error("Failed to parse panel sidebar data:", error);
     return null;
   }
 }
 
-export async function savePanelsList(panels: Panels): Promise<void> {
-  await rpc.setStringPref(
-    "floorp.panelSidebar.data",
-    JSON.stringify({ data: panels }),
-  );
+/** Read the latest saved sidebar panels. */
+export async function getPanelsList(): Promise<Panels | null> {
+  return parsePanelsList(await rpc.getStringPref(PANELS_PREF));
 }
 
+/** Reapply the operation to the latest list if another writer saves first. */
+async function changePanelsList(
+  update: (panels: Panels) => Panels,
+): Promise<Panels> {
+  let previous = await rpc.getStringPref(PANELS_PREF);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const current = parsePanelsList(previous);
+    if (!current) throw new Error("Could not read Panel Sidebar settings");
+    const data = update(current);
+    const value = JSON.stringify({ data });
+    const result = await rpc.compareAndSetStringPref(
+      PANELS_PREF,
+      previous,
+      value,
+    );
+    if (result.updated || result.currentValue === value) return data;
+    if (result.typeMismatch) break;
+    previous = result.currentValue;
+  }
+  throw new Error("Panel Sidebar settings changed while saving");
+}
+
+/** Move a panel in the latest saved list, preserving concurrent edits and deletions. */
+export function reorderPanel(
+  panelId: string,
+  targetId: string,
+): Promise<Panels> {
+  return changePanelsList((panels) => {
+    const from = panels.findIndex((panel) => panel.id === panelId);
+    const to = panels.findIndex((panel) => panel.id === targetId);
+    if (from < 0 || to < 0 || from === to) return panels;
+    const reordered = [...panels];
+    const [panel] = reordered.splice(from, 1);
+    reordered.splice(to, 0, panel);
+    return reordered;
+  });
+}
+
+/** Append a new panel to the saved list. */
 export async function addPanel(panel: Panel): Promise<void> {
-  const panels = await getPanelsList();
-  if (!panels) {
-    return;
-  }
-
-  await savePanelsList([...panels, panel]);
+  await changePanelsList((panels) => {
+    if (panels.some((item) => item.id === panel.id)) {
+      throw new PanelTargetChangedError();
+    }
+    return [...panels, panel];
+  });
 }
 
-export async function updatePanel(updatedPanel: Panel): Promise<void> {
-  const panels = await getPanelsList();
-  if (!panels) {
-    return;
+export class PanelTargetChangedError extends Error {
+  constructor() {
+    super("Panel target changed; reopen the editor or confirmation");
+    this.name = "PanelTargetChangedError";
   }
-
-  const updatedPanels = panels.map((panel) =>
-    panel.id === updatedPanel.id ? updatedPanel : panel
-  );
-
-  await savePanelsList(updatedPanels);
 }
 
-export async function deletePanel(panelId: string): Promise<void> {
-  const panels = await getPanelsList();
-  if (!panels) {
-    return;
-  }
+/** Merge only the edited fields, and reject a stale editor's destination. */
+export async function updatePanel(
+  updatedPanel: Panel,
+  originalPanel: Panel,
+): Promise<void> {
+  const changes = Object.fromEntries(
+    (Object.keys(updatedPanel) as Array<keyof Panel>)
+      .filter((key) =>
+        key !== "id" && key !== "loadAtStartupForBadges" &&
+        key !== "badgeStartupIdentity" &&
+        !Object.is(updatedPanel[key], originalPanel[key])
+      )
+      .map((key) => [key, updatedPanel[key]]),
+  ) as Partial<Panel>;
+  await changePanelsList((panels) => {
+    const matches = panels.filter((panel) => panel.id === originalPanel.id);
+    if (matches.length !== 1) throw new PanelTargetChangedError();
+    const current = matches[0];
+    if (
+      updatedPanel.id !== originalPanel.id || !current ||
+      !samePanelTarget(current, originalPanel)
+    ) throw new PanelTargetChangedError();
+    return panels.map((panel) => {
+      if (panel.id !== updatedPanel.id) return panel;
+      const merged = { ...panel, ...changes };
+      return {
+        ...merged,
+        badgeStartupIdentity: samePanelTarget(panel, merged)
+          ? panel.badgeStartupIdentity
+          : undefined,
+        loadAtStartupForBadges: samePanelTarget(panel, merged)
+          ? panel.loadAtStartupForBadges
+          : false,
+      };
+    });
+  });
+}
 
-  const filteredPanels = panels.filter((panel) => panel.id !== panelId);
-  await savePanelsList(filteredPanels);
+/** Delete only the destination/container the confirmation actually displayed. */
+export async function deletePanel(target: Panel): Promise<void> {
+  await changePanelsList((panels) => {
+    const matches = panels.filter((panel) => panel.id === target.id);
+    if (matches.length > 1) throw new PanelTargetChangedError();
+    const current = matches[0];
+    if (current && !samePanelTarget(current, target)) {
+      throw new PanelTargetChangedError();
+    }
+    return panels.filter((panel) => panel.id !== target.id);
+  });
 }
 
 const containersCache: Container[] = [];

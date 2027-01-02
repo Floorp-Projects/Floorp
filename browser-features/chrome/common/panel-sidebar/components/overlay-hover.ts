@@ -221,7 +221,7 @@ export class PanelSidebarHover {
       batch(() => {
         setIsPanelSidebarHoverPreview(true);
         setIsPanelSidebarHoverOpen(true);
-        this.controller.openPanel(panelId);
+        this.controller.openPanel(panelId, true);
       });
     }, PANEL_HOVER_OPEN_DELAY);
   }
