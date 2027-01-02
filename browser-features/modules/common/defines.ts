@@ -2,6 +2,7 @@
 import type { Experiment } from "../modules/experiments/types.ts";
 import type { AppLifecycleSettings } from "#libs/pwa/appLifecycleTypes.ts";
 import type { ContextMenuCatalogSnapshot } from "#features-chrome/common/context-menu/types.ts";
+import type { FirefoxSettingsSearchEntry } from "./firefox-settings-search/types.ts";
 
 export interface PrefGetParams {
   prefName: string;
@@ -56,6 +57,20 @@ export interface AvailableExperiment {
 
 export interface NRSettingsParentFunctions {
   getWebAppLifecycleSettings(): Promise<AppLifecycleSettings>;
+  /**
+   * Returns localized Firefox settings entries for Floorp Hub search.
+   *
+   * @returns Firefox settings entries visible in the current browser runtime.
+   */
+  getFirefoxSettingsSearchCatalog(): Promise<FirefoxSettingsSearchEntry[]>;
+  /**
+   * Opens a Firefox preferences pane, optionally focusing a settings group.
+   *
+   * @param paneId Firefox preferences pane identifier.
+   * @param groupId Optional Firefox preferences group identifier.
+   * @returns Whether a valid preferences target was opened.
+   */
+  openFirefoxSettings(paneId: string, groupId?: string): Promise<boolean>;
   getBoolPref(prefName: string): Promise<boolean | null>;
   getIntPref(prefName: string): Promise<number | null>;
   getStringPref(prefName: string): Promise<string | null>;
