@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals } from "@std/assert";
-import { findRequestedLangPack } from "../../browser-features/modules/modules/i18n/lang-pack-match.ts";
+import {
+  findRequestedLangPack,
+  shouldNegotiateLangPack,
+} from "../../browser-features/modules/modules/i18n/lang-pack-match.ts";
 
 const packs = [
   { target_locale: "ja" },
@@ -40,4 +43,11 @@ Deno.test("prefers a matching region when the request includes a script", () => 
     findRequestedLangPack(chinesePacks, "zh-Hant-HK"),
     chinesePacks[0],
   );
+});
+
+Deno.test("skips startup negotiation when the app already matches the system locale", () => {
+  assertEquals(shouldNegotiateLangPack("match"), false);
+  assertEquals(shouldNegotiateLangPack("language-mismatch"), true);
+  assertEquals(shouldNegotiateLangPack("region-mismatch"), true);
+  assertEquals(shouldNegotiateLangPack("unknown"), true);
 });
