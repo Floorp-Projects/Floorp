@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { isValidSsbId, isValidUserContextId } from "./pwaManagerValidation.ts";
 
 /** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -13,6 +14,7 @@ export class NRPwaManagerChild extends JSWindowActorChild {
   actorCreated() {
     console.debug("NRPwaManagerChild created!");
     const window = this.contentWindow;
+    if (!window) return;
     if (
       launchDevPort.isTrustedPort(window?.location.port, ["settings"]) ||
       window?.location.href.startsWith("chrome://") ||
@@ -23,16 +25,58 @@ export class NRPwaManagerChild extends JSWindowActorChild {
           launchDevPort.portString("settings")
         } ! or Chrome Page!`,
       );
+
+      // sendQuery promises are privileged objects. Return a promise created in
+      // the content compartment so settings code can await it across XPConnect.
+      const errorMessage = (error: unknown): string => {
+        try {
+          if (error instanceof Error) return error.message;
+          return typeof error === "undefined" ? "Unknown error" : String(error);
+        } catch {
+          return "Unknown error";
+        }
+      };
+      const exportAsync = (
+        name: string,
+        fn: (...args: unknown[]) => Promise<unknown>,
+      ) => {
+        Cu.exportFunction(
+          (...argsWrapped: unknown[]) => {
+            return new window.Promise(
+              (
+                resolve: (value: unknown) => void,
+                reject: (reason?: unknown) => void,
+              ) => {
+                try {
+                  Promise.resolve(fn(...argsWrapped)).then(
+                    resolve,
+                    (error: unknown) => reject(errorMessage(error)),
+                  );
+                } catch (error) {
+                  reject(errorMessage(error));
+                }
+              },
+            );
+          },
+          window,
+          { defineAs: name },
+        );
+      };
+
       Cu.exportFunction(this.NRGetInstalledApps.bind(this), window, {
         defineAs: "NRGetInstalledApps",
       });
-      Cu.exportFunction(this.NRRenameSsb.bind(this), window, {
-        defineAs: "NRRenameSsb",
-        asAsync: true,
+      exportAsync("NRRenameSsb", (id: unknown, newName: unknown) => {
+        if (typeof id !== "string" || typeof newName !== "string") {
+          return Promise.reject("invalid-arguments");
+        }
+        return this.NRRenameSsb(id, newName);
       });
-      Cu.exportFunction(this.NRUninstallSsb.bind(this), window, {
-        defineAs: "NRUninstallSsb",
-        asAsync: true,
+      exportAsync("NRUninstallSsb", (id: unknown) => {
+        if (typeof id !== "string") {
+          return Promise.reject("invalid-arguments");
+        }
+        return this.NRUninstallSsb(id);
       });
 
       // Only export container functions when the experiment is enabled
@@ -44,10 +88,15 @@ export class NRPwaManagerChild extends JSWindowActorChild {
           Cu.exportFunction(this.NRGetContainers.bind(this), window, {
             defineAs: "NRGetContainers",
           });
-          Cu.exportFunction(this.NRSetSsbContainer.bind(this), window, {
-            defineAs: "NRSetSsbContainer",
-            asAsync: true,
-          });
+          exportAsync(
+            "NRSetSsbContainer",
+            (id: unknown, userContextId: unknown) => {
+              if (!isValidSsbId(id) || !isValidUserContextId(userContextId)) {
+                return Promise.reject("invalid-arguments");
+              }
+              return this.NRSetSsbContainer(id, userContextId);
+            },
+          );
         }
       } catch (error) {
         console.error(

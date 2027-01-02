@@ -11,6 +11,7 @@ export type Manifest = {
   short_name?: string;
   start_url: string;
   icon: string;
+  icons?: Icon[];
   scope?: string;
   display?: string;
   theme_color?: string;
